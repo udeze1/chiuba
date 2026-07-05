@@ -1,0 +1,242 @@
+import crypto from "crypto";
+import { supabase } from "./supabase";
+
+// All values must exactly match the event_type Postgres enum.
+// Historical types (bottom section) are still valid — they exist in the DB
+// and may appear in older records. New code uses the specific types above them.
+type EventType =
+  // Contributions
+  | "contribution_due"
+  | "contribution_payment_initiated" | "contribution_processing_started"
+  | "contribution_paid_early"        | "contribution_paid_on_time" | "contribution_paid_late"
+  | "contribution_missed"            | "contribution_recovered"
+  | "contribution_reversed"          | "contribution_failed"
+  // Transfers (wallet-to-wallet + deposits via provider)
+  | "transfer_initiated"        | "transfer_processing_started"
+  | "transfer_completed"        | "transfer_failed"        | "transfer_reversed"
+  | "transfer_retry_started"    | "transfer_retry_completed"
+  | "transfer_provider_timeout" | "transfer_provider_rejected" | "transfer_provider_switched"
+  | "transfer_manual_review_required"
+  // Withdrawals (wallet → external bank account via VFD)
+  | "withdrawal_completed" | "withdrawal_reversed" | "withdrawal_initiated"
+  // Utilities (airtime, data, bills)
+  | "utility_payment_initiated" | "utility_processing_started"
+  | "utility_confirmed"         | "utility_failed"          | "utility_reversed"
+  | "utility_retry_started"     | "utility_retry_completed"
+  | "utility_provider_timeout"  | "utility_provider_rejected" | "utility_provider_switched"
+  | "utility_manual_review_required"
+  // Payouts (group pool → member wallet)
+  | "payout_requested"          | "payout_processing_started"
+  | "payout_completed"          | "payout_failed"           | "payout_rejected" | "payout_reversed"
+  | "payout_retry_started"      | "payout_retry_completed"
+  | "payout_provider_timeout"   | "payout_provider_rejected" | "payout_provider_switched"
+  | "payout_manual_review_required"
+  // Group lifecycle
+  | "group_created" | "group_joined" | "group_left" | "group_dissolved"
+  // Account & KYC
+  | "account_created" | "tier_upgraded" | "tier_downgraded"
+  | "kyc_submitted"   | "kyc_approved"  | "kyc_rejected"
+  // Fees & emergency fund
+  | "fee_deducted" | "fee_reversed"
+  | "emergency_fund_requested" | "emergency_fund_approved"  | "emergency_fund_rejected"
+  | "emergency_fund_credited"  | "emergency_fund_disbursed" | "emergency_fund_reversed"
+  // Historical — valid DB enum values, retained for existing records
+  | "contribution_initiated" | "contribution_completed"
+  | "payout_triggered"
+  | "airtime_purchase" | "bill_payment";
+
+type AggregateType = "user" | "group" | "system" | "emergency_fund";
+
+export type EmitEventParams = {
+  eventType:     EventType;
+  aggregateId:   string;
+  aggregateType: AggregateType;
+  payload:       Record<string, unknown>;
+  amount?:       number;
+  currency?:     string;
+  transactionId?: string;
+  destinationId?: string;
+  initiatedBy?:  string;
+  correlationId?: string;
+  source?:       string;
+};
+
+// Every action in CHiUBA that affects money or group state emits an event.
+// Events are immutable and chained by hash — the complete history of the system.
+// Idempotent: re-emitting the same eventType for the same transactionId returns the existing event.
+export async function emitEvent(params: EmitEventParams) {
+  // Idempotency guard — prevents duplicate events on retries or double-calls
+  if (params.transactionId) {
+    const { data: existing } = await supabase
+      .from("events")
+      .select("id, event_type, aggregate_id, hash")
+      .eq("transaction_id", params.transactionId)
+      .eq("event_type", params.eventType)
+      .maybeSingle();
+
+    if (existing) {
+      return existing;
+    }
+  }
+
+  // Fetch the last event hash for this aggregate to maintain chain integrity
+  const { data: lastEvent } = await supabase
+    .from("events")
+    .select("hash")
+    .eq("aggregate_id", params.aggregateId)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const previousHash = lastEvent?.hash ?? "GENESIS";
+
+  const hashInput = `${params.eventType}:${params.aggregateId}:${JSON.stringify(params.payload)}:${previousHash}:${Date.now()}`;
+  const hash = crypto.createHash("sha256").update(hashInput).digest("hex");
+
+  const { data: event, error } = await supabase
+    .from("events")
+    .insert({
+      event_type:     params.eventType,
+      aggregate_id:   params.aggregateId,
+      aggregate_type: params.aggregateType,
+      payload:        params.payload,
+      amount:         params.amount,
+      currency:       params.currency ?? "NGN",
+      transaction_id: params.transactionId,
+      destination_id: params.destinationId,
+      initiated_by:   params.initiatedBy,
+      correlation_id: params.correlationId,
+      source:         params.source ?? "backend",
+      hash,
+      previous_hash:  previousHash,
+      status:         "pending",
+    })
+    .select()
+    .single();
+
+  if (error || !event) {
+    // Event failure must never block the primary operation that triggered it.
+    // Log loudly — this is an audit gap that requires investigation.
+    console.error("[AUDIT FAILURE] Failed to emit event — requires investigation:", {
+      eventType:   params.eventType,
+      aggregateId: params.aggregateId,
+      error:       error?.message,
+    });
+    return { id: null, event_type: params.eventType, aggregate_id: params.aggregateId };
+  }
+
+  return event;
+}
+
+// ── Event lifecycle ───────────────────────────────────────────────────────────
+
+// Marks an event as processed after all downstream handlers have confirmed success.
+// Only advances pending → processed. Never goes backward.
+export async function markEventProcessed(eventId: string): Promise<void> {
+  const { error } = await supabase
+    .from("events")
+    .update({ status: "processed", processed_at: new Date().toISOString() } as never)
+    .eq("id", eventId)
+    .eq("status", "pending");
+
+  if (error) {
+    console.error("[EVENTS] markEventProcessed failed:", { eventId, error: error.message });
+  }
+}
+
+// ── Read API (used by Layer 15 Analytics, Layer 16 Admin, Layer 20 Observability) ──
+
+// Returns event history for a given aggregate in reverse-chronological order.
+// Supports optional filtering by event type and cursor-based pagination.
+export async function getEventHistory(
+  aggregateId: string,
+  options: { limit?: number; eventTypes?: EventType[]; after?: string } = {}
+) {
+  const { limit = 50, eventTypes, after } = options;
+
+  let query = supabase
+    .from("events")
+    .select("id, event_type, aggregate_type, payload, amount, currency, transaction_id, initiated_by, status, hash, created_at, processed_at")
+    .eq("aggregate_id", aggregateId)
+    .order("created_at", { ascending: false })
+    .limit(limit);
+
+  if (eventTypes && eventTypes.length > 0) {
+    query = query.in("event_type", eventTypes);
+  }
+  if (after) {
+    query = query.gt("created_at", after);
+  }
+
+  const { data, error } = await query;
+  if (error) {
+    console.error("[EVENTS] getEventHistory failed:", { aggregateId, error: error.message });
+    return [];
+  }
+  return data ?? [];
+}
+
+// Returns a summary of event activity for a user — counts by type, total amounts, last seen.
+// Primary input for the analytics dashboard (Layer 15).
+export async function getUserEventSummary(userId: string) {
+  const { data, error } = await supabase
+    .from("events")
+    .select("event_type, amount, created_at")
+    .eq("aggregate_id", userId)
+    .eq("aggregate_type", "user")
+    .order("created_at", { ascending: false });
+
+  if (error || !data) {
+    console.error("[EVENTS] getUserEventSummary failed:", { userId, error: error?.message });
+    return null;
+  }
+
+  const summary: Record<string, { count: number; totalAmount: number; lastAt: string }> = {};
+
+  for (const event of data) {
+    if (!summary[event.event_type]) {
+      summary[event.event_type] = { count: 0, totalAmount: 0, lastAt: event.created_at ?? "" };
+    }
+    summary[event.event_type].count++;
+    summary[event.event_type].totalAmount += event.amount ?? 0;
+  }
+
+  return { userId, eventCounts: summary, totalEvents: data.length };
+}
+
+// Returns recent events for a group — used by group analytics and admin dashboard.
+export async function getGroupEvents(groupId: string, limit = 50) {
+  return getEventHistory(groupId, { limit });
+}
+
+// ── Chain integrity ───────────────────────────────────────────────────────────
+
+// Verifies that the hash chain for an aggregate is intact — no events have been
+// tampered with or inserted out of order. Used by compliance audits and Layer 20.
+export async function verifyChainIntegrity(aggregateId: string): Promise<{
+  valid:        boolean;
+  checkedCount: number;
+  firstBrokenAt?: string;
+}> {
+  const { data: events, error } = await supabase
+    .from("events")
+    .select("id, hash, previous_hash, created_at")
+    .eq("aggregate_id", aggregateId)
+    .order("created_at", { ascending: true });
+
+  if (error || !events || events.length === 0) {
+    return { valid: true, checkedCount: 0 };
+  }
+
+  if (events[0].previous_hash !== "GENESIS") {
+    return { valid: false, checkedCount: 1, firstBrokenAt: events[0].id };
+  }
+
+  for (let i = 1; i < events.length; i++) {
+    if (events[i].previous_hash !== events[i - 1].hash) {
+      return { valid: false, checkedCount: i + 1, firstBrokenAt: events[i].id };
+    }
+  }
+
+  return { valid: true, checkedCount: events.length };
+}

@@ -1,0 +1,104 @@
+import type { NativeStackScreenProps } from "@react-navigation/native-stack";
+import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
+import type { CompositeScreenProps, NavigatorScreenParams } from "@react-navigation/native";
+
+export type TabParamList = {
+  Home: undefined;
+  Activity: undefined;
+  Profile: undefined;
+};
+
+export type RootStackParamList = {
+  Welcome: undefined;
+  Login: undefined;
+  GetStarted: undefined;
+  VerifyNumber: { phoneNumber: string };
+  VerifyIdentity: undefined;
+  CreatePin: undefined;
+  MainTabs: NavigatorScreenParams<TabParamList>;
+  OtherBankTransfer: undefined;
+  ChiubaTransfer: undefined;
+  TransferReview: {
+    type: "other-bank" | "chiuba";
+    bankName?: string;
+    accountNumber: string;
+    accountName: string;
+    amount: string;
+    narration?: string;
+  };
+  TransferSuccess: {
+    type: "other-bank" | "chiuba";
+    accountName: string;
+    amount: string;
+    reference: string;
+  };
+  SavingPurpose: undefined;
+  HowItWorks: { purpose: "business" | "goal" };
+  AvailableGroups: undefined;
+  GroupDetails: { groupId: string };
+  JoinGroup: { groupId: string };
+  ReviewConfirm: {
+    groupId: string;
+    payoutSlot: number;
+  };
+  JoinSuccess: {
+    groupId: string;
+    position: number;
+    expectedPayout: string;
+    payoutDate: string;
+    firstDebit: string;
+  };
+  GroupDashboard: { groupId: string };
+  EmergencyFund: { groupId: string };
+  AddMoneyGroup: undefined;
+  NotificationInbox: undefined;
+  GroupSavingHistory: undefined;
+  Receipt: {
+    transactionType: string;
+    amount: string;
+    isCredit: boolean;
+    status: "successful" | "failed" | "pending";
+    iconName: string;
+    iconBg: string;
+    iconColor: string;
+    fields: Array<{ label: string; value: string; valueColor?: string }>;
+    reference: string;
+    timestamp: string;
+  };
+  Airtime: undefined;
+  Data: undefined;
+  Tv: undefined;
+  Bills: undefined;
+  Betting: undefined;
+  PersonalProfile: undefined;
+  BvnNin: undefined;
+  ChangePhone: undefined;
+  ChangeEmail: undefined;
+  EditProfile: undefined;
+  LinkedAccounts: undefined;
+  Security: undefined;
+  ChangePin: undefined;
+  ChangePassword: undefined;
+  Notifications: undefined;
+  HelpSupport: undefined;
+  ContactSupport: { topic?: string };
+  MyTickets: undefined;
+  PaymentSuccess: {
+    serviceName: string;
+    serviceType: string;
+    recipientLabel: string;
+    recipientValue: string;
+    amount: number;
+    cashbackEarned: number;
+    newBalance: number;
+  };
+};
+
+export type RootStackScreenProps<T extends keyof RootStackParamList> =
+  NativeStackScreenProps<RootStackParamList, T>;
+
+export type TabScreenProps<T extends keyof TabParamList> =
+  CompositeScreenProps<
+    BottomTabScreenProps<TabParamList, T>,
+    NativeStackScreenProps<RootStackParamList>
+  >;

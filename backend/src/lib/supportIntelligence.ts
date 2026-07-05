@@ -1,0 +1,336 @@
+import { supabase } from "./supabase";
+
+// ── Layer 17 — Support Intelligence ────────────────────────────────────────────
+//
+// Five concerns addressed here (per architectural risk audit):
+//   A. SLA engine — first response + resolution targets with breach detection
+//   B. State machine — formally enforced status transitions (not implicit)
+//   C. Assignment history — readable from admin_actions (no new table needed)
+//   D. Chargeback linkage — enforced at service layer (ticket required)
+//   E. Attachment ownership — file URL path validation
+//   +  Support intelligence — priority scoring, auto-routing, fraud auto-escalation
+
+const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
+
+// ── B. FORMAL STATE MACHINE ───────────────────────────────────────────────────
+//
+// Allowed transitions:
+//   open        → in_progress, closed
+//   in_progress → resolved, open, closed
+//   resolved    → closed, open  (re-opens if user replies)
+//   closed      → (terminal — immutable per fintech audit rules)
+
+export const VALID_TRANSITIONS: Record<string, string[]> = {
+  open:        ["in_progress", "closed"],
+  in_progress: ["resolved", "open", "closed"],
+  resolved:    ["closed", "open"],
+  closed:      [],
+};
+
+export function isValidTransition(from: string, to: string): boolean {
+  return (VALID_TRANSITIONS[from] ?? []).includes(to);
+}
+
+export function getValidNextStatuses(current: string): string[] {
+  return VALID_TRANSITIONS[current] ?? [];
+}
+
+// ── A. SLA ENGINE ─────────────────────────────────────────────────────────────
+//
+// SLA targets by ticket priority.
+// first_response: time from ticket creation to first agent reply
+// resolution:     time from ticket creation to resolved status
+
+const SLA_HOURS: Record<string, { firstResponse: number; resolution: number }> = {
+  high:   { firstResponse: 1,  resolution: 4   },
+  normal: { firstResponse: 4,  resolution: 24  },
+  low:    { firstResponse: 8,  resolution: 72  },
+};
+
+export type SLAStatus = {
+  priority:                "high" | "normal" | "low";
+  slaTargets:              { firstResponseHours: number; resolutionHours: number };
+  firstResponseTime:       string | null;   // ISO — when first agent replied
+  firstResponseMinutes:    number | null;   // actual elapsed
+  firstResponseBreached:   boolean;
+  resolutionTime:          string | null;   // ISO — when resolved (approx)
+  resolutionHoursElapsed:  number | null;
+  resolutionBreached:      boolean;
+  slaStatus:               "within_sla" | "at_risk" | "breached";
+  timeToFirstResponseBreach: number | null; // minutes remaining (negative = already breached)
+  timeToResolutionBreach:    number | null;
+};
+
+export async function computeTicketSLA(params: {
+  ticketId:  string;
+  priority:  string | null;
+  status:    string;
+  createdAt: string;
+}): Promise<SLAStatus> {
+  const priority = (params.priority ?? "normal") as "high" | "normal" | "low";
+  const targets  = SLA_HOURS[priority] ?? SLA_HOURS.normal;
+  const created  = new Date(params.createdAt);
+  const now      = new Date();
+
+  const firstResponseDeadline = new Date(created.getTime() + targets.firstResponse * 3600000);
+  const resolutionDeadline    = new Date(created.getTime() + targets.resolution    * 3600000);
+
+  // Get first agent message
+  const { data: firstAgentMsg } = await supabase
+    .from("ticket_messages")
+    .select("created_at")
+    .eq("ticket_id", params.ticketId)
+    .eq("sender_type", "agent")
+    .order("created_at", { ascending: true })
+    .limit(1)
+    .maybeSingle();
+
+  const firstResponseTime = firstAgentMsg?.created_at ?? null;
+  let firstResponseMinutes: number | null = null;
+  let firstResponseBreached = false;
+
+  if (firstResponseTime) {
+    firstResponseMinutes = Math.round((new Date(firstResponseTime).getTime() - created.getTime()) / 60000);
+    firstResponseBreached = firstResponseMinutes > targets.firstResponse * 60;
+  } else {
+    // No agent reply yet — breach if deadline passed
+    firstResponseBreached = now > firstResponseDeadline;
+  }
+
+  // Resolution time — for resolved/closed tickets use updated_at as proxy
+  const isResolved = params.status === "resolved" || params.status === "closed";
+  const resolutionTime = isResolved
+    ? (await supabase.from("support_tickets").select("updated_at").eq("id", params.ticketId).maybeSingle()).data?.updated_at ?? null
+    : null;
+
+  let resolutionHoursElapsed: number | null = null;
+  let resolutionBreached = false;
+
+  if (resolutionTime && isResolved) {
+    resolutionHoursElapsed = (new Date(resolutionTime).getTime() - created.getTime()) / 3600000;
+    resolutionBreached = resolutionHoursElapsed > targets.resolution;
+  } else if (!isResolved) {
+    resolutionBreached = now > resolutionDeadline;
+  }
+
+  const timeToFirstResponseBreach = firstResponseTime
+    ? null
+    : Math.round((firstResponseDeadline.getTime() - now.getTime()) / 60000);
+
+  const timeToResolutionBreach = isResolved
+    ? null
+    : Math.round((resolutionDeadline.getTime() - now.getTime()) / 60000);
+
+  // Overall SLA status
+  let slaStatus: "within_sla" | "at_risk" | "breached";
+  if (firstResponseBreached || resolutionBreached) {
+    slaStatus = "breached";
+  } else if (
+    (timeToFirstResponseBreach !== null && timeToFirstResponseBreach < 30) ||
+    (timeToResolutionBreach    !== null && timeToResolutionBreach    < 60)
+  ) {
+    slaStatus = "at_risk";
+  } else {
+    slaStatus = "within_sla";
+  }
+
+  return {
+    priority,
+    slaTargets:              { firstResponseHours: targets.firstResponse, resolutionHours: targets.resolution },
+    firstResponseTime,
+    firstResponseMinutes,
+    firstResponseBreached,
+    resolutionTime,
+    resolutionHoursElapsed:  resolutionHoursElapsed !== null ? Math.round(resolutionHoursElapsed * 10) / 10 : null,
+    resolutionBreached,
+    slaStatus,
+    timeToFirstResponseBreach,
+    timeToResolutionBreach,
+  };
+}
+
+// GET /support/admin/sla — returns SLA health dashboard across all open tickets
+export async function getSLADashboard(): Promise<{
+  totalOpen:          number;
+  within_sla:         number;
+  at_risk:            number;
+  breached:           number;
+  breachedTickets:    Array<{ id: string; subject: string; priority: string; createdAt: string }>;
+}> {
+  const { data: openTickets } = await supabase
+    .from("support_tickets")
+    .select("id, subject, priority, status, created_at")
+    .eq("org_id", ORG_ID)
+    .in("status", ["open", "in_progress"]);
+
+  const results = await Promise.all(
+    (openTickets ?? []).map(async t => {
+      const sla = await computeTicketSLA({ ticketId: t.id, priority: t.priority, status: t.status, createdAt: t.created_at! });
+      return { ticket: t, sla };
+    })
+  );
+
+  const within_sla  = results.filter(r => r.sla.slaStatus === "within_sla").length;
+  const at_risk     = results.filter(r => r.sla.slaStatus === "at_risk").length;
+  const breached    = results.filter(r => r.sla.slaStatus === "breached").length;
+  const breachedTickets = results
+    .filter(r => r.sla.slaStatus === "breached")
+    .map(r => ({ id: r.ticket.id, subject: r.ticket.subject, priority: r.ticket.priority ?? "normal", createdAt: r.ticket.created_at! }));
+
+  return { totalOpen: (openTickets ?? []).length, within_sla, at_risk, breached, breachedTickets };
+}
+
+// ── PRIORITY SCORING ──────────────────────────────────────────────────────────
+//
+// Auto-assigns ticket priority at creation time based on:
+//   1. Issue type (financial disputes = high)
+//   2. User's active fraud flags (any open flag = high)
+//   3. Severity keywords in description
+
+const HIGH_PRIORITY_ISSUES = new Set([
+  "Double debit", "Refund not received", "Failed transaction", "Money not received",
+  "Account locked", "Card declined", "Lost or stolen card", "ATM withdrawal failed",
+  "Identity mismatch",
+]);
+
+const HIGH_PRIORITY_KEYWORDS = [
+  "fraud", "hack", "stolen", "unauthorized", "missing money",
+  "not received", "double charge", "urgent", "scam",
+];
+
+export async function scorePriority(params: {
+  issue:         string;
+  topic:         string;
+  description:   string;
+  userId:        string;
+}): Promise<"high" | "normal" | "low"> {
+  // Rule 1: issue type
+  if (HIGH_PRIORITY_ISSUES.has(params.issue)) return "high";
+
+  // Rule 2: keyword scan in description
+  const descLower = params.description.toLowerCase();
+  if (HIGH_PRIORITY_KEYWORDS.some(kw => descLower.includes(kw))) return "high";
+
+  // Rule 3: user has active fraud flags → elevate to high
+  const { data: fraudFlags } = await supabase
+    .from("fraud_flags")
+    .select("id")
+    .eq("user_id", params.userId)
+    .eq("status", "open")
+    .limit(1);
+
+  if ((fraudFlags ?? []).length > 0) return "high";
+
+  // Rule 4: "Other..." issues = low
+  if (params.issue.startsWith("Other")) return "low";
+
+  return "normal";
+}
+
+// ── AUTO-ROUTING ──────────────────────────────────────────────────────────────
+//
+// Maps ticket topic to the internal team responsible.
+// Returned value is stored in ticket_escalations.to_team on auto-route.
+
+const TEAM_ROUTING: Record<string, string> = {
+  "Transactions & Payments": "payments-team",
+  "Wallet & Balance":         "payments-team",
+  "Cards & Withdrawals":      "payments-team",
+  "Savings & Groups":         "groups-team",
+  "KYC & Verification":       "compliance-team",
+  "Account & Profile":        "support-team",
+};
+
+export function routeToTeam(ticketType: string): string {
+  return TEAM_ROUTING[ticketType] ?? "support-team";
+}
+
+// ── E. ATTACHMENT OWNERSHIP VALIDATION ──────────────────────────────────────
+//
+// Validates that the uploaded file URL belongs to the requesting user.
+// Supabase Storage URLs contain the uploader's path: tickets/{userId}/{filename}
+// This prevents a user submitting another user's file URL.
+
+export function validateAttachmentOwnership(fileUrl: string, userId: string): boolean {
+  try {
+    const url      = new URL(fileUrl);
+    const pathParts = url.pathname.split("/");
+    const ticketsIdx = pathParts.indexOf("tickets");
+    if (ticketsIdx === -1) return false;
+    const ownerIdInPath = pathParts[ticketsIdx + 1];
+    return ownerIdInPath === userId;
+  } catch {
+    return false;
+  }
+}
+
+// ── FRAUD AUTO-ESCALATION ─────────────────────────────────────────────────────
+//
+// Called after ticket creation. If user has open fraud flags, auto-escalates
+// the ticket to the fraud-team and writes to ticket_escalations.
+// Returns true if escalation was triggered.
+
+export async function checkFraudAutoEscalation(
+  userId:   string,
+  ticketId: string,
+): Promise<boolean> {
+  const { data: fraudFlags } = await supabase
+    .from("fraud_flags")
+    .select("id, flag_type, severity")
+    .eq("user_id", userId)
+    .eq("status", "open")
+    .order("severity", { ascending: false })
+    .limit(1);
+
+  if (!fraudFlags || fraudFlags.length === 0) return false;
+
+  const flag = fraudFlags[0];
+
+  await Promise.all([
+    supabase.from("ticket_escalations").insert({
+      org_id:       ORG_ID,
+      ticket_id:    ticketId,
+      escalated_by: null,
+      from_team:    "auto-triage",
+      to_team:      "fraud-team",
+      reason:       `Auto-escalated: user has open fraud flag (${flag.flag_type}, severity ${flag.severity})`,
+    }),
+    supabase.from("support_tickets").update({
+      priority:   "high",
+      updated_at: new Date().toISOString(),
+    }).eq("id", ticketId),
+  ]);
+
+  return true;
+}
+
+// ── AGENT WORKLOAD ────────────────────────────────────────────────────────────
+//
+// Returns open + in_progress ticket counts per assigned agent.
+// Used by GET /support/admin/workload to help balance assignment load.
+
+export async function getAgentWorkload(): Promise<Array<{
+  agentId: string; open: number; inProgress: number; total: number;
+}>> {
+  const { data } = await supabase
+    .from("support_tickets")
+    .select("assigned_to, status")
+    .eq("org_id", ORG_ID)
+    .not("assigned_to", "is", null)
+    .in("status", ["open", "in_progress"]);
+
+  const workload: Record<string, { open: number; inProgress: number }> = {};
+  for (const ticket of data ?? []) {
+    const agent = ticket.assigned_to!;
+    if (!workload[agent]) workload[agent] = { open: 0, inProgress: 0 };
+    if (ticket.status === "open")        workload[agent].open++;
+    if (ticket.status === "in_progress") workload[agent].inProgress++;
+  }
+
+  return Object.entries(workload).map(([agentId, counts]) => ({
+    agentId,
+    open:       counts.open,
+    inProgress: counts.inProgress,
+    total:      counts.open + counts.inProgress,
+  })).sort((a, b) => a.total - b.total); // least loaded first
+}

@@ -1,0 +1,341 @@
+import cron from "node-cron";
+import os from "os";
+import { supabase } from "./supabase";
+import { runDailyAnalytics, checkLedgerInvariants } from "./analytics";
+import { runTreasurySnapshot } from "./treasury";
+import { runSystemIntelligence } from "./systemIntelligence";
+import { runFinancialIdentityPipeline } from "./financialIdentity";
+import { runSignalEnrichmentPipeline, runSignalDecayPipeline } from "./signals";
+import { runMetricsPipeline } from "./metrics";
+import { runCapacityPipeline } from "./capacity";
+import { runGroupBehaviorPipeline } from "./groupBehavior";
+import { runTrustPipeline } from "./trust";
+
+// ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
+//
+// Schedules three recurring background jobs and enforces one-at-a-time execution
+// using a PostgreSQL partial unique index on scheduler_runs(job_name) WHERE status='running'.
+//
+// Safety properties:
+//   - Distributed lock: INSERT fails with 23505 if another instance is already running the job.
+//   - Idempotency: all analytics functions use upsert — re-running is always safe.
+//   - Timeout protection: each job is raced against a max-duration promise.
+//   - Startup cleanup: orphaned 'running' records from crashed instances are marked failed.
+//   - Graceful shutdown: SIGTERM/SIGINT stops all cron tasks cleanly.
+
+const INSTANCE_ID = `${os.hostname()}-${process.pid}`;
+
+type JobResult = { success: boolean; errors: string[] };
+
+interface JobDef {
+  name:        string;
+  schedule:    string; // cron expression
+  timezone:    string;
+  description: string;
+  timeoutMs:   number;
+  run:         () => Promise<unknown>;
+}
+
+const JOBS: JobDef[] = [
+  {
+    name:        "daily_analytics",
+    schedule:    "0 0 * * *",        // midnight WAT every day
+    timezone:    "Africa/Lagos",
+    description: "Full analytics pipeline: financial, user, community, trust metrics + intelligence",
+    timeoutMs:   15 * 60 * 1000,    // 15 minutes max
+    run:         () => runDailyAnalytics(),
+  },
+  {
+    name:        "ledger_invariants",
+    schedule:    "0 */6 * * *",      // every 6 hours
+    timezone:    "Africa/Lagos",
+    description: "Financial integrity invariant checks: negative balances, float consistency, stale transactions, orphan ledger entries",
+    timeoutMs:   5 * 60 * 1000,     // 5 minutes max
+    run:         () => checkLedgerInvariants(),
+  },
+  {
+    name:        "treasury_snapshot",
+    schedule:    "0 * * * *",        // every hour on the hour
+    timezone:    "Africa/Lagos",
+    description: "Liquidity health snapshot: float position, reserves, forecasts",
+    timeoutMs:   3 * 60 * 1000,     // 3 minutes max
+    run:         () => runTreasurySnapshot(),
+  },
+  {
+    name:        "system_intelligence",
+    schedule:    "*/30 * * * *",     // every 30 minutes
+    timezone:    "Africa/Lagos",
+    description: "System intelligence scan: compute health metrics, detect risk clusters across all layers",
+    timeoutMs:   5 * 60 * 1000,     // 5 minutes max
+    run:         () => runSystemIntelligence(),
+  },
+  {
+    name:        "metrics_recompute",
+    schedule:    "30 1 * * *",       // 1:30am WAT daily — after enrichment (1am), before FI pipeline (2am)
+    timezone:    "Africa/Lagos",
+    description: "Behavioral Metrics batch recompute: refresh all windows (7d/30d/90d/lifetime) for all users — updates decay factors and window boundaries",
+    timeoutMs:   15 * 60 * 1000,
+    run:         () => runMetricsPipeline(),
+  },
+  {
+    name:        "capacity_recompute",
+    schedule:    "45 1 * * *",       // 1:45am WAT daily — after metrics (1:30am), before FI pipeline (2am)
+    timezone:    "Africa/Lagos",
+    description: "Financial Capacity batch recompute: refresh all windows (7d/30d/90d/lifetime) for all users + recalculate capacity_percentile rankings",
+    timeoutMs:   15 * 60 * 1000,
+    run:         () => runCapacityPipeline(),
+  },
+  {
+    name:        "group_behavior_recompute",
+    schedule:    "50 1 * * *",       // 1:50am WAT — after capacity (1:45am), before trust (1:55am)
+    timezone:    "Africa/Lagos",
+    description: "Group Behavior Intelligence batch recompute: cycles, commitment, consistency, social capital, cycle_multiplier for all users",
+    timeoutMs:   10 * 60 * 1000,
+    run:         () => runGroupBehaviorPipeline(),
+  },
+  {
+    name:        "trust_recompute",
+    schedule:    "55 1 * * *",       // 1:55am WAT daily — after capacity (1:45am), before FI pipeline (2am)
+    timezone:    "Africa/Lagos",
+    description: "Trust Engine batch recompute: refresh trust scores, bands, maturity, and operational limits for all users",
+    timeoutMs:   10 * 60 * 1000,
+    run:         () => runTrustPipeline(),
+  },
+  {
+    name:        "signal_enrichment",
+    schedule:    "0 1 * * *",        // 1am WAT daily — after analytics (midnight), before FI pipeline (2am)
+    timezone:    "Africa/Lagos",
+    description: "Signal enrichment: compute free_rider_score, churn_risk_score, debt_interference_detected for all active users",
+    timeoutMs:   10 * 60 * 1000,    // 10 minutes
+    run:         () => runSignalEnrichmentPipeline(),
+  },
+  {
+    name:        "signal_decay",
+    schedule:    "0 0 * * 0",        // Sunday midnight WAT — weekly temporal decay pass
+    timezone:    "Africa/Lagos",
+    description: "Signal decay: update signal_weight on aging behavioral_signals rows (31d→0.7, 91d→0.5, 181d→0.2)",
+    timeoutMs:   5 * 60 * 1000,     // 5 minutes
+    run:         () => runSignalDecayPipeline(),
+  },
+  {
+    name:        "financial_identity_pipeline",
+    schedule:    "0 2 * * *",        // 2am WAT daily — after analytics + enrichment so all upstream data is fresh
+    timezone:    "Africa/Lagos",
+    description: "Financial Identity computation: synthesize all 5 upstream layers into user Financial Identity profiles",
+    timeoutMs:   20 * 60 * 1000,    // 20 minutes — batch operation across all users
+    run:         () => runFinancialIdentityPipeline(),
+  },
+];
+
+// ── Distributed lock ───────────────────────────────────────────────────────────
+// The partial unique index scheduler_runs_one_active_per_job ensures only ONE
+// row with status='running' can exist per job_name. A second INSERT fails with
+// PostgreSQL error code 23505 (unique_violation) — we catch that and skip.
+
+async function acquireLock(jobName: string): Promise<string | null> {
+  const { data, error } = await supabase
+    .from("scheduler_runs")
+    .insert({ job_name: jobName, status: "running", instance_id: INSTANCE_ID })
+    .select("id")
+    .single();
+
+  if (error) {
+    if (error.code === "23505") return null; // another instance holds the lock
+    throw new Error(`Lock acquisition failed for ${jobName}: ${error.message}`);
+  }
+  return data.id;
+}
+
+async function releaseLock(runId: string, result: JobResult, durationMs: number): Promise<void> {
+  const { error } = await supabase
+    .from("scheduler_runs")
+    .update({
+      status:       result.success ? "completed" : "failed",
+      completed_at: new Date().toISOString(),
+      duration_ms:  durationMs,
+      errors:       result.errors.length > 0 ? result.errors : null,
+    })
+    .eq("id", runId);
+
+  if (error) console.error(`[SCHEDULER] releaseLock failed for run ${runId}:`, error.message);
+}
+
+// ── Job execution ──────────────────────────────────────────────────────────────
+
+function normalizeResult(raw: unknown): JobResult {
+  if (raw && typeof raw === "object" && "success" in raw) {
+    const r = raw as { success: boolean; errors?: string[] };
+    return { success: r.success, errors: r.errors ?? [] };
+  }
+  return { success: true, errors: [] };
+}
+
+function withTimeout(fn: () => Promise<unknown>, ms: number, name: string): Promise<JobResult> {
+  const timeoutP = new Promise<never>((_, reject) =>
+    setTimeout(() => reject(new Error(`Job "${name}" timed out after ${ms / 1000}s`)), ms)
+  );
+  return Promise.race([fn().then(normalizeResult), timeoutP]);
+}
+
+type ExecOutcome = { skipped: true } | { skipped: false; result: JobResult; durationMs: number };
+
+async function executeJob(job: JobDef): Promise<ExecOutcome> {
+  const startMs = Date.now();
+  console.log(`[SCHEDULER] ${job.name} — acquiring lock (instance: ${INSTANCE_ID})`);
+
+  let runId: string | null;
+  try {
+    runId = await acquireLock(job.name);
+  } catch (err) {
+    console.error(`[SCHEDULER] ${job.name} — lock error:`, (err as Error).message);
+    return { skipped: true };
+  }
+
+  if (!runId) {
+    console.log(`[SCHEDULER] ${job.name} — already running on another instance. Skipping.`);
+    return { skipped: true };
+  }
+
+  let result: JobResult = { success: false, errors: [] };
+  try {
+    result = await withTimeout(job.run, job.timeoutMs, job.name);
+    const durationMs = Date.now() - startMs;
+    console.log(`[SCHEDULER] ${job.name} — ${result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
+    if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — partial errors:`, result.errors);
+    await releaseLock(runId, result, durationMs);
+    return { skipped: false, result, durationMs };
+  } catch (err) {
+    const msg = (err as Error).message;
+    result = { success: false, errors: [msg] };
+    const durationMs = Date.now() - startMs;
+    console.error(`[SCHEDULER] ${job.name} — unhandled error:`, msg);
+    await releaseLock(runId, result, durationMs);
+    return { skipped: false, result, durationMs };
+  }
+}
+
+// ── Abandoned run cleanup ──────────────────────────────────────────────────────
+// On startup, any run that has been 'running' for more than 30 minutes is an
+// orphan from a crashed instance. Mark it failed so the lock is released.
+
+async function cleanupAbandonedRuns(): Promise<void> {
+  const cutoff = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+  const { error } = await supabase
+    .from("scheduler_runs")
+    .update({
+      status:       "failed",
+      errors:       ["Abandoned — host process exited"],
+      completed_at: new Date().toISOString(),
+    })
+    .eq("status", "running")
+    .lt("started_at", cutoff);
+
+  if (error) console.warn("[SCHEDULER] Startup: abandoned run cleanup failed:", error.message);
+  else       console.log("[SCHEDULER] Startup: abandoned run cleanup complete.");
+}
+
+// ── Scheduler init ─────────────────────────────────────────────────────────────
+
+const activeTasks: ReturnType<typeof cron.schedule>[] = [];
+
+export function startScheduler(): void {
+  cleanupAbandonedRuns().catch(err =>
+    console.warn("[SCHEDULER] Startup cleanup error:", (err as Error).message)
+  );
+
+  for (const job of JOBS) {
+    const task = cron.schedule(
+      job.schedule,
+      () => {
+        executeJob(job).catch(err =>
+          console.error(`[SCHEDULER] Unhandled error in ${job.name}:`, (err as Error).message)
+        );
+      },
+      { timezone: job.timezone }
+    );
+    activeTasks.push(task);
+    console.log(`[SCHEDULER] Registered: ${job.name} | ${job.schedule} ${job.timezone}`);
+  }
+
+  const shutdown = () => {
+    console.log("[SCHEDULER] Shutting down — stopping all cron tasks.");
+    activeTasks.forEach(t => t.stop());
+    activeTasks.length = 0;
+  };
+  process.once("SIGTERM", shutdown);
+  process.once("SIGINT",  shutdown);
+
+  console.log(`[SCHEDULER] Active. ${JOBS.length} jobs scheduled. Instance: ${INSTANCE_ID}`);
+}
+
+// ── Manual trigger (admin) ────────────────────────────────────────────────────
+// Respects the distributed lock — returns 409 if the job is already running.
+
+export async function triggerJobNow(jobName: string): Promise<{
+  triggered:   boolean;
+  skipped:     boolean;
+  message:     string;
+  result?:     JobResult;
+  durationMs?: number;
+}> {
+  const job = JOBS.find(j => j.name === jobName);
+  if (!job) {
+    return {
+      triggered: false,
+      skipped:   false,
+      message:   `Unknown job: "${jobName}". Available: ${JOBS.map(j => j.name).join(", ")}`,
+    };
+  }
+
+  const outcome = await executeJob(job);
+  if (outcome.skipped) {
+    return {
+      triggered: false,
+      skipped:   true,
+      message:   `${jobName} is already running on another instance. Try again later.`,
+    };
+  }
+  return {
+    triggered:  true,
+    skipped:    false,
+    message:    `${jobName} triggered and completed.`,
+    result:     outcome.result,
+    durationMs: outcome.durationMs,
+  };
+}
+
+// ── Query helpers ──────────────────────────────────────────────────────────────
+
+export async function getSchedulerRuns(jobName?: string, limit = 20) {
+  let query = supabase
+    .from("scheduler_runs")
+    .select("*")
+    .order("started_at", { ascending: false })
+    .limit(limit);
+
+  if (jobName) query = query.eq("job_name", jobName);
+  const { data } = await query;
+  return data ?? [];
+}
+
+export async function getSchedulerStatus() {
+  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const { data } = await supabase
+    .from("scheduler_runs")
+    .select("job_name, status, started_at, completed_at, duration_ms, errors, instance_id")
+    .gte("started_at", since)
+    .order("started_at", { ascending: false });
+
+  const latestByJob: Record<string, (NonNullable<typeof data>)[0] | null> = {};
+  for (const row of (data ?? [])) {
+    if (!latestByJob[row.job_name]) latestByJob[row.job_name] = row;
+  }
+
+  return JOBS.map(j => ({
+    name:        j.name,
+    schedule:    j.schedule,
+    timezone:    j.timezone,
+    description: j.description,
+    lastRun:     latestByJob[j.name] ?? null,
+  }));
+}

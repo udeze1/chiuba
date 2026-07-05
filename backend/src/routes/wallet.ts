@@ -1,0 +1,606 @@
+import { Router } from "express";
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "../lib/supabase";
+import { emitEvent } from "../lib/events";
+import { creditAccount, debitAccount, transferBetweenAccounts } from "../lib/ledger";
+import { recordOutcome } from "../lib/outcomes";
+import { emitSignal, RULES } from "../lib/signals";
+import { enforceRules } from "../lib/rules";
+import {
+  triggerLiquidityEvent,
+  lockSettlementReserve,
+  releaseSettlementReserve,
+  createSettlementForecast,
+  fulfillSettlementForecast,
+  markForecastFailed,
+} from "../lib/treasury";
+import { authMiddleware } from "../middleware/auth";
+import { transferLimiter } from "../middleware/rateLimiter";
+import { vfd } from "../lib/vfd";
+
+const router = Router();
+router.use(authMiddleware);
+
+// ─── helpers ────────────────────────────────────────────────────────────────
+
+async function getUserAccount(userId: string) {
+  const { data, error } = await supabase
+    .from("accounts")
+    .select("id, account_number, balance, account_status")
+    .eq("owner_id", userId)
+    .eq("account_status", "active")
+    .single();
+  if (error || !data) {
+    console.error("[getUserAccount] error:", error?.message);
+    return null;
+  }
+  return data;
+}
+
+// ─── GET /wallet/balance ─────────────────────────────────────────────────────
+router.get("/balance", async (req, res) => {
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+    res.json({
+      success: true,
+      balance: account.balance,
+      accountNumber: account.account_number,
+      accountId: account.id,
+      status: account.account_status,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch balance" });
+  }
+});
+
+// ─── GET /wallet/transactions ─────────────────────────────────────────────────
+// Query params: ?page=1&limit=20
+router.get("/transactions", async (req, res) => {
+  const page  = Math.max(1, parseInt(req.query.page as string) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+  const offset = (page - 1) * limit;
+
+  try {
+    const { data, count, error } = await supabase
+      .from("transactions")
+      .select("*", { count: "exact" })
+      .eq("initiated_by", req.userId)
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      res.status(500).json({ error: "Failed to fetch transactions" });
+      return;
+    }
+
+    res.json({
+      success: true,
+      transactions: data ?? [],
+      pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch transactions" });
+  }
+});
+
+// ─── GET /wallet/ledger ───────────────────────────────────────────────────────
+// Raw immutable ledger entries — the source of financial truth
+// Query params: ?page=1&limit=20
+router.get("/ledger", async (req, res) => {
+  const page  = Math.max(1, parseInt(req.query.page as string) || 1);
+  const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+  const offset = (page - 1) * limit;
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Account not found" });
+      return;
+    }
+
+    const { data, count, error } = await supabase
+      .from("ledger_entries")
+      .select("*", { count: "exact" })
+      .eq("account_id", account.id)
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (error) {
+      res.status(500).json({ error: "Failed to fetch ledger" });
+      return;
+    }
+
+    res.json({
+      success: true,
+      entries: data ?? [],
+      pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ledger" });
+  }
+});
+
+// ─── POST /wallet/deposit ─────────────────────────────────────────────────────
+// Fund the wallet (in production this comes from a VFD webhook after bank transfer)
+// Body: { amount }
+router.post("/deposit", async (req, res) => {
+  const { amount } = req.body;
+
+  if (!amount || typeof amount !== "number" || amount <= 0) {
+    res.status(400).json({ error: "Valid amount is required" });
+    return;
+  }
+  if (amount > 5_000_000) {
+    res.status(400).json({ error: "Single deposit cannot exceed ₦5,000,000" });
+    return;
+  }
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+
+    // CBN tier balance limit check
+    const depositRule = await enforceRules(req.userId, "deposit", { amount });
+    if (!depositRule.allowed) {
+      res.status(403).json({ error: depositRule.reason, decision: depositRule.decision });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+    // 1. Create transaction record
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "deposit",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: { account_id: account.id, source: "api" },
+    });
+
+    if (txError) {
+      console.error("[wallet/deposit] tx insert error:", txError.message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+
+    // 2. Track expected settlement with VFD (deposit is in-transit until VFD confirms)
+    const expectedTime = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // +30 min
+    const forecastId = await createSettlementForecast({ source: "vfd", expectedAmount: amount, expectedTime });
+
+    // 3. Verify with payment provider
+    const vfdResult = await vfd.deposit(reference, amount);
+
+    if (!vfdResult.success) {
+      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      if (forecastId) await markForecastFailed(forecastId);
+      await recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal" });
+      res.status(502).json({ error: "Payment provider rejected deposit" });
+      return;
+    }
+
+    // VFD confirmed — mark forecast as received
+    if (forecastId) await fulfillSettlementForecast(forecastId);
+
+    // 4. Credit the ledger — the ONLY place balance changes
+    const ledgerResult = await creditAccount({
+      accountId: account.id,
+      transactionId,
+      amount,
+      description: `Deposit: ${reference}`,
+      referenceType: "deposit",
+    });
+
+    // 5. Mark success + record provider reference
+    await Promise.all([
+      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
+      supabase.from("payment_references").insert({
+        transaction_id: transactionId,
+        provider: "vfd",
+        provider_reference: vfdResult.providerReference,
+        status: "success",
+        response_payload: { reference: vfdResult.reference, message: vfdResult.message },
+      }),
+    ]);
+
+    // 6. Emit audit event
+    const depositEvent = await emitEvent({
+      eventType: "transfer_completed",
+      aggregateId: req.userId,
+      aggregateType: "user",
+      payload: { transactionId, account_id: account.id, amount, type: "deposit", reference, balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter },
+      amount,
+      transactionId,
+      initiatedBy: req.userId,
+      source: "wallet",
+    });
+
+    await Promise.all([
+      recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
+      emitSignal({ userId: req.userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+    ]);
+
+    triggerLiquidityEvent({ eventType: "deposit_received", amount, referenceId: transactionId, referenceType: "transaction" });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      amount,
+      balanceBefore: ledgerResult.balanceBefore,
+      balanceAfter: ledgerResult.balanceAfter,
+      message: "Deposit successful",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Deposit failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// ─── POST /wallet/transfer ────────────────────────────────────────────────────
+// Wallet-to-wallet transfer between CHiUBA users
+// Body: { recipientAccountNumber, amount, description? }
+// Rate limit: max 5 transfers/min per user (spec Layer D)
+router.post("/transfer", transferLimiter, async (req, res) => {
+  const { recipientAccountNumber, amount, description } = req.body;
+
+  if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
+    res.status(400).json({ error: "Recipient account number and valid amount are required" });
+    return;
+  }
+  if (amount < 1) {
+    res.status(400).json({ error: "Minimum transfer amount is ₦1" });
+    return;
+  }
+
+  try {
+    const senderAccount = await getUserAccount(req.userId);
+    if (!senderAccount) {
+      res.status(404).json({ error: "Your account was not found or is not active" });
+      return;
+    }
+
+    // CBN tier daily limit check
+    const transferRule = await enforceRules(req.userId, "transfer", { amount });
+    if (!transferRule.allowed) {
+      res.status(403).json({ error: transferRule.reason, decision: transferRule.decision });
+      return;
+    }
+
+    if (senderAccount.account_number === recipientAccountNumber) {
+      res.status(400).json({ error: "Cannot transfer to your own account" });
+      return;
+    }
+
+    const { data: recipientAccount, error: recipientError } = await supabase
+      .from("accounts")
+      .select("id, account_number, account_status, owner_id")
+      .eq("account_number", recipientAccountNumber)
+      .eq("account_status", "active")
+      .single();
+
+    if (recipientError || !recipientAccount) {
+      res.status(404).json({ error: "Recipient account not found" });
+      return;
+    }
+
+    // Quick pre-check (row lock inside RPC enforces atomically)
+    if (senderAccount.balance < amount) {
+      res.status(400).json({ error: "Insufficient funds" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `TRF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const narration = description ?? `Transfer to ${recipientAccountNumber}`;
+
+    // 1. Create transaction record
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "transfer",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: {
+        sender_account_id: senderAccount.id,
+        recipient_account_id: recipientAccount.id,
+        sender_account_number: senderAccount.account_number,
+        recipient_account_number: recipientAccountNumber,
+        description: narration,
+      },
+    });
+
+    if (txError) {
+      console.error("[wallet/transfer] tx insert error:", txError.message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+
+    // 2. Atomic debit + credit — one Postgres transaction, no partial state possible
+    const result = await transferBetweenAccounts({
+      senderAccountId: senderAccount.id,
+      recipientAccountId: recipientAccount.id,
+      transactionId,
+      amount,
+      description: narration,
+    });
+
+    // 3. Mark success
+    await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
+
+    // 4. Emit events for both parties
+    const [transferEvent] = await Promise.all([
+      emitEvent({
+        eventType: "transfer_completed",
+        aggregateId: req.userId,
+        aggregateType: "user",
+        payload: { transactionId, type: "sent", amount, recipientAccountNumber, senderBalanceBefore: result.senderBalanceBefore, senderBalanceAfter: result.senderBalanceAfter },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        destinationId: recipientAccount.owner_id,
+        source: "wallet",
+      }),
+      emitEvent({
+        eventType: "transfer_completed",
+        aggregateId: recipientAccount.owner_id,
+        aggregateType: "user",
+        payload: { transactionId, type: "received", amount, senderAccountNumber: senderAccount.account_number, recipientBalanceBefore: result.recipientBalanceBefore, recipientBalanceAfter: result.recipientBalanceAfter },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        destinationId: recipientAccount.owner_id,
+        source: "wallet",
+      }),
+    ]);
+
+    await Promise.all([
+      recordOutcome({ transactionId, operationType: "transfer", product: "daily_utilities", status: "success", amount }),
+      emitSignal({ userId: req.userId, eventId: transferEvent.id, eventType: "transfer_completed", ruleId: RULES.TRANSFER_COMPLETED, signalCore: "engagement", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+    ]);
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      amount,
+      recipientAccountNumber,
+      newBalance: result.senderBalanceAfter,
+      message: "Transfer successful",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Transfer failed";
+    const status = message === "Insufficient funds" ? 400 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// ─── POST /wallet/withdraw ────────────────────────────────────────────────────
+// Withdraw to a Nigerian bank account via VFD
+// Body: { bankCode, bankAccountNumber, amount, description? }
+router.post("/withdraw", async (req, res) => {
+  const { bankCode, bankAccountNumber, amount, description } = req.body;
+
+  if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
+    res.status(400).json({ error: "Bank code, account number, and valid amount are required" });
+    return;
+  }
+  if (amount < 100) {
+    res.status(400).json({ error: "Minimum withdrawal is ₦100" });
+    return;
+  }
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+
+    // CBN tier daily limit check
+    const withdrawRule = await enforceRules(req.userId, "withdraw", { amount });
+    if (!withdrawRule.allowed) {
+      res.status(403).json({ error: withdrawRule.reason, decision: withdrawRule.decision });
+      return;
+    }
+
+    if (account.balance < amount) {
+      res.status(400).json({ error: "Insufficient funds" });
+      return;
+    }
+
+    // 1. Name enquiry — verify destination bank account
+    const nameEnquiry = await vfd.nameEnquiry(bankAccountNumber, bankCode);
+    if (!nameEnquiry.success) {
+      res.status(400).json({ error: "Could not verify bank account details" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `WDR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const narration = description ?? `Withdrawal to ${nameEnquiry.accountName}`;
+
+    // 2. Create transaction record
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "withdrawal",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: {
+        account_id: account.id,
+        bank_code: bankCode,
+        bank_account_number: bankAccountNumber,
+        beneficiary_name: nameEnquiry.accountName,
+        description: narration,
+      },
+    });
+
+    if (txError) {
+      console.error("[wallet/withdraw] tx insert error:", txError.message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+
+    // 3. Lock a settlement reserve — funds are committed, unavailable for other outflows
+    const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(); // +2 hours
+    const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
+
+    // 4. Debit ledger BEFORE calling VFD (prevents double-spend)
+    let ledgerResult;
+    try {
+      ledgerResult = await debitAccount({
+        accountId: account.id,
+        transactionId,
+        amount,
+        description: narration,
+        referenceType: "withdrawal",
+      });
+    } catch (ledgerErr) {
+      if (reserveId) await releaseSettlementReserve(reserveId);
+      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      const msg = ledgerErr instanceof Error ? ledgerErr.message : "Ledger error";
+      res.status(400).json({ error: msg });
+      return;
+    }
+
+    // 5. Execute bank transfer via VFD
+    let vfdResult;
+    try {
+      vfdResult = await vfd.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration });
+    } catch {
+      vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
+    }
+
+    if (!vfdResult.success) {
+      // VFD failed — write a reversal credit entry (never delete the debit), release the reserve
+      if (reserveId) await releaseSettlementReserve(reserveId);
+      const reversalId = uuidv4();
+      try {
+        await creditAccount({
+          accountId: account.id,
+          transactionId: reversalId,
+          amount,
+          description: `Reversal: ${narration}`,
+          referenceId: transactionId,
+          referenceType: "reversal",
+          metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
+        });
+        await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+        const reversedEvent = await emitEvent({
+          eventType: "withdrawal_reversed",
+          aggregateId: req.userId,
+          aggregateType: "user",
+          payload: { transactionId, reversalId, amount, reason: "provider_failure" },
+          amount,
+          transactionId,
+          initiatedBy: "system",
+          source: "wallet",
+        });
+        // Negative signal — VFD failure is recorded as a behavioral event so the pipeline
+        // can observe reliability patterns and repeated external failures over time.
+        emitSignal({
+          userId:          req.userId,
+          eventId:         reversedEvent.id,
+          eventType:       "withdrawal_reversed",
+          ruleId:          RULES.WITHDRAWAL_REVERSED,
+          signalCore:      "recovery",
+          rawSignal:       -0.3,
+          signalDirection: "negative",
+          intentClass:     "neutral",
+          productType:     "daily_utilities",
+          transactionId,
+        }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
+        await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+        triggerLiquidityEvent({ eventType: "reversal_credit", amount, referenceId: transactionId, referenceType: "transaction" });
+      } catch (reversalErr) {
+        console.error("CRITICAL: withdrawal debit succeeded but reversal failed", { transactionId, userId: req.userId, amount, error: reversalErr });
+        await supabase.from("transactions").update({ status: "failed", metadata: { requiresManualReview: true } }).eq("id", transactionId);
+        await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" });
+      }
+      res.status(502).json({ error: "Bank transfer failed. Your funds have been reversed." });
+      return;
+    }
+
+    // 6. VFD succeeded — release the reserve (funds left the platform), record and mark complete
+    if (reserveId) await releaseSettlementReserve(reserveId);
+    await Promise.all([
+      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
+      supabase.from("payment_references").insert({
+        transaction_id: transactionId,
+        provider: "vfd",
+        provider_reference: vfdResult.providerReference,
+        status: "success",
+        response_payload: { reference: vfdResult.reference, message: vfdResult.message },
+      }),
+    ]);
+
+    const withdrawEvent = await emitEvent({
+      eventType: "withdrawal_completed",
+      aggregateId: req.userId,
+      aggregateType: "user",
+      payload: { transactionId, amount, bankCode, bankAccountNumber, balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter },
+      amount,
+      transactionId,
+      initiatedBy: req.userId,
+      source: "wallet",
+    });
+
+    await Promise.all([
+      recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "success", amount }),
+      emitSignal({ userId: req.userId, eventId: withdrawEvent.id, eventType: "withdrawal_completed", ruleId: RULES.WITHDRAWAL_SUCCESS, signalCore: "engagement", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+    ]);
+
+    triggerLiquidityEvent({ eventType: "withdrawal_processed", amount, referenceId: transactionId, referenceType: "transaction" });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      amount,
+      beneficiaryName: nameEnquiry.accountName,
+      newBalance: ledgerResult.balanceAfter,
+      message: "Withdrawal successful",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Withdrawal failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// ─── POST /wallet/verify-account ─────────────────────────────────────────────
+// Resolve a Nigerian bank account number to account name
+// Body: { bankCode, accountNumber }
+router.post("/verify-account", async (req, res) => {
+  const { bankCode, accountNumber } = req.body;
+  if (!bankCode || !accountNumber) {
+    res.status(400).json({ error: "Bank code and account number are required" });
+    return;
+  }
+  try {
+    const result = await vfd.nameEnquiry(accountNumber, bankCode);
+    if (!result.success) {
+      res.status(400).json({ error: "Could not resolve account details" });
+      return;
+    }
+    res.json({ success: true, accountName: result.accountName, accountNumber, bankCode });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Account verification failed" });
+  }
+});
+
+export default router;

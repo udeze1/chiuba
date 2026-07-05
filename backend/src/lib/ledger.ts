@@ -1,0 +1,127 @@
+import { supabase } from "./supabase";
+
+// Every balance movement in CHiUBA goes through this file.
+// No code anywhere else should directly modify account balances.
+// All operations delegate to Postgres RPCs so balance fetch + ledger write + balance update
+// happen in a single atomic transaction with row-level locking (SELECT FOR UPDATE).
+
+export type LedgerEntryType = "debit" | "credit";
+
+export type LedgerResult = {
+  balanceBefore: number;
+  balanceAfter: number;
+  entryId: string;
+};
+
+export type WriteLedgerParams = {
+  accountId: string;
+  transactionId: string;
+  amount: number;
+  description?: string;
+  referenceId?: string;   // must be a UUID if provided — links to another entity
+  referenceType?: string; // text label: "deposit", "withdrawal", "reversal", etc.
+  metadata?: Record<string, unknown>;
+};
+
+// Credit an account — money coming in
+// Calls process_ledger_credit Postgres function (atomic: lock → ledger write → balance update)
+export async function creditAccount(params: WriteLedgerParams): Promise<LedgerResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_ledger_credit", {
+    p_account_id: params.accountId,
+    p_transaction_id: params.transactionId,
+    p_amount: params.amount,
+    p_description: params.description ?? null,
+    p_reference_id: params.referenceId ?? null,
+    p_reference_type: params.referenceType ?? null,
+    p_metadata: params.metadata ?? {},
+  });
+
+  if (error) throw new Error(`Ledger credit failed: ${error.message}`);
+  if (!data || data.length === 0) throw new Error("Ledger credit returned no result");
+
+  const row = data[0];
+  return {
+    balanceBefore: row.balance_before,
+    balanceAfter: row.balance_after,
+    entryId: row.entry_id,
+  };
+}
+
+// Debit an account — money going out
+// Postgres function enforces insufficient-funds check atomically
+export async function debitAccount(params: WriteLedgerParams): Promise<LedgerResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_ledger_debit", {
+    p_account_id: params.accountId,
+    p_transaction_id: params.transactionId,
+    p_amount: params.amount,
+    p_description: params.description ?? null,
+    p_reference_id: params.referenceId ?? null,
+    p_reference_type: params.referenceType ?? null,
+    p_metadata: params.metadata ?? {},
+  });
+
+  if (error) {
+    // Translate Postgres RAISE EXCEPTION into a clean error message
+    if (error.message?.includes("Insufficient funds")) {
+      throw new Error("Insufficient funds");
+    }
+    throw new Error(`Ledger debit failed: ${error.message}`);
+  }
+  if (!data || data.length === 0) throw new Error("Ledger debit returned no result");
+
+  const row = data[0];
+  return {
+    balanceBefore: row.balance_before,
+    balanceAfter: row.balance_after,
+    entryId: row.entry_id,
+  };
+}
+
+export type TransferLedgerParams = {
+  senderAccountId: string;
+  recipientAccountId: string;
+  transactionId: string;
+  amount: number;
+  description?: string;
+};
+
+export type TransferResult = {
+  senderBalanceBefore: number;
+  senderBalanceAfter: number;
+  recipientBalanceBefore: number;
+  recipientBalanceAfter: number;
+};
+
+// Transfer between two accounts — MUST be atomic
+// Postgres function locks both accounts (ordered by ID to prevent deadlock),
+// checks funds, writes both ledger entries, updates both balances in one transaction.
+export async function transferBetweenAccounts(
+  params: TransferLedgerParams
+): Promise<TransferResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_wallet_transfer", {
+    p_sender_account_id: params.senderAccountId,
+    p_recipient_account_id: params.recipientAccountId,
+    p_transaction_id: params.transactionId,
+    p_amount: params.amount,
+    p_description: params.description ?? "Wallet transfer",
+  });
+
+  if (error) {
+    if (error.message?.includes("Insufficient funds")) {
+      throw new Error("Insufficient funds");
+    }
+    throw new Error(`Transfer failed: ${error.message}`);
+  }
+  if (!data || data.length === 0) throw new Error("Transfer returned no result");
+
+  const row = data[0];
+  return {
+    senderBalanceBefore: row.sender_balance_before,
+    senderBalanceAfter: row.sender_balance_after,
+    recipientBalanceBefore: row.recipient_balance_before,
+    recipientBalanceAfter: row.recipient_balance_after,
+  };
+}

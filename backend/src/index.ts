@@ -1,0 +1,1139 @@
+import "dotenv/config";
+import { validateEnv } from "./lib/env";
+validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
+
+import express from "express";
+import cors from "cors";
+import helmet from "helmet";
+import compression from "compression";
+import { authMiddleware, requireAdmin } from "./middleware/auth";
+import { generalLimiter, authLimiter, adminLimiter } from "./middleware/rateLimiter";
+import { requestId, requestLogger } from "./middleware/requestLogger";
+import { globalErrorHandler } from "./middleware/errorHandler";
+import { logger } from "./lib/logger";
+import { supabase } from "./lib/supabase";
+
+import authRoutes from "./routes/auth";
+import walletRoutes from "./routes/wallet";
+import groupRoutes from "./routes/groups";
+import utilitiesRoutes from "./routes/utilities";
+import adminRoutes from "./routes/admin";
+import supportRoutes from "./routes/support";
+import { processPendingEvents, getPendingEventCount } from "./lib/eventProcessor";
+import {
+  runTreasurySnapshot,
+  getCurrentHealth,
+  getRecentMetrics,
+  getRecentLiquidityEvents,
+  getRecentIntelligence,
+  getTreasuryAccounts,
+  getActiveReserves,
+  getPendingForecasts,
+  ensureTreasuryAccounts,
+} from "./lib/treasury";
+import {
+  runReconciliation,
+  getRecentRuns,
+  getRunDetails,
+  resolveMismatch,
+  getSettlementState,
+  getUnreconciledTransactions,
+  getDisputedTransactions,
+  type RunType,
+} from "./lib/reconciliation";
+import { logAdminAction, getAdminActions, hasPermission } from "./lib/security";
+import {
+  startScheduler,
+  triggerJobNow,
+  getSchedulerRuns,
+  getSchedulerStatus,
+} from "./lib/scheduler";
+import {
+  getCurrentMetrics,
+  getMetricsHistory,
+  computeSystemMetrics,
+  ingestSystemEvent,
+  getRecentSystemEvents,
+  updateSystemEventStatus,
+  getRiskClusters,
+  getRiskCluster,
+  resolveRiskCluster,
+  detectRiskClusters,
+  runSystemIntelligence,
+} from "./lib/systemIntelligence";
+import {
+  computeFinancialIdentity,
+  computeAllFinancialIdentities,
+  getFinancialIdentity,
+  getFinancialIdentityHistory,
+  getFinancialIdentityEvidence,
+  getFinancialIdentitySnapshots,
+  getFinancialIdentityTraits,
+} from "./lib/financialIdentity";
+import {
+  getCurrentState,
+  transitionState,
+  getStateHistory,
+  emitStateEvent,
+  getStateEvents,
+  getSystemStatus,
+  isMaintenanceMode,
+  VALID_STATES,
+} from "./lib/maintenanceMode";
+import {
+  runDailyAnalytics,
+  getPlatformKPIs,
+  getGroupKPIs,
+  getGroupFourTrades,
+  getRecentFinancialIntelligence,
+  getRecentCommunityIntelligence,
+  getRecentUserIntelligence,
+  getRecentTrustIntelligence,
+  getUserTrustHistory,
+  computeFinancialMetrics,
+  computeUserMetrics,
+  computeCommunityMetrics,
+  computeTrustMetrics,
+  checkLedgerInvariants,
+  getFraudTrends,
+  getPlatformRecoveryRate,
+  getGroupHealthKPIs,
+  getLedgerInvariants,
+  getLatestInvariantStatus,
+} from "./lib/analytics";
+
+const app = express();
+const PORT = process.env.PORT ?? 3000;
+
+// ── Layer 19: Infrastructure middleware (innermost — runs first) ───────────────
+app.use(requestId);       // stamp every request with a traceable UUID
+app.use(requestLogger);   // log method + path + status + duration
+app.use(compression());   // gzip — critical for mobile on Nigerian networks
+
+// ── Layer 18: Security ────────────────────────────────────────────────────────
+app.use(helmet());
+app.use(cors());
+app.use(express.json({ limit: "1mb" }));   // body size cap — blast radius control
+
+// Global rate limiter: 200 req/min per IP
+app.use(generalLimiter);
+
+// Strict rate limit on auth endpoints (brute-force + OTP enumeration protection)
+app.use("/auth", authLimiter);
+
+// Admin guard: all ops/internal paths require a valid JWT + active admin_users record.
+// Registered BEFORE route handlers so every matching endpoint inherits the guard.
+app.use(
+  ["/treasury", "/reconciliation", "/events", "/scheduler", "/analytics", "/admin", "/system", "/maintenance"],
+  authMiddleware,
+  requireAdmin,
+  adminLimiter
+);
+
+// ── Health check (public — no auth) ───────────────────────────────────────────
+// Checks live DB connectivity so load balancers and uptime monitors get a real signal.
+app.get("/health", async (_req, res) => {
+  const start = Date.now();
+  try {
+    const { error } = await supabase.from("profiles").select("user_id").limit(1);
+    const dbMs = Date.now() - start;
+    if (error) throw error;
+    res.json({
+      status:    "ok",
+      service:   "chiuba-backend",
+      env:       process.env.NODE_ENV,
+      vfdMode:   process.env.VFD_MOCK_MODE === "true" ? "mock" : "live",
+      db:        { status: "ok", latencyMs: dbMs },
+      timestamp: new Date().toISOString(),
+    });
+  } catch (err: unknown) {
+    res.status(503).json({
+      status:  "degraded",
+      service: "chiuba-backend",
+      db:      { status: "error", message: err instanceof Error ? err.message : "DB unreachable" },
+      timestamp: new Date().toISOString(),
+    });
+  }
+});
+
+// ── Event processing endpoints (internal / admin use only) ───────────────────
+// POST /events/process — advance pending events to processed state
+// GET  /events/pending-count — observability: how many events are stuck
+app.post("/events/process", async (_req, res) => {
+  try {
+    const result = await processPendingEvents(200);
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Event processing failed" });
+  }
+});
+
+app.get("/events/pending-count", async (_req, res) => {
+  try {
+    const count = await getPendingEventCount(5);
+    res.json({ success: true, pendingOlderThan5Min: count, healthy: count < 50 });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to count pending events" });
+  }
+});
+
+// ── Reconciliation endpoints (internal / admin use only) ─────────────────────
+// POST /reconciliation/run          — run one or all checks
+// GET  /reconciliation/runs         — list recent runs
+// GET  /reconciliation/runs/:runId  — run details + items + mismatches
+// POST /reconciliation/mismatches/:mismatchId/resolve — mark mismatch resolved
+
+app.post("/reconciliation/run", async (req, res) => {
+  const { runType = "full" } = req.body as { runType?: RunType };
+  const validTypes: RunType[] = ["full", "ledger_balance", "transaction_state", "group_pool", "provider_settlement"];
+  if (!validTypes.includes(runType)) {
+    res.status(400).json({ error: `runType must be one of: ${validTypes.join(", ")}` });
+    return;
+  }
+  try {
+    const summary = await runReconciliation(runType);
+    const statusCode = summary.criticalCount > 0 ? 200 : 200; // always 200 — caller inspects criticalCount
+    res.status(statusCode).json({ success: true, ...summary });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Reconciliation failed" });
+  }
+});
+
+app.get("/reconciliation/runs", async (_req, res) => {
+  try {
+    const runs = await getRecentRuns(20);
+    res.json({ success: true, runs });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch runs" });
+  }
+});
+
+app.get("/reconciliation/runs/:runId", async (req, res) => {
+  try {
+    const details = await getRunDetails(req.params.runId);
+    if (!details.run) {
+      res.status(404).json({ error: "Run not found" });
+      return;
+    }
+    res.json({ success: true, ...details });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch run details" });
+  }
+});
+
+app.post("/reconciliation/mismatches/:mismatchId/resolve", async (req, res) => {
+  const { resolvedBy } = req.body as { resolvedBy?: string };
+  if (!resolvedBy) {
+    res.status(400).json({ error: "resolvedBy (userId) is required" });
+    return;
+  }
+  try {
+    await resolveMismatch(req.params.mismatchId, resolvedBy);
+    res.json({ success: true, message: "Mismatch marked resolved" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve mismatch" });
+  }
+});
+
+// ── Settlement state endpoints (authoritative reconciliation status) ───────────
+// GET /reconciliation/settlement/:transactionId — get single transaction settlement state
+// GET /reconciliation/unreconciled             — all unreconciled transactions
+// GET /reconciliation/disputed                 — all disputed transactions
+
+app.get("/reconciliation/settlement/:transactionId", async (req, res) => {
+  try {
+    const state = await getSettlementState(req.params.transactionId);
+    if (!state) {
+      res.status(404).json({ error: "No settlement state found for this transaction — run reconciliation first" });
+      return;
+    }
+    res.json({ success: true, settlement: state });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch settlement state" });
+  }
+});
+
+app.get("/reconciliation/unreconciled", async (_req, res) => {
+  try {
+    const transactions = await getUnreconciledTransactions();
+    res.json({ success: true, count: transactions.length, transactions });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch unreconciled transactions" });
+  }
+});
+
+app.get("/reconciliation/disputed", async (_req, res) => {
+  try {
+    const transactions = await getDisputedTransactions();
+    res.json({ success: true, count: transactions.length, transactions });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch disputed transactions" });
+  }
+});
+
+// ── Treasury & Liquidity endpoints (internal / admin use only) ───────────────
+// POST /treasury/snapshot      — run full snapshot: health + metrics + intelligence
+// GET  /treasury/health        — current liquidity health
+// GET  /treasury/metrics       — recent daily metrics (last 30 days)
+// GET  /treasury/events        — recent liquidity events
+// GET  /treasury/intelligence  — recent intelligence insights
+// GET  /treasury/accounts      — current treasury account balances
+
+app.post("/treasury/snapshot", async (_req, res) => {
+  try {
+    const result = await runTreasurySnapshot();
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Treasury snapshot failed" });
+  }
+});
+
+app.get("/treasury/health", async (_req, res) => {
+  try {
+    const health = await getCurrentHealth();
+    res.json({ success: true, health });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch treasury health" });
+  }
+});
+
+app.get("/treasury/metrics", async (_req, res) => {
+  try {
+    const metrics = await getRecentMetrics(30);
+    res.json({ success: true, metrics });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch metrics" });
+  }
+});
+
+app.get("/treasury/events", async (_req, res) => {
+  try {
+    const events = await getRecentLiquidityEvents(50);
+    res.json({ success: true, events });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch liquidity events" });
+  }
+});
+
+app.get("/treasury/intelligence", async (_req, res) => {
+  try {
+    const intelligence = await getRecentIntelligence(20);
+    res.json({ success: true, intelligence });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch intelligence" });
+  }
+});
+
+app.get("/treasury/accounts", async (_req, res) => {
+  try {
+    const accounts = await getTreasuryAccounts();
+    res.json({ success: true, accounts });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch treasury accounts" });
+  }
+});
+
+app.get("/treasury/reserves", async (_req, res) => {
+  try {
+    const reserves = await getActiveReserves();
+    const totalLocked = reserves.reduce((s, r) => s + (r.amount ?? 0), 0);
+    res.json({ success: true, count: reserves.length, totalLocked, reserves });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch settlement reserves" });
+  }
+});
+
+app.get("/treasury/forecasts", async (_req, res) => {
+  try {
+    const forecasts = await getPendingForecasts();
+    const totalExpected = forecasts.reduce((s, f) => s + (f.expected_amount ?? 0), 0);
+    res.json({ success: true, count: forecasts.length, totalExpected, forecasts });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch settlement forecasts" });
+  }
+});
+
+// ── Analytics & Intelligence endpoints (Layer 15) ────────────────────────────
+// POST /analytics/run                          — run full daily analytics pipeline
+// POST /analytics/run/financial                — compute financial metrics only
+// POST /analytics/run/users                    — compute user metrics only
+// POST /analytics/run/community                — compute community metrics only (all groups)
+// POST /analytics/run/community/:groupId       — compute community metrics for one group
+// POST /analytics/run/trust                    — compute trust metrics only
+// GET  /analytics/kpis                         — platform KPIs (financial + user, last 30d)
+// GET  /analytics/groups/:groupId              — group KPIs + four-trade breakdown
+// GET  /analytics/groups/:groupId/trades       — four-trade breakdown for a specific date
+// GET  /analytics/intelligence/financial       — recent financial insights
+// GET  /analytics/intelligence/community       — recent community/group insights
+// GET  /analytics/intelligence/users           — recent user behavior insights
+// GET  /analytics/intelligence/trust           — recent trust network insights
+// GET  /analytics/trust/:userId                — per-user trust score history
+
+app.post("/analytics/run", async (req, res) => {
+  const { date } = req.body as { date?: string };
+  try {
+    const result = await runDailyAnalytics(date);
+    res.json({ success: result.success, errors: result.errors });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Analytics run failed" });
+  }
+});
+
+app.post("/analytics/run/financial", async (req, res) => {
+  const { date } = req.body as { date?: string };
+  try {
+    await computeFinancialMetrics(date);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.post("/analytics/run/users", async (req, res) => {
+  const { date } = req.body as { date?: string };
+  try {
+    await computeUserMetrics(date);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.post("/analytics/run/community", async (req, res) => {
+  const { date } = req.body as { date?: string };
+  try {
+    await computeCommunityMetrics(undefined, date);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.post("/analytics/run/community/:groupId", async (req, res) => {
+  const { date } = req.body as { date?: string };
+  try {
+    await computeCommunityMetrics(req.params.groupId, date);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.post("/analytics/run/trust", async (req, res) => {
+  const { date } = req.body as { date?: string };
+  try {
+    await computeTrustMetrics(date);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.get("/analytics/kpis", async (req, res) => {
+  const days = parseInt(req.query.days as string) || 30;
+  try {
+    const data = await getPlatformKPIs(Math.min(90, Math.max(1, days)));
+    res.json({ success: true, ...data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch KPIs" });
+  }
+});
+
+app.get("/analytics/groups/:groupId", async (req, res) => {
+  try {
+    const data = await getGroupKPIs(req.params.groupId);
+    if (!data.group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+    res.json({ success: true, ...data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group KPIs" });
+  }
+});
+
+app.get("/analytics/groups/:groupId/trades", async (req, res) => {
+  const date = req.query.date as string | undefined;
+  try {
+    const trades = await getGroupFourTrades(req.params.groupId, date);
+    res.json({ success: true, groupId: req.params.groupId, date: date ?? new Date().toISOString().slice(0, 10), trades });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch four trades" });
+  }
+});
+
+app.get("/analytics/intelligence/financial", async (_req, res) => {
+  try {
+    const data = await getRecentFinancialIntelligence(20);
+    res.json({ success: true, intelligence: data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.get("/analytics/intelligence/community", async (_req, res) => {
+  try {
+    const data = await getRecentCommunityIntelligence(20);
+    res.json({ success: true, intelligence: data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.get("/analytics/intelligence/users", async (_req, res) => {
+  try {
+    const data = await getRecentUserIntelligence(20);
+    res.json({ success: true, intelligence: data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.get("/analytics/intelligence/trust", async (_req, res) => {
+  try {
+    const data = await getRecentTrustIntelligence(20);
+    res.json({ success: true, intelligence: data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed" });
+  }
+});
+
+app.get("/analytics/trust/:userId", async (req, res) => {
+  const days = parseInt(req.query.days as string) || 30;
+  try {
+    const history = await getUserTrustHistory(req.params.userId, Math.min(90, days));
+    res.json({ success: true, userId: req.params.userId, history });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch trust history" });
+  }
+});
+
+// GET  /analytics/groups/:groupId/health  — five per-group health KPIs
+app.get("/analytics/groups/:groupId/health", async (req, res) => {
+  try {
+    const kpis = await getGroupHealthKPIs(req.params.groupId);
+    res.json({ success: true, groupId: req.params.groupId, kpis });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute group health KPIs" });
+  }
+});
+
+// GET  /analytics/recovery  — platform-level recovery rate
+app.get("/analytics/recovery", async (req, res) => {
+  const days = parseInt(req.query.days as string) || 30;
+  try {
+    const rate = await getPlatformRecoveryRate(Math.min(90, days));
+    res.json({ success: true, ...rate });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute recovery rate" });
+  }
+});
+
+// GET  /analytics/fraud      — fraud flag trends (reads Layer 7 fraud_flags)
+app.get("/analytics/fraud", async (req, res) => {
+  const days = parseInt(req.query.days as string) || 30;
+  try {
+    const trends = await getFraudTrends(Math.min(90, days));
+    res.json({ success: true, ...trends });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch fraud trends" });
+  }
+});
+
+// POST /analytics/run/invariants  — run ledger invariant checks immediately
+app.post("/analytics/run/invariants", async (_req, res) => {
+  try {
+    await checkLedgerInvariants();
+    const status = await getLatestInvariantStatus();
+    res.json({ success: true, invariants: status });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Invariant check failed" });
+  }
+});
+
+// GET  /analytics/invariants         — recent invariant check results
+// GET  /analytics/invariants/status  — latest status per invariant type
+app.get("/analytics/invariants", async (req, res) => {
+  const limit = parseInt(req.query.limit as string) || 20;
+  try {
+    const records = await getLedgerInvariants(Math.min(100, limit));
+    res.json({ success: true, records });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invariant records" });
+  }
+});
+
+app.get("/analytics/invariants/status", async (_req, res) => {
+  try {
+    const status = await getLatestInvariantStatus();
+    const allOk  = Object.values(status).every(v => v.status === "ok");
+    res.json({ success: true, allOk, invariants: status });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invariant status" });
+  }
+});
+
+// ── Security & Audit endpoints (admin only — guard applied via app.use above) ─
+// GET  /security/admin-actions               — audit trail of all admin actions
+// GET  /security/admin-actions/:entityId     — audit trail for a specific entity
+// POST /security/admin-actions               — log an admin action manually (Layer 16 use)
+
+app.use(["/security"], authMiddleware, requireAdmin, adminLimiter);
+
+app.get("/security/admin-actions", async (req, res) => {
+  const { actor, entity, type, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  try {
+    const actions = await getAdminActions({
+      actorId:        actor,
+      targetEntityId: entity,
+      actionType:     type,
+      limit:          Math.min(200, parseInt(rawLimit ?? "50") || 50),
+    });
+    res.json({ success: true, count: actions.length, actions });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch admin actions" });
+  }
+});
+
+app.get("/security/admin-actions/:entityId", async (req, res) => {
+  try {
+    const actions = await getAdminActions({ targetEntityId: req.params.entityId });
+    res.json({ success: true, count: actions.length, actions });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch admin actions" });
+  }
+});
+
+app.post("/security/admin-actions", async (req, res) => {
+  const { actionType, targetEntityType, targetEntityId, beforeState, afterState, reason, metadata } =
+    req.body as {
+      actionType: string; targetEntityType: string; targetEntityId?: string;
+      beforeState?: Record<string, unknown>; afterState?: Record<string, unknown>;
+      reason?: string; metadata?: Record<string, unknown>;
+    };
+
+  if (!actionType || !targetEntityType) {
+    res.status(400).json({ error: "actionType and targetEntityType are required" });
+    return;
+  }
+
+  // Only admins with "log_actions" or superadmin permission can write
+  if (!hasPermission(req.adminRole, "log_actions")) {
+    res.status(403).json({ error: "Insufficient permission: log_actions required" });
+    return;
+  }
+
+  try {
+    await logAdminAction({
+      actorId: req.userId, actionType, targetEntityType,
+      targetEntityId, beforeState, afterState, reason, metadata,
+    });
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to log action" });
+  }
+});
+
+// ── Scheduler endpoints (internal / admin use only) ──────────────────────────
+// GET  /scheduler/status           — current job definitions + last run per job
+// GET  /scheduler/runs             — run history (?job=name&limit=20)
+// POST /scheduler/trigger/:jobName — manually trigger a job (respects distributed lock)
+
+app.get("/scheduler/status", async (_req, res) => {
+  try {
+    const jobs = await getSchedulerStatus();
+    res.json({ success: true, instance: `${process.pid}`, jobs });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch scheduler status" });
+  }
+});
+
+app.get("/scheduler/runs", async (req, res) => {
+  const { job, limit: rawLimit } = req.query as { job?: string; limit?: string };
+  const limit = Math.min(100, parseInt(rawLimit ?? "20") || 20);
+  try {
+    const runs = await getSchedulerRuns(job, limit);
+    res.json({ success: true, count: runs.length, runs });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch scheduler runs" });
+  }
+});
+
+app.post("/scheduler/trigger/:jobName", async (req, res) => {
+  try {
+    const result = await triggerJobNow(req.params.jobName);
+    if (!result.triggered && !result.skipped) {
+      res.status(404).json(result);
+      return;
+    }
+    if (result.skipped) {
+      res.status(409).json(result);
+      return;
+    }
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Trigger failed" });
+  }
+});
+
+// ── Layer 20: System Intelligence & Observability ─────────────────────────────
+// All endpoints admin-guarded via the app.use block above.
+
+// system_state_metrics
+// GET  /system/metrics         — latest computed health snapshot
+// GET  /system/metrics/history — recent history (default 48 entries)
+// POST /system/metrics/compute — trigger an immediate metrics computation
+
+app.get("/system/metrics", async (_req, res) => {
+  try {
+    const metrics = await getCurrentMetrics();
+    res.json({ success: true, metrics });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch metrics" });
+  }
+});
+
+app.get("/system/metrics/history", async (req, res) => {
+  const limit = Math.min(200, parseInt(req.query.limit as string) || 48);
+  try {
+    const history = await getMetricsHistory(limit);
+    res.json({ success: true, count: history.length, history });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch metrics history" });
+  }
+});
+
+app.post("/system/metrics/compute", async (_req, res) => {
+  try {
+    const metrics = await computeSystemMetrics();
+    res.json({ success: true, metrics });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute metrics" });
+  }
+});
+
+// system_events_aggregated
+// GET   /system/events                — list events (filters: severity, status, source_layer, entity_type)
+// POST  /system/events                — ingest a system event manually
+// PATCH /system/events/:id/status     — acknowledge or resolve an event
+
+app.get("/system/events", async (req, res) => {
+  const { severity, status, source_layer, entity_type, limit: rawLimit } =
+    req.query as Record<string, string | undefined>;
+  try {
+    const events = await getRecentSystemEvents({
+      severity,
+      status,
+      source_layer: source_layer !== undefined ? parseInt(source_layer) : undefined,
+      entity_type,
+      limit: rawLimit ? Math.min(200, parseInt(rawLimit)) : 50,
+    });
+    res.json({ success: true, count: events.length, events });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch system events" });
+  }
+});
+
+app.post("/system/events", async (req, res) => {
+  const { event_type, source_layer, source_table, entity_type, entity_id, severity, metadata } =
+    req.body as {
+      event_type:    string;
+      source_layer:  number;
+      source_table?: string;
+      entity_type?:  string;
+      entity_id?:    string;
+      severity?:     "low" | "medium" | "high" | "critical";
+      metadata?:     Record<string, unknown>;
+    };
+
+  if (!event_type || source_layer === undefined) {
+    res.status(400).json({ error: "event_type and source_layer are required" });
+    return;
+  }
+
+  try {
+    await ingestSystemEvent({ event_type, source_layer, source_table, entity_type, entity_id, severity, metadata });
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to ingest event" });
+  }
+});
+
+app.patch("/system/events/:id/status", async (req, res) => {
+  const { status } = req.body as { status?: string };
+  const allowed = ["open", "acknowledged", "resolved"];
+  if (!status || !allowed.includes(status)) {
+    res.status(400).json({ error: `status must be one of: ${allowed.join(", ")}` });
+    return;
+  }
+  try {
+    await updateSystemEventStatus(req.params.id, status);
+    res.json({ success: true, id: req.params.id, status });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update event status" });
+  }
+});
+
+// system_risk_clusters
+// GET   /system/risk-clusters           — list clusters (filters: status, risk_level, cluster_type)
+// GET   /system/risk-clusters/:id       — single cluster detail
+// POST  /system/risk-clusters/detect    — run detection scan immediately
+// PATCH /system/risk-clusters/:id/resolve — resolve a cluster
+
+app.get("/system/risk-clusters", async (req, res) => {
+  const { status, risk_level, cluster_type, limit: rawLimit } =
+    req.query as Record<string, string | undefined>;
+  try {
+    const clusters = await getRiskClusters({
+      status,
+      risk_level,
+      cluster_type,
+      limit: rawLimit ? Math.min(200, parseInt(rawLimit)) : 50,
+    });
+    res.json({ success: true, count: clusters.length, clusters });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch risk clusters" });
+  }
+});
+
+app.get("/system/risk-clusters/:id", async (req, res) => {
+  try {
+    const cluster = await getRiskCluster(req.params.id);
+    if (!cluster) {
+      res.status(404).json({ error: "Risk cluster not found" });
+      return;
+    }
+    res.json({ success: true, cluster });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch risk cluster" });
+  }
+});
+
+app.post("/system/risk-clusters/detect", async (_req, res) => {
+  try {
+    const detected = await detectRiskClusters();
+    res.json({ success: true, clustersDetected: detected });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Detection scan failed" });
+  }
+});
+
+app.patch("/system/risk-clusters/:id/resolve", async (req, res) => {
+  const { note } = req.body as { note?: string };
+  if (!req.userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+  try {
+    await resolveRiskCluster(req.params.id, req.userId, note);
+    res.json({ success: true, id: req.params.id, resolvedBy: req.userId });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve cluster" });
+  }
+});
+
+// Full intelligence pipeline
+// POST /system/intelligence/run — compute metrics + run detection in one call
+
+app.post("/system/intelligence/run", async (_req, res) => {
+  try {
+    const result = await runSystemIntelligence();
+    res.json(result);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Intelligence scan failed" });
+  }
+});
+
+// ── Layer 21: Maintenance Mode System ────────────────────────────────────────
+// All endpoints admin-guarded via the app.use block above.
+//
+// system_state  → GET /maintenance/status, POST /maintenance/transition
+// state_history → GET /maintenance/history
+// state_events  → GET /maintenance/events, POST /maintenance/events
+
+// GET /maintenance/status — current state + 10 most recent events
+app.get("/maintenance/status", async (_req, res) => {
+  try {
+    const status = await getSystemStatus();
+    res.json({ success: true, ...status });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch system status" });
+  }
+});
+
+// GET /maintenance/state — current state only (lightweight check)
+app.get("/maintenance/state", async (_req, res) => {
+  try {
+    const state = await getCurrentState();
+    res.json({
+      success:       true,
+      current_state: state?.current_state ?? "active",
+      reason:        state?.reason        ?? null,
+      changed_by:    state?.changed_by    ?? null,
+      since:         state?.updated_at    ?? state?.created_at ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch state" });
+  }
+});
+
+// POST /maintenance/transition — change system state
+// Body: { to, reason?, metadata? }
+app.post("/maintenance/transition", async (req, res) => {
+  const { to, reason, metadata } = req.body as {
+    to:        string;
+    reason?:   string;
+    metadata?: Record<string, unknown>;
+  };
+
+  if (!to) {
+    res.status(400).json({ error: "to (target state) is required" });
+    return;
+  }
+
+  if (!VALID_STATES.includes(to as typeof VALID_STATES[number])) {
+    res.status(400).json({
+      error:        `Invalid state: "${to}"`,
+      validStates:  [...VALID_STATES],
+    });
+    return;
+  }
+
+  if (!req.userId) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  try {
+    const result = await transitionState({
+      to:        to as typeof VALID_STATES[number],
+      changedBy: req.userId,
+      reason,
+      metadata,
+    });
+    res.json({ success: true, from: result.from, to: result.to, changedBy: req.userId });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Transition failed";
+    const isInvalid = message.includes("Invalid transition") || message.includes("already in");
+    res.status(isInvalid ? 409 : 500).json({ error: message });
+  }
+});
+
+// GET /maintenance/history — immutable audit trail of all state changes
+app.get("/maintenance/history", async (req, res) => {
+  const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
+  try {
+    const history = await getStateHistory(limit);
+    res.json({ success: true, count: history.length, history });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch history" });
+  }
+});
+
+// GET /maintenance/events — state events log
+app.get("/maintenance/events", async (req, res) => {
+  const { event_type, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  try {
+    const events = await getStateEvents({
+      event_type,
+      limit: rawLimit ? Math.min(200, parseInt(rawLimit)) : 50,
+    });
+    res.json({ success: true, count: events.length, events });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch events" });
+  }
+});
+
+// POST /maintenance/events — emit a manual state event (announcements, notes)
+app.post("/maintenance/events", async (req, res) => {
+  const { event_type, from_state, to_state, message, metadata } = req.body as {
+    event_type:   string;
+    from_state?:  string;
+    to_state?:    string;
+    message?:     string;
+    metadata?:    Record<string, unknown>;
+  };
+
+  if (!event_type) {
+    res.status(400).json({ error: "event_type is required" });
+    return;
+  }
+
+  try {
+    await emitStateEvent({
+      event_type,
+      from_state,
+      to_state,
+      triggeredBy: req.userId,
+      message,
+      metadata,
+    });
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to emit event" });
+  }
+});
+
+// GET /maintenance/check — used by other services to check if system is in maintenance
+// Returns minimal payload so internal callers can gate financial operations
+app.get("/maintenance/check", async (_req, res) => {
+  try {
+    const inMaintenance = await isMaintenanceMode();
+    const state         = await getCurrentState();
+    res.json({
+      success:       true,
+      inMaintenance,
+      current_state: state?.current_state ?? "active",
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check maintenance status" });
+  }
+});
+
+// ── Financial Identity endpoints ──────────────────────────────────────────────
+//
+// User routes (auth only — users read their own identity):
+//   GET /financial-identity/me             — current identity
+//   GET /financial-identity/me/history     — immutable history of class changes
+//   GET /financial-identity/me/evidence    — explainability records
+//   GET /financial-identity/me/traits      — named dimensions
+//   GET /financial-identity/me/snapshots   — daily point-in-time snapshots
+//
+// Admin routes (admin guard applied inline):
+//   POST /financial-identity/run           — compute for all users (batch)
+//   POST /financial-identity/:userId/compute — compute for one user
+
+app.get("/financial-identity/me", authMiddleware, async (req, res) => {
+  try {
+    const identity = await getFinancialIdentity(req.userId);
+    if (!identity) {
+      res.status(404).json({ error: "No financial identity computed yet" });
+      return;
+    }
+    res.json({ success: true, identity });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity" });
+  }
+});
+
+app.get("/financial-identity/me/history", authMiddleware, async (req, res) => {
+  const limit = Math.min(100, parseInt(req.query.limit as string) || 20);
+  try {
+    const history = await getFinancialIdentityHistory(req.userId, limit);
+    res.json({ success: true, count: history.length, history });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity history" });
+  }
+});
+
+app.get("/financial-identity/me/evidence", authMiddleware, async (req, res) => {
+  const limit = Math.min(200, parseInt(req.query.limit as string) || 50);
+  try {
+    const evidence = await getFinancialIdentityEvidence(req.userId, limit);
+    res.json({ success: true, count: evidence.length, evidence });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity evidence" });
+  }
+});
+
+app.get("/financial-identity/me/traits", authMiddleware, async (req, res) => {
+  try {
+    const traits = await getFinancialIdentityTraits(req.userId);
+    res.json({ success: true, count: traits.length, traits });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity traits" });
+  }
+});
+
+app.get("/financial-identity/me/snapshots", authMiddleware, async (req, res) => {
+  const limit = Math.min(365, parseInt(req.query.limit as string) || 90);
+  try {
+    const snapshots = await getFinancialIdentitySnapshots(req.userId, limit);
+    res.json({ success: true, count: snapshots.length, snapshots });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity snapshots" });
+  }
+});
+
+// Admin — compute all users
+app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, async (_req, res) => {
+  try {
+    const result = await computeAllFinancialIdentities("admin_triggered");
+    res.json({ success: result.success, processed: result.processed, failed: result.failed, errors: result.errors });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Financial identity batch run failed" });
+  }
+});
+
+// Admin — compute one user
+app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, adminLimiter, async (req, res) => {
+  try {
+    const result = await computeFinancialIdentity(String(req.params.userId), "admin_triggered");
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Financial identity computation failed" });
+  }
+});
+
+// Routes
+app.use("/auth", authRoutes);
+app.use("/wallet", walletRoutes);
+app.use("/groups", groupRoutes);
+app.use("/utilities", utilitiesRoutes);
+app.use("/admin", adminRoutes);
+// Support routes: all require user auth; admin sub-routes apply requireAdmin inline
+app.use("/support", authMiddleware, supportRoutes);
+
+// ── Layer 19: Global error handler (must be last middleware registered) ────────
+app.use(globalErrorHandler);
+
+// ── Layer 19: Server startup ───────────────────────────────────────────────────
+const server = app.listen(PORT, () => {
+  logger.info("CHiUBA backend started", {
+    port:    PORT,
+    env:     process.env.NODE_ENV,
+    vfdMode: process.env.VFD_MOCK_MODE === "true" ? "mock" : "live",
+    pid:     process.pid,
+  });
+
+  ensureTreasuryAccounts().catch(err =>
+    logger.error("Treasury bootstrap failed", { message: (err as Error).message })
+  );
+  startScheduler();
+});
+
+// ── Layer 19: Graceful shutdown ────────────────────────────────────────────────
+// On SIGTERM / SIGINT: stop accepting new requests, let in-flight ones finish,
+// then exit cleanly. Prevents mid-transaction kills during deploys.
+function shutdown(signal: string): void {
+  logger.info(`Received ${signal} — shutting down gracefully`);
+  server.close(() => {
+    logger.info("HTTP server closed. Exiting.");
+    process.exit(0);
+  });
+
+  // Force exit after 15s if connections don't drain
+  setTimeout(() => {
+    logger.warn("Graceful shutdown timeout — forcing exit");
+    process.exit(1);
+  }, 15_000);
+}
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT",  () => shutdown("SIGINT"));
+
+// Catch unhandled promise rejections — log and exit so the process restarts clean
+process.on("unhandledRejection", (reason) => {
+  logger.error("Unhandled promise rejection", {
+    reason: reason instanceof Error ? reason.message : String(reason),
+    stack:  reason instanceof Error ? reason.stack  : undefined,
+  });
+  process.exit(1);
+});
+
+process.on("uncaughtException", (err) => {
+  logger.error("Uncaught exception", { message: err.message, stack: err.stack });
+  process.exit(1);
+});
+
+export default app;

@@ -1,0 +1,712 @@
+import { Router } from "express";
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "../lib/supabase";
+import { emitEvent } from "../lib/events";
+import { transferBetweenAccounts } from "../lib/ledger";
+import { recordOutcome } from "../lib/outcomes";
+import { emitSignal, RULES } from "../lib/signals";
+import { triggerGroupHealth } from "../lib/groupHealth";
+import { enforceRules } from "../lib/rules";
+import { triggerLiquidityEvent } from "../lib/treasury";
+import { authMiddleware } from "../middleware/auth";
+import { groupPayoutLimiter } from "../middleware/rateLimiter";
+
+const router = Router();
+router.use(authMiddleware);
+
+// ─── helpers ─────────────────────────────────────────────────────────────────
+
+function generateInviteCode(): string {
+  return Math.random().toString(36).substring(2, 8).toUpperCase();
+}
+
+function generateGroupAccountNumber(): string {
+  return "8" + Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000).toString();
+}
+
+async function getUserAccount(userId: string) {
+  const { data } = await supabase
+    .from("accounts")
+    .select("id, account_number, balance, account_status")
+    .eq("owner_id", userId)
+    .eq("owner_type", "user")
+    .eq("account_status", "active")
+    .single();
+  return data ?? null;
+}
+
+async function getGroupPoolAccount(groupId: string) {
+  const { data } = await supabase
+    .from("accounts")
+    .select("id, balance, account_number")
+    .eq("owner_id", groupId)
+    .eq("owner_type", "group")
+    .eq("account_type", "group_pool")
+    .eq("account_status", "active")
+    .single();
+  return data ?? null;
+}
+
+// ─── POST /groups/create ──────────────────────────────────────────────────────
+// Creates group + pool account + leader membership atomically via Postgres RPC
+router.post("/create", async (req, res) => {
+  const { name, contributionAmount, frequency, maxMembers, startDate, visibility } = req.body;
+
+  if (!name || !contributionAmount || !frequency || !maxMembers || !startDate) {
+    res.status(400).json({ error: "name, contributionAmount, frequency, maxMembers, startDate are required" });
+    return;
+  }
+  if (!["weekly", "biweekly", "monthly"].includes(frequency)) {
+    res.status(400).json({ error: "frequency must be weekly, biweekly, or monthly" });
+    return;
+  }
+  if (maxMembers < 2 || maxMembers > 100) {
+    res.status(400).json({ error: "maxMembers must be between 2 and 100" });
+    return;
+  }
+  if (typeof contributionAmount !== "number" || contributionAmount < 100) {
+    res.status(400).json({ error: "Minimum contribution amount is ₦100" });
+    return;
+  }
+
+  try {
+    // Trust band check — Known and above required to create a group
+    const createRule = await enforceRules(req.userId, "group_create");
+    if (!createRule.allowed) {
+      res.status(403).json({ error: createRule.reason, decision: createRule.decision });
+      return;
+    }
+
+    const groupId = uuidv4();
+    const poolAccountNumber = generateGroupAccountNumber();
+    const inviteCode = generateInviteCode();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error: rpcError } = await (supabase as any).rpc("create_group_with_pool", {
+      p_group_id: groupId,
+      p_name: name,
+      p_created_by: req.userId,
+      p_contribution_amount: contributionAmount,
+      p_frequency: frequency,
+      p_max_members: maxMembers,
+      p_start_date: startDate,
+      p_pool_account_number: poolAccountNumber,
+      p_invite_code: inviteCode,
+      p_visibility: visibility ?? "private",
+    });
+
+    if (rpcError) {
+      console.error("[groups/create] RPC error:", rpcError.message);
+      res.status(500).json({ error: `Failed to create group: ${rpcError.message}` });
+      return;
+    }
+
+    await emitEvent({
+      eventType: "group_created",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: { groupId, name, createdBy: req.userId, contributionAmount, frequency, maxMembers },
+      initiatedBy: req.userId,
+      source: "groups",
+    });
+
+    res.status(201).json({
+      success: true,
+      groupId,
+      name,
+      inviteCode,
+      poolAccountNumber,
+      message: "Group created successfully",
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Group creation failed" });
+  }
+});
+
+// ─── POST /groups/join ────────────────────────────────────────────────────────
+router.post("/join", async (req, res) => {
+  const { inviteCode } = req.body;
+
+  if (!inviteCode) {
+    res.status(400).json({ error: "inviteCode is required" });
+    return;
+  }
+
+  try {
+    const { data: group, error: groupError } = await supabase
+      .from("groups")
+      .select("id, name, status, current_member_count, max_members, contribution_amount, contribution_frequency")
+      .eq("invite_code", inviteCode)
+      .single();
+
+    if (groupError || !group) {
+      res.status(404).json({ error: "Invalid invite code" });
+      return;
+    }
+    if (group.status !== "forming" && group.status !== "active") {
+      res.status(400).json({ error: "This group is not accepting new members" });
+      return;
+    }
+    if ((group.current_member_count ?? 0) >= group.max_members) {
+      res.status(400).json({ error: "Group is full" });
+      return;
+    }
+
+    // CBN tier must support the group's contribution amount
+    const joinRule = await enforceRules(req.userId, "group_join", { amount: group.contribution_amount });
+    if (!joinRule.allowed) {
+      res.status(403).json({ error: joinRule.reason, decision: joinRule.decision });
+      return;
+    }
+
+    // Check if already a member
+    const { data: existingMember } = await supabase
+      .from("group_members")
+      .select("id, status")
+      .eq("group_id", group.id)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (existingMember && existingMember.status !== "left") {
+      res.status(400).json({ error: "You are already a member of this group" });
+      return;
+    }
+
+    const memberId = uuidv4();
+    const { error: memberError } = await supabase.from("group_members").insert({
+      id: memberId,
+      group_id: group.id,
+      user_id: req.userId,
+      role: "member",
+      status: "active",
+      joined_at: new Date().toISOString(),
+    });
+
+    if (memberError) {
+      console.error("[groups/join] insert error:", memberError.message);
+      res.status(500).json({ error: "Failed to join group" });
+      return;
+    }
+
+    await supabase
+      .from("groups")
+      .update({ current_member_count: (group.current_member_count ?? 0) + 1 })
+      .eq("id", group.id);
+
+    await emitEvent({
+      eventType: "group_joined",
+      aggregateId: group.id,
+      aggregateType: "group",
+      payload: { groupId: group.id, userId: req.userId, memberId },
+      initiatedBy: req.userId,
+      source: "groups",
+    });
+
+    // Recompute health whenever membership composition changes
+    triggerGroupHealth(group.id).catch(err => {
+      console.error("[GROUP_HEALTH] join trigger failed:", (err as Error).message);
+    });
+
+    res.status(201).json({
+      success: true,
+      groupId: group.id,
+      groupName: group.name,
+      memberId,
+      contributionAmount: group.contribution_amount,
+      frequency: group.contribution_frequency,
+      message: "Joined group successfully",
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to join group" });
+  }
+});
+
+// ─── POST /groups/contribute ──────────────────────────────────────────────────
+// Member contributes to their group's pool. Amount must exactly match contribution_amount.
+router.post("/contribute", async (req, res) => {
+  const { groupId, amount } = req.body;
+
+  if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
+    res.status(400).json({ error: "groupId and valid amount are required" });
+    return;
+  }
+
+  try {
+    const { data: group, error: groupError } = await supabase
+      .from("groups")
+      .select("id, name, status, contribution_amount, current_cycle, current_member_count")
+      .eq("id", groupId)
+      .single();
+
+    if (groupError || !group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+    if (group.status !== "active") {
+      res.status(400).json({ error: "Group is not active" });
+      return;
+    }
+    if (amount !== group.contribution_amount) {
+      res.status(400).json({ error: `Contribution must be exactly ₦${group.contribution_amount}` });
+      return;
+    }
+
+    const { data: member, error: memberError } = await supabase
+      .from("group_members")
+      .select("id, status, total_contributions_made, total_amount_contributed, consecutive_on_time")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (memberError || !member) {
+      res.status(403).json({ error: "You are not a member of this group" });
+      return;
+    }
+    if (member.status !== "active") {
+      res.status(403).json({ error: "Your membership is not active" });
+      return;
+    }
+
+    const userAccount = await getUserAccount(req.userId);
+    if (!userAccount) {
+      res.status(404).json({ error: "Your active wallet not found" });
+      return;
+    }
+    if (userAccount.balance < amount) {
+      res.status(400).json({ error: "Insufficient funds" });
+      return;
+    }
+
+    const poolAccount = await getGroupPoolAccount(groupId);
+    if (!poolAccount) {
+      res.status(404).json({ error: "Group pool account not found" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `CON-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+    // 1. Create transaction record
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "contribution",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: {
+        group_id: groupId,
+        group_name: group.name,
+        member_id: member.id,
+        user_account_id: userAccount.id,
+        pool_account_id: poolAccount.id,
+        cycle: group.current_cycle,
+      },
+    });
+
+    if (txError) {
+      console.error("[groups/contribute] tx insert error:", txError.message, txError.details, txError.hint);
+      res.status(500).json({ error: `Failed to create transaction record: ${txError.message}` });
+      return;
+    }
+
+    // 2. Atomic transfer: user wallet → group pool
+    const result = await transferBetweenAccounts({
+      senderAccountId: userAccount.id,
+      recipientAccountId: poolAccount.id,
+      transactionId,
+      amount,
+      description: `Contribution to ${group.name}`,
+    });
+
+    // 3. Mark success + update contribution tracking
+    await Promise.all([
+      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
+      supabase.from("group_members").update({
+        total_contributions_made: (member.total_contributions_made ?? 0) + 1,
+        total_amount_contributed: (member.total_amount_contributed ?? 0) + amount,
+        last_contribution_at: new Date().toISOString(),
+        consecutive_on_time: (member.consecutive_on_time ?? 0) + 1,
+      }).eq("id", member.id),
+    ]);
+
+    // 4. Emit event
+    const contribEvent = await emitEvent({
+      eventType: "contribution_paid_on_time",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: {
+        groupId, userId: req.userId, transactionId, amount,
+        newPoolBalance: result.recipientBalanceAfter,
+        memberContributionsTotal: (member.total_contributions_made ?? 0) + 1,
+      },
+      amount,
+      transactionId,
+      initiatedBy: req.userId,
+      destinationId: groupId,
+      source: "groups",
+    });
+
+    // contribution_consistency_rate: how many of the expected cycles this member has paid
+    const currentCycle    = group.current_cycle ?? 1;
+    const totalPaidNow    = (member.total_contributions_made ?? 0) + 1;
+    const consistencyRate = parseFloat(Math.min(1, totalPaidNow / Math.max(1, currentCycle)).toFixed(4));
+
+    await Promise.all([
+      recordOutcome({ transactionId, operationType: "contribution", product: "group_savings", status: "success", amount }),
+      emitSignal({
+        userId:    req.userId,
+        eventId:   contribEvent.id,
+        eventType: "contribution_completed",
+        ruleId:    RULES.CONTRIBUTION_SUCCESS,
+        signalCore:      "reliability",
+        rawSignal:       1.0,
+        signalDirection: "positive",
+        intentClass:     "good_intent",
+        productType:     "group_savings",
+        groupId,
+        transactionId,
+        cycleCompletionStreak:       (member.consecutive_on_time ?? 0) + 1,
+        contributionConsistencyRate: consistencyRate,
+        amountAdherenceRate:         1.0,   // exact amount enforced by this route
+        preContributionBalanceCheck: true,  // balance >= amount verified before execution
+      }),
+    ]);
+
+    // Recompute group health after every contribution — performance data changed
+    triggerGroupHealth(groupId).catch(err => {
+      console.error("[GROUP_HEALTH] contribute trigger failed:", (err as Error).message);
+    });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      amount,
+      groupName: group.name,
+      newWalletBalance: result.senderBalanceAfter,
+      groupPoolBalance: result.recipientBalanceAfter,
+      message: "Contribution successful",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Contribution failed";
+    const status = message === "Insufficient funds" ? 400 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// ─── POST /groups/payout ──────────────────────────────────────────────────────
+// Only the group leader can trigger payouts.
+// Payout amount = contributionAmount × current_member_count (the pot this cycle).
+// Rate limit: max 1 payout trigger per 10 min per user (spec Layer D)
+router.post("/payout", groupPayoutLimiter, async (req, res) => {
+  const { groupId, recipientUserId } = req.body;
+
+  if (!groupId || !recipientUserId) {
+    res.status(400).json({ error: "groupId and recipientUserId are required" });
+    return;
+  }
+
+  try {
+    const { data: group, error: groupError } = await supabase
+      .from("groups")
+      .select("id, name, status, contribution_amount, current_member_count, total_payouts_completed")
+      .eq("id", groupId)
+      .single();
+
+    if (groupError || !group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+    if (group.status !== "active") {
+      res.status(400).json({ error: "Group is not active" });
+      return;
+    }
+
+    // Caller must be the group leader
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role, status")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader" || callerMember.status !== "active") {
+      res.status(403).json({ error: "Only the group leader can trigger payouts" });
+      return;
+    }
+
+    // Validate recipient is active member who hasn't been paid yet this cycle
+    const { data: recipientMember, error: recipientError } = await supabase
+      .from("group_members")
+      .select("id, status, payout_collected")
+      .eq("group_id", groupId)
+      .eq("user_id", recipientUserId)
+      .single();
+
+    if (recipientError || !recipientMember) {
+      res.status(404).json({ error: "Recipient is not a member of this group" });
+      return;
+    }
+    if (recipientMember.status !== "active") {
+      res.status(400).json({ error: "Recipient membership is not active" });
+      return;
+    }
+    if (recipientMember.payout_collected) {
+      res.status(400).json({ error: "This member has already received their payout this cycle" });
+      return;
+    }
+
+    const payoutAmount = group.contribution_amount * (group.current_member_count ?? 0);
+
+    const poolAccount = await getGroupPoolAccount(groupId);
+    if (!poolAccount) {
+      res.status(404).json({ error: "Group pool account not found" });
+      return;
+    }
+    if (poolAccount.balance < payoutAmount) {
+      res.status(400).json({
+        error: `Insufficient pool balance. Pool has ₦${poolAccount.balance}, payout requires ₦${payoutAmount}`,
+      });
+      return;
+    }
+
+    const recipientAccount = await getUserAccount(recipientUserId);
+    if (!recipientAccount) {
+      res.status(404).json({ error: "Recipient wallet not found" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+    // 1. Create transaction record
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "payout",
+      status: "pending",
+      total_amount: payoutAmount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: {
+        group_id: groupId,
+        group_name: group.name,
+        recipient_user_id: recipientUserId,
+        recipient_member_id: recipientMember.id,
+        pool_account_id: poolAccount.id,
+        recipient_account_id: recipientAccount.id,
+      },
+    });
+
+    if (txError) {
+      res.status(500).json({ error: "Failed to create payout transaction" });
+      return;
+    }
+
+    // 2. Emit payout requested (before execution — so even if transfer fails, the intent is recorded)
+    await emitEvent({
+      eventType: "payout_requested",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: { groupId, transactionId, recipientUserId, amount: payoutAmount },
+      amount: payoutAmount,
+      transactionId,
+      initiatedBy: req.userId,
+      destinationId: recipientUserId,
+      source: "groups",
+    });
+
+    // 3. Atomic transfer: group pool → recipient wallet
+    const result = await transferBetweenAccounts({
+      senderAccountId: poolAccount.id,
+      recipientAccountId: recipientAccount.id,
+      transactionId,
+      amount: payoutAmount,
+      description: `Payout from ${group.name}`,
+    });
+
+    // 4. Mark success + update tracking
+    await Promise.all([
+      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
+      supabase.from("group_members").update({
+        payout_collected: true,
+        payout_collected_at: new Date().toISOString(),
+        payout_amount: payoutAmount,
+      }).eq("id", recipientMember.id),
+      supabase.from("groups").update({
+        total_payouts_completed: (group.total_payouts_completed ?? 0) + 1,
+      }).eq("id", groupId),
+    ]);
+
+    // 5. Emit payout completed
+    const payoutEvent = await emitEvent({
+      eventType: "payout_completed",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: {
+        groupId, transactionId, recipientUserId, amount: payoutAmount,
+        recipientNewBalance: result.recipientBalanceAfter,
+        poolBalance: result.senderBalanceAfter,
+      },
+      amount: payoutAmount,
+      transactionId,
+      initiatedBy: req.userId,
+      destinationId: recipientUserId,
+      source: "groups",
+    });
+
+    await Promise.all([
+      recordOutcome({ transactionId, operationType: "payout", product: "group_savings", status: "success", amount: payoutAmount }),
+      emitSignal({
+        userId: req.userId,
+        eventId: payoutEvent.id,
+        eventType: "payout_completed",
+        ruleId: RULES.PAYOUT_COMPLETED,
+        signalCore: "consistency",
+        rawSignal: 0.5,
+        signalDirection: "positive",
+        intentClass: "good_intent",
+        productType: "group_savings",
+        groupId,
+        transactionId,
+      }),
+    ]);
+
+    // Recompute group health after payout — cycle completion data changed
+    triggerGroupHealth(groupId).catch(err => {
+      console.error("[GROUP_HEALTH] payout trigger failed:", (err as Error).message);
+    });
+
+    triggerLiquidityEvent({ eventType: "payout_disbursed", amount: payoutAmount, referenceId: transactionId, referenceType: "transaction" });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      amount: payoutAmount,
+      recipientUserId,
+      recipientNewBalance: result.recipientBalanceAfter,
+      groupPoolBalance: result.senderBalanceAfter,
+      message: "Payout completed successfully",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Payout failed";
+    const status = message === "Insufficient funds" ? 400 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// ─── POST /groups/:groupId/activate ──────────────────────────────────────────
+// Leader activates the group, opening contributions. Moves status forming → active.
+router.post("/:groupId/activate", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, status, current_member_count")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+    if (group.status !== "forming") {
+      res.status(400).json({ error: `Group is already ${group.status}` });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role, status")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can activate the group" });
+      return;
+    }
+    if ((group.current_member_count ?? 0) < 2) {
+      res.status(400).json({ error: "Need at least 2 members before activating" });
+      return;
+    }
+
+    // Group composition check — health score + min Low Risk / max High Risk members
+    const activateRule = await enforceRules(req.userId, "group_activate", { groupId });
+    if (!activateRule.allowed) {
+      res.status(403).json({ error: activateRule.reason, decision: activateRule.decision });
+      return;
+    }
+
+    await supabase
+      .from("groups")
+      .update({ status: "active", cycle_started_at: new Date().toISOString(), current_cycle: 1 })
+      .eq("id", groupId);
+
+    // Baseline health score at activation
+    triggerGroupHealth(groupId).catch(err => {
+      console.error("[GROUP_HEALTH] activate trigger failed:", (err as Error).message);
+    });
+
+    res.json({ success: true, groupId, status: "active", message: `${group.name} is now active — contributions open` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Activation failed" });
+  }
+});
+
+// ─── GET /groups/:groupId ─────────────────────────────────────────────────────
+router.get("/:groupId", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    // Requester must be a member to see the group
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role, status")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember) {
+      res.status(403).json({ error: "You are not a member of this group" });
+      return;
+    }
+
+    const { data: group, error } = await supabase
+      .from("groups")
+      .select("*")
+      .eq("id", groupId)
+      .single();
+
+    if (error || !group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: members } = await supabase
+      .from("group_members")
+      .select("user_id, role, status, payout_position, total_contributions_made, total_amount_contributed, payout_collected, joined_at")
+      .eq("group_id", groupId)
+      .neq("status", "left");
+
+    const poolAccount = await getGroupPoolAccount(groupId);
+
+    res.json({
+      success: true,
+      group: {
+        ...group,
+        poolBalance: poolAccount?.balance ?? 0,
+      },
+      members: members ?? [],
+      yourRole: callerMember.role,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group" });
+  }
+});
+
+export default router;

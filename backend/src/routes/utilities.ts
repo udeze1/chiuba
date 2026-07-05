@@ -1,0 +1,392 @@
+import { Router } from "express";
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "../lib/supabase";
+import { emitEvent } from "../lib/events";
+import { debitAccount, creditAccount } from "../lib/ledger";
+import { recordOutcome, type OperationType } from "../lib/outcomes";
+import { emitSignal, RULES } from "../lib/signals";
+import { enforceRules } from "../lib/rules";
+import { authMiddleware } from "../middleware/auth";
+import { vfd } from "../lib/vfd";
+
+const router = Router();
+router.use(authMiddleware);
+
+async function getUserAccount(userId: string) {
+  const { data } = await supabase
+    .from("accounts")
+    .select("id, balance, account_number, account_status")
+    .eq("owner_id", userId)
+    .eq("owner_type", "user")
+    .eq("account_status", "active")
+    .single();
+  return data ?? null;
+}
+
+// Shared utility: debit wallet → call provider → reversal on failure → record outcome
+async function executeUtilityPayment(params: {
+  userId: string;
+  accountId: string;
+  transactionId: string;
+  reference: string;
+  amount: number;
+  description: string;
+  operationType: OperationType;
+  providerCall: () => Promise<{ success: boolean; providerReference: string; message: string }>;
+}) {
+  const { userId, accountId, transactionId, reference, amount, description, operationType, providerCall } = params;
+
+  // 1. Debit wallet FIRST — prevents double spend
+  const ledgerResult = await debitAccount({
+    accountId,
+    transactionId,
+    amount,
+    description,
+    referenceType: "utility",
+  });
+
+  // 2. Call provider
+  let providerResult;
+  try {
+    providerResult = await providerCall();
+  } catch {
+    providerResult = { success: false, providerReference: null as unknown as string, message: "provider_error" };
+  }
+
+  if (!providerResult.success) {
+    const reversalId = uuidv4();
+    try {
+      await creditAccount({
+        accountId,
+        transactionId: reversalId,
+        amount,
+        description: `Reversal: ${description}`,
+        referenceId: transactionId,
+        referenceType: "reversal",
+        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
+      });
+      await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+    } catch (reversalErr) {
+      console.error("CRITICAL: utility debit succeeded but reversal failed", { transactionId, userId, amount, error: reversalErr });
+      await supabase.from("transactions").update({ status: "failed", metadata: { requiresManualReview: true } }).eq("id", transactionId);
+      await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" });
+    }
+    throw new Error("Payment provider failed. Your funds have been reversed.");
+  }
+
+  // 3. Provider succeeded — record and mark complete
+  await Promise.all([
+    supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
+    supabase.from("payment_references").insert({
+      transaction_id: transactionId,
+      provider: "vfd",
+      provider_reference: providerResult.providerReference,
+      status: "success",
+      response_payload: { reference, message: providerResult.message },
+    }),
+  ]);
+
+  await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "success", amount });
+
+  return ledgerResult;
+}
+
+// ─── POST /utilities/airtime ──────────────────────────────────────────────────
+// Body: { phone, amount, network }
+// network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
+router.post("/airtime", async (req, res) => {
+  const { phone, amount, network } = req.body;
+
+  if (!phone || !amount || !network) {
+    res.status(400).json({ error: "phone, amount, and network are required" });
+    return;
+  }
+  if (typeof amount !== "number" || amount < 50 || amount > 50_000) {
+    res.status(400).json({ error: "Airtime amount must be between ₦50 and ₦50,000" });
+    return;
+  }
+  if (!["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(network.toUpperCase())) {
+    res.status(400).json({ error: "network must be MTN, AIRTEL, GLO, or 9MOBILE" });
+    return;
+  }
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+    const airtimeRule = await enforceRules(req.userId, "airtime", { amount });
+    if (!airtimeRule.allowed) {
+      res.status(403).json({ error: airtimeRule.reason, decision: airtimeRule.decision });
+      return;
+    }
+
+    if (account.balance < amount) {
+      res.status(400).json({ error: "Insufficient funds" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `AIR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const description = `Airtime ₦${amount} → ${phone} (${network.toUpperCase()})`;
+
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "airtime",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: { phone, network: network.toUpperCase(), account_id: account.id },
+    });
+
+    if (txError) {
+      console.error("[utilities/airtime] tx insert error:", txError.message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+
+    const ledgerResult = await executeUtilityPayment({
+      userId: req.userId,
+      accountId: account.id,
+      transactionId,
+      reference,
+      amount,
+      description,
+      operationType: "airtime",
+      providerCall: () => vfd.buyAirtime(phone, amount, network.toUpperCase(), reference),
+    });
+
+    const airtimeEvent = await emitEvent({
+      eventType: "utility_confirmed",
+      aggregateId: req.userId,
+      aggregateType: "user",
+      payload: { transactionId, phone, amount, network: network.toUpperCase(), reference, utilityType: "airtime", balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter },
+      amount,
+      transactionId,
+      initiatedBy: req.userId,
+      source: "utilities",
+    });
+
+    await emitSignal({ userId: req.userId, eventId: airtimeEvent.id, eventType: "utility_confirmed", ruleId: RULES.AIRTIME_PURCHASE, signalCore: "engagement", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      phone,
+      amount,
+      network: network.toUpperCase(),
+      newBalance: ledgerResult.balanceAfter,
+      message: `₦${amount} airtime sent to ${phone}`,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Airtime purchase failed";
+    const status = message === "Insufficient funds" ? 400 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// ─── POST /utilities/data ─────────────────────────────────────────────────────
+// Body: { phone, planCode, planName, amount, network }
+router.post("/data", async (req, res) => {
+  const { phone, planCode, planName, amount, network } = req.body;
+
+  if (!phone || !planCode || !amount || !network) {
+    res.status(400).json({ error: "phone, planCode, amount, and network are required" });
+    return;
+  }
+  if (typeof amount !== "number" || amount < 100) {
+    res.status(400).json({ error: "Data amount must be at least ₦100" });
+    return;
+  }
+  if (!["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(network.toUpperCase())) {
+    res.status(400).json({ error: "network must be MTN, AIRTEL, GLO, or 9MOBILE" });
+    return;
+  }
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+    const dataRule = await enforceRules(req.userId, "data", { amount });
+    if (!dataRule.allowed) {
+      res.status(403).json({ error: dataRule.reason, decision: dataRule.decision });
+      return;
+    }
+
+    if (account.balance < amount) {
+      res.status(400).json({ error: "Insufficient funds" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `DAT-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const label = planName ?? planCode;
+    const description = `Data ${label} → ${phone} (${network.toUpperCase()})`;
+
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "data",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: { phone, network: network.toUpperCase(), planCode, planName: label, account_id: account.id },
+    });
+
+    if (txError) {
+      console.error("[utilities/data] tx insert error:", txError.message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+
+    const ledgerResult = await executeUtilityPayment({
+      userId: req.userId,
+      accountId: account.id,
+      transactionId,
+      reference,
+      amount,
+      description,
+      operationType: "airtime",
+      providerCall: () => vfd.buyData(phone, planCode, network.toUpperCase(), reference),
+    });
+
+    const dataEvent = await emitEvent({
+      eventType: "utility_confirmed",
+      aggregateId: req.userId,
+      aggregateType: "user",
+      payload: { transactionId, phone, amount, network: network.toUpperCase(), planCode, planName: label, reference, utilityType: "data", balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter },
+      amount,
+      transactionId,
+      initiatedBy: req.userId,
+      source: "utilities",
+    });
+
+    await emitSignal({ userId: req.userId, eventId: dataEvent.id, eventType: "utility_confirmed", ruleId: RULES.DATA_PURCHASE, signalCore: "engagement", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      phone,
+      amount,
+      network: network.toUpperCase(),
+      plan: label,
+      newBalance: ledgerResult.balanceAfter,
+      message: `${label} data sent to ${phone}`,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Data purchase failed";
+    const status = message === "Insufficient funds" ? 400 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+// ─── POST /utilities/bill ─────────────────────────────────────────────────────
+// Body: { billType, customerId, amount, customerName? }
+// billType: "electricity" | "cable_tv" | "water" | "internet"
+router.post("/bill", async (req, res) => {
+  const { billType, customerId, amount, customerName } = req.body;
+
+  const validBillTypes = ["electricity", "cable_tv", "water", "internet"];
+  if (!billType || !customerId || !amount) {
+    res.status(400).json({ error: "billType, customerId, and amount are required" });
+    return;
+  }
+  if (!validBillTypes.includes(billType)) {
+    res.status(400).json({ error: `billType must be one of: ${validBillTypes.join(", ")}` });
+    return;
+  }
+  if (typeof amount !== "number" || amount < 100) {
+    res.status(400).json({ error: "Bill amount must be at least ₦100" });
+    return;
+  }
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+    const billRule = await enforceRules(req.userId, "bill", { amount });
+    if (!billRule.allowed) {
+      res.status(403).json({ error: billRule.reason, decision: billRule.decision });
+      return;
+    }
+
+    if (account.balance < amount) {
+      res.status(400).json({ error: "Insufficient funds" });
+      return;
+    }
+
+    const transactionId = uuidv4();
+    const reference = `BIL-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const billLabel = billType.replace("_", " ").replace(/\b\w/g, (l: string) => l.toUpperCase());
+    const description = `${billLabel} payment for ${customerName ?? customerId}`;
+
+    const { error: txError } = await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "bill",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      metadata: { billType, customerId, customerName: customerName ?? null, account_id: account.id },
+    });
+
+    if (txError) {
+      console.error("[utilities/bill] tx insert error:", txError.message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+
+    const ledgerResult = await executeUtilityPayment({
+      userId: req.userId,
+      accountId: account.id,
+      transactionId,
+      reference,
+      amount,
+      description,
+      operationType: "bill",
+      providerCall: () => vfd.payBill(billType, customerId, amount, reference),
+    });
+
+    const billEvent = await emitEvent({
+      eventType: "utility_confirmed",
+      aggregateId: req.userId,
+      aggregateType: "user",
+      payload: { transactionId, billType, customerId, customerName: customerName ?? null, amount, reference, utilityType: "bill", balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter },
+      amount,
+      transactionId,
+      initiatedBy: req.userId,
+      source: "utilities",
+    });
+
+    await emitSignal({ userId: req.userId, eventId: billEvent.id, eventType: "utility_confirmed", ruleId: RULES.BILL_PAYMENT, signalCore: "stability", rawSignal: 0.4, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId });
+
+    res.status(201).json({
+      success: true,
+      transactionId,
+      reference,
+      billType,
+      customerId,
+      amount,
+      newBalance: ledgerResult.balanceAfter,
+      message: `${billLabel} payment of ₦${amount} successful`,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Bill payment failed";
+    const status = message === "Insufficient funds" ? 400 : 500;
+    res.status(status).json({ error: message });
+  }
+});
+
+export default router;

@@ -1,0 +1,1023 @@
+import { Router } from "express";
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "../lib/supabase";
+import { creditAccount } from "../lib/ledger";
+import { emitEvent } from "../lib/events";
+import { logAdminAction } from "../lib/security";
+
+// ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
+//
+// All routes in this file require requireAuth + requireAdmin (applied in index.ts
+// via app.use("/admin", authMiddleware, requireAdmin, adminLimiter)).
+//
+// Tables this layer WRITES:
+//   user_admin_state        — freeze/unfreeze users
+//   group_admin_state       — freeze/suspend groups
+//   group_admin_actions     — group admin audit
+//   transaction_admin_audit — flag transactions for review
+//   kyc_actions             — KYC approve/reject records
+//   admin_users             — grant/revoke admin access
+//   admin_roles             — role definitions
+//   aml_cases               — AML case assignment + resolution
+//   admin_actions           — immutable audit trail (via logAdminAction)
+//   transaction_reversals   — reversal records
+//
+// Every mutating operation calls logAdminAction() so the audit trail is complete.
+
+const router = Router();
+const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
+
+// ── USER MANAGEMENT ───────────────────────────────────────────────────────────
+// GET  /admin/users                    — search + paginate users
+// GET  /admin/users/:userId            — full user profile (all layers)
+// POST /admin/users/:userId/freeze     — freeze account
+// POST /admin/users/:userId/unfreeze   — unfreeze account
+
+router.get("/users", async (req, res) => {
+  const { search, status, kyc_tier, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const page  = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit = Math.min(100, parseInt(rawLimit ?? "20") || 20);
+  const offset = (page - 1) * limit;
+
+  try {
+    let query = supabase
+      .from("profiles")
+      .select("user_id, full_name, phone_number, kyc_tier, kyc_status, account_status, onboarding_completed, created_at", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (search)    query = query.or(`full_name.ilike.%${search}%,phone_number.ilike.%${search}%`);
+    if (status)    query = query.eq("account_status", status);
+    if (kyc_tier)  query = query.eq("kyc_tier", parseInt(kyc_tier));
+
+    const { data, count, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, users: data ?? [], total: count ?? 0, page, limit });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch users" });
+  }
+});
+
+router.get("/users/:userId", async (req, res) => {
+  const { userId } = req.params;
+  try {
+    const [
+      profileRes, accountRes, kycRes, trustRes,
+      riskRes, fraudRes, recentTxRes, adminStateRes,
+    ] = await Promise.all([
+      supabase.from("profiles").select("*").eq("user_id", userId).maybeSingle(),
+      supabase.from("accounts").select("id, account_number, balance, account_status, owner_type").eq("owner_id", userId).maybeSingle(),
+      supabase.from("kyc_profiles").select("*").eq("user_id", userId).maybeSingle(),
+      supabase.from("financial_identity_snapshots").select("trust_score, identity_class, trajectory, snapshot_date").eq("user_id", userId).order("snapshot_date", { ascending: false }).limit(1).maybeSingle(),
+      supabase.from("risk_profiles").select("overall_risk, risk_state, behavior_risk, identity_risk").eq("user_id", userId).maybeSingle(),
+      supabase.from("fraud_flags").select("id, flag_type, severity, status, created_at").eq("user_id", userId).eq("status", "open").limit(5),
+      supabase.from("transactions").select("id, transaction_type, total_amount, status, created_at").eq("initiated_by", userId).order("created_at", { ascending: false }).limit(10),
+      supabase.from("user_admin_state").select("status, freeze_reason, updated_at, updated_by").eq("user_id", userId).maybeSingle(),
+    ]);
+
+    if (!profileRes.data) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+
+    res.json({
+      success:      true,
+      profile:      profileRes.data,
+      account:      accountRes.data ?? null,
+      kyc:          kycRes.data ?? null,
+      trust:        trustRes.data ?? null,
+      risk:         riskRes.data ?? null,
+      fraudFlags:   fraudRes.data ?? [],
+      recentTx:     recentTxRes.data ?? [],
+      adminState:   adminStateRes.data ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch user" });
+  }
+});
+
+router.post("/users/:userId/freeze", async (req, res) => {
+  const { userId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Freeze reason is required" });
+    return;
+  }
+
+  try {
+    const [profileRes, accountRes] = await Promise.all([
+      supabase.from("profiles").select("account_status, full_name").eq("user_id", userId).maybeSingle(),
+      supabase.from("accounts").select("id, account_status").eq("owner_id", userId).maybeSingle(),
+    ]);
+
+    if (!profileRes.data) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    if (profileRes.data.account_status === "frozen") {
+      res.status(409).json({ error: "Account is already frozen" });
+      return;
+    }
+
+    const beforeState = { account_status: profileRes.data.account_status };
+
+    await Promise.all([
+      // Update admin state record
+      supabase.from("user_admin_state").upsert({
+        user_id:       userId,
+        org_id:        ORG_ID,
+        status:        "frozen",
+        freeze_reason: reason,
+        updated_at:    new Date().toISOString(),
+        updated_by:    req.userId,
+      }, { onConflict: "user_id" }),
+      // Freeze the account itself
+      accountRes.data
+        ? supabase.from("accounts").update({ account_status: "frozen" }).eq("id", accountRes.data.id)
+        : Promise.resolve(),
+      // Freeze in profiles table
+      supabase.from("profiles").update({ account_status: "frozen" }).eq("user_id", userId),
+    ]);
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "freeze_account",
+      targetEntityType: "user",
+      targetEntityId:   userId,
+      beforeState,
+      afterState:       { account_status: "frozen", freeze_reason: reason },
+      reason,
+    });
+
+    res.json({ success: true, message: `Account frozen for user ${userId}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Freeze failed" });
+  }
+});
+
+router.post("/users/:userId/unfreeze", async (req, res) => {
+  const { userId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  try {
+    const [profileRes, accountRes] = await Promise.all([
+      supabase.from("profiles").select("account_status").eq("user_id", userId).maybeSingle(),
+      supabase.from("accounts").select("id, account_status").eq("owner_id", userId).maybeSingle(),
+    ]);
+
+    if (!profileRes.data) {
+      res.status(404).json({ error: "User not found" });
+      return;
+    }
+    if (profileRes.data.account_status !== "frozen") {
+      res.status(409).json({ error: "Account is not frozen" });
+      return;
+    }
+
+    await Promise.all([
+      supabase.from("user_admin_state").upsert({
+        user_id:    userId,
+        org_id:     ORG_ID,
+        status:     "active",
+        updated_at: new Date().toISOString(),
+        updated_by: req.userId,
+      }, { onConflict: "user_id" }),
+      accountRes.data
+        ? supabase.from("accounts").update({ account_status: "active" }).eq("id", accountRes.data.id)
+        : Promise.resolve(),
+      supabase.from("profiles").update({ account_status: "active" }).eq("user_id", userId),
+    ]);
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "unfreeze_account",
+      targetEntityType: "user",
+      targetEntityId:   userId,
+      beforeState:      { account_status: "frozen" },
+      afterState:       { account_status: "active" },
+      reason,
+    });
+
+    res.json({ success: true, message: `Account unfrozen for user ${userId}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Unfreeze failed" });
+  }
+});
+
+// ── KYC MANAGEMENT ────────────────────────────────────────────────────────────
+// GET  /admin/kyc/pending           — pending KYC submissions
+// POST /admin/kyc/:kycId/approve    — approve and upgrade tier
+// POST /admin/kyc/:kycId/reject     — reject with reason
+
+router.get("/kyc/pending", async (_req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("kyc_profiles")
+      .select("user_id, kyc_status, kyc_tier, submitted_at, created_at")
+      .eq("kyc_status", "pending")
+      .order("submitted_at", { ascending: true });
+
+    if (error) throw error;
+    res.json({ success: true, count: (data ?? []).length, submissions: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch pending KYC" });
+  }
+});
+
+router.post("/kyc/:kycUserId/approve", async (req, res) => {
+  const { kycUserId } = req.params;
+  const { newTier, notes } = req.body as { newTier: number; notes?: string };
+
+  if (!newTier || ![1, 2, 3].includes(newTier)) {
+    res.status(400).json({ error: "newTier must be 1, 2, or 3" });
+    return;
+  }
+
+  try {
+    const { data: existing } = await supabase
+      .from("kyc_profiles")
+      .select("kyc_status, kyc_tier, user_id")
+      .eq("user_id", kycUserId)
+      .maybeSingle();
+
+    if (!existing) {
+      res.status(404).json({ error: "KYC profile not found" });
+      return;
+    }
+
+    const beforeState = { kyc_status: existing.kyc_status, kyc_tier: existing.kyc_tier };
+
+    await Promise.all([
+      supabase.from("kyc_profiles").update({
+        kyc_status:  "approved",
+        kyc_tier:    newTier,
+        approved_at: new Date().toISOString(),
+      }).eq("user_id", kycUserId),
+      supabase.from("profiles").update({
+        kyc_status: "approved",
+        kyc_tier:   newTier,
+      }).eq("user_id", kycUserId),
+      supabase.from("kyc_actions").insert({
+        kyc_id:      kycUserId,
+        org_id:      ORG_ID,
+        action_type: "approved",
+        actor_id:    req.userId,
+        notes:       notes ?? null,
+      }),
+    ]);
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "kyc_approved",
+      targetEntityType: "user",
+      targetEntityId:   kycUserId,
+      beforeState,
+      afterState:       { kyc_status: "approved", kyc_tier: newTier },
+      reason:           notes,
+    });
+
+    res.json({ success: true, message: `KYC approved. User upgraded to Tier ${newTier}.` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "KYC approval failed" });
+  }
+});
+
+router.post("/kyc/:kycUserId/reject", async (req, res) => {
+  const { kycUserId } = req.params;
+  const { reason } = req.body as { reason: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Rejection reason is required" });
+    return;
+  }
+
+  try {
+    const { data: existing } = await supabase
+      .from("kyc_profiles")
+      .select("kyc_status, kyc_tier")
+      .eq("user_id", kycUserId)
+      .maybeSingle();
+
+    if (!existing) {
+      res.status(404).json({ error: "KYC profile not found" });
+      return;
+    }
+
+    await Promise.all([
+      supabase.from("kyc_profiles").update({
+        kyc_status:        "rejected",
+        rejected_at:       new Date().toISOString(),
+        rejection_reason:  reason,
+      }).eq("user_id", kycUserId),
+      supabase.from("profiles").update({ kyc_status: "rejected" }).eq("user_id", kycUserId),
+      supabase.from("kyc_actions").insert({
+        kyc_id:      kycUserId,
+        org_id:      ORG_ID,
+        action_type: "rejected",
+        actor_id:    req.userId,
+        notes:       reason,
+      }),
+    ]);
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "kyc_rejected",
+      targetEntityType: "user",
+      targetEntityId:   kycUserId,
+      beforeState:      { kyc_status: existing.kyc_status },
+      afterState:       { kyc_status: "rejected", rejection_reason: reason },
+      reason,
+    });
+
+    res.json({ success: true, message: "KYC rejected." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "KYC rejection failed" });
+  }
+});
+
+// ── TRANSACTION MANAGEMENT ────────────────────────────────────────────────────
+// GET  /admin/transactions                    — list + filter transactions
+// GET  /admin/transactions/:txId              — detail + ledger entries
+// POST /admin/transactions/:txId/flag         — flag for review
+// POST /admin/transactions/:txId/reverse      — admin-initiated reversal
+
+router.get("/transactions", async (req, res) => {
+  const { status, type, user, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit  = Math.min(100, parseInt(rawLimit ?? "20") || 20);
+  const offset = (page - 1) * limit;
+
+  try {
+    let query = supabase
+      .from("transactions")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (status) query = query.eq("status", status);
+    if (type)   query = query.eq("transaction_type", type);
+    if (user)   query = query.eq("initiated_by", user);
+
+    const { data, count, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, transactions: data ?? [], total: count ?? 0, page, limit });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch transactions" });
+  }
+});
+
+router.get("/transactions/:txId", async (req, res) => {
+  const { txId } = req.params;
+  try {
+    const [txRes, ledgerRes, attemptsRes, reversalRes, auditRes, paymentRefRes] = await Promise.all([
+      supabase.from("transactions").select("*").eq("id", txId).maybeSingle(),
+      supabase.from("ledger_entries").select("*").eq("transaction_id", txId).order("created_at", { ascending: true }),
+      supabase.from("transaction_attempts").select("*").eq("transaction_id", txId).order("created_at", { ascending: true }),
+      supabase.from("transaction_reversals").select("*").eq("transaction_id", txId).maybeSingle(),
+      supabase.from("transaction_admin_audit").select("*").eq("transaction_id", txId).order("created_at", { ascending: false }),
+      supabase.from("payment_references").select("*").eq("transaction_id", txId).maybeSingle(),
+    ]);
+
+    if (!txRes.data) {
+      res.status(404).json({ error: "Transaction not found" });
+      return;
+    }
+
+    res.json({
+      success:      true,
+      transaction:  txRes.data,
+      ledgerEntries: ledgerRes.data ?? [],
+      attempts:     attemptsRes.data ?? [],
+      reversal:     reversalRes.data ?? null,
+      adminAudit:   auditRes.data ?? [],
+      paymentRef:   paymentRefRes.data ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch transaction" });
+  }
+});
+
+router.post("/transactions/:txId/flag", async (req, res) => {
+  const { txId } = req.params;
+  const { reason, riskScore } = req.body as { reason?: string; riskScore?: number };
+
+  try {
+    const { data: tx } = await supabase.from("transactions").select("id, status, total_amount, initiated_by").eq("id", txId).maybeSingle();
+    if (!tx) {
+      res.status(404).json({ error: "Transaction not found" });
+      return;
+    }
+
+    await supabase.from("transaction_admin_audit").insert({
+      org_id:         ORG_ID,
+      transaction_id: txId,
+      action:         "flagged_for_review",
+      flagged:        true,
+      risk_score:     riskScore ?? null,
+      status:         tx.status,
+      metadata:       { reason, flagged_by: req.userId },
+    });
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "flag_transaction",
+      targetEntityType: "transaction",
+      targetEntityId:   txId,
+      beforeState:      { flagged: false },
+      afterState:       { flagged: true, reason },
+      reason,
+    });
+
+    res.json({ success: true, message: "Transaction flagged for review." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Flag failed" });
+  }
+});
+
+router.post("/transactions/:txId/reverse", async (req, res) => {
+  const { txId } = req.params;
+  const { reason } = req.body as { reason: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Reversal reason is required" });
+    return;
+  }
+
+  try {
+    const { data: tx } = await supabase
+      .from("transactions")
+      .select("id, status, total_amount, initiated_by, transaction_type, metadata")
+      .eq("id", txId)
+      .maybeSingle();
+
+    if (!tx) {
+      res.status(404).json({ error: "Transaction not found" });
+      return;
+    }
+    if (tx.status !== "success") {
+      res.status(400).json({ error: `Cannot reverse a transaction with status "${tx.status}". Only successful transactions can be reversed.` });
+      return;
+    }
+
+    const { data: existing } = await supabase
+      .from("transaction_reversals")
+      .select("id")
+      .eq("transaction_id", txId)
+      .maybeSingle();
+    if (existing) {
+      res.status(409).json({ error: "This transaction has already been reversed." });
+      return;
+    }
+
+    // Get the user's account to credit back
+    const { data: account } = await supabase
+      .from("accounts")
+      .select("id")
+      .eq("owner_id", tx.initiated_by)
+      .maybeSingle();
+
+    if (!account) {
+      res.status(404).json({ error: "User account not found — cannot process reversal" });
+      return;
+    }
+
+    const reversalTxId = uuidv4();
+    const beforeState = { status: tx.status, amount: tx.total_amount };
+
+    // 1. Write compensating credit entry — NEVER delete the original debit
+    await creditAccount({
+      accountId:     account.id,
+      transactionId: reversalTxId,
+      amount:        tx.total_amount,
+      description:   `Admin reversal: ${reason}`,
+      referenceId:   txId,
+      referenceType: "reversal",
+      metadata:      { originalTransactionId: txId, reversedBy: req.userId, reason },
+    });
+
+    // 2. Mark original transaction reversed + write reversal record
+    await Promise.all([
+      supabase.from("transactions").update({
+        status:     "reversed",
+        updated_at: new Date().toISOString(),
+      }).eq("id", txId),
+      supabase.from("transaction_reversals").insert({
+        org_id:                ORG_ID,
+        transaction_id:        txId,
+        reason,
+        reversed_by:           req.userId,
+        reversal_state_before: beforeState,
+        reversal_state_after:  { status: "reversed", credited_back: tx.total_amount },
+      }),
+      supabase.from("transaction_admin_audit").insert({
+        org_id:         ORG_ID,
+        transaction_id: txId,
+        action:         "admin_reversal",
+        flagged:        false,
+        status:         "reversed",
+        metadata:       { reason, reversed_by: req.userId, reversal_transaction_id: reversalTxId },
+      }),
+    ]);
+
+    // 3. Emit event
+    await emitEvent({
+      eventType:    "withdrawal_reversed",
+      aggregateId:  tx.initiated_by ?? "unknown",
+      aggregateType: "user",
+      payload:      { originalTransactionId: txId, reversalTransactionId: reversalTxId, amount: tx.total_amount, reason, reversedBy: req.userId },
+      amount:       tx.total_amount,
+      transactionId: txId,
+      initiatedBy:  req.userId,
+      source:       "admin",
+    });
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "reverse_transaction",
+      targetEntityType: "transaction",
+      targetEntityId:   txId,
+      beforeState,
+      afterState:       { status: "reversed", reason, reversal_tx_id: reversalTxId },
+      reason,
+    });
+
+    res.json({
+      success:                true,
+      message:                "Transaction reversed. Funds credited back to user.",
+      originalTransactionId:  txId,
+      reversalTransactionId:  reversalTxId,
+      amountCredited:         tx.total_amount,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Reversal failed" });
+  }
+});
+
+// ── GROUP MANAGEMENT ──────────────────────────────────────────────────────────
+// GET  /admin/groups                      — list all groups
+// GET  /admin/groups/:groupId             — group detail + members + admin state
+// POST /admin/groups/:groupId/freeze      — freeze group
+// POST /admin/groups/:groupId/unfreeze    — unfreeze group
+
+router.get("/groups", async (req, res) => {
+  const { status, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit  = Math.min(100, parseInt(rawLimit ?? "20") || 20);
+  const offset = (page - 1) * limit;
+
+  try {
+    let query = supabase
+      .from("groups")
+      .select("id, name, status, current_member_count, contribution_amount, current_cycle, total_cycles_planned, group_health_score, total_defaults, created_at", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (status) query = query.eq("status", status);
+
+    const { data, count, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, groups: data ?? [], total: count ?? 0, page, limit });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch groups" });
+  }
+});
+
+router.get("/groups/:groupId", async (req, res) => {
+  const { groupId } = req.params;
+  try {
+    const [groupRes, membersRes, adminStateRes, adminActionsRes] = await Promise.all([
+      supabase.from("groups").select("*").eq("id", groupId).maybeSingle(),
+      supabase.from("group_members").select("user_id, role, status, total_amount_contributed, total_contributions_made, total_contributions_missed, payout_collected, payout_position, joined_at").eq("group_id", groupId).eq("status", "active"),
+      supabase.from("group_admin_state").select("*").eq("group_id", groupId).maybeSingle(),
+      supabase.from("group_admin_actions").select("*").eq("group_id", groupId).order("created_at", { ascending: false }).limit(10),
+    ]);
+
+    if (!groupRes.data) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    res.json({
+      success:      true,
+      group:        groupRes.data,
+      members:      membersRes.data ?? [],
+      adminState:   adminStateRes.data ?? null,
+      adminHistory: adminActionsRes.data ?? [],
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group" });
+  }
+});
+
+router.post("/groups/:groupId/freeze", async (req, res) => {
+  const { groupId } = req.params;
+  const { reason } = req.body as { reason: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Freeze reason is required" });
+    return;
+  }
+
+  try {
+    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const beforeState = { status: group.status };
+
+    await Promise.all([
+      supabase.from("groups").update({ status: "frozen" }).eq("id", groupId),
+      supabase.from("group_admin_state").upsert({
+        group_id:   groupId,
+        org_id:     ORG_ID,
+        status:     "frozen",
+        updated_at: new Date().toISOString(),
+        updated_by: req.userId,
+      }, { onConflict: "group_id" }),
+      supabase.from("group_admin_actions").insert({
+        group_id:     groupId,
+        org_id:       ORG_ID,
+        action_type:  "freeze_group",
+        actor_id:     req.userId,
+        before_state: beforeState,
+        after_state:  { status: "frozen", reason },
+        reason,
+      }),
+    ]);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "freeze_group",
+      targetEntityType: "group", targetEntityId: groupId,
+      beforeState, afterState: { status: "frozen" }, reason,
+    });
+
+    res.json({ success: true, message: `Group ${groupId} frozen.` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Group freeze failed" });
+  }
+});
+
+router.post("/groups/:groupId/unfreeze", async (req, res) => {
+  const { groupId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  try {
+    const { data: group } = await supabase.from("groups").select("status").eq("id", groupId).maybeSingle();
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    await Promise.all([
+      supabase.from("groups").update({ status: "active" }).eq("id", groupId),
+      supabase.from("group_admin_state").upsert({
+        group_id:   groupId,
+        org_id:     ORG_ID,
+        status:     "active",
+        updated_at: new Date().toISOString(),
+        updated_by: req.userId,
+      }, { onConflict: "group_id" }),
+      supabase.from("group_admin_actions").insert({
+        group_id:     groupId,
+        org_id:       ORG_ID,
+        action_type:  "unfreeze_group",
+        actor_id:     req.userId,
+        before_state: { status: "frozen" },
+        after_state:  { status: "active" },
+        reason:       reason ?? null,
+      }),
+    ]);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "unfreeze_group",
+      targetEntityType: "group", targetEntityId: groupId,
+      beforeState: { status: "frozen" }, afterState: { status: "active" }, reason,
+    });
+
+    res.json({ success: true, message: `Group ${groupId} unfrozen.` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Group unfreeze failed" });
+  }
+});
+
+// ── AML CASE MANAGEMENT ───────────────────────────────────────────────────────
+// GET  /admin/aml/cases                   — list AML cases
+// POST /admin/aml/cases/:caseId/assign    — assign to investigator
+// POST /admin/aml/cases/:caseId/resolve   — close case
+
+router.get("/aml/cases", async (req, res) => {
+  const { status, priority } = req.query as Record<string, string | undefined>;
+  try {
+    let query = supabase
+      .from("aml_cases")
+      .select("*")
+      .order("priority", { ascending: false })
+      .order("created_at", { ascending: true });
+
+    if (status)   query = query.eq("case_status", status);
+    if (priority) query = query.eq("priority", parseInt(priority));
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, count: (data ?? []).length, cases: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch AML cases" });
+  }
+});
+
+router.post("/aml/cases/:caseId/assign", async (req, res) => {
+  const { caseId } = req.params;
+  const { assignTo } = req.body as { assignTo: string };
+
+  if (!assignTo) {
+    res.status(400).json({ error: "assignTo (userId) is required" });
+    return;
+  }
+
+  try {
+    const { data: amlCase } = await supabase.from("aml_cases").select("user_id, case_status").eq("id", caseId).maybeSingle();
+    if (!amlCase) {
+      res.status(404).json({ error: "AML case not found" });
+      return;
+    }
+
+    await supabase.from("aml_cases").update({
+      assigned_to:  assignTo,
+      case_status:  "investigating",
+      updated_at:   new Date().toISOString(),
+    }).eq("id", caseId);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "assign_aml_case",
+      targetEntityType: "aml_case", targetEntityId: caseId,
+      afterState: { assigned_to: assignTo, case_status: "investigating" },
+    });
+
+    res.json({ success: true, message: `AML case assigned to ${assignTo}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Assignment failed" });
+  }
+});
+
+router.post("/aml/cases/:caseId/resolve", async (req, res) => {
+  const { caseId } = req.params;
+  const { resolution, reason } = req.body as { resolution: "cleared" | "escalated" | "closed"; reason: string };
+
+  if (!resolution || !reason) {
+    res.status(400).json({ error: "resolution and reason are required" });
+    return;
+  }
+
+  try {
+    const { data: amlCase } = await supabase.from("aml_cases").select("case_status").eq("id", caseId).maybeSingle();
+    if (!amlCase) {
+      res.status(404).json({ error: "AML case not found" });
+      return;
+    }
+
+    await supabase.from("aml_cases").update({
+      case_status: resolution,
+      updated_at:  new Date().toISOString(),
+      metadata:    { resolution_reason: reason, resolved_by: req.userId, resolved_at: new Date().toISOString() },
+    }).eq("id", caseId);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "resolve_aml_case",
+      targetEntityType: "aml_case", targetEntityId: caseId,
+      beforeState: { case_status: amlCase.case_status },
+      afterState:  { case_status: resolution },
+      reason,
+    });
+
+    res.json({ success: true, message: `AML case ${resolution}.` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Resolution failed" });
+  }
+});
+
+// ── FRAUD FLAG MANAGEMENT ─────────────────────────────────────────────────────
+// GET  /admin/fraud/flags                  — active fraud flags
+// POST /admin/fraud/flags/:flagId/resolve  — resolve a flag
+
+router.get("/fraud/flags", async (req, res) => {
+  const { status, severity } = req.query as Record<string, string | undefined>;
+  try {
+    let query = supabase
+      .from("fraud_flags")
+      .select("*")
+      .order("severity", { ascending: false })
+      .order("created_at", { ascending: false })
+      .limit(100);
+
+    if (status)   query = query.eq("status", status ?? "open");
+    if (severity) query = query.gte("severity", parseInt(severity));
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, count: (data ?? []).length, flags: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch fraud flags" });
+  }
+});
+
+router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
+  const { flagId } = req.params;
+  const { reason } = req.body as { reason: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Resolution reason is required" });
+    return;
+  }
+
+  try {
+    const { data: flag } = await supabase.from("fraud_flags").select("user_id, flag_type, status").eq("id", flagId).maybeSingle();
+    if (!flag) {
+      res.status(404).json({ error: "Fraud flag not found" });
+      return;
+    }
+
+    await supabase.from("fraud_flags").update({ status: "resolved" }).eq("id", flagId);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "resolve_fraud_flag",
+      targetEntityType: "fraud_flag", targetEntityId: flagId,
+      beforeState: { status: flag.status },
+      afterState:  { status: "resolved" },
+      reason,
+    });
+
+    res.json({ success: true, message: "Fraud flag resolved." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Resolve failed" });
+  }
+});
+
+// ── ADMIN ROLE MANAGEMENT ─────────────────────────────────────────────────────
+// GET  /admin/roles            — list all admin roles
+// POST /admin/roles            — create a new admin role
+// POST /admin/grant            — grant admin access to a user
+// POST /admin/revoke/:adminId  — revoke admin access
+
+router.get("/roles", async (_req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("admin_roles")
+      .select("id, name, permissions, created_at")
+      .eq("org_id", ORG_ID)
+      .order("name");
+
+    if (error) throw error;
+    res.json({ success: true, roles: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch roles" });
+  }
+});
+
+router.post("/roles", async (req, res) => {
+  const { name, permissions } = req.body as { name: string; permissions: Record<string, boolean> };
+  if (!name) {
+    res.status(400).json({ error: "Role name is required" });
+    return;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("admin_roles")
+      .insert({ org_id: ORG_ID, name, permissions: permissions ?? {} })
+      .select("id, name, permissions")
+      .single();
+
+    if (error) throw error;
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "create_admin_role",
+      targetEntityType: "admin_role", targetEntityId: data.id,
+      afterState: { name, permissions },
+    });
+
+    res.status(201).json({ success: true, role: data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create role" });
+  }
+});
+
+router.post("/grant", async (req, res) => {
+  const { userId, roleId } = req.body as { userId: string; roleId: string };
+  if (!userId || !roleId) {
+    res.status(400).json({ error: "userId and roleId are required" });
+    return;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("admin_users")
+      .upsert({ user_id: userId, role_id: roleId, org_id: ORG_ID, is_active: true }, { onConflict: "user_id" })
+      .select("id")
+      .single();
+
+    if (error) throw error;
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "grant_admin",
+      targetEntityType: "user", targetEntityId: userId,
+      afterState: { role_id: roleId, is_active: true },
+    });
+
+    res.status(201).json({ success: true, adminUserId: data.id, message: `Admin access granted to user ${userId}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Grant failed" });
+  }
+});
+
+router.post("/revoke/:adminUserId", async (req, res) => {
+  const { adminUserId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  try {
+    const { data: adminUser } = await supabase.from("admin_users").select("user_id, is_active").eq("id", adminUserId).maybeSingle();
+    if (!adminUser) {
+      res.status(404).json({ error: "Admin user not found" });
+      return;
+    }
+
+    await supabase.from("admin_users").update({ is_active: false }).eq("id", adminUserId);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "revoke_admin",
+      targetEntityType: "user", targetEntityId: adminUser.user_id,
+      beforeState: { is_active: true }, afterState: { is_active: false },
+      reason,
+    });
+
+    res.json({ success: true, message: "Admin access revoked." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Revoke failed" });
+  }
+});
+
+// ── AUDIT TRAIL ───────────────────────────────────────────────────────────────
+// GET /admin/audit — recent admin actions with optional filters
+
+router.get("/audit", async (req, res) => {
+  const { actor, entity_type, action, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit  = Math.min(200, parseInt(rawLimit ?? "50") || 50);
+  const offset = (page - 1) * limit;
+
+  try {
+    let query = supabase
+      .from("admin_actions")
+      .select("*", { count: "exact" })
+      .eq("org_id", ORG_ID)
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (actor)       query = query.eq("actor_id", actor);
+    if (entity_type) query = query.eq("target_entity_type", entity_type);
+    if (action)      query = query.eq("action_type", action);
+
+    const { data, count, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, actions: data ?? [], total: count ?? 0, page, limit });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch audit trail" });
+  }
+});
+
+// GET /admin/audit/system — raw system-level audit_logs (all entity actions)
+router.get("/audit/system", async (req, res) => {
+  const { entity_type, entity_id, user_id, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit  = Math.min(200, parseInt(rawLimit ?? "50") || 50);
+  const offset = (page - 1) * limit;
+
+  try {
+    let query = supabase
+      .from("audit_logs")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (entity_type) query = query.eq("entity_type", entity_type);
+    if (entity_id)   query = query.eq("entity_id", entity_id);
+    if (user_id)     query = query.eq("user_id", user_id);
+
+    const { data, count, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, logs: data ?? [], total: count ?? 0, page, limit });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch system audit logs" });
+  }
+});
+
+export default router;

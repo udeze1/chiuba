@@ -1,0 +1,402 @@
+import { supabase } from "./supabase";
+import { generateStr } from "./compliance";
+
+// ── Configuration ─────────────────────────────────────────────────────────────
+// All thresholds live here. Compliance can tune without touching detection logic.
+const FRAUD_CONFIG = {
+  velocity: {
+    window_ms:   60 * 60 * 1000,  // 1 hour
+    tx_limit:    10,               // max outgoing transactions before flagging
+  },
+  structuring: {
+    window_ms:        24 * 60 * 60 * 1000,
+    amount_min:       45_000,     // just below CBN ₦50k reporting threshold
+    amount_max:       49_999,
+    count_threshold:  3,          // 3+ such transactions = suspicious
+  },
+  round_trip: {
+    window_ms: 2 * 60 * 60 * 1000, // 2 hours
+  },
+  spike: {
+    history_days:      30,
+    multiplier:        3,          // transaction > 3× 30-day average
+    min_history_count: 5,          // need at least this many historical tx to compare
+  },
+  aml: {
+    escalate_at_severity: 3,       // HIGH (3) and CRITICAL (4) go to aml_cases
+  },
+  risk_profile: {
+    signal_lookback:   50,         // use last 50 risk signals for recomputation
+    decay_30d:         1.0,        // signals <30 days old — full weight
+    decay_90d:         0.5,        // 30–90 days old — half weight
+    decay_old:         0.2,        // >90 days — minimal weight
+  },
+} as const;
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+// What each detection rule produces
+type FraudEvidence = {
+  pattern:    string;     // machine-readable pattern name
+  severity:   1 | 2 | 3 | 4; // 1=low 2=medium 3=high 4=critical
+  confidence: number;     // 0–100
+  evidence:   string[];   // human-readable lines for investigators
+  metadata:   Record<string, unknown>;
+};
+
+// Reserved for future network intelligence enrichment
+// Wire in Phase 2: device reputation, recipient trust score, IP cluster detection
+type NetworkContext = {
+  senderReputation:    number | null;   // future: sender's trust score
+  recipientReputation: number | null;   // future: recipient's trust score
+  deviceReputation:    number | null;   // future: device risk score
+  sharedDeviceCluster: boolean | null;  // future: shared device/IP detection
+  crossAccountLinks:   string[] | null; // future: linked account analysis
+};
+
+// ── Entry point (fire-and-forget) ─────────────────────────────────────────────
+// Passive observer. Never blocks. Never rejects. Only observes → records → escalates.
+export async function triggerFraudCheck(userId: string): Promise<void> {
+  runFraudCheck(userId).catch(err => {
+    console.error("[FRAUD] Check failed:", { userId, error: (err as Error).message });
+  });
+}
+
+async function runFraudCheck(userId: string): Promise<void> {
+  // Network context reserved for Phase 2 — interfaces exist now
+  // const networkCtx = await enrichWithNetworkContext(userId);
+
+  // All detection checks run in parallel — each is independent
+  const [velocity, structuring, roundTrip, spike] = await Promise.all([
+    checkVelocity(userId),
+    checkStructuring(userId),
+    checkRoundTrip(userId),
+    checkAbnormalSpike(userId),
+  ]);
+
+  const detections = [velocity, structuring, roundTrip, spike].filter(
+    (f): f is FraudEvidence => f !== null
+  );
+
+  if (detections.length === 0) return;
+
+  // Record all detections as fraud_flags + risk_signals (audit trail)
+  await Promise.all(detections.map(d => recordDetection(userId, d)));
+
+  // AML layer evaluates evidence independently and decides escalation
+  await evaluateForAml(userId, detections);
+
+  // Recompute risk profile from full signal history — never overwrite blindly
+  await recomputeRiskProfile(userId);
+}
+
+// ── Detection rules ───────────────────────────────────────────────────────────
+
+async function checkVelocity(userId: string): Promise<FraudEvidence | null> {
+  const since = new Date(Date.now() - FRAUD_CONFIG.velocity.window_ms).toISOString();
+
+  const { data } = await supabase
+    .from("transactions")
+    .select("id, transaction_type, created_at")
+    .eq("initiated_by", userId)
+    .eq("status", "success")
+    .in("transaction_type", ["transfer", "withdraw", "contribution", "airtime", "bill", "data"])
+    .gte("created_at", since);
+
+  const count = (data ?? []).length;
+  if (count <= FRAUD_CONFIG.velocity.tx_limit) return null;
+
+  const windowMins = Math.round(FRAUD_CONFIG.velocity.window_ms / 60_000);
+  const severity: 3 | 4 = count > FRAUD_CONFIG.velocity.tx_limit * 2 ? 4 : 3;
+  const confidence = Math.min(100, Math.round((count / FRAUD_CONFIG.velocity.tx_limit) * 60));
+
+  return {
+    pattern:    "velocity_breach",
+    severity,
+    confidence,
+    evidence: [
+      `${count} outgoing transactions in ${windowMins} minutes`,
+      `Threshold: ${FRAUD_CONFIG.velocity.tx_limit} per hour`,
+      `Excess: ${count - FRAUD_CONFIG.velocity.tx_limit} transactions above limit`,
+    ],
+    metadata: { transactions_in_window: count, threshold: FRAUD_CONFIG.velocity.tx_limit, window_mins: windowMins },
+  };
+}
+
+async function checkStructuring(userId: string): Promise<FraudEvidence | null> {
+  const since = new Date(Date.now() - FRAUD_CONFIG.structuring.window_ms).toISOString();
+  const { amount_min: min, amount_max: max, count_threshold } = FRAUD_CONFIG.structuring;
+
+  const { data } = await supabase
+    .from("transactions")
+    .select("id, total_amount, created_at")
+    .eq("initiated_by", userId)
+    .eq("status", "success")
+    .in("transaction_type", ["transfer", "withdraw"])
+    .gte("total_amount", min)
+    .lte("total_amount", max)
+    .gte("created_at", since);
+
+  const count = (data ?? []).length;
+  if (count < count_threshold) return null;
+
+  const amounts = (data ?? []).map(t => t.total_amount);
+  const confidence = Math.min(100, Math.round((count / count_threshold) * 70));
+
+  return {
+    pattern:    "structuring_detected",
+    severity:   3,
+    confidence,
+    evidence: [
+      `${count} transfers between ₦${min.toLocaleString()}–₦${max.toLocaleString()} in last 24 hours`,
+      `CBN reporting threshold: ₦50,000`,
+      `Amounts: ${amounts.map(a => `₦${(a ?? 0).toLocaleString()}`).join(", ")}`,
+      `Pattern consistent with transaction structuring to avoid reporting`,
+    ],
+    metadata: { transactions_near_threshold: count, amounts, window: "24h", cbn_threshold: 50_000 },
+  };
+}
+
+async function checkRoundTrip(userId: string): Promise<FraudEvidence | null> {
+  const since = new Date(Date.now() - FRAUD_CONFIG.round_trip.window_ms).toISOString();
+
+  const { data: sent } = await supabase
+    .from("transactions")
+    .select("metadata, total_amount")
+    .eq("initiated_by", userId)
+    .eq("status", "success")
+    .eq("transaction_type", "transfer")
+    .gte("created_at", since);
+
+  if (!sent || sent.length === 0) return null;
+
+  const sentToIds = new Set(
+    sent
+      .map(t => (t.metadata as Record<string, unknown>)?.recipient_user_id as string)
+      .filter(Boolean)
+  );
+  if (sentToIds.size === 0) return null;
+
+  const { data: received } = await supabase
+    .from("transactions")
+    .select("initiated_by, total_amount")
+    .eq("status", "success")
+    .eq("transaction_type", "transfer")
+    .gte("created_at", since);
+
+  const roundTrips = (received ?? []).filter(r => sentToIds.has(r.initiated_by));
+  if (roundTrips.length === 0) return null;
+
+  const windowHours = Math.round(FRAUD_CONFIG.round_trip.window_ms / 3_600_000);
+
+  return {
+    pattern:    "round_trip_detected",
+    severity:   3,
+    confidence: 75,
+    evidence: [
+      `Money sent to ${sentToIds.size} recipient(s) and returned within ${windowHours} hours`,
+      `${roundTrips.length} reverse transfer(s) detected in same window`,
+      `Pattern consistent with layering or round-tripping`,
+    ],
+    metadata: { round_trip_count: roundTrips.length, unique_counterparties: sentToIds.size, window_hours: windowHours },
+  };
+}
+
+async function checkAbnormalSpike(userId: string): Promise<FraudEvidence | null> {
+  const { history_days, multiplier, min_history_count } = FRAUD_CONFIG.spike;
+  const since30d = new Date(Date.now() - history_days * 24 * 60 * 60 * 1000).toISOString();
+  const since1h  = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+
+  const { data: history } = await supabase
+    .from("transactions")
+    .select("total_amount")
+    .eq("initiated_by", userId)
+    .eq("status", "success")
+    .in("transaction_type", ["transfer", "withdraw"])
+    .gte("created_at", since30d)
+    .lt("created_at", since1h);
+
+  if (!history || history.length < min_history_count) return null;
+
+  const avg = history.reduce((s, t) => s + (t.total_amount ?? 0), 0) / history.length;
+  if (avg === 0) return null;
+
+  const { data: recent } = await supabase
+    .from("transactions")
+    .select("total_amount, transaction_type")
+    .eq("initiated_by", userId)
+    .eq("status", "success")
+    .in("transaction_type", ["transfer", "withdraw"])
+    .gte("created_at", since1h)
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .single();
+
+  if (!recent?.total_amount) return null;
+
+  const ratio = recent.total_amount / avg;
+  if (ratio < multiplier) return null;
+
+  const severity: 2 | 4 = ratio > 10 ? 4 : 2;
+  const confidence = Math.min(100, Math.round(ratio * 10));
+
+  return {
+    pattern:    "abnormal_spike",
+    severity,
+    confidence,
+    evidence: [
+      `Transaction of ₦${recent.total_amount.toLocaleString()} is ${ratio.toFixed(1)}× the user's ${history_days}-day average`,
+      `${history_days}-day average: ₦${Math.round(avg).toLocaleString()} across ${history.length} transactions`,
+      `Spike threshold: ${multiplier}× average`,
+    ],
+    metadata: {
+      transaction_amount: recent.total_amount,
+      user_average:       Math.round(avg),
+      spike_ratio:        Math.round(ratio * 10) / 10,
+      history_count:      history.length,
+    },
+  };
+}
+
+// ── Network intelligence (reserved for Phase 2) ───────────────────────────────
+// Interfaces exist now so the architecture is future-proof.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+async function enrichWithNetworkContext(_userId: string): Promise<NetworkContext> {
+  return {
+    senderReputation:    null,  // Phase 2: read from trust_engine
+    recipientReputation: null,  // Phase 2: read trust score of counterparties
+    deviceReputation:    null,  // Phase 2: read from devices table
+    sharedDeviceCluster: null,  // Phase 2: detect shared device/IP
+    crossAccountLinks:   null,  // Phase 2: linked account graph analysis
+  };
+}
+
+// ── Recording ─────────────────────────────────────────────────────────────────
+
+async function recordDetection(userId: string, det: FraudEvidence): Promise<void> {
+  const [ffResult, rsResult] = await Promise.all([
+    supabase.from("fraud_flags").insert({
+      user_id:           userId,
+      flag_type:         det.pattern,
+      severity:          det.severity,
+      status:            "open",
+      linked_risk_score: det.confidence,
+      metadata:          { evidence: det.evidence, ...det.metadata },
+    }),
+    supabase.from("risk_signals").insert({
+      user_id:    userId,
+      signal_type: det.pattern,
+      severity:   det.severity,
+      confidence: det.confidence,
+      metadata:   { evidence: det.evidence, ...det.metadata },
+    }),
+  ]);
+
+  if (ffResult.error) console.error("[FRAUD] fraud_flags failed:", ffResult.error.message);
+  if (rsResult.error) console.error("[FRAUD] risk_signals failed:", rsResult.error.message);
+
+  console.warn(`[FRAUD] Detected: user=${userId} pattern=${det.pattern} sev=${det.severity} conf=${det.confidence}%`);
+}
+
+// ── AML evaluation ────────────────────────────────────────────────────────────
+// Evaluates all detections independently and decides whether to open an AML case.
+
+async function evaluateForAml(userId: string, detections: FraudEvidence[]): Promise<void> {
+  const toEscalate = detections.filter(d => d.severity >= FRAUD_CONFIG.aml.escalate_at_severity);
+  if (toEscalate.length === 0) return;
+
+  const highestSeverity = Math.max(...toEscalate.map(d => d.severity));
+  const maxConfidence   = Math.max(...toEscalate.map(d => d.confidence));
+  const patterns        = toEscalate.map(d => d.pattern).join(", ");
+  const allEvidence     = toEscalate.flatMap(d => d.evidence);
+
+  const { error } = await supabase.from("aml_cases").insert({
+    user_id:           userId,
+    case_status:       "open",
+    reason:            `Auto-detected: ${patterns}`,
+    priority:          highestSeverity,
+    linked_risk_score: maxConfidence,
+    metadata: {
+      patterns,
+      evidence:        allEvidence,
+      detections:      toEscalate,
+      auto_escalated:  true,
+      escalated_at:    new Date().toISOString(),
+    },
+  });
+
+  if (error) {
+    console.error("[FRAUD] aml_cases escalation failed:", error.message);
+    return;
+  }
+
+  console.error(`[FRAUD] AML CASE OPENED: user=${userId} patterns=${patterns} priority=${highestSeverity} confidence=${maxConfidence}%`);
+
+  // Auto-generate STR for CRITICAL cases (priority 4) — compliance team reviews before CBN submission
+  if (highestSeverity >= 4) {
+    const { data: amlCase } = await supabase
+      .from("aml_cases")
+      .select("id")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .single();
+
+    if (amlCase?.id) {
+      generateStr({
+        userId,
+        amlCaseId:  amlCase.id,
+        reason:     `Auto-escalated: ${patterns}`,
+        patterns:   toEscalate.map(d => d.pattern),
+        evidence:   toEscalate.flatMap(d => d.evidence),
+        riskScore:  maxConfidence,
+      }).catch(err => console.error("[COMPLIANCE] STR generation failed:", (err as Error).message));
+    }
+  }
+}
+
+// ── Risk profile recomputation ────────────────────────────────────────────────
+// Reads full risk_signals history. Recency-weighted. Never overwrites blindly.
+
+async function recomputeRiskProfile(userId: string): Promise<void> {
+  const { decay_30d, decay_90d, decay_old } = FRAUD_CONFIG.risk_profile;
+
+  const { data: signals } = await supabase
+    .from("risk_signals")
+    .select("severity, confidence, created_at")
+    .eq("user_id", userId)
+    .order("created_at", { ascending: false })
+    .limit(FRAUD_CONFIG.risk_profile.signal_lookback);
+
+  if (!signals || signals.length === 0) return;
+
+  const now = Date.now();
+  let weightedSum = 0;
+  let weightTotal = 0;
+
+  for (const signal of signals) {
+    const ageDays = (now - new Date(signal.created_at ?? now).getTime()) / 86_400_000;
+    const decay   = ageDays < 30 ? decay_30d : ageDays < 90 ? decay_90d : decay_old;
+    const normalizedSeverity = signal.severity / 4; // 0–1
+    const confidenceWeight   = signal.confidence / 100; // 0–1
+
+    weightedSum   += normalizedSeverity * confidenceWeight * decay;
+    weightTotal   += decay;
+  }
+
+  const behaviorRisk = weightTotal > 0 ? Math.min(1, weightedSum / weightTotal) : 0;
+
+  const riskState =
+    behaviorRisk >= 0.75 ? "volatile"   :
+    behaviorRisk >= 0.50 ? "recovering" :
+    behaviorRisk >= 0.25 ? "stable"     : "trusted";
+
+  const { error } = await supabase.from("risk_profiles").upsert({
+    user_id:            userId,
+    behavior_risk:      behaviorRisk,
+    risk_state:         riskState,
+    last_calculated_at: new Date().toISOString(),
+  }, { onConflict: "user_id" });
+
+  if (error) console.error("[FRAUD] risk_profiles recompute failed:", error.message);
+}

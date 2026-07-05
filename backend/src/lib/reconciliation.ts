@@ -1,0 +1,847 @@
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "./supabase";
+import { writeAuditLog } from "./compliance";
+
+// ── Layer 11 — Reconciliation System ─────────────────────────────────────────
+//
+// Tables used:
+//   reconciliation_runs    — one record per run, tracks status + summary
+//   external_statements    — provider/bank data imported before comparisons
+//   reconciliation_items   — one record per thing checked (ledger entry, transaction, group)
+//   reconciliation_mismatches — one record per problem found
+//   settlement_states      — authoritative per-transaction reconciliation truth, updated after every run
+//
+// Run flow:
+//   1. importExternalStatements()  → writes to external_statements from payment_references
+//   2. checkLedgerBalance()        → accounts vs ledger_entries
+//   3. checkTransactionStates()    → stuck pending, success without ledger
+//   4. checkGroupPools()           → pool balance vs contribution/payout history
+//   5. checkProviderSettlement()   → internal vs external_statements
+//   6. updateSettlementStates()    → final authoritative pass, upserts settlement_states
+
+// ── Types ─────────────────────────────────────────────────────────────────────
+
+export type RunType =
+  | "full"
+  | "ledger_balance"
+  | "transaction_state"
+  | "group_pool"
+  | "provider_settlement";
+
+type Severity = "low" | "medium" | "high" | "critical";
+type FinalState = "reconciled" | "unreconciled" | "dispute";
+
+type CheckResult = {
+  itemsChecked:  number;
+  mismatchCount: number;
+  criticalCount: number;
+};
+
+export type RunSummary = {
+  runId:         string;
+  runType:       RunType;
+  status:        "completed" | "failed";
+  startedAt:     string;
+  completedAt:   string;
+  checksRun:     string[];
+  itemsChecked:  number;
+  mismatchCount: number;
+  criticalCount: number;
+  durationMs:    number;
+  settlementStatesUpdated: number;
+};
+
+// ── Entry point ───────────────────────────────────────────────────────────────
+
+export async function runReconciliation(runType: RunType): Promise<RunSummary> {
+  const runId     = uuidv4();
+  const startedAt = new Date().toISOString();
+
+  await supabase.from("reconciliation_runs").insert({
+    id:         runId,
+    run_type:   runType,
+    status:     "running",
+    started_at: startedAt,
+  });
+
+  const checksRun: string[] = [];
+  let itemsChecked  = 0;
+  let mismatchCount = 0;
+  let criticalCount = 0;
+  let settlementStatesUpdated = 0;
+  let failed = false;
+
+  try {
+    // Step 1: Import provider data into external_statements before any comparison runs.
+    // Both "full" and "provider_settlement" runs need this.
+    if (runType === "full" || runType === "provider_settlement") {
+      const imported = await importExternalStatements();
+      console.log(`[RECONCILIATION] Imported ${imported} external statement(s) for run ${runId}`);
+    }
+
+    // Step 2: Run the appropriate checks
+    const allChecks: Array<[string, () => Promise<CheckResult>]> = [
+      ["ledger_balance",      () => checkLedgerBalance(runId)],
+      ["transaction_state",   () => checkTransactionStates(runId)],
+      ["group_pool",          () => checkGroupPools(runId)],
+      ["provider_settlement", () => checkProviderSettlement(runId)],
+    ];
+
+    const checksToRun = runType === "full"
+      ? allChecks
+      : allChecks.filter(([name]) => name === runType);
+
+    for (const [name, fn] of checksToRun) {
+      const result = await fn();
+      checksRun.push(name);
+      itemsChecked  += result.itemsChecked;
+      mismatchCount += result.mismatchCount;
+      criticalCount += result.criticalCount;
+    }
+
+    // Step 3: Final authoritative pass — upsert settlement_states for every
+    // transaction touched in this run. This is the single source of truth
+    // that other services query instead of reconstructing from logs.
+    settlementStatesUpdated = await updateSettlementStates(runId);
+
+  } catch (err) {
+    failed = true;
+    console.error("[RECONCILIATION] Run failed:", { runId, error: (err as Error).message });
+  }
+
+  const completedAt = new Date().toISOString();
+  const durationMs  = new Date(completedAt).getTime() - new Date(startedAt).getTime();
+  const finalStatus = failed ? "failed" : "completed";
+
+  await supabase.from("reconciliation_runs").update({
+    status:       finalStatus,
+    completed_at: completedAt,
+    metadata: {
+      checks_run:               checksRun,
+      items_checked:            itemsChecked,
+      mismatch_count:           mismatchCount,
+      critical_count:           criticalCount,
+      settlement_states_updated: settlementStatesUpdated,
+      duration_ms:              durationMs,
+    },
+  }).eq("id", runId);
+
+  await writeAuditLog({
+    action:     "reconciliation_run_completed",
+    entityId:   runId,
+    entityType: "reconciliation_run",
+    metadata: {
+      run_type:                 runType,
+      status:                   finalStatus,
+      items_checked:            itemsChecked,
+      mismatches:               mismatchCount,
+      critical:                 criticalCount,
+      settlement_states_updated: settlementStatesUpdated,
+      duration_ms:              durationMs,
+    },
+  });
+
+  if (criticalCount > 0) {
+    console.error(
+      `[RECONCILIATION] CRITICAL: ${criticalCount} critical mismatch(es) in run ${runId} — immediate investigation required`
+    );
+  }
+
+  return {
+    runId, runType, status: finalStatus,
+    startedAt, completedAt, checksRun,
+    itemsChecked, mismatchCount, criticalCount,
+    durationMs, settlementStatesUpdated,
+  };
+}
+
+// ── Step 1: Import external statements ───────────────────────────────────────
+// Reads all payment_references and writes one external_statements record per
+// provider reference. This is the only place external data enters the system.
+// In MOCK MODE: simulates provider settlement response.
+// In REAL MODE: replace mockProviderStatus with a real VFD settlement API call.
+
+async function importExternalStatements(): Promise<number> {
+  const { data: refs, error } = await supabase
+    .from("payment_references")
+    .select("id, transaction_id, provider, provider_reference, status, created_at, response_payload");
+
+  if (error || !refs) {
+    console.error("[RECONCILIATION] importExternalStatements: failed to fetch payment_references:", error?.message);
+    return 0;
+  }
+
+  let imported = 0;
+
+  for (const ref of refs) {
+    if (!ref.provider_reference) continue;
+
+    // Check if this external_reference already exists to avoid duplicates
+    const { data: existing } = await supabase
+      .from("external_statements")
+      .select("id")
+      .eq("external_reference", ref.provider_reference)
+      .maybeSingle();
+
+    // In REAL MODE: call VFD here to get live settlement status
+    // e.g. const providerStatus = await vfd.getSettlementStatus(ref.provider_reference);
+    const providerStatus = mockProviderStatus(ref.provider_reference, ref.status);
+
+    const statementData = {
+      source:             ref.provider ?? "vfd",
+      external_reference: ref.provider_reference,
+      amount:             0,             // populated from transaction in real mode
+      currency:           "NGN",
+      transaction_date:   ref.created_at ?? new Date().toISOString(),
+      transaction_id:     ref.transaction_id,
+      status:             providerStatus,
+      raw_payload:        {
+        provider_reference:   ref.provider_reference,
+        internal_reference_id: ref.id,
+        provider:             ref.provider,
+        simulated:            true,      // remove when wiring real VFD
+        provider_response:    ref.response_payload,
+      },
+    };
+
+    if (existing) {
+      // Update the existing record — provider status may have changed
+      await supabase
+        .from("external_statements")
+        .update({ status: statementData.status, raw_payload: statementData.raw_payload })
+        .eq("id", existing.id);
+    } else {
+      const { error: insertError } = await supabase
+        .from("external_statements")
+        .insert({ ...statementData });
+
+      if (insertError) {
+        console.error("[RECONCILIATION] external_statements insert failed:", insertError.message);
+        continue;
+      }
+      imported++;
+    }
+  }
+
+  return imported;
+}
+
+// Mock provider settlement response until real VFD sandbox is available.
+// Remove this and wire vfd.getSettlementStatus() when sandbox arrives.
+function mockProviderStatus(
+  _providerReference: string,
+  internalStatus: string | null
+): "settled" | "pending" | "failed" {
+  if (internalStatus === "success") return "settled";
+  if (internalStatus === "reversed") return "failed";
+  return "pending";
+}
+
+// ── Step 2a: Ledger balance check ─────────────────────────────────────────────
+// Verifies accounts.balance == last ledger_entries.balance_after for each account.
+// A mismatch here is CRITICAL — the balance shown to the user is wrong.
+
+async function checkLedgerBalance(runId: string): Promise<CheckResult> {
+  const { data: accounts, error } = await supabase
+    .from("accounts")
+    .select("id, balance, owner_id, owner_type, account_type, account_status");
+
+  if (error || !accounts) {
+    console.error("[RECONCILIATION] checkLedgerBalance: failed to fetch accounts:", error?.message);
+    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  let mismatchCount = 0;
+  let criticalCount = 0;
+
+  for (const account of accounts) {
+    const { data: lastEntry } = await supabase
+      .from("ledger_entries")
+      .select("id, balance_after, created_at")
+      .eq("account_id", account.id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+
+    if (!lastEntry) {
+      // No ledger entries — balance must be 0
+      const matched = account.balance === 0;
+      await writeItem(runId, {
+        transactionId:       null,
+        ledgerEntryId:       null,
+        externalStatementId: null,
+        matchStatus:         matched ? "matched" : "mismatch",
+        varianceAmount:      matched ? 0 : account.balance,
+        notes: matched
+          ? `Account ${account.id} has no transactions and zero balance — correct`
+          : `Account ${account.id} (${account.owner_type}/${account.account_type}) has balance ₦${account.balance} but zero ledger entries`,
+      });
+
+      if (!matched) {
+        await writeMismatch(runId, {
+          transactionId: null,
+          issueType:    "balance_without_ledger",
+          severity:     "critical",
+          description:  `Account ${account.id} has balance ₦${account.balance} but has no ledger entries`,
+        });
+        mismatchCount++;
+        criticalCount++;
+      }
+      continue;
+    }
+
+    const variance = Math.abs(account.balance - lastEntry.balance_after);
+    const matched  = variance < 0.01;
+
+    await writeItem(runId, {
+      transactionId:       null,
+      ledgerEntryId:       lastEntry.id,
+      externalStatementId: null,
+      matchStatus:         matched ? "matched" : "mismatch",
+      varianceAmount:      matched ? 0 : variance,
+      notes: matched
+        ? `Account ${account.id} balance ₦${account.balance} matches ledger`
+        : `Account ${account.id} (${account.owner_type}/${account.account_type}): ` +
+          `stored ₦${account.balance} vs ledger ₦${lastEntry.balance_after} — variance ₦${variance.toFixed(2)}`,
+    });
+
+    if (!matched) {
+      await writeMismatch(runId, {
+        transactionId: null,
+        issueType:    "balance_mismatch",
+        severity:     "critical",
+        description:  `Account ${account.id} stored balance ₦${account.balance} does not match ` +
+                      `ledger balance_after ₦${lastEntry.balance_after}. Variance: ₦${variance.toFixed(2)}`,
+      });
+      mismatchCount++;
+      criticalCount++;
+    }
+  }
+
+  return { itemsChecked: accounts.length, mismatchCount, criticalCount };
+}
+
+// ── Step 2b: Transaction state check ─────────────────────────────────────────
+// Detects stuck pending transactions and success/reversed transactions
+// that have no corresponding ledger entry (financial integrity gap).
+
+async function checkTransactionStates(runId: string): Promise<CheckResult> {
+  const stuckThreshold = new Date(Date.now() - 30 * 60 * 1000).toISOString();
+
+  const [stuckResult, completedResult] = await Promise.all([
+    supabase
+      .from("transactions")
+      .select("id, reference, transaction_type, total_amount, status, created_at")
+      .eq("status", "pending")
+      .lt("created_at", stuckThreshold),
+    supabase
+      .from("transactions")
+      .select("id, reference, transaction_type, total_amount, status, created_at")
+      .in("status", ["success", "reversed"])
+      .order("created_at", { ascending: false })
+      .limit(500),
+  ]);
+
+  const stuckTxs     = stuckResult.data ?? [];
+  const completedTxs = completedResult.data ?? [];
+  let mismatchCount  = 0;
+  let criticalCount  = 0;
+
+  // Stuck pending transactions
+  for (const tx of stuckTxs) {
+    const ageMinutes = Math.round((Date.now() - new Date(tx.created_at ?? 0).getTime()) / 60_000);
+    const severity: Severity = ageMinutes > 120 ? "critical" : "high";
+
+    await writeItem(runId, {
+      transactionId:       tx.id,
+      ledgerEntryId:       null,
+      externalStatementId: null,
+      matchStatus:         "pending_timeout",
+      varianceAmount:      tx.total_amount ?? 0,
+      notes:               `${tx.reference} (${tx.transaction_type} ₦${tx.total_amount}) pending for ${ageMinutes} minutes`,
+    });
+    await writeMismatch(runId, {
+      transactionId: tx.id,
+      issueType:    "stuck_pending",
+      severity,
+      description:  `${tx.transaction_type} ${tx.reference} ₦${tx.total_amount} has been pending for ${ageMinutes} minutes`,
+    });
+    mismatchCount++;
+    if (severity === "critical") criticalCount++;
+  }
+
+  // Completed transactions — verify each has a ledger entry
+  for (const tx of completedTxs) {
+    const { data: ledgerEntry } = await supabase
+      .from("ledger_entries")
+      .select("id")
+      .eq("transaction_id", tx.id)
+      .limit(1)
+      .maybeSingle();
+
+    if (!ledgerEntry) {
+      await writeItem(runId, {
+        transactionId:       tx.id,
+        ledgerEntryId:       null,
+        externalStatementId: null,
+        matchStatus:         "missing_ledger",
+        varianceAmount:      tx.total_amount ?? 0,
+        notes:               `${tx.reference} status="${tx.status}" has no ledger entry`,
+      });
+      await writeMismatch(runId, {
+        transactionId: tx.id,
+        issueType:    "success_without_ledger",
+        severity:     "critical",
+        description:  `${tx.transaction_type} ${tx.reference} ₦${tx.total_amount} is marked "${tx.status}" ` +
+                      `but has no corresponding ledger entry — financial integrity at risk`,
+      });
+      mismatchCount++;
+      criticalCount++;
+    } else {
+      await writeItem(runId, {
+        transactionId:       tx.id,
+        ledgerEntryId:       ledgerEntry.id,
+        externalStatementId: null,
+        matchStatus:         "matched",
+        varianceAmount:      0,
+        notes:               null,
+      });
+    }
+  }
+
+  return {
+    itemsChecked:  stuckTxs.length + completedTxs.length,
+    mismatchCount,
+    criticalCount,
+  };
+}
+
+// ── Step 2c: Group pool integrity check ───────────────────────────────────────
+// Pool balance must equal total contributions minus total payouts.
+// Detects pool shortfalls before they block future payouts.
+
+async function checkGroupPools(runId: string): Promise<CheckResult> {
+  const { data: groups, error } = await supabase
+    .from("groups")
+    .select("id, name, status, contribution_amount")
+    .in("status", ["active", "forming"]);
+
+  if (error || !groups) {
+    console.error("[RECONCILIATION] checkGroupPools: failed to fetch groups:", error?.message);
+    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  let mismatchCount = 0;
+  let criticalCount = 0;
+
+  for (const group of groups) {
+    const { data: poolAccount } = await supabase
+      .from("accounts")
+      .select("id, balance")
+      .eq("owner_id", group.id)
+      .eq("owner_type", "group")
+      .eq("account_type", "group_pool")
+      .maybeSingle();
+
+    if (!poolAccount) {
+      await writeMismatch(runId, {
+        transactionId: null,
+        issueType:    "missing_pool_account",
+        severity:     "critical",
+        description:  `Group "${group.name}" (${group.id}) has no pool account`,
+      });
+      mismatchCount++;
+      criticalCount++;
+      continue;
+    }
+
+    // Compute expected pool balance from transaction history
+    const [contribResult, payoutResult] = await Promise.all([
+      supabase
+        .from("transactions")
+        .select("total_amount")
+        .eq("transaction_type", "contribution")
+        .eq("status", "success")
+        .contains("metadata", { group_id: group.id }),
+      supabase
+        .from("transactions")
+        .select("total_amount")
+        .eq("transaction_type", "payout")
+        .eq("status", "success")
+        .contains("metadata", { group_id: group.id }),
+    ]);
+
+    const totalIn  = (contribResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    const totalOut = (payoutResult.data  ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    const expected = totalIn - totalOut;
+    const variance = Math.abs(poolAccount.balance - expected);
+    const matched  = variance < 0.01;
+
+    await writeItem(runId, {
+      transactionId:       null,
+      ledgerEntryId:       null,
+      externalStatementId: null,
+      matchStatus:         matched ? "matched" : "mismatch",
+      varianceAmount:      matched ? 0 : variance,
+      notes: matched
+        ? `Group "${group.name}" pool ₦${poolAccount.balance} matches expected ₦${expected.toFixed(2)}`
+        : `Group "${group.name}" pool ₦${poolAccount.balance} vs expected ₦${expected.toFixed(2)} — variance ₦${variance.toFixed(2)}`,
+    });
+
+    if (!matched) {
+      const severity: Severity = variance > (group.contribution_amount ?? 0) ? "critical" : "high";
+      await writeMismatch(runId, {
+        transactionId: null,
+        issueType:    "pool_balance_mismatch",
+        severity,
+        description:  `Group "${group.name}" pool ₦${poolAccount.balance} ≠ ` +
+                      `contributions (₦${totalIn}) − payouts (₦${totalOut}) = ₦${expected.toFixed(2)}. ` +
+                      `Variance: ₦${variance.toFixed(2)}`,
+      });
+      mismatchCount++;
+      if (severity === "critical") criticalCount++;
+    }
+  }
+
+  return { itemsChecked: groups.length, mismatchCount, criticalCount };
+}
+
+// ── Step 2d: Provider settlement check ───────────────────────────────────────
+// Compares internal payment_references against the external_statements imported
+// in Step 1. Every payment_reference must have a matching external_statement
+// and the statuses must agree.
+//
+// external_statement_id in reconciliation_items points to the actual
+// external_statements.id record — not a freeform label.
+
+async function checkProviderSettlement(runId: string): Promise<CheckResult> {
+  const { data: refs, error } = await supabase
+    .from("payment_references")
+    .select("id, transaction_id, provider, provider_reference, status");
+
+  if (error || !refs) {
+    console.error("[RECONCILIATION] checkProviderSettlement: failed to fetch payment_references:", error?.message);
+    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  let mismatchCount = 0;
+  let criticalCount = 0;
+
+  for (const ref of refs) {
+    if (!ref.provider_reference) continue;
+
+    // Find the matching external_statement created in importExternalStatements()
+    const { data: extStmt } = await supabase
+      .from("external_statements")
+      .select("id, status, amount, transaction_date")
+      .eq("external_reference", ref.provider_reference)
+      .maybeSingle();
+
+    if (!extStmt) {
+      // No external statement exists — provider data is missing
+      await writeItem(runId, {
+        transactionId:       ref.transaction_id,
+        ledgerEntryId:       null,
+        externalStatementId: null,
+        matchStatus:         "missing_external",
+        varianceAmount:      0,
+        notes:               `No external statement found for provider_reference ${ref.provider_reference}`,
+      });
+      await writeMismatch(runId, {
+        transactionId: ref.transaction_id,
+        issueType:    "missing_external_statement",
+        severity:     "medium",
+        description:  `Payment reference ${ref.provider_reference} has no matching external statement — ` +
+                      `provider data may not have been imported yet`,
+      });
+      mismatchCount++;
+      continue;
+    }
+
+    // Compare internal status vs provider status
+    const internalSettled  = ref.status === "success";
+    const externalSettled  = extStmt.status === "settled";
+    const matched          = internalSettled === externalSettled;
+    const isDispute        = internalSettled && extStmt.status === "failed";
+
+    const matchStatus = matched
+      ? "matched"
+      : isDispute
+        ? "dispute"
+        : "unreconciled";
+
+    await writeItem(runId, {
+      transactionId:       ref.transaction_id,
+      ledgerEntryId:       null,
+      externalStatementId: extStmt.id,   // UUID reference to external_statements record
+      matchStatus,
+      varianceAmount:      0,
+      notes: `Internal: ${ref.status} | Provider: ${extStmt.status} | Match: ${matched}`,
+    });
+
+    if (!matched) {
+      const severity: Severity = isDispute ? "critical" : "high";
+      await writeMismatch(runId, {
+        transactionId: ref.transaction_id,
+        issueType:    isDispute ? "settlement_dispute" : "settlement_pending",
+        severity,
+        description:  `Payment ${ref.provider_reference}: internal="${ref.status}" but provider="${extStmt.status}". ` +
+                      (isDispute
+                        ? "DISPUTE: funds may have been credited internally but provider shows failure."
+                        : "Settlement still pending on provider side."),
+      });
+      mismatchCount++;
+      if (severity === "critical") criticalCount++;
+    }
+  }
+
+  return { itemsChecked: refs.length, mismatchCount, criticalCount };
+}
+
+// ── Step 3: Update settlement_states (authoritative reconciliation truth) ─────
+// After all checks complete, upserts settlement_states for every transaction
+// touched in this run. settlement_states is the single table other services
+// query to know whether a transaction is reconciled, unreconciled, or in dispute.
+// Do not reconstruct reconciliation status from items/mismatches — query this table.
+
+async function updateSettlementStates(runId: string): Promise<number> {
+  // Collect all unique transaction_ids touched in this run
+  const { data: items } = await supabase
+    .from("reconciliation_items")
+    .select("transaction_id")
+    .eq("run_id", runId)
+    .not("transaction_id", "is", null);
+
+  const txIds = [...new Set((items ?? []).map(i => i.transaction_id).filter(Boolean))] as string[];
+
+  if (txIds.length === 0) return 0;
+
+  // Load transactions, external_statements (via payment_references), and mismatches in parallel
+  const [txResult, extResult, mismatchResult] = await Promise.all([
+    supabase
+      .from("transactions")
+      .select("id, status, transaction_type")
+      .in("id", txIds),
+    supabase
+      .from("payment_references")
+      .select("transaction_id, provider_reference")
+      .in("transaction_id", txIds),
+    supabase
+      .from("reconciliation_mismatches")
+      .select("transaction_id, issue_type, severity")
+      .eq("run_id", runId)
+      .in("transaction_id", txIds),
+  ]);
+
+  const transactions = txResult.data ?? [];
+  const paymentRefs  = extResult.data ?? [];
+  const mismatches   = mismatchResult.data ?? [];
+
+  // Build lookup maps
+  const refsByTxId      = new Map(paymentRefs.map(r => [r.transaction_id, r.provider_reference]));
+  const mismatchesByTxId = new Map<string, typeof mismatches[0][]>();
+  for (const m of mismatches) {
+    if (!m.transaction_id) continue;
+    if (!mismatchesByTxId.has(m.transaction_id)) mismatchesByTxId.set(m.transaction_id, []);
+    mismatchesByTxId.get(m.transaction_id)!.push(m);
+  }
+
+  let updated = 0;
+
+  for (const tx of transactions) {
+    const providerRef = refsByTxId.get(tx.id);
+    const txMismatches = mismatchesByTxId.get(tx.id) ?? [];
+
+    // Get external status from external_statements if a provider reference exists
+    let externalStatus: string | null = null;
+    if (providerRef) {
+      const { data: extStmt } = await supabase
+        .from("external_statements")
+        .select("status")
+        .eq("external_reference", providerRef)
+        .maybeSingle();
+      externalStatus = extStmt?.status ?? null;
+    }
+
+    // Determine final_state
+    const hasDispute   = txMismatches.some(m => m.issue_type === "settlement_dispute");
+    const hasCritical  = txMismatches.some(m => m.severity === "critical");
+    const hasLedgerGap = txMismatches.some(m => m.issue_type === "success_without_ledger");
+
+    let finalState: FinalState;
+
+    if (hasDispute || hasLedgerGap) {
+      finalState = "dispute";
+    } else if (txMismatches.length > 0 || hasCritical) {
+      finalState = "unreconciled";
+    } else if (tx.status === "pending") {
+      finalState = "unreconciled";
+    } else {
+      // Internal transaction types that have no external provider (pool transfers, internal moves)
+      const isInternal = ["transfer", "contribution", "payout"].includes(tx.transaction_type ?? "");
+
+      if (isInternal && !providerRef) {
+        // Internal move — reconciled if it completed and has no mismatches
+        finalState = tx.status === "success" || tx.status === "reversed" ? "reconciled" : "unreconciled";
+      } else if (externalStatus === "settled") {
+        finalState = "reconciled";
+      } else if (externalStatus === "failed" && tx.status === "success") {
+        finalState = "dispute";
+      } else {
+        finalState = "unreconciled";
+      }
+    }
+
+    const { error } = await supabase
+      .from("settlement_states")
+      .upsert({
+        transaction_id:   tx.id,
+        internal_status:  tx.status ?? "unknown",
+        external_status:  externalStatus,
+        final_state:      finalState,
+        last_checked_at:  new Date().toISOString(),
+        metadata: {
+          run_id:           runId,
+          mismatch_count:   txMismatches.length,
+          has_dispute:      hasDispute,
+          has_ledger_gap:   hasLedgerGap,
+          provider_ref:     providerRef ?? null,
+        },
+      }, { onConflict: "transaction_id" });
+
+    if (error) {
+      console.error("[RECONCILIATION] settlement_states upsert failed:", { txId: tx.id, error: error.message });
+    } else {
+      updated++;
+    }
+  }
+
+  return updated;
+}
+
+// ── Internal write helpers ────────────────────────────────────────────────────
+
+async function writeItem(runId: string, item: {
+  transactionId:       string | null;
+  ledgerEntryId:       string | null;
+  externalStatementId: string | null;
+  matchStatus:         string;
+  varianceAmount:      number;
+  notes:               string | null;
+}): Promise<void> {
+  const { error } = await supabase.from("reconciliation_items").insert({
+    run_id:                runId,
+    transaction_id:        item.transactionId,
+    ledger_entry_id:       item.ledgerEntryId,
+    external_statement_id: item.externalStatementId,
+    match_status:          item.matchStatus,
+    variance_amount:       item.varianceAmount,
+    notes:                 item.notes,
+  });
+  if (error) console.error("[RECONCILIATION] writeItem failed:", error.message);
+}
+
+async function writeMismatch(runId: string, m: {
+  transactionId: string | null;
+  issueType:     string;
+  severity:      Severity;
+  description:   string;
+}): Promise<void> {
+  const { error } = await supabase.from("reconciliation_mismatches").insert({
+    run_id:         runId,
+    transaction_id: m.transactionId,
+    issue_type:     m.issueType,
+    severity:       m.severity,
+    description:    m.description,
+    resolved:       false,
+  });
+  if (error) console.error("[RECONCILIATION] writeMismatch failed:", error.message);
+}
+
+// ── Query API — settlement_states is the authoritative source ─────────────────
+// Other services must query these functions rather than reconstructing
+// reconciliation status from run logs or reconciliation_items.
+
+export async function getSettlementState(transactionId: string) {
+  const { data } = await supabase
+    .from("settlement_states")
+    .select("*")
+    .eq("transaction_id", transactionId)
+    .maybeSingle();
+  return data ?? null;
+}
+
+export async function getUnreconciledTransactions(limit = 100) {
+  const { data } = await supabase
+    .from("settlement_states")
+    .select("transaction_id, internal_status, external_status, final_state, last_checked_at, metadata")
+    .eq("final_state", "unreconciled")
+    .order("last_checked_at", { ascending: true })
+    .limit(limit);
+  return data ?? [];
+}
+
+export async function getDisputedTransactions(limit = 100) {
+  const { data } = await supabase
+    .from("settlement_states")
+    .select("transaction_id, internal_status, external_status, final_state, last_checked_at, metadata")
+    .eq("final_state", "dispute")
+    .order("last_checked_at", { ascending: true })
+    .limit(limit);
+  return data ?? [];
+}
+
+export async function getRecentRuns(limit = 20) {
+  const { data } = await supabase
+    .from("reconciliation_runs")
+    .select("id, run_type, status, started_at, completed_at, metadata")
+    .order("started_at", { ascending: false })
+    .limit(limit);
+  return data ?? [];
+}
+
+export async function getRunDetails(runId: string) {
+  const [run, items, mismatches] = await Promise.all([
+    supabase
+      .from("reconciliation_runs")
+      .select("*")
+      .eq("id", runId)
+      .single(),
+    supabase
+      .from("reconciliation_items")
+      .select("*, external_statements(id, source, external_reference, status, amount)")
+      .eq("run_id", runId)
+      .order("created_at", { ascending: true }),
+    supabase
+      .from("reconciliation_mismatches")
+      .select("*")
+      .eq("run_id", runId)
+      .order("created_at", { ascending: true }),
+  ]);
+
+  return {
+    run:        run.data   ?? null,
+    items:      items.data ?? [],
+    mismatches: mismatches.data ?? [],
+  };
+}
+
+export async function resolveMismatch(mismatchId: string, resolvedBy: string): Promise<void> {
+  const { error } = await supabase
+    .from("reconciliation_mismatches")
+    .update({ resolved: true })
+    .eq("id", mismatchId);
+
+  if (error) {
+    console.error("[RECONCILIATION] resolveMismatch failed:", error.message);
+    return;
+  }
+
+  await writeAuditLog({
+    action:     "reconciliation_mismatch_resolved",
+    userId:     resolvedBy,
+    entityId:   mismatchId,
+    entityType: "reconciliation_mismatch",
+    metadata:   { resolved_by: resolvedBy, resolved_at: new Date().toISOString() },
+  });
+}

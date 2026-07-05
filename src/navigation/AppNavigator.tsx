@@ -1,0 +1,352 @@
+import { createNativeStackNavigator } from "@react-navigation/native-stack";
+import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
+import { Ionicons } from "@expo/vector-icons";
+import { View, Text } from "react-native";
+
+import { HomeScreen } from "../screens/HomeScreen";
+import { ActivityScreen } from "../screens/ActivityScreen";
+import { ProfileScreen } from "../screens/ProfileScreen";
+import { OtherBankTransferScreen } from "../screens/OtherBankTransferScreen";
+import { ChiubaTransferScreen } from "../screens/ChiubaTransferScreen";
+import { TransferReviewScreen } from "../screens/TransferReviewScreen";
+import { TransferSuccessScreen } from "../screens/TransferSuccessScreen";
+import { WelcomeScreen } from "../screens/onboarding/WelcomeScreen";
+import { LoginScreen } from "../screens/onboarding/LoginScreen";
+import { GetStartedScreen } from "../screens/onboarding/GetStartedScreen";
+import { VerifyNumberScreen } from "../screens/onboarding/VerifyNumberScreen";
+import { VerifyIdentityScreen } from "../screens/onboarding/VerifyIdentityScreen";
+import { CreatePinScreen } from "../screens/onboarding/CreatePinScreen";
+import { SavingPurposeScreen } from "../screens/groupsavings/SavingPurposeScreen";
+import { HowItWorksScreen } from "../screens/groupsavings/HowItWorksScreen";
+import { AvailableGroupsScreen } from "../screens/groupsavings/AvailableGroupsScreen";
+import { GroupDetailsScreen } from "../screens/groupsavings/GroupDetailsScreen";
+import { JoinGroupScreen } from "../screens/groupsavings/JoinGroupScreen";
+import { ReviewConfirmScreen } from "../screens/groupsavings/ReviewConfirmScreen";
+import { JoinSuccessScreen } from "../screens/groupsavings/JoinSuccessScreen";
+import { GroupDashboardScreen } from "../screens/groupsavings/GroupDashboardScreen";
+import { EmergencyFundScreen } from "../screens/groupsavings/EmergencyFundScreen";
+import { AddMoneyGroupScreen } from "../screens/groupsavings/AddMoneyGroupScreen";
+import { NotificationInboxScreen } from "../screens/NotificationInboxScreen";
+import { ReceiptScreen } from "../screens/ReceiptScreen";
+import { GroupSavingHistoryScreen } from "../screens/groupsavings/GroupSavingHistoryScreen";
+import { AirtimeScreen } from "../screens/bills/AirtimeScreen";
+import { DataScreen } from "../screens/bills/DataScreen";
+import { TvScreen } from "../screens/bills/TvScreen";
+import { BillsScreen } from "../screens/bills/BillsScreen";
+import { BettingScreen } from "../screens/bills/BettingScreen";
+import { PaymentSuccessScreen } from "../screens/bills/PaymentSuccessScreen";
+import { PersonalProfileScreen } from "../screens/PersonalProfileScreen";
+import { BvnNinScreen } from "../screens/account/BvnNinScreen";
+import { ChangePhoneScreen } from "../screens/account/ChangePhoneScreen";
+import { ChangeEmailScreen } from "../screens/account/ChangeEmailScreen";
+import { EditProfileScreen } from "../screens/account/EditProfileScreen";
+import { LinkedAccountsScreen } from "../screens/account/LinkedAccountsScreen";
+import { SecurityScreen } from "../screens/account/SecurityScreen";
+import { ChangePinScreen } from "../screens/account/ChangePinScreen";
+import { ChangePasswordScreen } from "../screens/account/ChangePasswordScreen";
+import { NotificationsScreen } from "../screens/account/NotificationsScreen";
+import { HelpSupportScreen } from "../screens/support/HelpSupportScreen";
+import { ContactSupportScreen } from "../screens/support/ContactSupportScreen";
+import { MyTicketsScreen } from "../screens/support/MyTicketsScreen";
+
+import type { RootStackParamList, TabParamList } from "./types";
+
+const Tab = createBottomTabNavigator<TabParamList>();
+const Stack = createNativeStackNavigator<RootStackParamList>();
+
+function TabIcon({
+  name,
+  focused,
+  label,
+}: {
+  name: keyof typeof Ionicons.glyphMap;
+  focused: boolean;
+  label: string;
+}) {
+  return (
+    <View className="items-center pt-2">
+      <Ionicons name={name} size={24} color={focused ? "#07B33B" : "#BDBDBD"} />
+      <Text
+        numberOfLines={1}
+        className={`text-xs mt-1.5 ${focused ? "text-green-600 font-bold" : "text-gray-400"}`}
+        style={{ width: 60, textAlign: "center" }}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
+function MainTabs() {
+  return (
+    <Tab.Navigator
+      screenOptions={{
+        headerShown: false,
+        tabBarShowLabel: false,
+        tabBarStyle: {
+          backgroundColor: "#fff",
+          borderTopWidth: 1,
+          borderTopColor: "#F5F5F5",
+          height: 80,
+          paddingBottom: 12,
+          elevation: 0,
+          shadowOpacity: 0,
+        },
+      }}
+    >
+      <Tab.Screen
+        name="Home"
+        component={HomeScreen}
+        options={{
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              name={focused ? "home" : "home-outline"}
+              focused={focused}
+              label="Home"
+            />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="Activity"
+        component={ActivityScreen}
+        options={{
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              name={focused ? "receipt" : "receipt-outline"}
+              focused={focused}
+              label="Activity"
+            />
+          ),
+        }}
+      />
+      <Tab.Screen
+        name="Profile"
+        component={ProfileScreen}
+        options={{
+          tabBarIcon: ({ focused }) => (
+            <TabIcon
+              name={focused ? "person" : "person-outline"}
+              focused={focused}
+              label="Profile"
+            />
+          ),
+        }}
+      />
+    </Tab.Navigator>
+  );
+}
+
+export function AppNavigator() {
+  return (
+    <Stack.Navigator screenOptions={{ headerShown: false }}>
+      <Stack.Screen name="Welcome" component={WelcomeScreen} />
+      <Stack.Screen
+        name="Login"
+        component={LoginScreen}
+        options={{ animation: "fade" }}
+      />
+      <Stack.Screen
+        name="GetStarted"
+        component={GetStartedScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="VerifyNumber"
+        component={VerifyNumberScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="VerifyIdentity"
+        component={VerifyIdentityScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="CreatePin"
+        component={CreatePinScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen name="MainTabs" component={MainTabs} />
+      <Stack.Screen
+        name="OtherBankTransfer"
+        component={OtherBankTransferScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ChiubaTransfer"
+        component={ChiubaTransferScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="TransferReview"
+        component={TransferReviewScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="TransferSuccess"
+        component={TransferSuccessScreen}
+        options={{ animation: "fade", gestureEnabled: false }}
+      />
+      <Stack.Screen
+        name="SavingPurpose"
+        component={SavingPurposeScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="HowItWorks"
+        component={HowItWorksScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="AvailableGroups"
+        component={AvailableGroupsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="GroupDetails"
+        component={GroupDetailsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="JoinGroup"
+        component={JoinGroupScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ReviewConfirm"
+        component={ReviewConfirmScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="JoinSuccess"
+        component={JoinSuccessScreen}
+        options={{ animation: "fade", gestureEnabled: false }}
+      />
+      <Stack.Screen
+        name="GroupDashboard"
+        component={GroupDashboardScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="EmergencyFund"
+        component={EmergencyFundScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="AddMoneyGroup"
+        component={AddMoneyGroupScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="NotificationInbox"
+        component={NotificationInboxScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="GroupSavingHistory"
+        component={GroupSavingHistoryScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Receipt"
+        component={ReceiptScreen}
+        options={{ animation: "slide_from_bottom" }}
+      />
+      <Stack.Screen
+        name="Airtime"
+        component={AirtimeScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Data"
+        component={DataScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Tv"
+        component={TvScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Bills"
+        component={BillsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Betting"
+        component={BettingScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="PaymentSuccess"
+        component={PaymentSuccessScreen}
+        options={{ animation: "fade", gestureEnabled: false }}
+      />
+      <Stack.Screen
+        name="PersonalProfile"
+        component={PersonalProfileScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="BvnNin"
+        component={BvnNinScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ChangePhone"
+        component={ChangePhoneScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ChangeEmail"
+        component={ChangeEmailScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="EditProfile"
+        component={EditProfileScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="LinkedAccounts"
+        component={LinkedAccountsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Security"
+        component={SecurityScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ChangePin"
+        component={ChangePinScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ChangePassword"
+        component={ChangePasswordScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Notifications"
+        component={NotificationsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="HelpSupport"
+        component={HelpSupportScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ContactSupport"
+        component={ContactSupportScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="MyTickets"
+        component={MyTicketsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+    </Stack.Navigator>
+  );
+}

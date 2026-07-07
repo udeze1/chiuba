@@ -1,7 +1,10 @@
 # Migration Recovery — Checkpoint Status
 
-**Last updated:** 2026-07-06
-**Status:** ⏸ PAUSED — waiting on Docker Desktop to be installed and running with elevated privileges before continuing.
+**Last updated:** 2026-07-07
+**Status:** ⏸ PAUSED — Phase 1 (Codespaces setup) mostly complete. Waiting on the
+`SUPABASE_ACCESS_TOKEN` Codespaces secret to be added via the GitHub UI, then a
+Codespace to be launched from `recovery/migration-cleanup`, before Phase 2
+(resuming `db pull` and the rest of the recovery) can run.
 
 ## Why this exists
 
@@ -15,25 +18,69 @@ in the local filenames. This file tracks the recovery of that migration
 history using Supabase's officially documented recovery procedure
 (`migration repair` + `db pull`) — not an ad hoc fix.
 
+## Decision: moved to a cloud environment (Option 3)
+
+Docker Desktop on the local Windows machine proved unreliable across multiple
+attempts — first blocked by an elevated-privileges error, then (after Docker
+was reinstalled/started) its backend crashed mid-image-pull and became
+unresponsive (500 errors on every request). Rather than continue
+troubleshooting Docker Desktop locally, the recovery moved to **GitHub
+Codespaces**, which provides Docker via the `docker-in-docker` devcontainer
+feature. This sidesteps the local Docker instability entirely and lets
+`supabase db pull` run as originally intended — a full, mechanically-derived
+schema diff — rather than settling for a narrower, hand-verified fallback.
+
+## Backend integrity verified before switching environments
+
+Before committing to this pivot, a full read-only inventory of the live
+production schema was pulled directly (via the Supabase Management API's SQL
+query endpoint, bypassing Docker and the CLI entirely) and cross-checked
+against every tracked migration file. Result: **all previously completed
+backend work is fully intact** — 92 tables, 8 functions, 2 triggers, ~50
+enums, and every RLS policy/index created by the 4 substantive tracked
+migrations (KPI columns, `scheduler_runs`, `security_layer`,
+`group_behavior_intelligence`) matched exactly, with zero drift. Nothing run
+so far in this recovery (`migration repair`, failed `db pull`/`db dump`
+attempts) is capable of altering schema — `repair` only rewrites the CLI's
+own tracking table, and `pull`/`dump` are read-only.
+
+Separately, the held-aside `20260702_events_processed_at.sql` was verified
+**byte-for-byte already live in production** — its `processed_at` column
+(type, nullability, default) and all three index definitions (including
+`WHERE` clauses) exactly match what's already applied. This is now understood
+to be a confirmed instance of the same root cause: manually-applied,
+untracked migrations — not a hypothetical.
+
+Three tables (`authentication`, `identity_verification`, `users`) have RLS
+disabled — pre-existing, unrelated to this recovery, and already tracked on
+the separate pre-launch-blockers list ("re-enable RLS").
+
 ## Current state
 
-- `supabase/migrations/` contains only the **five** migrations that are
-  confirmed clean and fully synced with remote: `20260702_consent_records_v2`,
+- `supabase/migrations/` contains the **five** migrations confirmed clean and
+  fully synced with remote: `20260702_consent_records_v2`,
   `20260703_financial_metrics_kpi_columns`, `20260704_scheduler_runs`,
   `20260705_security_layer`, `20260706_group_behavior_intelligence`.
-- Two files are temporarily held **outside** the migrations folder, unmodified,
-  pending the next step:
+- The two files that were temporarily held in an external Windows temp folder
+  have been moved into **`supabase/migrations_pending/`** (inside the repo,
+  tracked in git) so they can no longer be lost to a laptop crash or a
+  cleared temp directory:
 
-  | File | Location | Why it's held |
-  |---|---|---|
-  | `20260702_events_processed_at.sql` | `C:\Users\DELL\AppData\Local\Temp\claude\C--Users-DELL-chiuba\9809fd2e-c969-4148-acf3-0b9688568502\scratchpad\migration_holding\` | Shared version `20260702` with `consent_records_v2` — needs `db pull` to generate a correctly, uniquely timestamped replacement. **Do not rename or delete — content preserved for comparison.** |
-  | `20260707_notification_platform_schema.sql` | same holding folder | The actual Milestone 1 work (renamed from `20260706` to avoid colliding with `group_behavior_intelligence`). Never applied. Moved aside only so `db pull` could run against a fully-reconciled folder. **This is the real goal — bring it back once the historical cleanup is done.** |
+  | File | Status |
+  |---|---|
+  | `20260702_events_processed_at.sql` | Verified byte-for-byte already live in production (see above). Needs a new, uniquely-timestamped filename (e.g. `20260708_events_processed_at.sql`) before being re-added to `supabase/migrations/`, since `20260702` collides with `20260702_consent_records_v2.sql`. **Do not rename in place yet** — the plan is to let the real `db pull` (run in the Codespace) generate the authoritative replacement; this file remains the comparison baseline. |
+  | `20260707_notification_platform_schema.sql` | Never applied. This is the actual Notification & Relationship Platform Milestone 1 work — the original goal of this entire detour. Move back into `supabase/migrations/` only after migration history is confirmed clean. |
 
+- All recovery work (this file, the two pending migrations, the devcontainer
+  config, and the in-progress `backend/src/lib/notificationTypes.ts`) is now
+  committed to the **`recovery/migration-cleanup`** branch and pushed to
+  `origin` (GitHub) — nothing is left only in a local temp folder.
 - No migration SQL has been executed against the database in this recovery
   process. Only the tracking table (`supabase_migrations.schema_migrations`)
   has been modified, via `migration repair`.
 - No file has been hand-authored as a substitute for `db pull`'s output —
-  explicitly ruled out; the official workflow is being followed as-is.
+  still explicitly ruled out now that a working Docker environment (via
+  Codespaces) is within reach; the official workflow is being followed as-is.
 
 ## Repair steps completed so far
 
@@ -43,53 +90,74 @@ history using Supabase's officially documented recovery procedure
 2. ✅ `supabase migration repair --status reverted 20260702001 --linked`
    — removed the orphaned, manually-inserted tracking row that had no valid
    local file (the root cause of the original `db push` blocking error).
-3. ✅ Verified with `supabase migration list` — `20260702`–`20260706` all show
-   matched; only the (now-isolated) `events_processed_at` gap and the new
-   `20260707` migration remain unmatched, exactly as expected.
-4. ⏸ `supabase db pull --linked` — attempted twice. First blocked by the local
-   version collision (fixed by moving `events_processed_at.sql` out). Second
-   attempt got past that check but failed needing a Docker-based shadow
-   database:
-   `failed to inspect docker image: ... the docker client must be run with
-   elevated privileges to connect`. **This is the current blocker.**
+3. ✅ Verified with `supabase migration list --linked` — `20260702`–`20260706`
+   all show matched; only the (now-isolated) `events_processed_at` gap and
+   the pending `20260707` migration remain unmatched, exactly as expected.
+   Re-confirmed again after the environment pivot — still clean.
+4. ⏸ `supabase db pull --linked` — attempted three times on the local
+   machine. First blocked by the local version collision (fixed by moving
+   `events_processed_at.sql` out). Second and third attempts got past that
+   check but failed on Docker Desktop itself (elevated-privileges error, then
+   a mid-pull backend crash). **Abandoned locally — moving to Codespaces
+   instead of further troubleshooting.**
+5. ✅ Phase 0 (git safety): both pending migration files moved from an
+   external temp folder into `supabase/migrations_pending/`, committed, and
+   pushed to `origin/recovery/migration-cleanup`.
+6. ✅ Phase 1 (Codespaces setup, in progress): `.devcontainer/devcontainer.json`
+   added (Node.js base image + `docker-in-docker` feature + Supabase CLI
+   install via `postCreateCommand`), committed and pushed
+   (`f6e52e4`). **Remaining:** add `SUPABASE_ACCESS_TOKEN` as a Codespaces
+   secret via the GitHub UI (Settings → Secrets and variables → Codespaces),
+   then launch a Codespace from the `recovery/migration-cleanup` branch.
 
-## Exact next command to run once Docker Desktop is installed and running (with elevated privileges if Windows requires it)
+## Exact next commands to run once the Codespace is up (Phase 2)
 
-From the project root:
+From the Codespace terminal, in order:
 
 ```
-cd C:\Users\DELL\chiuba
+supabase link --project-ref pjvspgmciblnmmulkena
+docker ps                          # confirm Docker actually works here
+mv supabase/migrations_pending/20260702_events_processed_at.sql supabase/migrations/
 supabase db pull --linked
 ```
 
-**Stop immediately after this command completes** — do not run `db push` or
-move any files yet. The next step is to compare the newly generated migration
-file against the preserved original
-(`...\migration_holding\20260702_events_processed_at.sql`) for equivalence,
-report the result, and only then decide whether to retire the old file.
+**Stop immediately after `db pull` completes** — do not run `db push` or move
+`20260707_notification_platform_schema.sql` yet. Compare the newly generated
+migration file against `20260702_events_processed_at.sql` (still present for
+comparison) for equivalence, report the result, and only then decide whether
+to retire the old file.
 
-## Remaining steps after `db pull` succeeds (unchanged from the original plan)
+## Remaining steps after `db pull` succeeds
 
 1. Compare the generated migration against the preserved
    `20260702_events_processed_at.sql`.
 2. If equivalent, retire the old file (exact method — delete vs. archive — to
    be confirmed at that point, not assumed).
-3. Run `supabase migration list` and `supabase db push --linked --dry-run` to
-   confirm the migration history is fully clean.
-4. Move `20260707_notification_platform_schema.sql` back into
-   `supabase/migrations/`.
+3. Run `supabase migration list --linked` and
+   `supabase db push --linked --dry-run` to confirm the migration history is
+   fully clean.
+4. Move `20260707_notification_platform_schema.sql` from
+   `supabase/migrations_pending/` into `supabase/migrations/`.
 5. Run `supabase db push --linked` to apply the Notification Platform
    Milestone 1 schema — the original goal of this entire detour.
 6. Verify the four new tables, enums, indexes, constraints, and RLS policies
    were created successfully (per the smoke-test queries already included at
-   the bottom of the migration file itself).
+   the bottom of the migration file itself, or via the same live-introspection
+   technique used earlier in this recovery).
+7. Commit the final, clean `supabase/migrations/` state, push, and merge
+   `recovery/migration-cleanup` back into `master`.
+8. Delete the Codespace once done (avoid lingering compute cost).
 
 ## Guardrails to keep honoring
 
 - No historical migration file gets renamed or deleted — only the new
-  `20260707` file was ever renamed, and only because it had zero prior
-  application history.
+  `20260707` file was ever renamed pre-commit, and only because it had zero
+  prior application history. The eventual rename of `20260702_events_processed_at.sql`
+  is expected and already documented above — it happens via `db pull`'s
+  output, not by hand.
 - No migration gets hand-authored as a substitute for official tooling output.
-- RLS enablement status (`20260705_security_layer.sql`'s actual effect) remains
-  a separate, deliberately deferred decision — not to be bundled into this
-  cleanup.
+- RLS enablement status for `authentication`, `identity_verification`, and
+  `users` remains a separate, deliberately deferred decision — not to be
+  bundled into this cleanup.
+- No secret (Supabase access token, service role key, DB password) is ever
+  committed to git — Codespaces secrets are used instead.

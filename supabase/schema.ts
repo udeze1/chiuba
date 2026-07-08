@@ -1,4 +1,4 @@
-﻿export type Json =
+export type Json =
   | string
   | number
   | boolean
@@ -11,6 +11,31 @@ export type Database = {
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
     PostgrestVersion: "14.4"
+  }
+  graphql_public: {
+    Tables: {
+      [_ in never]: never
+    }
+    Views: {
+      [_ in never]: never
+    }
+    Functions: {
+      graphql: {
+        Args: {
+          extensions?: Json
+          operationName?: string
+          query?: string
+          variables?: Json
+        }
+        Returns: Json
+      }
+    }
+    Enums: {
+      [_ in never]: never
+    }
+    CompositeTypes: {
+      [_ in never]: never
+    }
   }
   public: {
     Tables: {
@@ -1246,6 +1271,36 @@ export type Database = {
         }
         Relationships: []
       }
+      device_tokens: {
+        Row: {
+          active: boolean
+          created_at: string
+          id: string
+          last_seen_at: string
+          platform: string
+          token: string
+          user_id: string
+        }
+        Insert: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          last_seen_at?: string
+          platform: string
+          token: string
+          user_id: string
+        }
+        Update: {
+          active?: boolean
+          created_at?: string
+          id?: string
+          last_seen_at?: string
+          platform?: string
+          token?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
       devices: {
         Row: {
           created_at: string | null
@@ -1947,6 +2002,177 @@ export type Database = {
           status?: string
           updated_at?: string | null
           updated_by?: string | null
+        }
+        Relationships: []
+      }
+      group_behavior_metrics: {
+        Row: {
+          avg_peer_trust_score: number
+          avg_recovery_speed_days: number
+          best_group_timing_score: number
+          commitment_score: number
+          computed_at: string
+          consistency_across_groups: number
+          consistency_flag: boolean
+          contribution_timing_score: number
+          contributions_made: number
+          contributions_missed: number
+          contributions_total: number
+          created_at: string
+          cycle_completion_rate: number
+          cycle_multiplier: number
+          cycles_abandoned: number
+          cycles_active: number
+          cycles_completed: number
+          diminishing_returns_active: boolean
+          early_position_rate: number | null
+          early_positions_taken: number
+          group_behavior_score: number
+          group_trust_band: Database["public"]["Enums"]["group_trust_band_type"]
+          groups_abandoned_count: number
+          groups_completed: number
+          groups_joined: number
+          groups_organized: number
+          groups_with_data: number
+          groups_with_position_data: number
+          high_trust_peer_count: number
+          id: string
+          idempotency_key: string | null
+          inputs_snapshot: Json | null
+          is_cold_start: boolean
+          late_positions_taken: number
+          leadership_roles_held: number
+          max_consecutive_on_time: number
+          minimum_cycles_reached: boolean
+          minimum_group_data_reached: boolean
+          neutral_positions_taken: number
+          payout_seeking_flag: boolean
+          post_payout_continuation: boolean
+          recovery_after_escalation: number
+          recovery_events: number
+          recovery_proactivity_score: number
+          recovery_without_escalation: number
+          renewal_rate: number
+          social_capital_score: number
+          updated_at: string
+          user_id: string
+          vouching_events: number
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+          worst_group_timing_score: number
+        }
+        Insert: {
+          avg_peer_trust_score?: number
+          avg_recovery_speed_days?: number
+          best_group_timing_score?: number
+          commitment_score?: number
+          computed_at?: string
+          consistency_across_groups?: number
+          consistency_flag?: boolean
+          contribution_timing_score?: number
+          contributions_made?: number
+          contributions_missed?: number
+          contributions_total?: number
+          created_at?: string
+          cycle_completion_rate?: number
+          cycle_multiplier?: number
+          cycles_abandoned?: number
+          cycles_active?: number
+          cycles_completed?: number
+          diminishing_returns_active?: boolean
+          early_position_rate?: number | null
+          early_positions_taken?: number
+          group_behavior_score?: number
+          group_trust_band?: Database["public"]["Enums"]["group_trust_band_type"]
+          groups_abandoned_count?: number
+          groups_completed?: number
+          groups_joined?: number
+          groups_organized?: number
+          groups_with_data?: number
+          groups_with_position_data?: number
+          high_trust_peer_count?: number
+          id?: string
+          idempotency_key?: string | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean
+          late_positions_taken?: number
+          leadership_roles_held?: number
+          max_consecutive_on_time?: number
+          minimum_cycles_reached?: boolean
+          minimum_group_data_reached?: boolean
+          neutral_positions_taken?: number
+          payout_seeking_flag?: boolean
+          post_payout_continuation?: boolean
+          recovery_after_escalation?: number
+          recovery_events?: number
+          recovery_proactivity_score?: number
+          recovery_without_escalation?: number
+          renewal_rate?: number
+          social_capital_score?: number
+          updated_at?: string
+          user_id: string
+          vouching_events?: number
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+          worst_group_timing_score?: number
+        }
+        Update: {
+          avg_peer_trust_score?: number
+          avg_recovery_speed_days?: number
+          best_group_timing_score?: number
+          commitment_score?: number
+          computed_at?: string
+          consistency_across_groups?: number
+          consistency_flag?: boolean
+          contribution_timing_score?: number
+          contributions_made?: number
+          contributions_missed?: number
+          contributions_total?: number
+          created_at?: string
+          cycle_completion_rate?: number
+          cycle_multiplier?: number
+          cycles_abandoned?: number
+          cycles_active?: number
+          cycles_completed?: number
+          diminishing_returns_active?: boolean
+          early_position_rate?: number | null
+          early_positions_taken?: number
+          group_behavior_score?: number
+          group_trust_band?: Database["public"]["Enums"]["group_trust_band_type"]
+          groups_abandoned_count?: number
+          groups_completed?: number
+          groups_joined?: number
+          groups_organized?: number
+          groups_with_data?: number
+          groups_with_position_data?: number
+          high_trust_peer_count?: number
+          id?: string
+          idempotency_key?: string | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean
+          late_positions_taken?: number
+          leadership_roles_held?: number
+          max_consecutive_on_time?: number
+          minimum_cycles_reached?: boolean
+          minimum_group_data_reached?: boolean
+          neutral_positions_taken?: number
+          payout_seeking_flag?: boolean
+          post_payout_continuation?: boolean
+          recovery_after_escalation?: number
+          recovery_events?: number
+          recovery_proactivity_score?: number
+          recovery_without_escalation?: number
+          renewal_rate?: number
+          social_capital_score?: number
+          updated_at?: string
+          user_id?: string
+          vouching_events?: number
+          window_end?: string
+          window_start?: string
+          window_type?: Database["public"]["Enums"]["window_type"]
+          worst_group_timing_score?: number
         }
         Relationships: []
       }
@@ -2660,6 +2886,142 @@ export type Database = {
             columns: ["user_id"]
             isOneToOne: false
             referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      notification_dead_letter: {
+        Row: {
+          created_at: string
+          final_failure_reason: string
+          id: string
+          notification_id: string
+          ops_alerted_at: string | null
+          resolved_at: string | null
+        }
+        Insert: {
+          created_at?: string
+          final_failure_reason: string
+          id?: string
+          notification_id: string
+          ops_alerted_at?: string | null
+          resolved_at?: string | null
+        }
+        Update: {
+          created_at?: string
+          final_failure_reason?: string
+          id?: string
+          notification_id?: string
+          ops_alerted_at?: string | null
+          resolved_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "notification_dead_letter_notification_id_fkey"
+            columns: ["notification_id"]
+            isOneToOne: false
+            referencedRelation: "notifications"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      notification_preferences: {
+        Row: {
+          category: Database["public"]["Enums"]["notification_category_type"]
+          email_enabled: boolean
+          push_enabled: boolean
+          sms_enabled: boolean
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          category: Database["public"]["Enums"]["notification_category_type"]
+          email_enabled?: boolean
+          push_enabled?: boolean
+          sms_enabled?: boolean
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          category?: Database["public"]["Enums"]["notification_category_type"]
+          email_enabled?: boolean
+          push_enabled?: boolean
+          sms_enabled?: boolean
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      notifications: {
+        Row: {
+          attempt_count: number
+          category: Database["public"]["Enums"]["notification_category_type"]
+          channel: Database["public"]["Enums"]["notification_channel_type"]
+          created_at: string
+          dedup_key: string
+          delivered_at: string | null
+          event_id: string | null
+          event_type: string
+          failed_reason: string | null
+          id: string
+          opened_at: string | null
+          priority: Database["public"]["Enums"]["notification_priority_type"]
+          quiet_hours_deferred: boolean
+          rendered_copy: string
+          sent_at: string | null
+          status: Database["public"]["Enums"]["notification_status_type"]
+          template_id: string
+          template_variables: Json
+          user_id: string
+        }
+        Insert: {
+          attempt_count?: number
+          category: Database["public"]["Enums"]["notification_category_type"]
+          channel: Database["public"]["Enums"]["notification_channel_type"]
+          created_at?: string
+          dedup_key: string
+          delivered_at?: string | null
+          event_id?: string | null
+          event_type: string
+          failed_reason?: string | null
+          id?: string
+          opened_at?: string | null
+          priority: Database["public"]["Enums"]["notification_priority_type"]
+          quiet_hours_deferred?: boolean
+          rendered_copy: string
+          sent_at?: string | null
+          status?: Database["public"]["Enums"]["notification_status_type"]
+          template_id: string
+          template_variables?: Json
+          user_id: string
+        }
+        Update: {
+          attempt_count?: number
+          category?: Database["public"]["Enums"]["notification_category_type"]
+          channel?: Database["public"]["Enums"]["notification_channel_type"]
+          created_at?: string
+          dedup_key?: string
+          delivered_at?: string | null
+          event_id?: string | null
+          event_type?: string
+          failed_reason?: string | null
+          id?: string
+          opened_at?: string | null
+          priority?: Database["public"]["Enums"]["notification_priority_type"]
+          quiet_hours_deferred?: boolean
+          rendered_copy?: string
+          sent_at?: string | null
+          status?: Database["public"]["Enums"]["notification_status_type"]
+          template_id?: string
+          template_variables?: Json
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "notifications_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: false
+            referencedRelation: "events"
             referencedColumns: ["id"]
           },
         ]
@@ -5039,6 +5401,12 @@ export type Database = {
         | "provider_switch"
         | "reversal"
       group_status: "forming" | "active" | "paused" | "completed" | "dissolved"
+      group_trust_band_type:
+        | "unproven"
+        | "emerging"
+        | "consistent"
+        | "reliable"
+        | "anchor"
       group_visibility: "private" | "public"
       identity_class_type:
         | "emerging"
@@ -5068,6 +5436,31 @@ export type Database = {
         | "removed"
         | "left"
         | "completed"
+      notification_category_type:
+        | "group_contributions"
+        | "payouts"
+        | "group_activity"
+        | "low_balance"
+        | "transaction_alerts"
+        | "security_alerts"
+        | "monthly_statements"
+        | "receipts"
+        | "promotions"
+      notification_channel_type:
+        | "push"
+        | "sms"
+        | "whatsapp"
+        | "email"
+        | "in_app"
+      notification_priority_type: "critical" | "high" | "normal" | "low"
+      notification_status_type:
+        | "queued"
+        | "sent"
+        | "delivered"
+        | "opened"
+        | "clicked"
+        | "failed"
+        | "dead_letter"
       operation_type_enum:
         | "deposit"
         | "withdrawal"
@@ -5290,6 +5683,9 @@ export type CompositeTypes<
     : never
 
 export const Constants = {
+  graphql_public: {
+    Enums: {},
+  },
   public: {
     Enums: {
       account_owner_type: ["user", "group", "system"],
@@ -5431,6 +5827,13 @@ export const Constants = {
         "reversal",
       ],
       group_status: ["forming", "active", "paused", "completed", "dissolved"],
+      group_trust_band_type: [
+        "unproven",
+        "emerging",
+        "consistent",
+        "reliable",
+        "anchor",
+      ],
       group_visibility: ["private", "public"],
       identity_class_type: [
         "emerging",
@@ -5463,6 +5866,28 @@ export const Constants = {
         "removed",
         "left",
         "completed",
+      ],
+      notification_category_type: [
+        "group_contributions",
+        "payouts",
+        "group_activity",
+        "low_balance",
+        "transaction_alerts",
+        "security_alerts",
+        "monthly_statements",
+        "receipts",
+        "promotions",
+      ],
+      notification_channel_type: ["push", "sms", "whatsapp", "email", "in_app"],
+      notification_priority_type: ["critical", "high", "normal", "low"],
+      notification_status_type: [
+        "queued",
+        "sent",
+        "delivered",
+        "opened",
+        "clicked",
+        "failed",
+        "dead_letter",
       ],
       operation_type_enum: [
         "deposit",

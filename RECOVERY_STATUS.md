@@ -61,6 +61,10 @@ the separate pre-launch-blockers list ("re-enable RLS").
   fully synced with remote: `20260702_consent_records_v2`,
   `20260703_financial_metrics_kpi_columns`, `20260704_scheduler_runs`,
   `20260705_security_layer`, `20260706_group_behavior_intelligence`.
+- Plus a **sixth**, `20260701_consent_records`, added 2026-07-07 as a
+  reconstructed baseline for the missing `CREATE TABLE consent_records` (see
+  "New finding" below). Not yet repaired into the remote tracking table —
+  that's the new first step of Phase 2.
 - The two files that were temporarily held in an external Windows temp folder
   have been moved into **`supabase/migrations_pending/`** (inside the repo,
   tracked in git) so they can no longer be lost to a laptop crash or a
@@ -110,6 +114,61 @@ the separate pre-launch-blockers list ("re-enable RLS").
    secret via the GitHub UI (Settings → Secrets and variables → Codespaces),
    then launch a Codespace from the `recovery/migration-cleanup` branch.
 
+## New finding (2026-07-07): missing consent_records base table
+
+`db pull`'s shadow-database replay reached `20260702_consent_records_v2.sql`
+and failed — it runs `ALTER TABLE consent_records ...` before
+`consent_records` exists in the empty shadow DB. Investigated whether the
+original `CREATE TABLE consent_records` migration exists anywhere in git
+history (`git log --all -p` across all branches): **it does not.** The repo
+has only 4 commits total, and the earliest one already contains
+`20260702_consent_records_v2.sql` as the first consent-related file. This is
+the same root cause as the rest of this recovery — `consent_records` was
+created directly via the SQL Editor and never captured as a migration file.
+
+**Fix:** added `supabase/migrations/20260701_consent_records.sql`, a
+reconstructed baseline `CREATE TABLE`, derived (not guessed) from three
+cross-checked sources: (1) every precondition `20260702_consent_records_v2.sql`
+requires of the columns it renames/reads (`granted`, `source`, `created_at`),
+(2) the exact nullability of every untouched column as already captured in
+`supabase/schema.ts`'s generated types for the live production shape, and (3)
+this repo's established conventions (`id UUID PRIMARY KEY DEFAULT
+gen_random_uuid()`, `user_id UUID NOT NULL REFERENCES auth.users(id) ON
+DELETE CASCADE`, `created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`) from
+`20260706_group_behavior_intelligence.sql`. The reconstructed shadow-replay
+result matches `schema.ts`'s production nullability on every column. Any
+constraint/index this reconstruction doesn't capture exactly (e.g. a unique
+constraint) is not a risk — `db pull` will surface it as a follow-up
+generated migration, the same mechanism already relied on for
+`events_processed_at`.
+
+This file must be marked applied via `migration repair` (never executed
+against production, same as the four already-repaired migrations) — see
+step 0 below, added ahead of the original Phase 2 command list.
+
+**Correction (same day):** the first draft of this file included
+`user_id UUID NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE`, copied
+from `20260706_group_behavior_intelligence.sql`'s convention without
+checking whether it actually applies to `consent_records`. It doesn't —
+`schema.ts`'s generated `Relationships: []` for `consent_records` confirms
+production has **no foreign key constraint** on this table. Removed the FK;
+`user_id` is now a plain `UUID NOT NULL`.
+
+**Verification honesty check** — what's actually confirmed vs. inferred:
+- Confirmed (mechanically, from the v2 migration script + `schema.ts`):
+  the 6 baseline columns and their nullability satisfy every
+  precondition `20260702_consent_records_v2.sql` requires, and match
+  production's final nullability exactly.
+- Confirmed no FK: `schema.ts` `Relationships: []`.
+- **Not verified — no production read access available in this session:**
+  indexes, unique constraints, and triggers on `consent_records` (`schema.ts`
+  doesn't encode these; only tracked migrations were grep'd, which by
+  definition can't see anything applied out-of-band via the SQL Editor —
+  the same blind spot this whole recovery exists because of). Any of these,
+  if they exist, will surface as a follow-up migration when `db pull` diffs
+  the shadow-replayed schema against the real remote schema — not silently
+  lost.
+
 ## Exact next commands to run once the Codespace is up (Phase 2)
 
 From the Codespace terminal, in order:
@@ -117,6 +176,7 @@ From the Codespace terminal, in order:
 ```
 supabase link --project-ref pjvspgmciblnmmulkena
 docker ps                          # confirm Docker actually works here
+supabase migration repair --status applied 20260701 --linked
 mv supabase/migrations_pending/20260702_events_processed_at.sql supabase/migrations/
 supabase db pull --linked
 ```

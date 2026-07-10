@@ -57,6 +57,8 @@ export function NotificationsScreen({
 
   const [transactionAlerts, setTransactionAlerts] = useState(true);
   const [securityAlerts, setSecurityAlerts] = useState(true);
+  const [accountVerification, setAccountVerification] = useState(true);
+  const [supportUpdates, setSupportUpdates] = useState(true);
 
   const [monthlyStatements, setMonthlyStatements] = useState(false);
   const [receipts, setReceipts] = useState(true);
@@ -122,6 +124,18 @@ export function NotificationsScreen({
             subtitle="When balance is insufficient"
             value={lowBalance}
             onToggle={setLowBalance}
+          />
+          <NotifToggle
+            title="Account & Verification"
+            subtitle="KYC status, identity checks, account tier"
+            value={accountVerification}
+            onToggle={setAccountVerification}
+          />
+          <NotifToggle
+            title="Support Updates"
+            subtitle="Replies and updates on your support tickets"
+            value={supportUpdates}
+            onToggle={setSupportUpdates}
           />
         </View>
 

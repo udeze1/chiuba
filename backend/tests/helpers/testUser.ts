@@ -1,0 +1,76 @@
+import { supabase } from "../../src/lib/supabase";
+
+// Disposable, clearly-labeled real users for integration tests — created
+// through the same create_user_onboarding RPC auth.ts's /register route
+// uses, so tests exercise the same profiles/accounts row shape real users
+// get. Never deleted: notifications and notification_deliveries this suite
+// creates are real ledger rows, and notification_deliveries → notifications
+// has NO ACTION (not CASCADE) on delete specifically so nothing —
+// including a cascading auth.users delete — can ever remove a notification
+// once it exists (CLAUDE.md §14: "no deletion of ledger records"). Trying to
+// delete these test users back out would either violate that guarantee or
+// fail outright once a test has generated a notification. Test users are
+// named/emailed with a "zz-test-notif-" prefix so they're trivially
+// filterable out of any real reporting.
+export type TestUser = {
+  userId: string;
+  phone: string;
+  email: string;
+};
+
+let counter = 0;
+
+export async function createTestUser(label: string, opts: { withDeviceToken?: boolean; withPhone?: boolean } = {}): Promise<TestUser> {
+  const { withDeviceToken = false, withPhone = true } = opts;
+  const unique = `${Date.now()}${counter++}`;
+  const phone = `+2347${unique.slice(-9).padStart(9, "0")}`;
+  const email = `zz-test-notif-${label}-${unique}@chiuba.test`;
+
+  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
+    phone,
+    email,
+    password: "TestPass123!",
+    phone_confirm: true,
+    email_confirm: true,
+  });
+  if (authError || !authData.user) {
+    throw new Error(`[testUser] Failed to create auth user: ${authError?.message}`);
+  }
+  const userId = authData.user.id;
+
+  const accountNumber = unique.slice(-10).padStart(10, "0");
+  const referralCode = `ZZT-${unique.slice(-6)}`;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { error: rpcError } = await (supabase as any).rpc("create_user_onboarding", {
+    p_user_id: userId,
+    p_phone: phone,
+    p_email: email,
+    p_full_name: `ZZ_TEST_FIXTURE (${label})`,
+    p_account_number: accountNumber,
+    p_referral_code: referralCode,
+  });
+  if (rpcError) {
+    await supabase.auth.admin.deleteUser(userId); // safe here — nothing ledger-bearing exists yet
+    throw new Error(`[testUser] Onboarding failed: ${rpcError.message}`);
+  }
+
+  // Onboarding always sets a phone number. Some tests need a user with NO
+  // reachable channel at all (to exercise the real "no delivery target"
+  // failure path, not a fabricated one) — null it out for those.
+  if (!withPhone) {
+    await supabase.from("profiles").update({ phone_number: null }).eq("user_id", userId);
+  }
+
+  if (withDeviceToken) {
+    await supabase.from("device_tokens").insert({
+      user_id: userId,
+      token: `zz-test-device-token-${unique}`,
+      platform: "ios",
+      active: true,
+      last_seen_at: new Date().toISOString(),
+    });
+  }
+
+  return { userId, phone, email };
+}

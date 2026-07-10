@@ -331,6 +331,20 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
       reason,
     });
 
+    // Notification fan-out (2026-07-10, follow-up from the Emotional
+    // Communication Layer review — IG-03 needed a real `reason` to stop
+    // shipping a copy stub). logAdminAction() above is the compliance audit
+    // trail; this is the separate events-table write eventProcessor.ts
+    // consumes for user-facing notifications.
+    await emitEvent({
+      eventType: "kyc_rejected",
+      aggregateId: kycUserId,
+      aggregateType: "user",
+      payload: { reason },
+      initiatedBy: req.userId,
+      source: "admin",
+    });
+
     res.json({ success: true, message: "KYC rejected." });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "KYC rejection failed" });

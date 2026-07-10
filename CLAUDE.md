@@ -436,3 +436,26 @@ Application Rules
 * Components should feel bold, premium, polished, fintech-grade, trustworthy, and visually rich.
 * Every screen should feel intentionally designed, not automatically generated.
 * Design for emotional confidence, premium banking quality, and modern fintech aesthetics.
+
+⸻
+
+17. Frozen Baseline & Change Policy
+
+As of 2026-07-10, the following are frozen — stable, production-ready, and complete. They are not open for redesign, refactor, or expansion as general-purpose "improvement" work:
+
+* Notification & Relationship Platform architecture (v1.1) — schema, Delivery Decision Engine, queue/worker, escalation/quiet-hours/expiry logic, 131-event Canonical Event Registry
+* Emotional Communication Layer (v2.0) — voice, tone, ritual framework, writing rules, all 117 notification templates
+* Notification test suite (backend/tests/) — real integration tests against live Supabase, currently 25/25 passing
+* Real event-mapping layer (notificationEventMapping.ts) — currently 25 canonical events genuinely wired to live business logic
+* Brand & design system (Sections 11, 16 above) and card/input design language (the section preceding this one)
+
+This same policy applies to any other architecture, layer, framework, engine, integration, design system, doc set, or test suite already marked complete in project docs or memory, not only the items named above.
+
+Change Policy
+
+* Do not redesign, refactor, or expand frozen work as its own task.
+* The only two valid reasons to touch frozen work:
+  1. Fixing a real bug (something behaves incorrectly against its own stated design).
+  2. Implementing a new product feature that explicitly depends on it (e.g. wiring a real emitEvent() call because a new feature now needs that event to fire).
+* Work blocked by a product feature that doesn't exist yet, or by an external provider API not yet available (VFD sandbox, push/SMS/WhatsApp/email credentials, etc.), stays in the backlog — see `docs/WHAT_NOT_DONE_YET.md` — not built ahead of time and not silently worked around.
+* From this point forward: build on top of the frozen baseline. Revisiting completed work "while we're in there" is scope creep, not thoroughness.

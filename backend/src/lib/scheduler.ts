@@ -10,6 +10,7 @@ import { runMetricsPipeline } from "./metrics";
 import { runCapacityPipeline } from "./capacity";
 import { runGroupBehaviorPipeline } from "./groupBehavior";
 import { runTrustPipeline } from "./trust";
+import { processNotificationQueue } from "./notificationQueue";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -124,6 +125,22 @@ const JOBS: JobDef[] = [
     description: "Financial Identity computation: synthesize all 5 upstream layers into user Financial Identity profiles",
     timeoutMs:   20 * 60 * 1000,    // 20 minutes — batch operation across all users
     run:         () => runFinancialIdentityPipeline(),
+  },
+  {
+    name:        "notification_dispatch",
+    schedule:    "* * * * *",        // every minute — Section 3's cron lane; see notificationQueue.ts for why this
+                                      // substitutes for a persistent Realtime lane in this pass (near-instant
+                                      // dispatch without the added operational risk of a websocket consumer)
+    timezone:    "Africa/Lagos",
+    description: "Notification dispatch: send queued notification_deliveries rows, retry per tier ladder, dead-letter on exhaustion (Section 3, 8, 9)",
+    timeoutMs:   45 * 1000,          // 45 seconds — must stay well under the 1-minute cadence
+    run:         async () => {
+      const result = await processNotificationQueue(200);
+      return {
+        success: result.failed === 0 && result.deadLettered === 0,
+        errors: result.deadLettered > 0 ? [`${result.deadLettered} notification(s) dead-lettered — see notification_dead_letter`] : [],
+      };
+    },
   },
 ];
 

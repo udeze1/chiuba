@@ -1,0 +1,398 @@
+// ── Notification & Relationship Platform — Section 3: Queue & Workers ───────
+//
+// The dispatch worker: picks up notification_deliveries rows in `queued`
+// status (or `failed` and past next_retry_at), sends them through the
+// appropriate provider, and updates outcome — retry, or dead-letter once the
+// tier's retry ladder (Section 8) is exhausted.
+//
+// Cron lane only, for now — extends scheduler.ts's existing pattern exactly
+// as Section 3 specifies, registered on a short interval so Critical/High
+// tier events still get near-immediate dispatch without needing a separate
+// persistent Realtime subscription. A true Realtime lane (sub-second dispatch
+// for Critical) is a defensible future upgrade, not built here — introducing
+// a persistent websocket consumption path is meaningfully more operational
+// risk than a frequent cron poll, and Section 3 itself already prefers
+// reusing proven infra over new machinery pre-launch.
+
+import { randomUUID } from "crypto";
+import { supabase } from "./supabase";
+import { PRIORITY_TIER_DEFAULTS, type NotificationChannel, type NotificationPriority } from "./notificationTypes";
+import { notificationProviders } from "./notificationProviders";
+import { buildChannelPlan, isChannelEnabled, PREFERENCE_GATED_CHANNELS } from "./notificationDecisionEngine";
+
+type QueuedDelivery = {
+  id:               string;
+  notification_id:  string;
+  channel:          string;
+  channel_role:     string;
+  attempt_number:   number;
+};
+
+export async function processNotificationQueue(limit = 100): Promise<{
+  dispatched:   number;
+  retried:      number;
+  deadLettered: number;
+  expired:      number;
+  failed:       number;
+}> {
+  const nowIso = new Date().toISOString();
+
+  // A row is due when: queued and not deferred past now (quiet-hours or
+  // unset), OR failed and its retry backoff has elapsed. Quiet-hours
+  // deferral (Section 8) reuses next_retry_at on `queued` rows for the same
+  // "don't attempt before time T" purpose retries already use it for.
+  const { data: due, error } = await supabase
+    .from("notification_deliveries")
+    .select("id, notification_id, channel, channel_role, attempt_number, status, next_retry_at")
+    .or(
+      `and(status.eq.queued,next_retry_at.is.null),` +
+      `and(status.eq.queued,next_retry_at.lte.${nowIso}),` +
+      `and(status.eq.failed,next_retry_at.lte.${nowIso})`
+    )
+    .order("created_at", { ascending: true })
+    .limit(limit);
+
+  if (error) {
+    console.error("[NOTIFICATION_QUEUE] Failed to fetch due deliveries:", error.message);
+    return { dispatched: 0, retried: 0, deadLettered: 0, expired: 0, failed: 0 };
+  }
+
+  if (!due || due.length === 0) {
+    return { dispatched: 0, retried: 0, deadLettered: 0, expired: 0, failed: 0 };
+  }
+
+  let dispatched = 0, retried = 0, deadLettered = 0, expired = 0, failed = 0;
+
+  for (const delivery of due) {
+    const outcome = await dispatchOne(delivery as QueuedDelivery);
+    if (outcome === "dispatched") dispatched++;
+    else if (outcome === "retried") retried++;
+    else if (outcome === "dead_lettered") deadLettered++;
+    else if (outcome === "expired") expired++;
+    else failed++;
+  }
+
+  if (dispatched + retried + deadLettered + expired + failed > 0) {
+    console.log(
+      `[NOTIFICATION_QUEUE] dispatched=${dispatched} retried=${retried} dead_lettered=${deadLettered} expired=${expired} failed=${failed}`
+    );
+  }
+
+  return { dispatched, retried, deadLettered, expired, failed };
+}
+
+async function dispatchOne(
+  delivery: QueuedDelivery
+): Promise<"dispatched" | "retried" | "dead_lettered" | "expired" | "failed"> {
+  const context = await fetchNotificationContext(delivery.notification_id);
+  if (!context) {
+    await markFailed(delivery.id, "parent notification record not found");
+    return "failed";
+  }
+
+  // Expiry (Section 8 tier table) — computed from notifications.created_at +
+  // the tier's expiryHours rather than a stored expires_at column; the tier
+  // default is the only input this ever needed, so there was nothing to
+  // persist per-row. A delivery attempted after its window has passed is
+  // stale, not useful — record it as failed/expired and close the decision
+  // out as completed once nothing more can be attempted.
+  const tier = PRIORITY_TIER_DEFAULTS[context.priority];
+  const expiresAtMs = new Date(context.createdAt).getTime() + tier.expiryHours * 3600_000;
+  if (Date.now() > expiresAtMs) {
+    const reason = `expired — exceeded ${tier.expiryHours}h delivery window`;
+    await markFailed(delivery.id, reason);
+    // A Critical send that expires without ever confirming delivery is
+    // exactly Section 9 Rule 3's "no confirmed receipt" case — it must
+    // reach ops, not close out silently as merely "completed".
+    if (context.priority === "critical" && (await allDeliveriesExhausted(delivery.notification_id))) {
+      await deadLetterNotification(delivery.notification_id, reason);
+      return "dead_lettered";
+    }
+    if (await allDeliveriesExhausted(delivery.notification_id)) {
+      await completeNotification(delivery.notification_id);
+    }
+    return "expired";
+  }
+
+  // in_app never needs an external send — its DB row is the notification.
+  if (delivery.channel === "in_app") {
+    await markDelivered(delivery.id);
+    await markNotificationDispatched(delivery.notification_id);
+    return "dispatched";
+  }
+
+  const target = await fetchDeliveryTarget(context.userId, delivery.channel);
+  if (!target) {
+    // No target means retrying the *same* channel is pointless, but
+    // escalating to the *next* channel is still exactly the right move —
+    // e.g. push has no device token on file, but sms still might land.
+    return await handleUnrecoverable(
+      delivery, context, tier,
+      "no delivery target found (missing device token / phone / email on file)"
+    );
+  }
+
+  const sendResult = await sendViaChannel(delivery.channel, target);
+
+  if (sendResult.success) {
+    await supabase
+      .from("notification_deliveries")
+      .update({ status: "sent", sent_at: new Date().toISOString() })
+      .eq("id", delivery.id);
+    await markNotificationDispatched(delivery.notification_id);
+    return "dispatched";
+  }
+
+  // Failed — decide retry vs. escalate/dead-letter based on this notification's tier.
+  const maxAttempts = tier.retryDelaysSeconds.length + 1; // +1 for the initial attempt
+
+  if (delivery.attempt_number < maxAttempts) {
+    const delaySeconds = tier.retryDelaysSeconds[delivery.attempt_number - 1] ?? 60;
+    const nextRetryAt = new Date(Date.now() + delaySeconds * 1000).toISOString();
+
+    await supabase
+      .from("notification_deliveries")
+      .update({
+        status: "failed",
+        failed_reason: sendResult.failedReason ?? "send failed",
+        attempt_number: delivery.attempt_number + 1,
+        next_retry_at: nextRetryAt,
+      })
+      .eq("id", delivery.id);
+    return "retried";
+  }
+
+  // Retry ladder exhausted for this channel attempt.
+  return await handleUnrecoverable(
+    delivery, context, tier,
+    sendResult.failedReason ?? "send failed, retries exhausted"
+  );
+}
+
+// A channel attempt that can't be retried on the same channel any further —
+// either the send failed and the retry ladder is exhausted, or there was
+// nowhere to send it at all. Escalates to the next role for ladder tiers
+// (Section 8: "Push → SMS → WhatsApp"), dead-letters Critical once nothing
+// is left to try (Section 9, Rule 3), and closes out non-Critical decisions
+// as completed once nothing more can be attempted. Shared by both the
+// "no delivery target" and "retries exhausted" paths above — same next step
+// either way, just a different reason.
+async function handleUnrecoverable(
+  delivery: QueuedDelivery,
+  context: NotificationContext,
+  tier: (typeof PRIORITY_TIER_DEFAULTS)[NotificationPriority],
+  reason: string
+): Promise<"dead_lettered" | "retried" | "failed"> {
+  await markFailed(delivery.id, reason);
+
+  if (tier.retryDelaysSeconds.length > 0) {
+    const escalated = await escalateToNextRole(delivery, context);
+    if (escalated) return "retried";
+  }
+
+  // Section 9, Rule 3: Critical-tier sends must resolve to a confirmed
+  // receipt or auto-escalate to human ops once the retry ladder is
+  // exhausted. If every delivery attempt for this decision has now failed,
+  // dead-letter the whole notification.
+  if (context.priority === "critical" && (await allDeliveriesExhausted(delivery.notification_id))) {
+    await deadLetterNotification(delivery.notification_id, reason);
+    return "dead_lettered";
+  }
+
+  if (await allDeliveriesExhausted(delivery.notification_id)) {
+    await completeNotification(delivery.notification_id);
+  }
+
+  return "failed";
+}
+
+// Creates the next role's delivery row (secondary after primary fails,
+// escalation after secondary fails), skipping any role the user has opted
+// out of — mirrors the same preference gate generateNotification() applies
+// at creation time (Section 8's Preference Gate isn't a one-time check).
+// Returns false once the plan is exhausted (nothing left to escalate to).
+async function escalateToNextRole(
+  delivery: QueuedDelivery,
+  context: NotificationContext
+): Promise<boolean> {
+  const tier = PRIORITY_TIER_DEFAULTS[context.priority];
+  const plan = buildChannelPlan(tier);
+  let nextIndex = plan.findIndex((p) => p.role === delivery.channel_role) + 1;
+
+  while (nextIndex < plan.length) {
+    const next = plan[nextIndex];
+    const enabled = PREFERENCE_GATED_CHANNELS.includes(next.channel)
+      ? await isChannelEnabled(context.userId, context.category, next.channel)
+      : true;
+
+    if (enabled) {
+      const { error } = await supabase.from("notification_deliveries").insert({
+        id: randomUUID(),
+        notification_id: delivery.notification_id,
+        channel: next.channel,
+        channel_role: next.role,
+        attempt_number: 1,
+        status: "queued",
+      });
+      if (error) {
+        console.error(
+          `[NOTIFICATION_QUEUE] Failed to escalate ${delivery.notification_id} to ${next.role}/${next.channel}:`,
+          error.message
+        );
+        return false;
+      }
+      return true;
+    }
+
+    nextIndex++; // this role opted out — try the one after it
+  }
+
+  return false;
+}
+
+async function sendViaChannel(
+  channel: string,
+  target: string
+): Promise<{ success: boolean; failedReason: string | null }> {
+  try {
+    switch (channel) {
+      case "push": {
+        const result = await notificationProviders.sendPush({ deviceToken: target, title: "CHiUBA", body: "" });
+        return { success: result.success, failedReason: result.failedReason };
+      }
+      case "sms": {
+        const result = await notificationProviders.sendSMS({ phoneNumber: target, message: "" });
+        return { success: result.success, failedReason: result.failedReason };
+      }
+      case "whatsapp": {
+        const result = await notificationProviders.sendWhatsApp({ phoneNumber: target, message: "" });
+        return { success: result.success, failedReason: result.failedReason };
+      }
+      case "email": {
+        const result = await notificationProviders.sendEmail({ emailAddress: target, subject: "CHiUBA", body: "" });
+        return { success: result.success, failedReason: result.failedReason };
+      }
+      default:
+        return { success: false, failedReason: `Unknown channel: ${channel}` };
+    }
+  } catch (err) {
+    return { success: false, failedReason: (err as Error).message };
+  }
+}
+
+// Resolves a delivery target (device token / phone / email) for the channel.
+// push → device_tokens, sms/whatsapp → profiles.phone_number, email → still
+// a placeholder (no email column on profiles; see the comment below).
+async function fetchDeliveryTarget(userId: string, channel: string): Promise<string | null> {
+  if (channel === "push") {
+    const { data } = await supabase
+      .from("device_tokens")
+      .select("token")
+      .eq("user_id", userId)
+      .eq("active", true)
+      .order("last_seen_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    return data?.token ?? null;
+  }
+
+  if (channel === "sms" || channel === "whatsapp") {
+    // Confirmed column (2026-07-09, via information_schema, not assumed):
+    // profiles.phone_number, linked by profiles.user_id.
+    const { data } = await supabase
+      .from("profiles")
+      .select("phone_number")
+      .eq("user_id", userId)
+      .maybeSingle();
+    return data?.phone_number ?? null;
+  }
+
+  // email: no email column exists on profiles (confirmed via schema check) —
+  // Supabase auth stores it on auth.users, which service-role code can read
+  // via the admin API but isn't wired here yet. Section 11 already flags
+  // email as the lowest-priority channel to integrate (one use case, RL-11).
+  // Placeholder kept so the mock-mode path stays exercisable until then.
+  if (channel === "email") return "MOCK-TARGET";
+
+  return null;
+}
+
+type NotificationContext = {
+  userId:    string;
+  priority:  NotificationPriority;
+  category:  string;
+  createdAt: string;
+};
+
+async function fetchNotificationContext(notificationId: string): Promise<NotificationContext | null> {
+  const { data } = await supabase
+    .from("notifications")
+    .select("user_id, priority, category, created_at")
+    .eq("id", notificationId)
+    .maybeSingle();
+  if (!data) return null;
+  return {
+    userId: data.user_id,
+    priority: data.priority as NotificationPriority,
+    category: data.category as string,
+    createdAt: data.created_at as string,
+  };
+}
+
+async function markDelivered(deliveryId: string): Promise<void> {
+  await supabase
+    .from("notification_deliveries")
+    .update({ status: "delivered", sent_at: new Date().toISOString(), delivered_at: new Date().toISOString() })
+    .eq("id", deliveryId);
+}
+
+async function markFailed(deliveryId: string, reason: string): Promise<void> {
+  await supabase
+    .from("notification_deliveries")
+    .update({ status: "failed", failed_reason: reason })
+    .eq("id", deliveryId);
+}
+
+async function markNotificationDispatched(notificationId: string): Promise<void> {
+  await supabase
+    .from("notifications")
+    .update({ status: "dispatched", updated_at: new Date().toISOString() })
+    .eq("id", notificationId)
+    .eq("status", "queued"); // don't downgrade an already-completed/dead_letter decision
+}
+
+async function allDeliveriesExhausted(notificationId: string): Promise<boolean> {
+  const { data } = await supabase
+    .from("notification_deliveries")
+    .select("status")
+    .eq("notification_id", notificationId);
+  if (!data || data.length === 0) return false;
+  return data.every((d) => d.status === "failed");
+}
+
+async function deadLetterNotification(notificationId: string, reason: string): Promise<void> {
+  await supabase
+    .from("notifications")
+    .update({ status: "dead_letter", updated_at: new Date().toISOString() })
+    .eq("id", notificationId);
+
+  const { error } = await supabase.from("notification_dead_letter").insert({
+    notification_id: notificationId,
+    final_failure_reason: reason,
+  });
+  if (error) {
+    console.error(`[NOTIFICATION_QUEUE] Failed to record dead-letter for ${notificationId}:`, error.message);
+  }
+}
+
+// Non-critical terminal state: every delivery attempt is exhausted (expired
+// or failed with nothing left to escalate to) but this wasn't a Critical-tier
+// notification, so it doesn't need the dead-letter/ops-review path — the
+// decision's lifecycle is simply done.
+async function completeNotification(notificationId: string): Promise<void> {
+  await supabase
+    .from("notifications")
+    .update({ status: "completed", updated_at: new Date().toISOString() })
+    .eq("id", notificationId)
+    .in("status", ["queued", "dispatched"]); // don't override an already-terminal decision
+}

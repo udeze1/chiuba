@@ -2925,95 +2925,183 @@ export type Database = {
           },
         ]
       }
+      notification_deliveries: {
+        Row: {
+          attempt_number: number
+          channel: Database["public"]["Enums"]["notification_channel_type"]
+          channel_role: Database["public"]["Enums"]["notification_channel_role_type"]
+          created_at: string
+          delivered_at: string | null
+          failed_reason: string | null
+          id: string
+          next_retry_at: string | null
+          notification_id: string
+          opened_at: string | null
+          sent_at: string | null
+          status: Database["public"]["Enums"]["notification_delivery_status_type"]
+        }
+        Insert: {
+          attempt_number?: number
+          channel: Database["public"]["Enums"]["notification_channel_type"]
+          channel_role: Database["public"]["Enums"]["notification_channel_role_type"]
+          created_at?: string
+          delivered_at?: string | null
+          failed_reason?: string | null
+          id?: string
+          next_retry_at?: string | null
+          notification_id: string
+          opened_at?: string | null
+          sent_at?: string | null
+          status?: Database["public"]["Enums"]["notification_delivery_status_type"]
+        }
+        Update: {
+          attempt_number?: number
+          channel?: Database["public"]["Enums"]["notification_channel_type"]
+          channel_role?: Database["public"]["Enums"]["notification_channel_role_type"]
+          created_at?: string
+          delivered_at?: string | null
+          failed_reason?: string | null
+          id?: string
+          next_retry_at?: string | null
+          notification_id?: string
+          opened_at?: string | null
+          sent_at?: string | null
+          status?: Database["public"]["Enums"]["notification_delivery_status_type"]
+        }
+        Relationships: [
+          {
+            foreignKeyName: "notification_deliveries_notification_id_fkey"
+            columns: ["notification_id"]
+            isOneToOne: false
+            referencedRelation: "notifications"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       notification_preferences: {
         Row: {
           category: Database["public"]["Enums"]["notification_category_type"]
-          email_enabled: boolean
-          push_enabled: boolean
-          sms_enabled: boolean
+          channel: Database["public"]["Enums"]["notification_channel_type"]
+          enabled: boolean
           updated_at: string
           user_id: string
         }
         Insert: {
           category: Database["public"]["Enums"]["notification_category_type"]
-          email_enabled?: boolean
-          push_enabled?: boolean
-          sms_enabled?: boolean
+          channel: Database["public"]["Enums"]["notification_channel_type"]
+          enabled?: boolean
           updated_at?: string
           user_id: string
         }
         Update: {
           category?: Database["public"]["Enums"]["notification_category_type"]
-          email_enabled?: boolean
-          push_enabled?: boolean
-          sms_enabled?: boolean
+          channel?: Database["public"]["Enums"]["notification_channel_type"]
+          enabled?: boolean
           updated_at?: string
           user_id?: string
         }
         Relationships: []
       }
-      notifications: {
+      notification_suppressions: {
         Row: {
-          attempt_count: number
-          category: Database["public"]["Enums"]["notification_category_type"]
-          channel: Database["public"]["Enums"]["notification_channel_type"]
-          created_at: string
-          dedup_key: string
-          delivered_at: string | null
+          checked_at: string
           event_id: string | null
           event_type: string
-          failed_reason: string | null
           id: string
-          opened_at: string | null
+          reason: Database["public"]["Enums"]["suppression_reason_type"]
+          user_id: string
+          would_be_category:
+            | Database["public"]["Enums"]["notification_category_type"]
+            | null
+          would_be_priority:
+            | Database["public"]["Enums"]["notification_priority_type"]
+            | null
+        }
+        Insert: {
+          checked_at?: string
+          event_id?: string | null
+          event_type: string
+          id?: string
+          reason: Database["public"]["Enums"]["suppression_reason_type"]
+          user_id: string
+          would_be_category?:
+            | Database["public"]["Enums"]["notification_category_type"]
+            | null
+          would_be_priority?:
+            | Database["public"]["Enums"]["notification_priority_type"]
+            | null
+        }
+        Update: {
+          checked_at?: string
+          event_id?: string | null
+          event_type?: string
+          id?: string
+          reason?: Database["public"]["Enums"]["suppression_reason_type"]
+          user_id?: string
+          would_be_category?:
+            | Database["public"]["Enums"]["notification_category_type"]
+            | null
+          would_be_priority?:
+            | Database["public"]["Enums"]["notification_priority_type"]
+            | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "notification_suppressions_event_id_fkey"
+            columns: ["event_id"]
+            isOneToOne: false
+            referencedRelation: "events"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      notifications: {
+        Row: {
+          category: Database["public"]["Enums"]["notification_category_type"]
+          created_at: string
+          dedup_key: string
+          event_id: string | null
+          event_type: string
+          id: string
           priority: Database["public"]["Enums"]["notification_priority_type"]
           quiet_hours_deferred: boolean
           rendered_copy: string
-          sent_at: string | null
-          status: Database["public"]["Enums"]["notification_status_type"]
+          status: Database["public"]["Enums"]["notification_decision_status_type"]
           template_id: string
           template_variables: Json
+          updated_at: string
           user_id: string
         }
         Insert: {
-          attempt_count?: number
           category: Database["public"]["Enums"]["notification_category_type"]
-          channel: Database["public"]["Enums"]["notification_channel_type"]
           created_at?: string
           dedup_key: string
-          delivered_at?: string | null
           event_id?: string | null
           event_type: string
-          failed_reason?: string | null
           id?: string
-          opened_at?: string | null
           priority: Database["public"]["Enums"]["notification_priority_type"]
           quiet_hours_deferred?: boolean
           rendered_copy: string
-          sent_at?: string | null
-          status?: Database["public"]["Enums"]["notification_status_type"]
+          status?: Database["public"]["Enums"]["notification_decision_status_type"]
           template_id: string
           template_variables?: Json
+          updated_at?: string
           user_id: string
         }
         Update: {
-          attempt_count?: number
           category?: Database["public"]["Enums"]["notification_category_type"]
-          channel?: Database["public"]["Enums"]["notification_channel_type"]
           created_at?: string
           dedup_key?: string
-          delivered_at?: string | null
           event_id?: string | null
           event_type?: string
-          failed_reason?: string | null
           id?: string
-          opened_at?: string | null
           priority?: Database["public"]["Enums"]["notification_priority_type"]
           quiet_hours_deferred?: boolean
           rendered_copy?: string
-          sent_at?: string | null
-          status?: Database["public"]["Enums"]["notification_status_type"]
+          status?: Database["public"]["Enums"]["notification_decision_status_type"]
           template_id?: string
           template_variables?: Json
+          updated_at?: string
           user_id?: string
         }
         Relationships: [
@@ -5446,21 +5534,29 @@ export type Database = {
         | "monthly_statements"
         | "receipts"
         | "promotions"
+        | "account_verification"
+        | "support_updates"
+      notification_channel_role_type: "primary" | "secondary" | "escalation"
       notification_channel_type:
         | "push"
         | "sms"
         | "whatsapp"
         | "email"
         | "in_app"
-      notification_priority_type: "critical" | "high" | "normal" | "low"
-      notification_status_type:
+      notification_decision_status_type:
+        | "generated"
+        | "queued"
+        | "dispatched"
+        | "completed"
+        | "dead_letter"
+      notification_delivery_status_type:
         | "queued"
         | "sent"
         | "delivered"
         | "opened"
         | "clicked"
         | "failed"
-        | "dead_letter"
+      notification_priority_type: "critical" | "high" | "normal" | "low"
       operation_type_enum:
         | "deposit"
         | "withdrawal"
@@ -5542,6 +5638,12 @@ export type Database = {
         | "financial_capacity"
         | "trust_engine"
         | "group_behavior"
+      suppression_reason_type:
+        | "redundant_no_new_information"
+        | "duplicate_within_dedup_window"
+        | "preference_disabled"
+        | "frequency_cap_reached"
+        | "internal_event_no_user_consequence"
       trajectory_type:
         | "ascending"
         | "stable"
@@ -5877,18 +5979,27 @@ export const Constants = {
         "monthly_statements",
         "receipts",
         "promotions",
+        "account_verification",
+        "support_updates",
       ],
+      notification_channel_role_type: ["primary", "secondary", "escalation"],
       notification_channel_type: ["push", "sms", "whatsapp", "email", "in_app"],
-      notification_priority_type: ["critical", "high", "normal", "low"],
-      notification_status_type: [
+      notification_decision_status_type: [
+        "generated",
+        "queued",
+        "dispatched",
+        "completed",
+        "dead_letter",
+      ],
+      notification_delivery_status_type: [
         "queued",
         "sent",
         "delivered",
         "opened",
         "clicked",
         "failed",
-        "dead_letter",
       ],
+      notification_priority_type: ["critical", "high", "normal", "low"],
       operation_type_enum: [
         "deposit",
         "withdrawal",
@@ -5979,6 +6090,13 @@ export const Constants = {
         "financial_capacity",
         "trust_engine",
         "group_behavior",
+      ],
+      suppression_reason_type: [
+        "redundant_no_new_information",
+        "duplicate_within_dedup_window",
+        "preference_disabled",
+        "frequency_cap_reached",
+        "internal_event_no_user_consequence",
       ],
       trajectory_type: [
         "ascending",

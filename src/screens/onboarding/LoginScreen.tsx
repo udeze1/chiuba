@@ -10,9 +10,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as LocalAuthentication from "expo-local-authentication";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { verifyPin as verifyStoredPin, getSession } from "../../lib/session";
 
 const PIN_LENGTH = 4;
-const CORRECT_PIN = "1234"; // demo PIN
 
 const PAD: (string | null)[] = [
   "1", "2", "3",
@@ -52,6 +52,9 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
 
   async function triggerBiometric() {
     try {
+      const session = await getSession();
+      if (!session) return; // no saved session on this device — fall back to the PIN pad
+
       const result = await LocalAuthentication.authenticateAsync({
         promptMessage: "Log in to CHiUBA",
         fallbackLabel: "Use PIN",
@@ -75,12 +78,24 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
     setPin(next);
 
     if (next.length === PIN_LENGTH) {
-      setTimeout(() => verifyPin(next.join("")), 100);
+      setTimeout(() => handleVerifyPin(next.join("")), 100);
     }
   }
 
-  function verifyPin(entered: string) {
-    if (entered === CORRECT_PIN) {
+  async function handleVerifyPin(entered: string) {
+    const session = await getSession();
+    if (!session) {
+      Alert.alert(
+        "No account on this device",
+        "We couldn't find a saved session here. Please sign up again.",
+        [{ text: "OK", onPress: () => navigation.navigate("GetStarted") }]
+      );
+      setPin([]);
+      return;
+    }
+
+    const isCorrect = await verifyStoredPin(entered);
+    if (isCorrect) {
       navigation.replace("MainTabs", { screen: "Home" });
     } else {
       setShake(true);

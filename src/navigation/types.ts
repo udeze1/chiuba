@@ -13,8 +13,8 @@ export type RootStackParamList = {
   Login: undefined;
   GetStarted: undefined;
   VerifyNumber: { phoneNumber: string };
-  VerifyIdentity: undefined;
-  CreatePin: undefined;
+  VerifyIdentity: { phoneNumber: string };
+  CreatePin: { phoneNumber: string };
   MainTabs: NavigatorScreenParams<TabParamList>;
   OtherBankTransfer: undefined;
   ChiubaTransfer: undefined;
@@ -49,6 +49,9 @@ export type RootStackParamList = {
     firstDebit: string;
   };
   GroupDashboard: { groupId: string };
+  GroupLeaderDashboard: { groupId: string };
+  GroupSettings: { groupId: string };
+  GroupInvites: undefined;
   EmergencyFund: { groupId: string };
   AddMoneyGroup: undefined;
   NotificationInbox: undefined;

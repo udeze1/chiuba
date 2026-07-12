@@ -14,6 +14,7 @@ import {
   RECENT_ACTIVITY,
   WALLET_BALANCE,
 } from "../../data/groupSavingsData";
+import { CURRENT_USER_IS_GROUP_LEADER } from "../../data/leaderDashboardData";
 
 const CONTRIBUTION_AMOUNT = 5000;
 const NEXT_DEBIT_DATE = "Mar 31, 2026";
@@ -171,13 +172,25 @@ function MyGroupCard() {
   );
 }
 
-function QuickActionsSection({ onEmergencyFund }: { onEmergencyFund: () => void }) {
+function QuickActionsSection({
+  isLeader,
+  onEmergencyFund,
+  onLeaderTools,
+}: {
+  isLeader: boolean;
+  onEmergencyFund: () => void;
+  onLeaderTools: () => void;
+}) {
+  const firstAction = isLeader
+    ? { icon: "flag-outline" as const, label: "Follow\nUps", onPress: onLeaderTools }
+    : { icon: "phone-portrait-outline" as const, label: "Airtime" };
+
   const actions: {
     icon: keyof typeof Ionicons.glyphMap;
     label: string;
     onPress?: () => void;
   }[] = [
-    { icon: "phone-portrait-outline", label: "Airtime" },
+    firstAction,
     { icon: "shield-checkmark-outline", label: "Emergency\nFund", onPress: onEmergencyFund },
     { icon: "swap-horizontal-outline", label: "Transfer" },
     { icon: "wallet-outline", label: "Save" },
@@ -474,7 +487,7 @@ export function GroupDashboardScreen({
             My Chiuba
           </Text>
         </TouchableOpacity>
-        <TouchableOpacity>
+        <TouchableOpacity onPress={() => navigation.navigate("GroupSettings", { groupId: "1" })}>
           <Ionicons name="settings-outline" size={22} color="#111" />
         </TouchableOpacity>
       </View>
@@ -500,7 +513,9 @@ export function GroupDashboardScreen({
           <ContributionBanner onAddMoney={() => navigation.navigate("AddMoneyGroup")} />
           <MyGroupCard />
           <QuickActionsSection
+            isLeader={CURRENT_USER_IS_GROUP_LEADER["1"] ?? false}
             onEmergencyFund={() => navigation.navigate("EmergencyFund", { groupId: "1" })}
+            onLeaderTools={() => navigation.navigate("GroupLeaderDashboard", { groupId: "1" })}
           />
           <PayoutScheduleSection />
           <MembersSection />

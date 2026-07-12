@@ -151,6 +151,15 @@ router.post("/users/:userId/freeze", async (req, res) => {
       reason,
     });
 
+    await emitEvent({
+      eventType: "account_frozen",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: req.userId,
+      source: "admin",
+    });
+
     res.json({ success: true, message: `Account frozen for user ${userId}` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Freeze failed" });
@@ -198,6 +207,15 @@ router.post("/users/:userId/unfreeze", async (req, res) => {
       beforeState:      { account_status: "frozen" },
       afterState:       { account_status: "active" },
       reason,
+    });
+
+    await emitEvent({
+      eventType: "account_unfrozen",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: req.userId,
+      source: "admin",
     });
 
     res.json({ success: true, message: `Account unfrozen for user ${userId}` });
@@ -671,6 +689,25 @@ router.post("/groups/:groupId/freeze", async (req, res) => {
       beforeState, afterState: { status: "frozen" }, reason,
     });
 
+    // GS-17 goes to every active member, same fan-out pattern as GS-03 —
+    // one event per member keeps the one-event-one-user mapping contract intact.
+    const { data: activeMembers } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    for (const member of activeMembers ?? []) {
+      await emitEvent({
+        eventType: "group_frozen",
+        aggregateId: member.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+    }
+
     res.json({ success: true, message: `Group ${groupId} frozen.` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Group freeze failed" });
@@ -682,7 +719,7 @@ router.post("/groups/:groupId/unfreeze", async (req, res) => {
   const { reason } = req.body as { reason?: string };
 
   try {
-    const { data: group } = await supabase.from("groups").select("status").eq("id", groupId).maybeSingle();
+    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
     if (!group) {
       res.status(404).json({ error: "Group not found" });
       return;
@@ -713,6 +750,23 @@ router.post("/groups/:groupId/unfreeze", async (req, res) => {
       targetEntityType: "group", targetEntityId: groupId,
       beforeState: { status: "frozen" }, afterState: { status: "active" }, reason,
     });
+
+    const { data: activeMembers } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    for (const member of activeMembers ?? []) {
+      await emitEvent({
+        eventType: "group_unfrozen",
+        aggregateId: member.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+    }
 
     res.json({ success: true, message: `Group ${groupId} unfrozen.` });
   } catch (err: unknown) {
@@ -866,6 +920,15 @@ router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
       beforeState: { status: flag.status },
       afterState:  { status: "resolved" },
       reason,
+    });
+
+    await emitEvent({
+      eventType: "fraud_flag_resolved",
+      aggregateId: flag.user_id,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: req.userId,
+      source: "admin",
     });
 
     res.json({ success: true, message: "Fraud flag resolved." });

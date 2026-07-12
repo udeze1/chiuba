@@ -33,9 +33,18 @@ type EventType =
   | "payout_manual_review_required"
   // Group lifecycle
   | "group_created" | "group_joined" | "group_left" | "group_dissolved"
+  | "group_activated" | "group_health_degraded"
+  | "group_frozen" | "group_unfrozen"
+  | "member_invited" | "member_removed" | "group_leadership_changed"
+  // Behavioral milestones
+  | "streak_milestone" | "trust_band_changed" | "trust_score_declining"
   // Account & KYC
   | "account_created" | "tier_upgraded" | "tier_downgraded"
   | "kyc_submitted"   | "kyc_approved"  | "kyc_rejected"
+  | "account_frozen"  | "account_unfrozen" | "fraud_flag_resolved"
+  // Support
+  | "support_ticket_created" | "support_ticket_replied"
+  | "support_ticket_status_updated" | "support_ticket_resolved"
   // Fees & emergency fund
   | "fee_deducted" | "fee_reversed"
   | "emergency_fund_requested" | "emergency_fund_approved"  | "emergency_fund_rejected"

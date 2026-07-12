@@ -9,6 +9,7 @@ import { QuickActions } from "../components/QuickActions";
 import { PayAndBuy } from "../components/PayAndBuy";
 import { TransactionItem } from "../components/TransactionItem";
 import { RECENT_TRANSACTIONS } from "../data/mockData";
+import { PENDING_INVITES } from "../data/groupManagementData";
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -58,6 +59,28 @@ export function HomeScreen() {
         <View className="px-6 mt-2">
           <BalanceCard />
         </View>
+
+        {PENDING_INVITES.length > 0 && (
+          <View className="px-6 mt-4">
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => navigation.navigate("GroupInvites")}
+              className="flex-row items-center rounded-2xl p-4"
+              style={{ backgroundColor: "#EAF9EF", borderWidth: 1, borderColor: "#D4F0DD" }}
+            >
+              <View className="h-11 w-11 rounded-full items-center justify-center mr-3" style={{ backgroundColor: "#C3F0D2" }}>
+                <Ionicons name="mail-open-outline" size={20} color="#07B33B" />
+              </View>
+              <View className="flex-1">
+                <Text className="text-sm font-bold" style={{ color: "#0B5D2A" }}>
+                  {PENDING_INVITES.length} group invitation{PENDING_INVITES.length > 1 ? "s" : ""} waiting
+                </Text>
+                <Text className="text-xs mt-0.5" style={{ color: "#07B33B" }}>Tap to view</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={18} color="#07B33B" />
+            </TouchableOpacity>
+          </View>
+        )}
 
         <View className="px-6 mt-6">
           <QuickActions />

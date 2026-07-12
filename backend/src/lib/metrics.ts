@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { triggerCapacity } from "./capacity";
+import { emitEvent } from "./events";
 
 type WindowType      = "7_day" | "30_day" | "90_day" | "lifetime";
 type ProductContext  = "group_savings" | "daily_utilities" | "combined";
@@ -330,7 +331,7 @@ async function computeAndUpsert(
   // ─── Read existing row — needed to preserve cold_start_cleared_at ─────────
   const { data: existing } = await supabase
     .from("behavioral_metrics")
-    .select("id, is_cold_start, cold_start_cleared_at")
+    .select("id, is_cold_start, cold_start_cleared_at, current_streak")
     .eq("user_id", userId)
     .eq("product_context", productContext)
     .eq("window_type", windowType)
@@ -418,6 +419,28 @@ async function computeAndUpsert(
     await supabase.from("behavioral_metrics").update(row).eq("id", existing.id);
   } else {
     await supabase.from("behavioral_metrics").insert(row);
+  }
+
+  // IG-10 — real, lifetime contribution streaks only (not the rolling 7/30/90
+  // day windows, which would re-fire on the same streak repeatedly as it ages
+  // in and out of shorter windows). Fires once per new multiple of 5 crossed
+  // (floor-based, not equality, so a batch recompute that jumps several
+  // signals at once still fires exactly once) — 5 is already this file's own
+  // "high_performer" streak threshold above, not an arbitrary new number.
+  if (productContext === "group_savings" && windowType === "lifetime" && streak > 0) {
+    const prevMilestone = Math.floor((existing?.current_streak ?? 0) / 5);
+    const newMilestone  = Math.floor(streak / 5);
+    if (newMilestone > prevMilestone) {
+      emitEvent({
+        eventType: "streak_milestone",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { count: streak },
+        source: "metrics",
+      }).catch(err => {
+        console.error("[METRICS] streak_milestone emit failed:", { userId, error: (err as Error).message });
+      });
+    }
   }
 }
 

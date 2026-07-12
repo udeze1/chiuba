@@ -197,7 +197,7 @@ router.post("/join", async (req, res) => {
       eventType: "group_joined",
       aggregateId: group.id,
       aggregateType: "group",
-      payload: { groupId: group.id, userId: req.userId, memberId },
+      payload: { groupId: group.id, userId: req.userId, memberId, groupName: group.name },
       initiatedBy: req.userId,
       source: "groups",
     });
@@ -642,10 +642,31 @@ router.post("/:groupId/activate", async (req, res) => {
       return;
     }
 
+    const activatedAt = new Date().toISOString();
     await supabase
       .from("groups")
-      .update({ status: "active", cycle_started_at: new Date().toISOString(), current_cycle: 1 })
+      .update({ status: "active", cycle_started_at: activatedAt, current_cycle: 1 })
       .eq("id", groupId);
+
+    // GS-03 goes to every active member, not just whoever triggered activation —
+    // one event per member keeps the existing one-event-one-user mapping
+    // contract intact rather than changing generateNotification()'s shape.
+    const { data: activeMembers } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    for (const member of activeMembers ?? []) {
+      await emitEvent({
+        eventType: "group_activated",
+        aggregateId: member.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name, activatedAt },
+        initiatedBy: req.userId,
+        source: "groups",
+      });
+    }
 
     // Baseline health score at activation
     triggerGroupHealth(groupId).catch(err => {
@@ -655,6 +676,553 @@ router.post("/:groupId/activate", async (req, res) => {
     res.json({ success: true, groupId, status: "active", message: `${group.name} is now active — contributions open` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Activation failed" });
+  }
+});
+
+// ─── POST /groups/:groupId/leave ─────────────────────────────────────────────
+// Only allowed before the cycle starts — see docs/GROUP_MANAGEMENT_MODEL.md §1.
+router.post("/:groupId/leave", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, status, current_member_count")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, role, status")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!member || member.status !== "active") {
+      res.status(403).json({ error: "You are not an active member of this group" });
+      return;
+    }
+    if (member.role === "leader") {
+      res.status(400).json({ error: "Transfer leadership to another member before leaving the group" });
+      return;
+    }
+    if (group.status !== "forming") {
+      res.status(400).json({
+        error: "You can only leave a group before its cycle starts. Once contributions begin, leaving isn't available — reach out to your group leader.",
+      });
+      return;
+    }
+
+    const leftAt = new Date().toISOString();
+    await supabase
+      .from("group_members")
+      .update({ status: "left", left_at: leftAt })
+      .eq("id", member.id);
+
+    await supabase
+      .from("groups")
+      .update({ current_member_count: Math.max((group.current_member_count ?? 1) - 1, 0) })
+      .eq("id", groupId);
+
+    // GS-15 goes to every remaining active member
+    const { data: remainingMembers } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    for (const m of remainingMembers ?? []) {
+      await emitEvent({
+        eventType: "group_left",
+        aggregateId: m.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name },
+        initiatedBy: req.userId,
+        source: "groups",
+      });
+    }
+
+    triggerGroupHealth(groupId).catch(err => {
+      console.error("[GROUP_HEALTH] leave trigger failed:", (err as Error).message);
+    });
+
+    res.json({ success: true, groupId, message: "You have left the group" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to leave group" });
+  }
+});
+
+// ─── POST /groups/:groupId/dissolve ──────────────────────────────────────────
+// Leader-only, only allowed before the cycle starts — see
+// docs/GROUP_MANAGEMENT_MODEL.md §6. Dissolving an active group with real
+// money and members mid-rotation is deliberately NOT a self-service action.
+router.post("/:groupId/dissolve", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, status")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can dissolve the group" });
+      return;
+    }
+    if (group.status !== "forming") {
+      res.status(400).json({
+        error: "This group has active contributions and can't be dissolved from the app. Contact CHiUBA support to close it down safely.",
+      });
+      return;
+    }
+
+    await supabase
+      .from("groups")
+      .update({ status: "dissolved" })
+      .eq("id", groupId);
+
+    const { data: members } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    for (const m of members ?? []) {
+      await emitEvent({
+        eventType: "group_dissolved",
+        aggregateId: m.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name },
+        initiatedBy: req.userId,
+        source: "groups",
+      });
+    }
+
+    res.json({ success: true, groupId, status: "dissolved", message: `${group.name} has been dissolved` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to dissolve group" });
+  }
+});
+
+// ─── PATCH /groups/:groupId ───────────────────────────────────────────────────
+// Leader-only. Financial terms (contribution amount, frequency, member cap,
+// payout order) are only editable before the cycle starts — see
+// docs/GROUP_MANAGEMENT_MODEL.md §4. Cosmetic fields (name, location) are
+// always editable.
+router.patch("/:groupId", async (req, res) => {
+  const { groupId } = req.params;
+  const body = req.body ?? {};
+
+  try {
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, status")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can edit group settings" });
+      return;
+    }
+
+    const cosmeticFields = ["name", "location"] as const;
+    const financialFields = [
+      "contribution_amount", "contribution_frequency", "max_members", "start_date", "payout_order_type",
+    ] as const;
+
+    if (group.status !== "forming") {
+      const attemptedFinancialEdit = financialFields.some(f => body[f] !== undefined);
+      if (attemptedFinancialEdit) {
+        res.status(400).json({
+          error: "Contribution amount, frequency, member cap, and payout order are locked once the group is active. Only the name and location can be updated now.",
+        });
+        return;
+      }
+    }
+
+    if (body.contribution_frequency !== undefined && !["weekly", "biweekly", "monthly"].includes(body.contribution_frequency)) {
+      res.status(400).json({ error: "frequency must be weekly, biweekly, or monthly" });
+      return;
+    }
+    if (body.max_members !== undefined && (body.max_members < 2 || body.max_members > 100)) {
+      res.status(400).json({ error: "maxMembers must be between 2 and 100" });
+      return;
+    }
+    if (body.contribution_amount !== undefined && (typeof body.contribution_amount !== "number" || body.contribution_amount < 100)) {
+      res.status(400).json({ error: "Minimum contribution amount is ₦100" });
+      return;
+    }
+
+    const updates: Record<string, unknown> = {};
+    for (const field of [...cosmeticFields, ...financialFields]) {
+      if (body[field] !== undefined) updates[field] = body[field];
+    }
+
+    if (Object.keys(updates).length === 0) {
+      res.status(400).json({ error: "No valid fields to update" });
+      return;
+    }
+    updates.updated_at = new Date().toISOString();
+
+    const { error: updateError } = await supabase
+      .from("groups")
+      .update(updates)
+      .eq("id", groupId);
+
+    if (updateError) {
+      res.status(500).json({ error: `Failed to update group: ${updateError.message}` });
+      return;
+    }
+
+    res.json({ success: true, groupId, updated: Object.keys(updates), message: "Group settings updated" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update group" });
+  }
+});
+
+// ─── POST /groups/:groupId/invite ────────────────────────────────────────────
+// Leader-only, Phase 1 — see docs/GROUP_MANAGEMENT_MODEL.md §3. Creates a
+// "invited" member row; the invitee accepts/declines via the routes below.
+router.post("/:groupId/invite", async (req, res) => {
+  const { groupId } = req.params;
+  const { phoneNumber } = req.body;
+
+  if (!phoneNumber) {
+    res.status(400).json({ error: "phoneNumber is required" });
+    return;
+  }
+
+  try {
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, status, current_member_count, max_members")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can invite members" });
+      return;
+    }
+    if (group.status !== "forming" && group.status !== "active") {
+      res.status(400).json({ error: "This group is not accepting new members" });
+      return;
+    }
+    if ((group.current_member_count ?? 0) >= group.max_members) {
+      res.status(400).json({ error: "Group is full" });
+      return;
+    }
+
+    const { data: invitee } = await supabase
+      .from("profiles")
+      .select("user_id")
+      .eq("phone_number", phoneNumber)
+      .single();
+
+    if (!invitee) {
+      res.status(404).json({ error: "No CHiUBA user found with that phone number" });
+      return;
+    }
+
+    const { data: existingMember } = await supabase
+      .from("group_members")
+      .select("id, status")
+      .eq("group_id", groupId)
+      .eq("user_id", invitee.user_id)
+      .single();
+
+    if (existingMember && existingMember.status !== "left" && existingMember.status !== "removed") {
+      res.status(400).json({ error: "This person is already invited to or a member of this group" });
+      return;
+    }
+
+    const memberId = uuidv4();
+    const { error: inviteError } = await supabase.from("group_members").insert({
+      id: memberId,
+      group_id: groupId,
+      user_id: invitee.user_id,
+      role: "member",
+      status: "invited",
+    });
+
+    if (inviteError) {
+      res.status(500).json({ error: `Failed to invite member: ${inviteError.message}` });
+      return;
+    }
+
+    await emitEvent({
+      eventType: "member_invited",
+      aggregateId: invitee.user_id,
+      aggregateType: "user",
+      payload: { groupId, groupName: group.name, invitedBy: req.userId },
+      initiatedBy: req.userId,
+      source: "groups",
+    });
+
+    res.status(201).json({ success: true, groupId, memberId, message: "Invitation sent" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to invite member" });
+  }
+});
+
+// ─── GET /groups/invites/mine ─────────────────────────────────────────────────
+// Lists the current user's pending ("invited") invitations across all groups.
+router.get("/invites/mine", async (req, res) => {
+  try {
+    const { data: invites, error } = await supabase
+      .from("group_members")
+      .select("id, group_id")
+      .eq("user_id", req.userId)
+      .eq("status", "invited");
+
+    if (error) {
+      res.status(500).json({ error: `Failed to fetch invitations: ${error.message}` });
+      return;
+    }
+    if (!invites || invites.length === 0) {
+      res.json({ success: true, invites: [] });
+      return;
+    }
+
+    const groupIds = invites.map(i => i.group_id);
+    const { data: groupsData } = await supabase
+      .from("groups")
+      .select("id, name, location, contribution_amount, contribution_frequency, created_by")
+      .in("id", groupIds);
+
+    const groupsById = new Map((groupsData ?? []).map(g => [g.id, g]));
+
+    const leaderIds = [...new Set((groupsData ?? []).map(g => g.created_by))];
+    const { data: leaderProfiles } = await supabase
+      .from("profiles")
+      .select("user_id, full_name")
+      .in("user_id", leaderIds);
+    const leaderNameById = new Map((leaderProfiles ?? []).map(p => [p.user_id, p.full_name]));
+
+    res.json({
+      success: true,
+      invites: invites.map(invite => {
+        const group = groupsById.get(invite.group_id);
+        return {
+          id: invite.id,
+          groupId: invite.group_id,
+          groupName: group?.name ?? "A CHiUBA group",
+          location: group?.location ?? "",
+          contributionAmount: group?.contribution_amount ?? 0,
+          frequency: group?.contribution_frequency ?? "",
+          invitedByName: (group ? leaderNameById.get(group.created_by) : null) ?? "The group leader",
+        };
+      }),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invitations" });
+  }
+});
+
+// ─── POST /groups/invites/:memberId/accept ───────────────────────────────────
+router.post("/invites/:memberId/accept", async (req, res) => {
+  const { memberId } = req.params;
+
+  try {
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, group_id, user_id, status")
+      .eq("id", memberId)
+      .single();
+
+    if (!member || member.user_id !== req.userId) {
+      res.status(404).json({ error: "Invitation not found" });
+      return;
+    }
+    if (member.status !== "invited") {
+      res.status(400).json({ error: "This invitation is no longer pending" });
+      return;
+    }
+
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, current_member_count")
+      .eq("id", member.group_id)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const joinedAt = new Date().toISOString();
+    await supabase
+      .from("group_members")
+      .update({ status: "active", joined_at: joinedAt })
+      .eq("id", memberId);
+
+    await supabase
+      .from("groups")
+      .update({ current_member_count: (group.current_member_count ?? 0) + 1 })
+      .eq("id", group.id);
+
+    await emitEvent({
+      eventType: "group_joined",
+      aggregateId: group.id,
+      aggregateType: "group",
+      payload: { groupId: group.id, userId: req.userId, memberId, groupName: group.name },
+      initiatedBy: req.userId,
+      source: "groups",
+    });
+
+    triggerGroupHealth(group.id).catch(err => {
+      console.error("[GROUP_HEALTH] invite-accept trigger failed:", (err as Error).message);
+    });
+
+    res.json({ success: true, groupId: group.id, groupName: group.name, message: "Joined group successfully" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to accept invitation" });
+  }
+});
+
+// ─── POST /groups/invites/:memberId/decline ──────────────────────────────────
+router.post("/invites/:memberId/decline", async (req, res) => {
+  const { memberId } = req.params;
+
+  try {
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, user_id, status")
+      .eq("id", memberId)
+      .single();
+
+    if (!member || member.user_id !== req.userId) {
+      res.status(404).json({ error: "Invitation not found" });
+      return;
+    }
+    if (member.status !== "invited") {
+      res.status(400).json({ error: "This invitation is no longer pending" });
+      return;
+    }
+
+    await supabase.from("group_members").delete().eq("id", memberId);
+
+    res.json({ success: true, message: "Invitation declined" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to decline invitation" });
+  }
+});
+
+// ─── POST /groups/:groupId/transfer-leadership ───────────────────────────────
+// Immediate, no accept/decline step — see docs/GROUP_MANAGEMENT_MODEL.md §5.
+router.post("/:groupId/transfer-leadership", async (req, res) => {
+  const { groupId } = req.params;
+  const { newLeaderUserId } = req.body;
+
+  if (!newLeaderUserId) {
+    res.status(400).json({ error: "newLeaderUserId is required" });
+    return;
+  }
+
+  try {
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("id, role")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the current leader can transfer leadership" });
+      return;
+    }
+    if (newLeaderUserId === req.userId) {
+      res.status(400).json({ error: "You are already the leader" });
+      return;
+    }
+
+    const { data: targetMember } = await supabase
+      .from("group_members")
+      .select("id, status")
+      .eq("group_id", groupId)
+      .eq("user_id", newLeaderUserId)
+      .single();
+
+    if (!targetMember || targetMember.status !== "active") {
+      res.status(400).json({ error: "The new leader must be an active member of this group" });
+      return;
+    }
+
+    await supabase.from("group_members").update({ role: "member" }).eq("id", callerMember.id);
+    await supabase.from("group_members").update({ role: "leader" }).eq("id", targetMember.id);
+
+    const { data: allMembers } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    for (const m of allMembers ?? []) {
+      await emitEvent({
+        eventType: "group_leadership_changed",
+        aggregateId: m.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name, newLeaderUserId },
+        initiatedBy: req.userId,
+        source: "groups",
+      });
+    }
+
+    res.json({ success: true, groupId, newLeaderUserId, message: "Leadership transferred" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to transfer leadership" });
   }
 });
 
@@ -693,6 +1261,13 @@ router.get("/:groupId", async (req, res) => {
       .eq("group_id", groupId)
       .neq("status", "left");
 
+    const memberUserIds = (members ?? []).map(m => m.user_id);
+    const { data: memberProfiles } = await supabase
+      .from("profiles")
+      .select("user_id, full_name")
+      .in("user_id", memberUserIds.length > 0 ? memberUserIds : ["00000000-0000-0000-0000-000000000000"]);
+    const nameByUserId = new Map((memberProfiles ?? []).map(p => [p.user_id, p.full_name]));
+
     const poolAccount = await getGroupPoolAccount(groupId);
 
     res.json({
@@ -701,7 +1276,7 @@ router.get("/:groupId", async (req, res) => {
         ...group,
         poolBalance: poolAccount?.balance ?? 0,
       },
-      members: members ?? [],
+      members: (members ?? []).map(m => ({ ...m, fullName: nameByUserId.get(m.user_id) ?? "CHiUBA member" })),
       yourRole: callerMember.role,
     });
   } catch (err: unknown) {

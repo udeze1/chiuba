@@ -6,12 +6,21 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 
 const OTP_LENGTH = 6;
+// Dev/mock-mode only: the backend's /auth/request-otp always returns this
+// fixed code (see backend/src/routes/auth.ts). There's no account row yet
+// for a brand-new signup, so /auth/verify-otp can't be called here — it
+// looks the user up by phone, which only exists after /auth/register runs
+// at the end of this flow (CreatePinScreen). This check is replaced by a
+// real server-verified OTP once NODE_ENV=production turns on Supabase's
+// passwordless phone+OTP path.
+const MOCK_OTP = "000000";
 
 export function VerifyNumberScreen({
   navigation,
@@ -133,9 +142,12 @@ export function VerifyNumberScreen({
                 : undefined
             }
             onPress={() => {
-              if (isComplete) {
-                navigation.navigate("VerifyIdentity");
+              if (!isComplete) return;
+              if (otp.join("") !== MOCK_OTP) {
+                Alert.alert("Incorrect code", `Use ${MOCK_OTP} in development mode.`);
+                return;
               }
+              navigation.navigate("VerifyIdentity", { phoneNumber });
             }}
             activeOpacity={isComplete ? 0.8 : 1}
           >

@@ -6,6 +6,7 @@ export interface GroupMember {
   cyclesCompleted: number;
   contributionStatus: "auto-debited" | "funded" | "upcoming" | "pending";
   payoutWeek?: number;
+  role?: "leader" | "member";
 }
 
 export interface SavingsGroup {

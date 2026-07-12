@@ -1,0 +1,89 @@
+import * as SecureStore from "expo-secure-store";
+import * as Crypto from "expo-crypto";
+
+const ACCESS_TOKEN_KEY = "chiuba_access_token";
+const REFRESH_TOKEN_KEY = "chiuba_refresh_token";
+const USER_ID_KEY = "chiuba_user_id";
+const PHONE_KEY = "chiuba_phone";
+const PIN_HASH_KEY = "chiuba_pin_hash";
+
+export type Session = {
+  accessToken: string;
+  refreshToken: string;
+  userId: string;
+  phone: string;
+};
+
+export async function saveSession(session: Session): Promise<void> {
+  await Promise.all([
+    SecureStore.setItemAsync(ACCESS_TOKEN_KEY, session.accessToken),
+    SecureStore.setItemAsync(REFRESH_TOKEN_KEY, session.refreshToken),
+    SecureStore.setItemAsync(USER_ID_KEY, session.userId),
+    SecureStore.setItemAsync(PHONE_KEY, session.phone),
+  ]);
+}
+
+export async function getSession(): Promise<Session | null> {
+  const [accessToken, refreshToken, userId, phone] = await Promise.all([
+    SecureStore.getItemAsync(ACCESS_TOKEN_KEY),
+    SecureStore.getItemAsync(REFRESH_TOKEN_KEY),
+    SecureStore.getItemAsync(USER_ID_KEY),
+    SecureStore.getItemAsync(PHONE_KEY),
+  ]);
+  if (!accessToken || !refreshToken || !userId || !phone) return null;
+  return { accessToken, refreshToken, userId, phone };
+}
+
+export async function updateTokens(accessToken: string, refreshToken: string): Promise<void> {
+  await Promise.all([
+    SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken),
+    SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken),
+  ]);
+}
+
+export async function clearSession(): Promise<void> {
+  await Promise.all([
+    SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
+    SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY),
+    SecureStore.deleteItemAsync(USER_ID_KEY),
+    SecureStore.deleteItemAsync(PHONE_KEY),
+    SecureStore.deleteItemAsync(PIN_HASH_KEY),
+  ]);
+}
+
+// The 4-digit app PIN never leaves the device — it only gates access to the
+// already-issued Supabase session stored above, it is never sent to the
+// server as-is (see derivePassword below for the one place it feeds into
+// a server call, and even then only as a derived value).
+export async function savePinHash(pin: string): Promise<void> {
+  const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
+  await SecureStore.setItemAsync(PIN_HASH_KEY, hash);
+}
+
+export async function verifyPin(pin: string): Promise<boolean> {
+  const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
+  if (!stored) return false;
+  const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
+  return hash === stored;
+}
+
+export async function hasLocalPin(): Promise<boolean> {
+  return (await SecureStore.getItemAsync(PIN_HASH_KEY)) !== null;
+}
+
+// Supabase's email+password sign-in needs a real password, but this app's
+// only user-facing credential is a 4-digit PIN. Deterministic so the same
+// PIN always re-derives the same password for login — a dev/mock-mode shim
+// until real phone+OTP passwordless auth is turned on (NODE_ENV=production
+// switches backend/src/routes/auth.ts's verify-otp to that path already).
+export function derivePassword(phone: string, pin: string): string {
+  return `chiuba-${phone.replace(/\D/g, "")}-${pin}`;
+}
+
+// Supabase requires an email for reliable password-based sign-in in mock
+// mode (see backend/src/routes/auth.ts's comments on phone+password support).
+// This app only collects a phone number, so a synthetic, never-shown address
+// stands in for it under the hood.
+export function syntheticEmail(phone: string): string {
+  return `${phone.replace(/\D/g, "")}@chiuba.local`;
+}

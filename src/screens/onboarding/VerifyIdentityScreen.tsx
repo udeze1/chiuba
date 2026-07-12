@@ -15,7 +15,9 @@ type Tab = "BVN" | "NIN";
 
 export function VerifyIdentityScreen({
   navigation,
+  route,
 }: RootStackScreenProps<"VerifyIdentity">) {
+  const { phoneNumber } = route.params;
   const [activeTab, setActiveTab] = useState<Tab>("BVN");
   const [bvn, setBvn] = useState("");
   const [nin, setNin] = useState("");
@@ -132,7 +134,7 @@ export function VerifyIdentityScreen({
             }
             onPress={() => {
               if (isValid) {
-                navigation.navigate("CreatePin");
+                navigation.navigate("CreatePin", { phoneNumber });
               }
             }}
             activeOpacity={isValid ? 0.8 : 1}

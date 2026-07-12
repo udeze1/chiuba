@@ -6,10 +6,13 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { derivePassword, syntheticEmail, saveSession, savePinHash } from "../../lib/session";
 
 const PIN_LENGTH = 4;
 
@@ -99,12 +102,15 @@ function PinRow({
 
 export function CreatePinScreen({
   navigation,
+  route,
 }: RootStackScreenProps<"CreatePin">) {
+  const { phoneNumber } = route.params;
   const [pin, setPin] = useState<string[]>(Array(PIN_LENGTH).fill(""));
   const [confirmPin, setConfirmPin] = useState<string[]>(
     Array(PIN_LENGTH).fill("")
   );
   const [error, setError] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const pinRefs = useRef<(TextInput | null)[]>([]);
   const confirmRefs = useRef<(TextInput | null)[]>([]);
@@ -112,18 +118,52 @@ export function CreatePinScreen({
   const isComplete =
     pin.every((d) => d !== "") && confirmPin.every((d) => d !== "");
 
-  function handleContinue() {
-    if (!isComplete) return;
+  async function handleContinue() {
+    if (!isComplete || submitting) return;
     if (pin.join("") !== confirmPin.join("")) {
       setError("PINs do not match");
       setConfirmPin(Array(PIN_LENGTH).fill(""));
       confirmRefs.current[0]?.focus();
       return;
     }
-    navigation.reset({
-      index: 0,
-      routes: [{ name: "MainTabs" }],
-    });
+
+    const pinValue = pin.join("");
+    const password = derivePassword(phoneNumber, pinValue);
+    const email = syntheticEmail(phoneNumber);
+
+    setSubmitting(true);
+    try {
+      await apiRequest("/auth/register", {
+        method: "POST",
+        auth: false,
+        body: { phone: phoneNumber, email, password, consents: { policyVersion: "1.0.0" } },
+      });
+
+      // /auth/register doesn't reliably return a refresh token, so log in
+      // right after to get a full session (access + refresh).
+      const login = await apiRequest<{ token: string; refreshToken: string; userId: string }>(
+        "/auth/login",
+        { method: "POST", auth: false, body: { email, password } }
+      );
+
+      await saveSession({
+        accessToken: login.token,
+        refreshToken: login.refreshToken,
+        userId: login.userId,
+        phone: phoneNumber,
+      });
+      await savePinHash(pinValue);
+
+      navigation.reset({
+        index: 0,
+        routes: [{ name: "MainTabs" }],
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't create your account. Check your connection and try again.";
+      setError(message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -202,14 +242,19 @@ export function CreatePinScreen({
             }
             onPress={handleContinue}
             activeOpacity={isComplete ? 0.8 : 1}
+            disabled={submitting}
           >
-            <Text
-              className={`text-lg font-bold ${
-                isComplete ? "text-white" : "text-gray-400"
-              }`}
-            >
-              Continue
-            </Text>
+            {submitting ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text
+                className={`text-lg font-bold ${
+                  isComplete ? "text-white" : "text-gray-400"
+                }`}
+              >
+                Continue
+              </Text>
+            )}
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>

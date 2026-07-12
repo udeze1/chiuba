@@ -148,3 +148,254 @@ describe("Event mapping — KYC rejection reason and status-word safety check", 
     expect(safeStatusWord("")).toBe("updated");
   });
 });
+
+// Covers the 3 "quick win" events wired 2026-07-11 — real business logic that
+// already ran in production (group activation, group health scoring,
+// lifetime streak computation) but never had an event type to emit through.
+describe("Event mapping — group_activated, group_health_degraded, streak_milestone", () => {
+  let member: TestUser;
+  let groupId: string;
+  const groupName = `ZZ_TEST_GROUP_QUICKWIN_${Date.now()}`;
+
+  beforeAll(async () => {
+    member = await createTestUser("mapping-quickwin");
+
+    const { data: group, error } = await supabase
+      .from("groups")
+      .insert({
+        name: groupName,
+        created_by: member.userId,
+        contribution_amount: 1000,
+        contribution_frequency: "weekly",
+        start_date: new Date().toISOString().slice(0, 10),
+      })
+      .select("id")
+      .single();
+    if (error) throw new Error(`Failed to create test group: ${error.message}`);
+    groupId = group.id;
+  });
+
+  it("maps group_activated to GS-03 with the real group name and a formatted date, one event per member", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-group-activated",
+      event_type: "group_activated",
+      aggregate_id: member.userId, // emitted per-member — aggregate_id IS the recipient already
+      payload: { groupId, groupName, activatedAt: "2026-07-11T00:00:00.000Z" },
+      amount: null,
+      initiated_by: null,
+    });
+
+    expect(mapped?.canonicalEventId).toBe("GS-03");
+    expect(mapped?.userId).toBe(member.userId);
+    expect(mapped?.templateVariables.group_name).toBe(groupName);
+    expect(mapped?.templateVariables.date).toBe("11 Jul");
+  });
+
+  it("maps group_health_degraded to GS-14 targeting the leader (aggregate_id is already the leader)", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-group-health",
+      event_type: "group_health_degraded",
+      aggregate_id: member.userId,
+      payload: { groupId, groupName, healthScore: 28, band: "unhealthy" },
+      amount: null,
+      initiated_by: null,
+    });
+
+    expect(mapped?.canonicalEventId).toBe("GS-14");
+    expect(mapped?.userId).toBe(member.userId);
+    expect(mapped?.templateVariables.group_name).toBe(groupName);
+  });
+
+  it("maps streak_milestone to IG-10 with the real streak count", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-streak",
+      event_type: "streak_milestone",
+      aggregate_id: member.userId,
+      payload: { count: 10 },
+      amount: null,
+      initiated_by: null,
+    });
+
+    expect(mapped?.canonicalEventId).toBe("IG-10");
+    expect(mapped?.userId).toBe(member.userId);
+    expect(mapped?.templateVariables.count).toBe("10");
+  });
+});
+
+// Covers the 11 "Type 3" events wired 2026-07-13 — real business logic
+// (admin freeze/unfreeze, trust scoring, support tickets) that already ran
+// in production but never had an event type to emit through.
+describe("Event mapping — group/account freeze, trust band, support tickets", () => {
+  let user: TestUser;
+  let agent: TestUser;
+
+  beforeAll(async () => {
+    user = await createTestUser("mapping-type3");
+    agent = await createTestUser("mapping-type3-agent");
+  });
+
+  it("maps group_frozen and group_unfrozen to GS-17/GS-18 (aggregate_id already the recipient)", async () => {
+    const frozen = await mapEventToNotification({
+      id: "zz-test-group-frozen", event_type: "group_frozen", aggregate_id: user.userId,
+      payload: { groupId: "zz-group", groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(frozen?.canonicalEventId).toBe("GS-17");
+    expect(frozen?.templateVariables.group_name).toBe("Test Circle");
+
+    const unfrozen = await mapEventToNotification({
+      id: "zz-test-group-unfrozen", event_type: "group_unfrozen", aggregate_id: user.userId,
+      payload: { groupId: "zz-group", groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(unfrozen?.canonicalEventId).toBe("GS-18");
+  });
+
+  it("maps account_frozen, account_unfrozen, and fraud_flag_resolved to SR-05/06/07", async () => {
+    const frozen = await mapEventToNotification({
+      id: "zz-test-account-frozen", event_type: "account_frozen", aggregate_id: user.userId,
+      payload: {}, amount: null, initiated_by: null,
+    });
+    expect(frozen?.canonicalEventId).toBe("SR-05");
+    expect(frozen?.userId).toBe(user.userId);
+
+    const unfrozen = await mapEventToNotification({
+      id: "zz-test-account-unfrozen", event_type: "account_unfrozen", aggregate_id: user.userId,
+      payload: {}, amount: null, initiated_by: null,
+    });
+    expect(unfrozen?.canonicalEventId).toBe("SR-06");
+
+    const fraudResolved = await mapEventToNotification({
+      id: "zz-test-fraud-resolved", event_type: "fraud_flag_resolved", aggregate_id: user.userId,
+      payload: {}, amount: null, initiated_by: null,
+    });
+    expect(fraudResolved?.canonicalEventId).toBe("SR-07");
+  });
+
+  it("maps trust_band_changed to IG-08 with the real band name", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-trust-band", event_type: "trust_band_changed", aggregate_id: user.userId,
+      payload: { band: "Trusted" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("IG-08");
+    expect(mapped?.templateVariables.band).toBe("Trusted");
+  });
+
+  it("maps trust_score_declining to IG-09", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-trust-declining", event_type: "trust_score_declining", aggregate_id: user.userId,
+      payload: {}, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("IG-09");
+  });
+
+  it("maps support_ticket_created to SC-01 with the human ticket reference", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-ticket-created", event_type: "support_ticket_created", aggregate_id: user.userId,
+      payload: { ticketRef: "TK-2026-A1B2C3" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("SC-01");
+    expect(mapped?.templateVariables.ticket_id).toBe("TK-2026-A1B2C3");
+  });
+
+  it("maps support_ticket_replied to SC-02 with the real agent name resolved from initiated_by", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-ticket-replied", event_type: "support_ticket_replied", aggregate_id: user.userId,
+      payload: { ticketRef: "TK-2026-A1B2C3" }, amount: null, initiated_by: agent.userId,
+    });
+    expect(mapped?.canonicalEventId).toBe("SC-02");
+    expect(mapped?.templateVariables.ticket_id).toBe("TK-2026-A1B2C3");
+    // agent_name resolves via getAccountHolderName(initiated_by) — just confirm it's populated, not "Someone"
+    expect(mapped?.templateVariables.agent_name).toBeTruthy();
+  });
+
+  it("maps support_ticket_status_updated to SC-04 with the status normalized through safeStatusWord", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-ticket-status", event_type: "support_ticket_status_updated", aggregate_id: user.userId,
+      payload: { ticketRef: "TK-2026-A1B2C3", status: "in_progress" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("SC-04");
+    expect(mapped?.templateVariables.status).toBe("in progress"); // normalized, not the raw "in_progress"
+  });
+
+  it("maps support_ticket_resolved to SC-05", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-ticket-resolved", event_type: "support_ticket_resolved", aggregate_id: user.userId,
+      payload: { ticketRef: "TK-2026-A1B2C3" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("SC-05");
+    expect(mapped?.templateVariables.ticket_id).toBe("TK-2026-A1B2C3");
+  });
+});
+
+describe("Event mapping — group management (leave/invite/removal/leadership/dissolve)", () => {
+  let user: TestUser;
+
+  beforeAll(async () => {
+    user = await createTestUser("mapping-group-mgmt");
+  });
+
+  // Regression test for the real bug found while building this: group_created
+  // and group_joined are emitted with aggregateType "group" (aggregate_id =
+  // the group's id), so the mapping must resolve the recipient from the
+  // payload (createdBy / userId), not from aggregate_id directly.
+  it("resolves group_created's real recipient from payload.createdBy, not the group's aggregate_id", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-group-created", event_type: "group_created", aggregate_id: "zz-group-id",
+      payload: { groupId: "zz-group-id", name: "Test Circle", createdBy: user.userId }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("GS-01");
+    expect(mapped?.userId).toBe(user.userId);
+    expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+  });
+
+  it("resolves group_joined's real recipient from payload.userId, not the group's aggregate_id", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-group-joined", event_type: "group_joined", aggregate_id: "zz-group-id",
+      payload: { groupId: "zz-group-id", userId: user.userId, groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("GS-02");
+    expect(mapped?.userId).toBe(user.userId);
+    expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+  });
+
+  it("maps group_left and member_removed to GS-15 (aggregate_id already the recipient)", async () => {
+    const left = await mapEventToNotification({
+      id: "zz-test-group-left", event_type: "group_left", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(left?.canonicalEventId).toBe("GS-15");
+    expect(left?.templateVariables.group_name).toBe("Test Circle");
+
+    const removed = await mapEventToNotification({
+      id: "zz-test-member-removed", event_type: "member_removed", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(removed?.canonicalEventId).toBe("GS-15");
+  });
+
+  it("maps member_invited to GS-25", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-member-invited", event_type: "member_invited", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("GS-25");
+    expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+  });
+
+  it("maps group_leadership_changed to GS-32", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-leadership-changed", event_type: "group_leadership_changed", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle", newLeaderUserId: "zz-new-leader" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("GS-32");
+    expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+  });
+
+  it("maps group_dissolved to GS-16", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-group-dissolved", event_type: "group_dissolved", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle" }, amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("GS-16");
+    expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+  });
+});

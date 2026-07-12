@@ -2,6 +2,7 @@ import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
 import { logAdminAction } from "../lib/security";
+import { emitEvent } from "../lib/events";
 import {
   isValidTransition, getValidNextStatuses,
   scorePriority, routeToTeam,
@@ -175,6 +176,15 @@ router.post("/tickets", async (req, res) => {
 
     // Intelligence: fraud auto-escalation (runs in background, doesn't block response)
     const fraudEscalated = await checkFraudAutoEscalation(req.userId!, ticket.id);
+
+    await emitEvent({
+      eventType: "support_ticket_created",
+      aggregateId: req.userId!,
+      aggregateType: "user",
+      payload: { ticketRef },
+      initiatedBy: req.userId,
+      source: "support",
+    });
 
     res.status(201).json({
       success:        true,
@@ -543,7 +553,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
   try {
     const { data: ticket } = await supabase
       .from("support_tickets")
-      .select("status, user_id, subject")
+      .select("status, user_id, subject, created_at")
       .eq("id", ticketId)
       .maybeSingle();
 
@@ -577,6 +587,19 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
         message:     note,
       });
     }
+
+    // SC-05 (resolved) and SC-04 (any other status change) are the same
+    // real action branching on the new status — SC-04's raw status word is
+    // normalized by safeStatusWord() at the mapping layer, never shown raw.
+    const ticketRef = generateTicketRef(ticketId, ticket.created_at!);
+    await emitEvent({
+      eventType: status === "resolved" ? "support_ticket_resolved" : "support_ticket_status_updated",
+      aggregateId: ticket.user_id,
+      aggregateType: "user",
+      payload: { ticketRef, status },
+      initiatedBy: req.userId,
+      source: "support",
+    });
 
     await logAdminAction({
       actorId:          req.userId,
@@ -636,7 +659,7 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
   try {
     const { data: ticket } = await supabase
       .from("support_tickets")
-      .select("id, status")
+      .select("id, status, user_id, created_at")
       .eq("id", ticketId)
       .maybeSingle();
 
@@ -668,6 +691,15 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
     } else {
       await supabase.from("support_tickets").update({ updated_at: new Date().toISOString() }).eq("id", ticketId);
     }
+
+    await emitEvent({
+      eventType: "support_ticket_replied",
+      aggregateId: ticket.user_id,
+      aggregateType: "user",
+      payload: { ticketRef: generateTicketRef(ticket.id, ticket.created_at!) },
+      initiatedBy: req.userId,
+      source: "support",
+    });
 
     res.status(201).json({ success: true, message: msg });
   } catch (err: unknown) {

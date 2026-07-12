@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { emitEvent } from "./events";
 
 // chiuba_trust_score is 0-1. Map to risk category for group composition.
 function memberRiskCategory(score: number): "low" | "medium" | "high" {
@@ -26,7 +27,7 @@ async function computeGroupHealth(groupId: string): Promise<void> {
   // ── 1. Group performance data ───────────────────────────────────────────────
   const { data: group, error: groupError } = await supabase
     .from("groups")
-    .select("id, current_cycle, total_cycles_planned, total_contributions_made, total_contributions_missed, total_defaults, total_payouts_completed, current_member_count")
+    .select("id, name, current_cycle, total_cycles_planned, total_contributions_made, total_contributions_missed, total_defaults, total_payouts_completed, current_member_count, group_health_score")
     .eq("id", groupId)
     .single();
 
@@ -115,6 +116,37 @@ async function computeGroupHealth(groupId: string): Promise<void> {
   if (updateError) {
     console.error("[GROUP_HEALTH] Update failed:", { groupId, error: updateError.message });
     return;
+  }
+
+  // GS-14 — notify the leader only on the moment a group first crosses into
+  // fragile/unhealthy territory from something better, not on every
+  // computation while it stays there (this job can run repeatedly) and not
+  // on a brand-new group's very first score (nothing to have "degraded"
+  // from yet).
+  if (group.group_health_score !== null) {
+    const oldBand = healthBand(group.group_health_score);
+    const severity = { resilient: 0, healthy: 1, stable: 2, fragile: 3, unhealthy: 4 };
+    const justDegraded = severity[band as keyof typeof severity] >= 3 && severity[oldBand as keyof typeof severity] < 3;
+
+    if (justDegraded) {
+      const { data: leader } = await supabase
+        .from("group_members")
+        .select("user_id")
+        .eq("group_id", groupId)
+        .eq("role", "leader")
+        .eq("status", "active")
+        .maybeSingle();
+
+      if (leader?.user_id) {
+        await emitEvent({
+          eventType: "group_health_degraded",
+          aggregateId: leader.user_id,
+          aggregateType: "user",
+          payload: { groupId, groupName: group.name, healthScore: groupHealthScore, band },
+          source: "groupHealth",
+        });
+      }
+    }
   }
 
   console.log(

@@ -6,21 +6,45 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  Alert,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { apiRequest, ApiError } from "../../lib/apiClient";
 
 export function GetStartedScreen({
   navigation,
 }: RootStackScreenProps<"GetStarted">) {
   const [phoneNumber, setPhoneNumber] = useState("");
+  const [sending, setSending] = useState(false);
 
   const isValid = phoneNumber.replace(/\s/g, "").length >= 10;
 
   function formatPhone(text: string) {
     const digits = text.replace(/\D/g, "").slice(0, 11);
     setPhoneNumber(digits);
+  }
+
+  async function handleSendCode() {
+    if (!isValid || sending) return;
+    const e164Phone = `+234${phoneNumber.replace(/^0+/, "")}`;
+
+    setSending(true);
+    try {
+      await apiRequest("/auth/request-otp", {
+        method: "POST",
+        body: { phone: e164Phone },
+        auth: false,
+      });
+      navigation.navigate("VerifyNumber", { phoneNumber: e164Phone });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't reach CHiUBA. Check your connection and try again.";
+      Alert.alert("Couldn't send code", message);
+    } finally {
+      setSending(false);
+    }
   }
 
   return (
@@ -90,22 +114,21 @@ export function GetStartedScreen({
                   }
                 : undefined
             }
-            onPress={() => {
-              if (isValid) {
-                navigation.navigate("VerifyNumber", {
-                  phoneNumber: `+234 ${phoneNumber}`,
-                });
-              }
-            }}
+            onPress={handleSendCode}
             activeOpacity={isValid ? 0.8 : 1}
+            disabled={sending}
           >
-            <Text
-              className={`text-lg font-bold ${
-                isValid ? "text-white" : "text-gray-400"
-              }`}
-            >
-              Send Verification Code
-            </Text>
+            {sending ? (
+              <ActivityIndicator color="#fff" />
+            ) : (
+              <Text
+                className={`text-lg font-bold ${
+                  isValid ? "text-white" : "text-gray-400"
+                }`}
+              >
+                Send Verification Code
+              </Text>
+            )}
           </TouchableOpacity>
 
           <View className="flex-row justify-center mt-4">

@@ -103,6 +103,14 @@ function fmtAmount(amount: number | null): string {
   return (amount ?? 0).toLocaleString("en-NG");
 }
 
+function fmtDate(iso: string | undefined): string {
+  if (!iso) return "soon";
+  // Explicit timeZone — without it, toLocaleDateString uses whatever
+  // timezone the server process happens to run in, which would shift the
+  // displayed date by a day depending on deployment environment.
+  return new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "short", timeZone: "Africa/Lagos" });
+}
+
 // Returns null when this event type has no mapping (yet) — not an error,
 // just "no notification fires for this one today."
 export async function mapEventToNotification(event: EventRow): Promise<MappedNotification | null> {
@@ -190,6 +198,55 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: recipientUserId, canonicalEventId: "GS-10", templateVariables: { group_name: await getGroupName(groupId), amount: fmtAmount(event.amount) } };
     }
 
+    // ── Group activated (VERIFIED against groups.ts — emitted once per
+    // active member, so aggregate_id is already the recipient user, not the
+    // group; matches the real "notify every member" shape of GS-03) ──
+    case "group_activated":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-03", templateVariables: { group_name: String(payload.groupName ?? "Your group"), date: fmtDate(payload.activatedAt as string | undefined) } };
+
+    // ── Group health degraded (VERIFIED against groupHealth.ts — emitted
+    // once per crossing, aggregate_id is already the leader's user id) ──
+    case "group_health_degraded":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-14", templateVariables: { group_name: String(payload.groupName ?? "Your group") } };
+
+    // ── Streak milestone (VERIFIED against metrics.ts) ──
+    case "streak_milestone":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-10", templateVariables: { count: String(payload.count ?? "") } };
+
+    // ── Group frozen/unfrozen by admin (VERIFIED against admin.ts — emitted
+    // once per active member, same fan-out shape as group_activated) ──
+    case "group_frozen":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-17", templateVariables: { group_name: String(payload.groupName ?? "Your group") } };
+    case "group_unfrozen":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-18", templateVariables: { group_name: String(payload.groupName ?? "Your group") } };
+
+    // ── Account frozen/unfrozen, fraud flag resolved (VERIFIED against
+    // admin.ts — single recipient, aggregate_id is already the account holder) ──
+    case "account_frozen":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-05", templateVariables: {} };
+    case "account_unfrozen":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-06", templateVariables: {} };
+    case "fraud_flag_resolved":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-07", templateVariables: {} };
+
+    // ── Trust band change / declining (VERIFIED against trust.ts) ──
+    case "trust_band_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-08", templateVariables: { band: String(payload.band ?? "") } };
+    case "trust_score_declining":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-09", templateVariables: {} };
+
+    // ── Support ticket lifecycle (VERIFIED against support.ts) ──
+    case "support_ticket_created":
+      return { userId: event.aggregate_id, canonicalEventId: "SC-01", templateVariables: { ticket_id: String(payload.ticketRef ?? "") } };
+    case "support_ticket_replied": {
+      const agentName = event.initiated_by ? await getAccountHolderName(event.initiated_by) : "Our team";
+      return { userId: event.aggregate_id, canonicalEventId: "SC-02", templateVariables: { agent_name: agentName, ticket_id: String(payload.ticketRef ?? "") } };
+    }
+    case "support_ticket_status_updated":
+      return { userId: event.aggregate_id, canonicalEventId: "SC-04", templateVariables: { ticket_id: String(payload.ticketRef ?? ""), status: safeStatusWord(String(payload.status ?? "")) } };
+    case "support_ticket_resolved":
+      return { userId: event.aggregate_id, canonicalEventId: "SC-05", templateVariables: { ticket_id: String(payload.ticketRef ?? "") } };
+
     // ── Group contributions (INFERRED) ──
     case "contribution_paid_early":
       return { userId: event.aggregate_id, canonicalEventId: "GS-04", templateVariables: { group_name: String(payload.group_name ?? "your group"), amount: fmtAmount(event.amount) } };
@@ -204,11 +261,31 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "contribution_failed":
       return { userId: event.aggregate_id, canonicalEventId: "GS-09", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.group_name ?? "your group"), date: String(payload.date ?? "") } };
 
-    // ── Group lifecycle (INFERRED) ──
+    // ── Group lifecycle ──
+    // Fix (2026-07-12, found while wiring the group-management events below):
+    // group_created/group_joined are emitted with aggregateType "group" and
+    // aggregate_id = the GROUP's id, not the user's — using aggregate_id as
+    // userId here would silently misfire. The real recipient lives in the
+    // payload (createdBy / userId) at the actual groups.ts call sites.
     case "group_created":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-01", templateVariables: { group_name: String(payload.group_name ?? "Your group") } };
+      return { userId: String(payload.createdBy ?? event.aggregate_id), canonicalEventId: "GS-01", templateVariables: { group_name: String(payload.name ?? payload.group_name ?? "Your group") } };
     case "group_joined":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-02", templateVariables: { group_name: String(payload.group_name ?? "the group") } };
+      return { userId: String(payload.userId ?? event.aggregate_id), canonicalEventId: "GS-02", templateVariables: { group_name: String(payload.groupName ?? payload.group_name ?? "the group") } };
+
+    // ── Group management (VERIFIED against groups.ts's new leave/invite/
+    // transfer-leadership endpoints — leave and removal both fan out GS-15
+    // to remaining active members; invite is single-recipient; leadership
+    // transfer fans out GS-32 to all active members) ──
+    case "group_left":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "member_removed":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "member_invited":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-25", templateVariables: { group_name: String(payload.groupName ?? "a CHiUBA group") } };
+    case "group_leadership_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-32", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "group_dissolved":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-16", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
 
     // ── Identity & Trust (INFERRED) ──
     case "kyc_approved":

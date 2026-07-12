@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { emitEvent } from "./events";
 
 type TrustBand       = "emerging" | "known" | "trusted" | "respected" | "elder";
 type DisplayBand     = "Emerging" | "Known" | "Trusted" | "Respected" | "Elder";
@@ -267,7 +268,7 @@ export async function triggerTrust(userId: string): Promise<void> {
   // 10. Previous trust score (for velocity cap and delta)
   const { data: prevRow } = await supabase
     .from("trust_engine")
-    .select("chiuba_trust_score, severe_violation, clean_cycles_after_failure, in_recovery_mode, recovery_cap")
+    .select("chiuba_trust_score, severe_violation, clean_cycles_after_failure, in_recovery_mode, recovery_cap, score_trend")
     .eq("user_id", userId)
     .eq("window_type", windowType)
     .maybeSingle();
@@ -479,6 +480,40 @@ export async function triggerTrust(userId: string): Promise<void> {
     await supabase.from("trust_engine").update(row).eq("id", existing.id);
   } else {
     await supabase.from("trust_engine").insert(row);
+  }
+
+  // IG-08 / IG-09 — only on a real prior score to compare against (never on
+  // a user's first-ever computation, which has nothing to have "changed"
+  // from). Both reuse scoreTrend/trustBand this function already computes —
+  // no new scoring logic, just telling the notification layer when either
+  // one crosses a line worth telling the user about.
+  if (previousScore !== null) {
+    const previousBand = scoreToBand(previousScore);
+    if (previousBand !== trustBand) {
+      emitEvent({
+        eventType: "trust_band_changed",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { band: displayBand },
+        source: "trust",
+      }).catch(err => {
+        console.error("[TRUST] trust_band_changed emit failed:", { userId, error: (err as Error).message });
+      });
+    }
+    // Only on the day it *becomes* declining, not every day it stays that
+    // way — an "early warning" that repeats daily through a slump would
+    // break the Emotional Communication Layer's "never repeat bad news" rule.
+    if (scoreTrend === "declining" && prevRow?.score_trend !== "declining") {
+      emitEvent({
+        eventType: "trust_score_declining",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: {},
+        source: "trust",
+      }).catch(err => {
+        console.error("[TRUST] trust_score_declining emit failed:", { userId, error: (err as Error).message });
+      });
+    }
   }
 
   // ── Trust → Group Behavior (pipeline continuation) ───────────────────────────

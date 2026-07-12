@@ -24,7 +24,7 @@ const CBN_LIMITS: Record<number, { dailyLimit: number; maxBalance: number | null
 
 // ── Trust score thresholds for feature access ─────────────────────────────────
 // chiuba_trust_score is 0–1 from trust_engine
-const MIN_SCORE_GROUP_CREATE  = 0.2;  // Known and above
+const MIN_SCORE_GROUP_CREATE  = 0.4;  // Trusted and above — deliberately the same bar as early payout
 const MIN_SCORE_EARLY_PAYOUT  = 0.4;  // Trusted and above
 
 // ── Group composition thresholds ──────────────────────────────────────────────

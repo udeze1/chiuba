@@ -346,10 +346,20 @@ async function markDelivered(deliveryId: string): Promise<void> {
     .eq("id", deliveryId);
 }
 
+// Every call site of markFailed() is a terminal outcome for this delivery
+// row (parent missing, expired, or retries/escalation exhausted in
+// handleUnrecoverable) — never the "retry this channel again later" case,
+// which sets its own future next_retry_at inline instead. next_retry_at
+// must be cleared here, or a row whose last-known next_retry_at is already
+// in the past keeps matching the dispatch worker's due-query
+// (status.eq.failed AND next_retry_at.lte.now) forever, getting re-fetched
+// and re-processed (re-attempting escalation into a channel that may
+// already exist, hitting notification_deliveries_unique_attempt) every
+// cron tick indefinitely.
 async function markFailed(deliveryId: string, reason: string): Promise<void> {
   await supabase
     .from("notification_deliveries")
-    .update({ status: "failed", failed_reason: reason })
+    .update({ status: "failed", failed_reason: reason, next_retry_at: null })
     .eq("id", deliveryId);
 }
 

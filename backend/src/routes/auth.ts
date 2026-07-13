@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { supabase } from "../lib/supabase";
+import { supabase, createAuthClient } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
 import { recordConsents, writeAuditLog } from "../lib/compliance";
 import { authMiddleware } from "../middleware/auth";
@@ -65,7 +65,7 @@ router.post("/register", async (req, res) => {
     // If no email provided in dev mode, token is null — user must call /auth/login separately
     let token: string | null = null;
     if (isMockMode && email) {
-      const { data: signInData } = await supabase.auth.signInWithPassword({
+      const { data: signInData } = await createAuthClient().auth.signInWithPassword({
         email,
         password,
       });
@@ -144,7 +144,7 @@ router.post("/login", async (req, res) => {
       loginEmail = userData.email;
     }
 
-    const { data, error } = await supabase.auth.signInWithPassword({
+    const { data, error } = await createAuthClient().auth.signInWithPassword({
       email: loginEmail,
       password,
     });
@@ -189,7 +189,7 @@ router.post("/refresh", async (req, res) => {
   }
 
   try {
-    const { data, error } = await supabase.auth.refreshSession({
+    const { data, error } = await createAuthClient().auth.refreshSession({
       refresh_token: refreshToken,
     });
 
@@ -234,7 +234,7 @@ router.post("/request-otp", async (req, res) => {
     }
 
     // Production: trigger real SMS OTP via Supabase + SMS provider
-    const { error } = await supabase.auth.signInWithOtp({ phone });
+    const { error } = await createAuthClient().auth.signInWithOtp({ phone });
     if (error) {
       res.status(500).json({ error: "Failed to send OTP" });
       return;
@@ -290,7 +290,7 @@ router.post("/verify-otp", async (req, res) => {
     }
 
     // Production: verify real OTP with Supabase
-    const { data, error } = await supabase.auth.verifyOtp({
+    const { data, error } = await createAuthClient().auth.verifyOtp({
       phone,
       token: otp,
       type: "sms",

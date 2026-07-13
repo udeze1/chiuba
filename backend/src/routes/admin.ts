@@ -1,9 +1,12 @@
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
-import { creditAccount } from "../lib/ledger";
+import { creditAccount, transferBetweenAccounts } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
-import { logAdminAction } from "../lib/security";
+import { logAdminAction, hasPermission } from "../lib/security";
+import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
+import { removeDefaultingMember } from "../lib/groupMembership";
+import { getUserAccount, getGroupPoolAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -588,31 +591,51 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
   }
 });
 
-// ── GROUP MANAGEMENT ──────────────────────────────────────────────────────────
-// GET  /admin/groups                      — list all groups
-// GET  /admin/groups/:groupId             — group detail + members + admin state
-// POST /admin/groups/:groupId/freeze      — freeze group
-// POST /admin/groups/:groupId/unfreeze    — unfreeze group
+// ── GROUP MANAGEMENT (Ops Dashboard) ──────────────────────────────────────────
+// GET  /admin/groups                                  — list all groups, sortable/filterable
+// GET  /admin/groups/:groupId                         — group detail + members + composition + health trend + behavior
+// POST /admin/groups/create-seeded                    — admin-seeds a group on behalf of a user (bypasses trust gate)
+// POST /admin/groups/:groupId/freeze                  — freeze group
+// POST /admin/groups/:groupId/unfreeze                — unfreeze group
+// POST /admin/groups/:groupId/dissolve                — admin-dissolves ANY status group, refunds pooled contributions
+// POST /admin/groups/:groupId/members/:memberId/remove-for-default — manual trigger for the (currently unwired) auto-removal function
 
 router.get("/groups", async (req, res) => {
-  const { status, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const {
+    status, band, hasDefaults,
+    sortBy: rawSortBy, sortDir: rawSortDir,
+    page: rawPage, limit: rawLimit,
+  } = req.query as Record<string, string | undefined>;
+
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(100, parseInt(rawLimit ?? "20") || 20);
   const offset = (page - 1) * limit;
+  const sortBy  = rawSortBy === "health_score" ? "group_health_score" : "created_at";
+  const sortDir = rawSortDir === "asc" ? true : rawSortDir === "desc" ? false : sortBy === "group_health_score";
 
   try {
     let query = supabase
       .from("groups")
       .select("id, name, status, current_member_count, contribution_amount, current_cycle, total_cycles_planned, group_health_score, total_defaults, created_at", { count: "exact" })
-      .order("created_at", { ascending: false })
+      .order(sortBy, { ascending: sortDir })
       .range(offset, offset + limit - 1);
 
     if (status) query = query.eq("status", status);
+    if (hasDefaults === "true") query = query.gt("total_defaults", 0);
+    if (band && HEALTH_BAND_FLOORS[band] !== undefined) {
+      const floor = HEALTH_BAND_FLOORS[band];
+      const bandOrder = ["unhealthy", "fragile", "stable", "healthy", "resilient"];
+      const nextBand = bandOrder[bandOrder.indexOf(band) + 1];
+      query = query.gte("group_health_score", floor);
+      if (nextBand) query = query.lt("group_health_score", HEALTH_BAND_FLOORS[nextBand]);
+    }
 
     const { data, count, error } = await query;
     if (error) throw error;
 
-    res.json({ success: true, groups: data ?? [], total: count ?? 0, page, limit });
+    const groups = (data ?? []).map(g => ({ ...g, band: healthBand(g.group_health_score ?? 0) }));
+
+    res.json({ success: true, groups, total: count ?? 0, page, limit });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch groups" });
   }
@@ -621,11 +644,12 @@ router.get("/groups", async (req, res) => {
 router.get("/groups/:groupId", async (req, res) => {
   const { groupId } = req.params;
   try {
-    const [groupRes, membersRes, adminStateRes, adminActionsRes] = await Promise.all([
+    const [groupRes, membersRes, adminStateRes, adminActionsRes, snapshotsRes] = await Promise.all([
       supabase.from("groups").select("*").eq("id", groupId).maybeSingle(),
-      supabase.from("group_members").select("user_id, role, status, total_amount_contributed, total_contributions_made, total_contributions_missed, payout_collected, payout_position, joined_at").eq("group_id", groupId).eq("status", "active"),
+      supabase.from("group_members").select("id, user_id, role, status, total_amount_contributed, total_contributions_made, total_contributions_missed, payout_collected, payout_amount, payout_position, joined_at").eq("group_id", groupId).eq("status", "active"),
       supabase.from("group_admin_state").select("*").eq("group_id", groupId).maybeSingle(),
       supabase.from("group_admin_actions").select("*").eq("group_id", groupId).order("created_at", { ascending: false }).limit(10),
+      supabase.from("group_health_snapshots").select("score, band, low_risk_members, medium_risk_members, high_risk_members, created_at").eq("group_id", groupId).order("created_at", { ascending: false }).limit(30),
     ]);
 
     if (!groupRes.data) {
@@ -633,15 +657,118 @@ router.get("/groups/:groupId", async (req, res) => {
       return;
     }
 
+    const members = membersRes.data ?? [];
+    const memberUserIds = members.map(m => m.user_id);
+
+    const [composition, behaviorRes, poolAccount] = await Promise.all([
+      getGroupComposition(groupId),
+      memberUserIds.length > 0
+        ? supabase.from("group_behavior_metrics")
+            .select("user_id, group_behavior_score, group_trust_band, payout_seeking_flag, cycles_completed, contribution_timing_score, renewal_rate")
+            .in("user_id", memberUserIds)
+            .eq("window_type", "lifetime")
+        : Promise.resolve({ data: [] as { user_id: string }[] }),
+      getGroupPoolAccount(groupId),
+    ]);
+
+    const behaviorByUserId = new Map((behaviorRes.data ?? []).map(b => [b.user_id, b]));
+    const membersWithBehavior = members.map(m => ({ ...m, behavior: behaviorByUserId.get(m.user_id) ?? null }));
+
     res.json({
       success:      true,
-      group:        groupRes.data,
-      members:      membersRes.data ?? [],
+      group:        { ...groupRes.data, band: healthBand(groupRes.data.group_health_score ?? 0), poolBalance: poolAccount?.balance ?? 0 },
+      members:      membersWithBehavior,
+      composition:  composition ?? null,
+      healthTrend:  (snapshotsRes.data ?? []).reverse(),
       adminState:   adminStateRes.data ?? null,
       adminHistory: adminActionsRes.data ?? [],
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group" });
+  }
+});
+
+// Admin seeds a group on behalf of a user (that user becomes the leader).
+// Exists because self-serve group creation is deliberately gated behind a
+// trust score most users won't clear at launch — see
+// docs/GROUP_MANAGEMENT_MODEL.md, which names this exact admin-seeding flow
+// as the intended way the first groups get created. Skips the trust-band
+// check in rules.ts (POST /groups/create's enforceRules call) on purpose —
+// an admin vetting a group by hand IS the trust check for this path.
+router.post("/groups/create-seeded", async (req, res) => {
+  if (!hasPermission(req.adminRole, "seed_group")) {
+    res.status(403).json({ error: "Missing permission: seed_group" });
+    return;
+  }
+
+  const { leaderUserId, name, contributionAmount, frequency, maxMembers, startDate, visibility } = req.body;
+
+  if (!leaderUserId || !name || !contributionAmount || !frequency || !maxMembers || !startDate) {
+    res.status(400).json({ error: "leaderUserId, name, contributionAmount, frequency, maxMembers, startDate are required" });
+    return;
+  }
+  if (!["weekly", "biweekly", "monthly"].includes(frequency)) {
+    res.status(400).json({ error: "frequency must be weekly, biweekly, or monthly" });
+    return;
+  }
+  if (maxMembers < 2 || maxMembers > 100) {
+    res.status(400).json({ error: "maxMembers must be between 2 and 100" });
+    return;
+  }
+  if (typeof contributionAmount !== "number" || contributionAmount < 100) {
+    res.status(400).json({ error: "Minimum contribution amount is ₦100" });
+    return;
+  }
+
+  try {
+    const { data: leader } = await supabase.from("profiles").select("user_id").eq("user_id", leaderUserId).maybeSingle();
+    if (!leader) {
+      res.status(404).json({ error: "No CHiUBA user found for leaderUserId" });
+      return;
+    }
+
+    const groupId = uuidv4();
+    const poolAccountNumber = generateGroupAccountNumber();
+    const inviteCode = generateInviteCode();
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error: rpcError } = await (supabase as any).rpc("create_group_with_pool", {
+      p_group_id: groupId,
+      p_name: name,
+      p_created_by: leaderUserId,
+      p_contribution_amount: contributionAmount,
+      p_frequency: frequency,
+      p_max_members: maxMembers,
+      p_start_date: startDate,
+      p_pool_account_number: poolAccountNumber,
+      p_invite_code: inviteCode,
+      p_visibility: visibility ?? "private",
+    });
+
+    if (rpcError) {
+      res.status(500).json({ error: `Failed to create group: ${rpcError.message}` });
+      return;
+    }
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "seed_group",
+      targetEntityType: "group", targetEntityId: groupId,
+      afterState: { name, leaderUserId, contributionAmount, frequency, maxMembers },
+      reason: "Admin-seeded group (trust-gate bypass)",
+    });
+
+    await emitEvent({
+      eventType: "group_created",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: { groupId, name, createdBy: leaderUserId, contributionAmount, frequency, maxMembers, seededByAdmin: req.userId },
+      initiatedBy: leaderUserId,
+      source: "admin",
+    });
+
+    res.status(201).json({ success: true, groupId, name, inviteCode, poolAccountNumber, message: "Group seeded successfully" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Group seeding failed" });
   }
 });
 
@@ -771,6 +898,176 @@ router.post("/groups/:groupId/unfreeze", async (req, res) => {
     res.json({ success: true, message: `Group ${groupId} unfrozen.` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Group unfreeze failed" });
+  }
+});
+
+// Admin-only dissolve of a group in ANY status — unlike the leader self-service
+// POST /groups/:groupId/dissolve (groups.ts), which only allows "forming"
+// groups with no money moved yet. This is the path for an ACTIVE group with
+// real pooled contributions mid-rotation — explicitly documented as an
+// admin/Ops Dashboard action in docs/GROUP_MANAGEMENT_MODEL.md §6, not a
+// self-service button. Refunds each active member's net contribution
+// (amount contributed minus any payout already collected) back to their
+// wallet via the same atomic ledger transfer primitive every other money
+// movement in this codebase uses — never a direct balance edit. If the pool
+// can't cover every refund (shouldn't happen if bookkeeping is correct, but
+// this is exactly the kind of "what if step 2 of 5 fails" case CLAUDE.md
+// requires planning for), failed refunds are reported back individually
+// rather than silently dropped, so ops can follow up by hand.
+router.post("/groups/:groupId/dissolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "dissolve_group")) {
+    res.status(403).json({ error: "Missing permission: dissolve_group" });
+    return;
+  }
+
+  const { groupId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Dissolve reason is required" });
+    return;
+  }
+
+  try {
+    const { data: group } = await supabase.from("groups").select("id, name, status").eq("id", groupId).maybeSingle();
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+    if (group.status === "dissolved") {
+      res.status(400).json({ error: "Group is already dissolved" });
+      return;
+    }
+
+    const { data: activeMembers } = await supabase
+      .from("group_members")
+      .select("id, user_id, total_amount_contributed, payout_collected, payout_amount")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+
+    const poolAccount = await getGroupPoolAccount(groupId);
+
+    const refunds: { userId: string; amount: number; status: "refunded" | "skipped_zero" | "failed"; error?: string }[] = [];
+
+    for (const member of activeMembers ?? []) {
+      const netOwed = (member.total_amount_contributed ?? 0) - (member.payout_collected ? (member.payout_amount ?? 0) : 0);
+      if (netOwed <= 0) {
+        refunds.push({ userId: member.user_id, amount: 0, status: "skipped_zero" });
+        continue;
+      }
+      try {
+        const memberAccount = await getUserAccount(member.user_id);
+        if (!memberAccount || !poolAccount) throw new Error("Missing account");
+        await transferBetweenAccounts({
+          senderAccountId: poolAccount.id,
+          recipientAccountId: memberAccount.id,
+          transactionId: uuidv4(),
+          amount: netOwed,
+          description: `Refund — ${group.name} dissolved by admin`,
+        });
+        refunds.push({ userId: member.user_id, amount: netOwed, status: "refunded" });
+      } catch (err: unknown) {
+        refunds.push({ userId: member.user_id, amount: netOwed, status: "failed", error: err instanceof Error ? err.message : "Refund failed" });
+      }
+    }
+
+    const beforeState = { status: group.status };
+    await supabase.from("groups").update({ status: "dissolved", updated_at: new Date().toISOString() }).eq("id", groupId);
+
+    await supabase.from("group_admin_actions").insert({
+      group_id:     groupId,
+      org_id:       ORG_ID,
+      action_type:  "admin_dissolve_group",
+      actor_id:     req.userId,
+      before_state: beforeState,
+      after_state:  { status: "dissolved", refunds },
+      reason,
+    });
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "admin_dissolve_group",
+      targetEntityType: "group", targetEntityId: groupId,
+      beforeState, afterState: { status: "dissolved", refunds }, reason,
+    });
+
+    for (const member of activeMembers ?? []) {
+      await emitEvent({
+        eventType: "group_dissolved",
+        aggregateId: member.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name, reason },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+    }
+
+    const failedRefunds = refunds.filter(r => r.status === "failed");
+    res.json({
+      success: true,
+      groupId,
+      status: "dissolved",
+      refunds,
+      message: failedRefunds.length > 0
+        ? `${group.name} dissolved. ${failedRefunds.length} refund(s) failed and need manual follow-up.`
+        : `${group.name} dissolved and all contributions refunded.`,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to dissolve group" });
+  }
+});
+
+// Manual trigger for removeDefaultingMember() (groupMembership.ts), which
+// exists but has never been wired to an automatic trigger — that needs
+// due-date/overdue-cycle detection this codebase doesn't have yet (see
+// docs/WHAT_NOT_DONE_YET.md, GS-04/06/07/08/09). Until that's built, this
+// lets an ops admin do by hand what the automated version would eventually
+// do on its own, after confirming with the group leader off-platform.
+router.post("/groups/:groupId/members/:memberId/remove-for-default", async (req, res) => {
+  if (!hasPermission(req.adminRole, "remove_member")) {
+    res.status(403).json({ error: "Missing permission: remove_member" });
+    return;
+  }
+
+  const { groupId, memberId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "Removal reason is required" });
+    return;
+  }
+
+  try {
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, group_id, status")
+      .eq("id", memberId)
+      .eq("group_id", groupId)
+      .maybeSingle();
+
+    if (!member) {
+      res.status(404).json({ error: "Member not found in this group" });
+      return;
+    }
+    if (member.status !== "active") {
+      res.status(400).json({ error: "Member is not active in this group" });
+      return;
+    }
+
+    await removeDefaultingMember({ groupId, memberId, reason });
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "admin_remove_member",
+      targetEntityType: "group_member", targetEntityId: memberId,
+      beforeState: { status: "active" }, afterState: { status: "removed" }, reason,
+    });
+
+    triggerGroupHealth(groupId).catch(err => {
+      console.error("[GROUP_HEALTH] admin remove-member trigger failed:", (err as Error).message);
+    });
+
+    res.json({ success: true, groupId, memberId, message: "Member removed for default" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove member" });
   }
 });
 

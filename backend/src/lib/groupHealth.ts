@@ -8,12 +8,59 @@ function memberRiskCategory(score: number): "low" | "medium" | "high" {
   return "high";                      // Emerging / Known
 }
 
-function healthBand(score: number): string {
+export function healthBand(score: number): string {
   if (score >= 86) return "resilient";
   if (score >= 71) return "healthy";
   if (score >= 51) return "stable";
   if (score >= 31) return "fragile";
   return "unhealthy";
+}
+
+// Score floor for each band — used by the Ops Dashboard to filter groups by
+// band without needing a stored band column (band is a pure function of score).
+export const HEALTH_BAND_FLOORS: Record<string, number> = {
+  resilient: 86,
+  healthy:   71,
+  stable:    51,
+  fragile:   31,
+  unhealthy: 0,
+};
+
+// Live composition breakdown for a group's active members — same logic
+// computeGroupHealth uses internally, exposed so the Ops Dashboard can show
+// it on a group detail page without waiting for the next health computation.
+export async function getGroupComposition(groupId: string): Promise<{
+  lowCount: number; mediumCount: number; highCount: number; total: number;
+} | null> {
+  const { data: members } = await supabase
+    .from("group_members")
+    .select("user_id, trust_score_at_join")
+    .eq("group_id", groupId)
+    .eq("status", "active");
+
+  if (!members || members.length === 0) return null;
+
+  const userIds = members.map(m => m.user_id);
+  const { data: trustRows } = await supabase
+    .from("trust_engine")
+    .select("user_id, chiuba_trust_score")
+    .in("user_id", userIds);
+
+  const trustMap = new Map<string, number>();
+  for (const row of (trustRows ?? [])) {
+    if (row.chiuba_trust_score !== null) trustMap.set(row.user_id, row.chiuba_trust_score);
+  }
+
+  let lowCount = 0, mediumCount = 0, highCount = 0;
+  for (const member of members) {
+    const score = trustMap.get(member.user_id) ?? (member.trust_score_at_join ?? 0);
+    const category = memberRiskCategory(score);
+    if (category === "low") lowCount++;
+    else if (category === "medium") mediumCount++;
+    else highCount++;
+  }
+
+  return { lowCount, mediumCount, highCount, total: members.length };
 }
 
 // Fire-and-forget entry point. Group health failure must never block the primary operation.
@@ -36,42 +83,13 @@ async function computeGroupHealth(groupId: string): Promise<void> {
     return;
   }
 
-  // ── 2. Active members ───────────────────────────────────────────────────────
-  const { data: members, error: membersError } = await supabase
-    .from("group_members")
-    .select("user_id, trust_score_at_join")
-    .eq("group_id", groupId)
-    .eq("status", "active");
-
-  if (membersError || !members || members.length === 0) {
+  // ── 2-4. Active member composition (40% of score) ──────────────────────────
+  const composition = await getGroupComposition(groupId);
+  if (!composition) {
     console.error("[GROUP_HEALTH] No active members:", groupId);
     return;
   }
-
-  // ── 3. Current trust scores (fallback to trust_score_at_join) ──────────────
-  const userIds = members.map(m => m.user_id);
-  const { data: trustRows } = await supabase
-    .from("trust_engine")
-    .select("user_id, chiuba_trust_score")
-    .in("user_id", userIds);
-
-  const trustMap = new Map<string, number>();
-  for (const row of (trustRows ?? [])) {
-    if (row.chiuba_trust_score !== null) trustMap.set(row.user_id, row.chiuba_trust_score);
-  }
-
-  // ── 4. Member composition score (40%) ──────────────────────────────────────
-  let lowCount = 0, mediumCount = 0, highCount = 0;
-  for (const member of members) {
-    // Use live trust score; fall back to snapshot taken at join time
-    const score = trustMap.get(member.user_id) ?? (member.trust_score_at_join ?? 0);
-    const category = memberRiskCategory(score);
-    if (category === "low") lowCount++;
-    else if (category === "medium") mediumCount++;
-    else highCount++;
-  }
-
-  const total = members.length;
+  const { lowCount, mediumCount, highCount, total } = composition;
   const compositionScore =
     (lowCount / total) * 1.0 +
     (mediumCount / total) * 0.6 +
@@ -117,6 +135,18 @@ async function computeGroupHealth(groupId: string): Promise<void> {
     console.error("[GROUP_HEALTH] Update failed:", { groupId, error: updateError.message });
     return;
   }
+
+  // Ops Dashboard trend history — one row per computation, never updated.
+  await supabase.from("group_health_snapshots").insert({
+    group_id: groupId,
+    score: groupHealthScore,
+    band,
+    low_risk_members: lowCount,
+    medium_risk_members: mediumCount,
+    high_risk_members: highCount,
+    performance_score: performanceScore,
+    composition_score: compositionScore,
+  });
 
   // GS-14 — notify the leader only on the moment a group first crosses into
   // fragile/unhealthy territory from something better, not on every

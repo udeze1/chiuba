@@ -16,15 +16,15 @@ router.use(authMiddleware);
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-function generateInviteCode(): string {
+export function generateInviteCode(): string {
   return Math.random().toString(36).substring(2, 8).toUpperCase();
 }
 
-function generateGroupAccountNumber(): string {
+export function generateGroupAccountNumber(): string {
   return "8" + Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000).toString();
 }
 
-async function getUserAccount(userId: string) {
+export async function getUserAccount(userId: string) {
   const { data } = await supabase
     .from("accounts")
     .select("id, account_number, balance, account_status")
@@ -35,7 +35,7 @@ async function getUserAccount(userId: string) {
   return data ?? null;
 }
 
-async function getGroupPoolAccount(groupId: string) {
+export async function getGroupPoolAccount(groupId: string) {
   const { data } = await supabase
     .from("accounts")
     .select("id, balance, account_number")

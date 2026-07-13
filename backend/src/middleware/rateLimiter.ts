@@ -1,4 +1,4 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { Request } from "express";
 
 // ── Layer 18 — Rate Limiting (Spec: Layer D — Application Security) ───────────
@@ -13,8 +13,9 @@ import type { Request } from "express";
 // At scale, replace store with a Redis-backed store (e.g. rate-limit-redis).
 
 const userKey = (req: Request): string =>
-  // After authMiddleware, req.userId is set. Fall back to IP if not (shouldn't happen on guarded routes).
-  req.userId ?? req.ip ?? "anonymous";
+  // After authMiddleware, req.userId is set. Fall back to IP if not (shouldn't happen on
+  // guarded routes) — ipKeyGenerator normalizes IPv6 addresses so they can't bypass the limit.
+  req.userId ?? ipKeyGenerator(req.ip ?? "") ?? "anonymous";
 
 // ── Global default — all routes ────────────────────────────────────────────────
 // 200 req/min per IP. Stops bulk scraping and basic DDoS.

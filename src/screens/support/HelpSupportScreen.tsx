@@ -8,6 +8,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 type TopicCardProps = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -16,15 +19,19 @@ type TopicCardProps = {
   title: string;
   subtitle: string;
   onPress: () => void;
+  tokens: ThemeTokens;
 };
 
-function TopicCard({ icon, iconBg, iconColor, title, subtitle, onPress }: TopicCardProps) {
+// TopicCard's iconBg/iconColor are a fixed category legend (each support
+// topic gets its own recognizable color), not a theme accent — kept as-is
+// per call site below; only the card chrome itself is tokenized.
+function TopicCard({ icon, iconBg, iconColor, title, subtitle, onPress, tokens }: TopicCardProps) {
   return (
     <TouchableOpacity
       onPress={onPress}
       activeOpacity={0.7}
       className="flex-row items-center px-4 py-4 mb-3 rounded-2xl"
-      style={{ backgroundColor: "#fff", borderWidth: 1, borderColor: "#D4F0DD" }}
+      style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
     >
       <View
         className="w-11 h-11 rounded-xl items-center justify-center mr-4"
@@ -33,21 +40,22 @@ function TopicCard({ icon, iconBg, iconColor, title, subtitle, onPress }: TopicC
         <Ionicons name={icon} size={22} color={iconColor} />
       </View>
       <View className="flex-1">
-        <Text className="text-[15px] font-bold" style={{ color: "#1F2937" }}>
+        <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
           {title}
         </Text>
-        <Text className="text-[13px] mt-0.5" style={{ color: "#6B7280" }}>
+        <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
           {subtitle}
         </Text>
       </View>
-      <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+      <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
     </TouchableOpacity>
   );
 }
 
 export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupport">) {
+  const { tokens } = useTheme();
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <ScrollView
         className="flex-1"
         showsVerticalScrollIndicator={false}
@@ -62,45 +70,45 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
               hitSlop={8}
               className="mb-4"
             >
-              <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+              <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
             </TouchableOpacity>
-            <Text className="text-[28px] font-bold" style={{ color: "#0B5D2A" }}>
+            <Text style={[typography.display, { fontSize: 28, lineHeight: 32, color: tokens.primaryDark }]}>
               Help & Support
             </Text>
-            <Text className="text-[15px] mt-1" style={{ color: "#6B7280" }}>
+            <Text style={[typography.body, { marginTop: 4, color: tokens.textSecondary }]}>
               We're here to help you
             </Text>
           </View>
           <View
             className="w-14 h-14 rounded-full items-center justify-center mt-8"
-            style={{ backgroundColor: "#EAF9EF" }}
+            style={{ backgroundColor: tokens.card }}
           >
-            <Ionicons name="headset-outline" size={28} color="#07B33B" />
+            <Ionicons name="headset-outline" size={28} color={tokens.primary} />
           </View>
         </View>
 
         {/* Quick Help Search */}
         <View className="px-5 mt-4">
-          <Text className="text-[11px] font-bold tracking-widest mb-3" style={{ color: "#6B7280" }}>
+          <Text style={[typography.smallLabel, { marginBottom: 12, letterSpacing: 1.5, color: tokens.textSecondary }]}>
             QUICK HELP
           </Text>
           <View
             className="flex-row items-center px-4 py-3.5 rounded-2xl"
-            style={{ backgroundColor: "#F9FAFB", borderWidth: 1, borderColor: "#D4F0DD" }}
+            style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
           >
-            <Ionicons name="search-outline" size={18} color="#9CA3AF" />
+            <Ionicons name="search-outline" size={18} color={tokens.textSecondary} />
             <TextInput
               placeholder="Search for help"
-              placeholderTextColor="#9CA3AF"
-              className="flex-1 ml-3 text-[15px]"
-              style={{ color: "#1F2937" }}
+              placeholderTextColor={tokens.textSecondary}
+              className="flex-1 ml-3"
+              style={[typography.body, { color: tokens.textPrimary }]}
             />
           </View>
         </View>
 
         {/* Popular Topics */}
         <View className="px-5 mt-6">
-          <Text className="text-[11px] font-bold tracking-widest mb-3" style={{ color: "#6B7280" }}>
+          <Text style={[typography.smallLabel, { marginBottom: 12, letterSpacing: 1.5, color: tokens.textSecondary }]}>
             POPULAR TOPICS
           </Text>
 
@@ -111,14 +119,16 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
             title="Transactions & Payments"
             subtitle="Failed payments, transfers, refunds"
             onPress={() => navigation.navigate("ContactSupport", { topic: "Transactions & Payments" })}
+            tokens={tokens}
           />
           <TopicCard
             icon="person-outline"
-            iconBg="#EAF9EF"
-            iconColor="#07B33B"
+            iconBg={tokens.card}
+            iconColor={tokens.primary}
             title="Account & Profile"
             subtitle="Verify account, update profile, login"
             onPress={() => navigation.navigate("ContactSupport", { topic: "Account & Profile" })}
+            tokens={tokens}
           />
           <TopicCard
             icon="wallet-outline"
@@ -127,6 +137,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
             title="Wallet & Balance"
             subtitle="Top up, balance issues, limits"
             onPress={() => navigation.navigate("ContactSupport", { topic: "Wallet & Balance" })}
+            tokens={tokens}
           />
           <TopicCard
             icon="people-outline"
@@ -135,6 +146,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
             title="Savings & Groups"
             subtitle="Group savings, contributions, payouts"
             onPress={() => navigation.navigate("ContactSupport", { topic: "Savings & Groups" })}
+            tokens={tokens}
           />
           <TopicCard
             icon="shield-checkmark-outline"
@@ -143,46 +155,47 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
             title="KYC & Verification"
             subtitle="Verification, documents, approvals"
             onPress={() => navigation.navigate("ContactSupport", { topic: "KYC & Verification" })}
+            tokens={tokens}
           />
         </View>
 
         {/* Can't find what you need */}
         <View
           className="mx-5 mt-6 p-5 rounded-2xl"
-          style={{ backgroundColor: "#EAF9EF" }}
+          style={{ backgroundColor: tokens.card }}
         >
           <View className="flex-row items-start justify-between">
             <View className="flex-1 mr-3">
-              <Text className="text-[17px] font-bold" style={{ color: "#0B5D2A" }}>
+              <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
                 Can't find what you need?
               </Text>
-              <Text className="text-[14px] mt-1" style={{ color: "#1F2937" }}>
+              <Text style={[typography.secondaryBody, { fontSize: 14, marginTop: 4, color: tokens.textPrimary }]}>
                 Chat with our support agent
               </Text>
-              <Text className="text-[14px] font-bold mt-0.5" style={{ color: "#07B33B" }}>
+              <Text style={[typography.cardTitle, { fontSize: 14, marginTop: 2, color: tokens.primary }]}>
                 Available 24/7
               </Text>
             </View>
             <View
               className="w-12 h-12 rounded-full items-center justify-center"
-              style={{ backgroundColor: "#C3F0D2" }}
+              style={{ backgroundColor: tokens.primaryLight }}
             >
-              <Ionicons name="chatbubble-outline" size={22} color="#07B33B" />
+              <Ionicons name="chatbubble-outline" size={22} color={tokens.primary} />
             </View>
           </View>
           <TouchableOpacity
             activeOpacity={0.8}
             className="flex-row items-center justify-center mt-4 py-4 rounded-2xl"
-            style={{ backgroundColor: "#07B33B" }}
+            style={{ backgroundColor: tokens.primary }}
           >
-            <Ionicons name="chatbubble-outline" size={18} color="#fff" />
-            <Text className="text-[16px] font-bold text-white ml-2">Start Live Chat</Text>
+            <Ionicons name="chatbubble-outline" size={18} color={tokens.onPrimary} />
+            <Text style={[typography.button, { marginLeft: 8, color: tokens.onPrimary }]}>Start Live Chat</Text>
           </TouchableOpacity>
         </View>
 
         {/* Get Support */}
         <View className="px-5 mt-6">
-          <Text className="text-[11px] font-bold tracking-widest mb-3" style={{ color: "#6B7280" }}>
+          <Text style={[typography.smallLabel, { marginBottom: 12, letterSpacing: 1.5, color: tokens.textSecondary }]}>
             GET SUPPORT
           </Text>
           <View className="flex-row gap-3">
@@ -190,18 +203,18 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
               activeOpacity={0.7}
               onPress={() => navigation.navigate("ContactSupport", {})}
               className="flex-1 p-5 rounded-2xl"
-              style={{ backgroundColor: "#fff", borderWidth: 1, borderColor: "#D4F0DD" }}
+              style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
             >
               <View
                 className="w-10 h-10 rounded-xl items-center justify-center mb-3"
-                style={{ backgroundColor: "#EAF9EF" }}
+                style={{ backgroundColor: tokens.card }}
               >
-                <Ionicons name="add" size={22} color="#07B33B" />
+                <Ionicons name="add" size={22} color={tokens.primary} />
               </View>
-              <Text className="text-[15px] font-bold" style={{ color: "#1F2937" }}>
+              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                 Create Ticket
               </Text>
-              <Text className="text-[13px] mt-0.5" style={{ color: "#6B7280" }}>
+              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                 Submit a complaint
               </Text>
             </TouchableOpacity>
@@ -210,7 +223,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
               activeOpacity={0.7}
               onPress={() => navigation.navigate("MyTickets")}
               className="flex-1 p-5 rounded-2xl"
-              style={{ backgroundColor: "#fff", borderWidth: 1, borderColor: "#D4F0DD" }}
+              style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
             >
               <View
                 className="w-10 h-10 rounded-xl items-center justify-center mb-3"
@@ -218,10 +231,10 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
               >
                 <Ionicons name="albums-outline" size={22} color="#7C3AED" />
               </View>
-              <Text className="text-[15px] font-bold" style={{ color: "#1F2937" }}>
+              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                 My Tickets
               </Text>
-              <Text className="text-[13px] mt-0.5" style={{ color: "#6B7280" }}>
+              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                 View your tickets
               </Text>
             </TouchableOpacity>
@@ -230,14 +243,14 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
 
         {/* Other Options */}
         <View className="px-5 mt-6">
-          <Text className="text-[11px] font-bold tracking-widest mb-3" style={{ color: "#6B7280" }}>
+          <Text style={[typography.smallLabel, { marginBottom: 12, letterSpacing: 1.5, color: tokens.textSecondary }]}>
             OTHER OPTIONS
           </Text>
 
           <TouchableOpacity
             activeOpacity={0.7}
             className="flex-row items-center px-4 py-4 mb-3 rounded-2xl"
-            style={{ backgroundColor: "#fff", borderWidth: 1, borderColor: "#D4F0DD" }}
+            style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
           >
             <View
               className="w-11 h-11 rounded-xl items-center justify-center mr-4"
@@ -246,20 +259,20 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
               <Ionicons name="call-outline" size={22} color="#2563EB" />
             </View>
             <View className="flex-1">
-              <Text className="text-[15px] font-bold" style={{ color: "#1F2937" }}>
+              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                 Call Us
               </Text>
-              <Text className="text-[13px] mt-0.5" style={{ color: "#6B7280" }}>
+              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                 +234 901 234 5678
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+            <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
           </TouchableOpacity>
 
           <TouchableOpacity
             activeOpacity={0.7}
             className="flex-row items-center px-4 py-4 rounded-2xl"
-            style={{ backgroundColor: "#fff", borderWidth: 1, borderColor: "#D4F0DD" }}
+            style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
           >
             <View
               className="w-11 h-11 rounded-xl items-center justify-center mr-4"
@@ -268,14 +281,14 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
               <Ionicons name="help-circle-outline" size={22} color="#EA580C" />
             </View>
             <View className="flex-1">
-              <Text className="text-[15px] font-bold" style={{ color: "#1F2937" }}>
+              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                 FAQs
               </Text>
-              <Text className="text-[13px] mt-0.5" style={{ color: "#6B7280" }}>
+              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                 Find answers to common questions
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+            <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
           </TouchableOpacity>
         </View>
       </ScrollView>

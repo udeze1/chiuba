@@ -9,6 +9,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 type SecurityItemProps = {
   icon?: keyof typeof Ionicons.glyphMap;
@@ -20,6 +23,7 @@ type SecurityItemProps = {
   value?: boolean;
   onToggle?: (val: boolean) => void;
   onPress?: () => void;
+  tokens: ThemeTokens;
 };
 
 function SecurityItem({
@@ -32,6 +36,7 @@ function SecurityItem({
   value,
   onToggle,
   onPress,
+  tokens,
 }: SecurityItemProps) {
   return (
     <TouchableOpacity
@@ -44,31 +49,29 @@ function SecurityItem({
           className="h-10 w-10 rounded-full items-center justify-center mr-3"
           style={{ backgroundColor: iconBg || "transparent" }}
         >
-          <Ionicons name={icon} size={20} color={iconColor || "#0B5D2A"} />
+          <Ionicons name={icon} size={20} color={iconColor || tokens.primaryDark} />
         </View>
       )}
       <View className="flex-1">
         <Text
-          className="text-[16px] font-bold"
-          style={{ color: "#1F2937" }}
+          style={[typography.cardTitle, { color: tokens.textPrimary }]}
         >
           {title}
         </Text>
         <Text
-          className="text-[13px] mt-0.5"
-          style={{ color: "#6B7280" }}
+          style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}
         >
           {subtitle}
         </Text>
       </View>
       {type === "navigate" && (
-        <Ionicons name="chevron-forward" size={20} color="#C0C0C0" />
+        <Ionicons name="chevron-forward" size={20} color={tokens.textSecondary} />
       )}
       {type === "toggle" && (
         <Switch
           value={value}
           onValueChange={onToggle}
-          trackColor={{ false: "#E5E7EB", true: "#07B33B" }}
+          trackColor={{ false: tokens.disabled, true: tokens.primary }}
           thumbColor="#FFFFFF"
         />
       )}
@@ -79,23 +82,23 @@ function SecurityItem({
 export function SecurityScreen({
   navigation,
 }: RootStackScreenProps<"Security">) {
+  const { tokens } = useTheme();
   const [biometric, setBiometric] = useState(true);
   const [smsVerification, setSmsVerification] = useState(true);
   const [emailVerification, setEmailVerification] = useState(true);
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <View className="flex-row items-center px-5 pt-2 pb-3">
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           activeOpacity={0.7}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <Text
-          className="text-xl font-bold ml-4"
-          style={{ color: "#0B5D2A" }}
+          style={[typography.screenTitle, { color: tokens.primaryDark, marginLeft: 16 }]}
         >
           Security
         </Text>
@@ -112,12 +115,14 @@ export function SecurityScreen({
             subtitle="4-digit PIN for transactions"
             type="navigate"
             onPress={() => navigation.navigate("ChangePin")}
+            tokens={tokens}
           />
           <SecurityItem
             title="Change Password"
             subtitle="Password for login"
             type="navigate"
             onPress={() => navigation.navigate("ChangePassword")}
+            tokens={tokens}
           />
           <SecurityItem
             title="Biometric Login"
@@ -125,18 +130,18 @@ export function SecurityScreen({
             type="toggle"
             value={biometric}
             onToggle={setBiometric}
+            tokens={tokens}
           />
         </View>
 
         <View
           className="mx-5 my-2"
-          style={{ height: 1, backgroundColor: "#D4F0DD" }}
+          style={{ height: 1, backgroundColor: tokens.border }}
         />
 
         <View className="px-5">
           <Text
-            className="text-[17px] font-bold mt-3 mb-1"
-            style={{ color: "#0B5D2A" }}
+            style={[typography.sectionTitle, { color: tokens.primaryDark, marginTop: 12, marginBottom: 4 }]}
           >
             Two-Factor Authentication
           </Text>
@@ -146,6 +151,7 @@ export function SecurityScreen({
             type="toggle"
             value={smsVerification}
             onToggle={setSmsVerification}
+            tokens={tokens}
           />
           <SecurityItem
             title="Email Verification"
@@ -153,43 +159,42 @@ export function SecurityScreen({
             type="toggle"
             value={emailVerification}
             onToggle={setEmailVerification}
+            tokens={tokens}
           />
         </View>
 
         <View
           className="mx-5 my-2"
-          style={{ height: 1, backgroundColor: "#D4F0DD" }}
+          style={{ height: 1, backgroundColor: tokens.border }}
         />
 
         <View className="px-5">
           <TouchableOpacity
             className="rounded-2xl p-4 mt-2"
             activeOpacity={0.7}
-            style={{ backgroundColor: "#F9FAFB" }}
+            style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
           >
             <View className="flex-row items-center">
               <View className="flex-1">
                 <Text
-                  className="text-[16px] font-bold"
-                  style={{ color: "#1F2937" }}
+                  style={[typography.cardTitle, { color: tokens.textPrimary }]}
                 >
                   Devices
                 </Text>
                 <Text
-                  className="text-[13px] mt-0.5"
-                  style={{ color: "#6B7280" }}
+                  style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}
                 >
                   Manage logged-in devices
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color="#C0C0C0" />
+              <Ionicons name="chevron-forward" size={20} color={tokens.textSecondary} />
             </View>
           </TouchableOpacity>
         </View>
 
         <View
           className="mx-5 my-4"
-          style={{ height: 1, backgroundColor: "#D4F0DD" }}
+          style={{ height: 1, backgroundColor: tokens.border }}
         />
 
         <View className="px-5">
@@ -200,24 +205,22 @@ export function SecurityScreen({
             <Ionicons
               name="warning"
               size={28}
-              color="#EF4444"
+              color={tokens.error}
               style={{ marginRight: 12 }}
             />
             <View className="flex-1">
               <Text
-                className="text-[16px] font-bold"
-                style={{ color: "#1F2937" }}
+                style={[typography.cardTitle, { color: tokens.textPrimary }]}
               >
                 Freeze Account
               </Text>
               <Text
-                className="text-[13px] mt-0.5"
-                style={{ color: "#6B7280" }}
+                style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}
               >
                 Temporarily disable transactions
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={20} color="#C0C0C0" />
+            <Ionicons name="chevron-forward" size={20} color={tokens.textSecondary} />
           </TouchableOpacity>
         </View>
       </ScrollView>

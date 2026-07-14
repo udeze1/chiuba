@@ -14,8 +14,11 @@ import { PaymentModal } from "../../components/bills/PaymentModal";
 import { TV_PROVIDERS, TV_PACKAGES, WALLET_BALANCE_BILLS } from "../../data/billsData";
 import type { TvProvider, TvPackage } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
+  const { tokens } = useTheme();
   const [selectedProvider, setSelectedProvider] = useState<TvProvider>(TV_PROVIDERS[0]);
   const [selectedPackage, setSelectedPackage] = useState<TvPackage | null>(null);
   const [iucNumber, setIucNumber] = useState("");
@@ -46,21 +49,21 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View className="bg-white px-5 pt-4 pb-4 flex-row items-center justify-between border-b border-gray-100">
+        <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             className="flex-row items-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
-            <Text className="text-xl font-bold text-[#0B5D2A] ml-4">TV</Text>
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+            <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>TV</Text>
           </TouchableOpacity>
           <TouchableOpacity>
-            <Text className="text-lg font-bold text-green-500">History</Text>
+            <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
 
@@ -71,52 +74,56 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
         >
 
           {/* Provider Selector */}
-          <Text className="text-lg font-bold text-gray-900 mb-3">
+          <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Select Provider
           </Text>
           <TouchableOpacity
-            className="flex-row items-center justify-between bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-5"
+            className="flex-row items-center justify-between rounded-2xl px-5 py-4 mb-5"
+            style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
             onPress={() => {
               setShowProviderPicker(!showProviderPicker);
               setShowPackagePicker(false);
             }}
           >
             <View className="flex-row items-center">
-              <View className="h-12 w-12 rounded-xl bg-green-50 items-center justify-center mr-3">
-                <Ionicons name="tv" size={24} color="#07B33B" />
+              <View className="h-12 w-12 rounded-xl items-center justify-center mr-3" style={{ backgroundColor: tokens.primaryLight }}>
+                <Ionicons name="tv" size={24} color={tokens.primary} />
               </View>
-              <Text className="text-lg font-bold text-gray-900">
+              <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
                 {selectedProvider.name}
               </Text>
             </View>
-            <Ionicons name="chevron-down" size={20} color="#6B7280" />
+            <Ionicons name="chevron-down" size={20} color={tokens.textSecondary} />
           </TouchableOpacity>
 
           {showProviderPicker && (
             <View
-              className="bg-white rounded-2xl mb-5 border border-gray-200 overflow-hidden"
-              style={{ shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
+              className="rounded-2xl mb-5 overflow-hidden"
+              style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border, shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
             >
               {TV_PROVIDERS.map((prov, i) => (
                 <TouchableOpacity
                   key={prov.id}
-                  className={`flex-row items-center px-5 py-4 ${
-                    i < TV_PROVIDERS.length - 1 ? "border-b border-gray-100" : ""
-                  } ${selectedProvider.id === prov.id ? "bg-green-50" : ""}`}
+                  className="flex-row items-center px-5 py-4"
+                  style={{
+                    borderBottomWidth: i < TV_PROVIDERS.length - 1 ? 1 : 0,
+                    borderBottomColor: tokens.border,
+                    backgroundColor: selectedProvider.id === prov.id ? tokens.card : undefined,
+                  }}
                   onPress={() => {
                     setSelectedProvider(prov);
                     setSelectedPackage(null);
                     setShowProviderPicker(false);
                   }}
                 >
-                  <View className="h-12 w-12 rounded-xl bg-green-50 items-center justify-center mr-4">
-                    <Ionicons name="tv" size={24} color="#07B33B" />
+                  <View className="h-12 w-12 rounded-xl items-center justify-center mr-4" style={{ backgroundColor: tokens.primaryLight }}>
+                    <Ionicons name="tv" size={24} color={tokens.primary} />
                   </View>
-                  <Text className="text-lg font-bold text-gray-900 flex-1">
+                  <Text style={[typography.cardTitle, { fontSize: 18, flex: 1, color: tokens.textPrimary }]}>
                     {prov.name}
                   </Text>
                   {selectedProvider.id === prov.id && (
-                    <Ionicons name="checkmark-circle" size={22} color="#07B33B" />
+                    <Ionicons name="checkmark-circle" size={22} color={tokens.primary} />
                   )}
                 </TouchableOpacity>
               ))}
@@ -124,48 +131,53 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           )}
 
           {/* Package Selector */}
-          <Text className="text-lg font-bold text-gray-900 mb-3">
+          <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Select Package
           </Text>
           <TouchableOpacity
-            className="flex-row items-center justify-between bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-5"
+            className="flex-row items-center justify-between rounded-2xl px-5 py-4 mb-5"
+            style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
             onPress={() => {
               setShowPackagePicker(!showPackagePicker);
               setShowProviderPicker(false);
             }}
           >
             <Text
-              className={`text-base ${
-                selectedPackage ? "font-semibold text-gray-900" : "text-gray-400"
-              }`}
+              style={[
+                typography.body,
+                { fontWeight: selectedPackage ? "600" : "400", color: selectedPackage ? tokens.textPrimary : tokens.textSecondary },
+              ]}
             >
               {selectedPackage
                 ? `${selectedPackage.name} — ₦${selectedPackage.price.toLocaleString()}`
                 : "Choose a package"}
             </Text>
-            <Ionicons name="chevron-down" size={20} color="#6B7280" />
+            <Ionicons name="chevron-down" size={20} color={tokens.textSecondary} />
           </TouchableOpacity>
 
           {showPackagePicker && (
             <View
-              className="bg-white rounded-2xl mb-5 border border-gray-200 overflow-hidden"
-              style={{ shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
+              className="rounded-2xl mb-5 overflow-hidden"
+              style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border, shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
             >
               {packages.map((pkg, i) => (
                 <TouchableOpacity
                   key={pkg.id}
-                  className={`flex-row items-center justify-between px-5 py-4 ${
-                    i < packages.length - 1 ? "border-b border-gray-100" : ""
-                  } ${selectedPackage?.id === pkg.id ? "bg-green-50" : ""}`}
+                  className="flex-row items-center justify-between px-5 py-4"
+                  style={{
+                    borderBottomWidth: i < packages.length - 1 ? 1 : 0,
+                    borderBottomColor: tokens.border,
+                    backgroundColor: selectedPackage?.id === pkg.id ? tokens.card : undefined,
+                  }}
                   onPress={() => {
                     setSelectedPackage(pkg);
                     setShowPackagePicker(false);
                   }}
                 >
-                  <Text className="text-lg font-bold text-gray-900">
+                  <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
                     {pkg.name}
                   </Text>
-                  <Text className="text-lg font-bold text-green-600">
+                  <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.primaryDark }]}>
                     ₦{pkg.price.toLocaleString()}
                   </Text>
                 </TouchableOpacity>
@@ -174,28 +186,29 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           )}
 
           {/* IUC Number */}
-          <Text className="text-lg font-bold text-gray-900 mb-3">
+          <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Smart Card / IUC Number
           </Text>
-          <View className="flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-6">
+          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-6" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
             <TextInput
-              className="flex-1 text-lg text-gray-900 font-semibold"
+              className="flex-1"
+              style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
               placeholder="Enter IUC number"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               keyboardType="number-pad"
               value={iucNumber}
               onChangeText={setIucNumber}
               maxLength={14}
             />
-            <Ionicons name="card-outline" size={22} color="#9CA3AF" />
+            <Ionicons name="card-outline" size={22} color={tokens.textSecondary} />
           </View>
 
           {/* Amount display */}
           {amount > 0 && (
-            <View className="bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-2">
+            <View className="rounded-2xl px-5 py-4 mb-2" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
               <View className="flex-row items-center justify-between">
-                <Text className="text-lg text-gray-500">Amount</Text>
-                <Text className="text-xl font-bold text-gray-900">
+                <Text style={[typography.body, { fontSize: 18, color: tokens.textSecondary }]}>Amount</Text>
+                <Text style={[typography.screenTitle, { color: tokens.textPrimary }]}>
                   ₦{amount.toLocaleString()}
                 </Text>
               </View>
@@ -204,23 +217,20 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
 
         </ScrollView>
 
-        <View className="px-5 pb-6 pt-3 bg-white border-t border-gray-100">
+        <View className="px-5 pb-6 pt-3" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
           <TouchableOpacity
-            className={`rounded-2xl py-4 items-center ${
-              canPay ? "bg-green-500" : "bg-gray-200"
-            }`}
+            className="rounded-2xl py-4 items-center"
+            style={{
+              backgroundColor: canPay ? tokens.primary : tokens.disabled,
+              ...(canPay
+                ? { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }
+                : {}),
+            }}
             onPress={openPayment}
             activeOpacity={canPay ? 0.8 : 1}
-            style={
-              canPay
-                ? { shadowColor: "#07B33B", shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }
-                : undefined
-            }
           >
             <Text
-              className={`text-lg font-bold ${
-                canPay ? "text-white" : "text-gray-400"
-              }`}
+              style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
             >
               {canPay
                 ? `Pay ₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`

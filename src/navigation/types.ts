@@ -86,6 +86,8 @@ export type RootStackParamList = {
   HelpSupport: undefined;
   ContactSupport: { topic?: string };
   MyTickets: undefined;
+  ThemeSettings: undefined;
+  AppearanceSettings: undefined;
   PaymentSuccess: {
     serviceName: string;
     serviceType: string;

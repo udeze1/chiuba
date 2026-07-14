@@ -3,6 +3,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 type Action = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -14,12 +16,13 @@ type Action = {
 
 export function QuickActions() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { tokens } = useTheme();
 
   const actions: Action[] = [
     {
       icon: "send",
       label: "To CHiUBA",
-      iconColor: "#07B33B",
+      iconColor: tokens.primary,
       onPress: () => navigation.navigate("ChiubaTransfer"),
     },
     {
@@ -40,7 +43,7 @@ export function QuickActions() {
   return (
     <View
       style={{
-        backgroundColor: "#fff",
+        backgroundColor: tokens.surface,
         borderRadius: 20,
         paddingHorizontal: 20,
         paddingTop: 20,
@@ -52,7 +55,7 @@ export function QuickActions() {
         elevation: 4,
       }}
     >
-      <Text style={{ fontSize: 17, fontWeight: "700", color: "#1F2937", marginBottom: 20 }}>
+      <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: 20 }]}>
         Quick Actions
       </Text>
 
@@ -66,7 +69,7 @@ export function QuickActions() {
               flex: 1,
               alignItems: "center",
               borderRightWidth: index < actions.length - 1 ? 1 : 0,
-              borderRightColor: "#F3F4F6",
+              borderRightColor: tokens.border,
             }}
           >
             <View
@@ -74,7 +77,7 @@ export function QuickActions() {
                 width: 60,
                 height: 60,
                 borderRadius: 18,
-                backgroundColor: "#F5F5F7",
+                backgroundColor: tokens.background,
                 alignItems: "center",
                 justifyContent: "center",
                 marginBottom: 12,
@@ -83,24 +86,13 @@ export function QuickActions() {
               <Ionicons name={action.icon} size={25} color={action.iconColor} />
             </View>
             <Text
-              style={{
-                fontSize: 12,
-                fontWeight: "700",
-                color: "#1F2937",
-                textAlign: "center",
-              }}
+              style={[typography.smallLabel, { fontSize: 12, color: tokens.textPrimary, textAlign: "center" }]}
             >
               {action.label}
             </Text>
             {action.sublabel ? (
               <Text
-                style={{
-                  fontSize: 11,
-                  fontWeight: "500",
-                  color: "#9CA3AF",
-                  textAlign: "center",
-                  marginTop: 2,
-                }}
+                style={[typography.caption, { fontSize: 11, color: tokens.textSecondary, textAlign: "center", marginTop: 2 }]}
               >
                 ({action.sublabel})
               </Text>

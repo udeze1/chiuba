@@ -10,6 +10,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import type { ThemeTokens } from "../theme/tokens";
+import { typography } from "../theme/typography";
 
 // ─── Circular progress ring (two-half D-shape rotation) ──────────────────────
 const CP_SIZE = 56;
@@ -17,7 +20,7 @@ const CP_HALF = CP_SIZE / 2;
 const CP_STROKE = 5;
 const CP_INNER = CP_SIZE - CP_STROKE * 2;
 
-function CircularProgress({ percent }: { percent: number }) {
+function CircularProgress({ percent, tokens }: { percent: number; tokens: ThemeTokens }) {
   const deg = (percent / 100) * 360;
   const rightRotation = Math.min(deg, 180) - 180;
   const leftRotation = Math.max(deg - 180, 0);
@@ -30,7 +33,7 @@ function CircularProgress({ percent }: { percent: number }) {
         top: 0,
         width: CP_HALF,
         height: CP_SIZE,
-        backgroundColor: "#07B33B",
+        backgroundColor: tokens.primary,
         borderTopRightRadius: CP_HALF,
         borderBottomRightRadius: CP_HALF,
       }}
@@ -45,7 +48,7 @@ function CircularProgress({ percent }: { percent: number }) {
           width: CP_SIZE,
           height: CP_SIZE,
           borderRadius: CP_HALF,
-          backgroundColor: "#E5E7EB",
+          backgroundColor: tokens.border,
         }}
       />
       <View
@@ -104,12 +107,12 @@ function CircularProgress({ percent }: { percent: number }) {
           width: CP_INNER,
           height: CP_INNER,
           borderRadius: CP_INNER / 2,
-          backgroundColor: "#F9FAFB",
+          backgroundColor: tokens.background,
           alignItems: "center",
           justifyContent: "center",
         }}
       >
-        <Text style={{ fontSize: 11, fontWeight: "800", color: "#07B33B" }}>
+        <Text style={[typography.smallLabel, { color: tokens.primary }]}>
           {percent}%
         </Text>
       </View>
@@ -123,11 +126,13 @@ function StatCol({
   label,
   value,
   last,
+  tokens,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   label: string;
   value: string;
   last?: boolean;
+  tokens: ThemeTokens;
 }) {
   return (
     <View
@@ -135,15 +140,15 @@ function StatCol({
         flex: 1,
         alignItems: "center",
         borderRightWidth: last ? 0 : 1,
-        borderRightColor: "#E5E7EB",
+        borderRightColor: tokens.border,
         paddingVertical: 4,
       }}
     >
-      <Ionicons name={icon} size={18} color="#07B33B" />
-      <Text style={{ fontSize: 11, color: "#6B7280", marginTop: 5, textAlign: "center" }}>
+      <Ionicons name={icon} size={18} color={tokens.primary} />
+      <Text style={[typography.caption, { color: tokens.textSecondary, marginTop: 5, textAlign: "center" }]}>
         {label}
       </Text>
-      <Text style={{ fontSize: 13, fontWeight: "700", color: "#07B33B", marginTop: 2, textAlign: "center" }}>
+      <Text style={[typography.label, { color: tokens.primary, marginTop: 2, textAlign: "center" }]}>
         {value}
       </Text>
     </View>
@@ -159,9 +164,10 @@ type InfoRowProps = {
   cannotChange?: boolean;
   last?: boolean;
   onPress?: () => void;
+  tokens: ThemeTokens;
 };
 
-function InfoRow({ icon, label, value, verified, cannotChange, last, onPress }: InfoRowProps) {
+function InfoRow({ icon, label, value, verified, cannotChange, last, onPress, tokens }: InfoRowProps) {
   return (
     <TouchableOpacity
       activeOpacity={onPress ? 0.7 : 1}
@@ -172,7 +178,7 @@ function InfoRow({ icon, label, value, verified, cannotChange, last, onPress }: 
         paddingHorizontal: 16,
         paddingVertical: 14,
         borderBottomWidth: last ? 0 : 1,
-        borderBottomColor: "#F3F4F6",
+        borderBottomColor: tokens.border,
       }}
     >
       <View
@@ -180,49 +186,49 @@ function InfoRow({ icon, label, value, verified, cannotChange, last, onPress }: 
           width: 40,
           height: 40,
           borderRadius: 20,
-          backgroundColor: "#EAF9EF",
+          backgroundColor: tokens.card,
           alignItems: "center",
           justifyContent: "center",
           marginRight: 14,
           flexShrink: 0,
         }}
       >
-        <Ionicons name={icon} size={18} color="#07B33B" />
+        <Ionicons name={icon} size={18} color={tokens.primary} />
       </View>
       <View style={{ flex: 1 }}>
-        <Text style={{ fontSize: 12, color: "#6B7280", marginBottom: 2 }}>{label}</Text>
-        <Text style={{ fontSize: 15, fontWeight: "700", color: "#1F2937" }}>{value}</Text>
+        <Text style={[typography.caption, { color: tokens.textSecondary, marginBottom: 2 }]}>{label}</Text>
+        <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{value}</Text>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", marginLeft: 8 }}>
         {verified && (
           <View
             style={{
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               borderRadius: 20,
               paddingHorizontal: 10,
               paddingVertical: 4,
               marginRight: 8,
             }}
           >
-            <Text style={{ fontSize: 11, fontWeight: "700", color: "#07B33B" }}>Verified</Text>
+            <Text style={[typography.smallLabel, { color: tokens.primary }]}>Verified</Text>
           </View>
         )}
         {cannotChange && (
           <View style={{ flexDirection: "row", alignItems: "center", marginRight: 8 }}>
-            <Ionicons name="lock-closed-outline" size={13} color="#9CA3AF" />
-            <Text style={{ fontSize: 11, color: "#9CA3AF", fontWeight: "500", marginLeft: 3 }}>
+            <Ionicons name="lock-closed-outline" size={13} color={tokens.textSecondary} />
+            <Text style={[typography.caption, { color: tokens.textSecondary, marginLeft: 3 }]}>
               Cannot be changed
             </Text>
           </View>
         )}
-        <Ionicons name="chevron-forward" size={16} color="#D1D5DB" />
+        <Ionicons name="chevron-forward" size={16} color={tokens.textSecondary} />
       </View>
     </TouchableOpacity>
   );
 }
 
 // ─── Combined BVN + NIN identity row ─────────────────────────────────────────
-function IdentityRow({ onPress }: { onPress: () => void }) {
+function IdentityRow({ onPress, tokens }: { onPress: () => void; tokens: ThemeTokens }) {
   return (
     <TouchableOpacity
       activeOpacity={0.7}
@@ -230,7 +236,7 @@ function IdentityRow({ onPress }: { onPress: () => void }) {
       style={{
         paddingRight: 16,
         borderBottomWidth: 1,
-        borderBottomColor: "#F3F4F6",
+        borderBottomColor: tokens.border,
       }}
     >
       {/* BVN section */}
@@ -247,48 +253,48 @@ function IdentityRow({ onPress }: { onPress: () => void }) {
             width: 40,
             height: 40,
             borderRadius: 20,
-            backgroundColor: "#EAF9EF",
+            backgroundColor: tokens.card,
             alignItems: "center",
             justifyContent: "center",
             marginRight: 14,
             flexShrink: 0,
           }}
         >
-          <Ionicons name="shield-checkmark-outline" size={18} color="#07B33B" />
+          <Ionicons name="shield-checkmark-outline" size={18} color={tokens.primary} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 12, color: "#6B7280", marginBottom: 2 }}>
+          <Text style={[typography.caption, { color: tokens.textSecondary, marginBottom: 2 }]}>
             Bank Verification Number (BVN)
           </Text>
-          <Text style={{ fontSize: 15, fontWeight: "700", color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
             ••••••••1234
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
           <View
             style={{
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               borderRadius: 20,
               paddingHorizontal: 10,
               paddingVertical: 4,
               marginRight: 8,
             }}
           >
-            <Text style={{ fontSize: 11, fontWeight: "700", color: "#07B33B" }}>Verified</Text>
+            <Text style={[typography.smallLabel, { color: tokens.primary }]}>Verified</Text>
           </View>
           {/* Chevron + lock — only shown once on the right of the whole block */}
           <View style={{ alignItems: "center" }}>
-            <Ionicons name="lock-closed-outline" size={13} color="#9CA3AF" />
-            <Ionicons name="chevron-forward" size={16} color="#D1D5DB" style={{ marginTop: 2 }} />
+            <Ionicons name="lock-closed-outline" size={13} color={tokens.textSecondary} />
+            <Ionicons name="chevron-forward" size={16} color={tokens.textSecondary} style={{ marginTop: 2 }} />
           </View>
         </View>
       </View>
 
-      {/* Grey separator between BVN and NIN */}
+      {/* Separator between BVN and NIN */}
       <View
         style={{
           height: 1,
-          backgroundColor: "#F3F4F6",
+          backgroundColor: tokens.border,
           marginLeft: 54,
           marginRight: 0,
         }}
@@ -308,32 +314,32 @@ function IdentityRow({ onPress }: { onPress: () => void }) {
             width: 40,
             height: 40,
             borderRadius: 20,
-            backgroundColor: "#EAF9EF",
+            backgroundColor: tokens.card,
             alignItems: "center",
             justifyContent: "center",
             marginRight: 14,
             flexShrink: 0,
           }}
         >
-          <Ionicons name="card-outline" size={18} color="#07B33B" />
+          <Ionicons name="card-outline" size={18} color={tokens.primary} />
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 12, color: "#6B7280", marginBottom: 2 }}>
+          <Text style={[typography.caption, { color: tokens.textSecondary, marginBottom: 2 }]}>
             National Identity Number (NIN)
           </Text>
-          <Text style={{ fontSize: 15, fontWeight: "700", color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
             •••••••••11
           </Text>
         </View>
         <View
           style={{
-            backgroundColor: "#EAF9EF",
+            backgroundColor: tokens.card,
             borderRadius: 20,
             paddingHorizontal: 10,
             paddingVertical: 4,
           }}
         >
-          <Text style={{ fontSize: 11, fontWeight: "700", color: "#07B33B" }}>Verified</Text>
+          <Text style={[typography.smallLabel, { color: tokens.primary }]}>Verified</Text>
         </View>
       </View>
     </TouchableOpacity>
@@ -354,10 +360,12 @@ function PinModal({
   visible,
   onClose,
   onSuccess,
+  tokens,
 }: {
   visible: boolean;
   onClose: () => void;
   onSuccess: () => void;
+  tokens: ThemeTokens;
 }) {
   const [pin, setPin] = useState("");
   const [shake, setShake] = useState(false);
@@ -410,7 +418,7 @@ function PinModal({
       >
         <View
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderTopLeftRadius: 28,
             borderTopRightRadius: 28,
             paddingTop: 12,
@@ -419,7 +427,7 @@ function PinModal({
         >
           {/* Handle */}
           <View style={{ alignItems: "center", marginBottom: 20 }}>
-            <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: "#E5E7EB" }} />
+            <View style={{ width: 36, height: 4, borderRadius: 2, backgroundColor: tokens.border }} />
           </View>
 
           {/* Title */}
@@ -429,18 +437,18 @@ function PinModal({
                 width: 52,
                 height: 52,
                 borderRadius: 26,
-                backgroundColor: "#EAF9EF",
+                backgroundColor: tokens.card,
                 alignItems: "center",
                 justifyContent: "center",
                 marginBottom: 14,
               }}
             >
-              <Ionicons name="lock-closed" size={24} color="#07B33B" />
+              <Ionicons name="lock-closed" size={24} color={tokens.primary} />
             </View>
-            <Text style={{ fontSize: 20, fontWeight: "800", color: "#0B5D2A" }}>
+            <Text style={[typography.screenTitle, { color: tokens.primaryDark }]}>
               Enter Your PIN
             </Text>
-            <Text style={{ fontSize: 14, color: "#6B7280", marginTop: 6 }}>
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 6 }]}>
               Confirm your identity to view BVN & NIN
             </Text>
           </View>
@@ -462,7 +470,7 @@ function PinModal({
                   width: 18,
                   height: 18,
                   borderRadius: 9,
-                  backgroundColor: i < pin.length ? "#07B33B" : "#E5E7EB",
+                  backgroundColor: i < pin.length ? tokens.primary : tokens.disabled,
                   transform: shake ? [{ translateX: (i % 2 === 0 ? -4 : 4) }] : [],
                 }}
               />
@@ -489,17 +497,17 @@ function PinModal({
                       width: 72,
                       height: 72,
                       borderRadius: 36,
-                      backgroundColor: key === "" ? "transparent" : key === "⌫" ? "#F3F4F6" : "#F9FAFB",
+                      backgroundColor: key === "" ? "transparent" : key === "⌫" ? tokens.border : tokens.background,
                       alignItems: "center",
                       justifyContent: "center",
                       borderWidth: key === "" ? 0 : 1,
-                      borderColor: key === "⌫" ? "#E5E7EB" : "#E5E7EB",
+                      borderColor: tokens.border,
                     }}
                   >
                     {key === "⌫" ? (
-                      <Ionicons name="backspace-outline" size={22} color="#374151" />
+                      <Ionicons name="backspace-outline" size={22} color={tokens.textPrimary} />
                     ) : (
-                      <Text style={{ fontSize: 24, fontWeight: "700", color: "#1F2937" }}>
+                      <Text style={[typography.screenTitle, { fontSize: 24, color: tokens.textPrimary }]}>
                         {key}
                       </Text>
                     )}
@@ -515,7 +523,7 @@ function PinModal({
             style={{ alignItems: "center", marginTop: 4 }}
             activeOpacity={0.7}
           >
-            <Text style={{ fontSize: 16, fontWeight: "700", color: "#9CA3AF" }}>Cancel</Text>
+            <Text style={[typography.button, { color: tokens.textSecondary }]}>Cancel</Text>
           </TouchableOpacity>
         </View>
       </View>
@@ -527,6 +535,7 @@ function PinModal({
 export function PersonalProfileScreen({
   navigation,
 }: RootStackScreenProps<"PersonalProfile">) {
+  const { tokens } = useTheme();
   const [pinVisible, setPinVisible] = useState(false);
 
   function handleIdentityTap() {
@@ -539,7 +548,7 @@ export function PersonalProfileScreen({
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
       {/* Header */}
       <View
         style={{
@@ -549,9 +558,9 @@ export function PersonalProfileScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity
@@ -559,20 +568,20 @@ export function PersonalProfileScreen({
           style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={26} color="#111827" />
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 18, fontWeight: "800", color: "#0B5D2A" }}>My Profile</Text>
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark, fontSize: 18 }]}>My Profile</Text>
         <TouchableOpacity
           onPress={() => navigation.navigate("NotificationInbox")}
           style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
         >
-          <Ionicons name="notifications-outline" size={24} color="#111827" />
+          <Ionicons name="notifications-outline" size={24} color={tokens.textPrimary} />
           <View
             style={{
               position: "absolute",
               top: 6,
               right: 5,
-              backgroundColor: "#07B33B",
+              backgroundColor: tokens.primary,
               borderRadius: 8,
               minWidth: 16,
               height: 16,
@@ -581,7 +590,7 @@ export function PersonalProfileScreen({
               paddingHorizontal: 3,
             }}
           >
-            <Text style={{ fontSize: 9, fontWeight: "800", color: "#fff" }}>3</Text>
+            <Text style={[typography.smallLabel, { fontSize: 9, color: tokens.onPrimary }]}>3</Text>
           </View>
         </TouchableOpacity>
       </View>
@@ -595,7 +604,7 @@ export function PersonalProfileScreen({
           style={{
             marginHorizontal: 16,
             marginTop: 16,
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderRadius: 20,
             padding: 18,
             shadowColor: "#000",
@@ -614,14 +623,14 @@ export function PersonalProfileScreen({
                   width: 76,
                   height: 76,
                   borderRadius: 38,
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   alignItems: "center",
                   justifyContent: "center",
                   borderWidth: 2,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
-                <Text style={{ fontSize: 24, fontWeight: "800", color: "#0B5D2A", letterSpacing: 1 }}>
+                <Text style={[typography.display, { fontSize: 24, lineHeight: 28, color: tokens.primaryDark, letterSpacing: 1 }]}>
                   EO
                 </Text>
               </View>
@@ -633,39 +642,39 @@ export function PersonalProfileScreen({
                   width: 26,
                   height: 26,
                   borderRadius: 13,
-                  backgroundColor: "#07B33B",
+                  backgroundColor: tokens.primary,
                   alignItems: "center",
                   justifyContent: "center",
                   borderWidth: 2,
-                  borderColor: "#fff",
+                  borderColor: tokens.surface,
                 }}
               >
-                <Ionicons name="camera" size={13} color="#fff" />
+                <Ionicons name="camera" size={13} color={tokens.onPrimary} />
               </View>
             </View>
 
             {/* Name + username + Verified Member */}
             <View style={{ flex: 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
-                <Text style={{ fontSize: 16, fontWeight: "800", color: "#1F2937", marginRight: 6 }}>
+                <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginRight: 6 }]}>
                   Emeka Okafor
                 </Text>
-                <Ionicons name="checkmark-circle" size={18} color="#07B33B" />
+                <Ionicons name="checkmark-circle" size={18} color={tokens.primary} />
               </View>
-              <Text style={{ fontSize: 13, color: "#6B7280", marginTop: 2 }}>@emeka_okafor</Text>
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>@emeka_okafor</Text>
               <View
                 style={{
                   alignSelf: "flex-start",
                   marginTop: 8,
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   borderRadius: 20,
                   paddingHorizontal: 12,
                   paddingVertical: 4,
                   borderWidth: 1,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
-                <Text style={{ fontSize: 11, fontWeight: "700", color: "#07B33B" }}>
+                <Text style={[typography.smallLabel, { color: tokens.primary }]}>
                   Verified Member
                 </Text>
               </View>
@@ -675,13 +684,13 @@ export function PersonalProfileScreen({
             <View
               style={{
                 marginLeft: 10,
-                backgroundColor: "#F9FAFB",
+                backgroundColor: tokens.background,
                 borderRadius: 14,
                 padding: 12,
                 alignItems: "flex-start",
                 minWidth: 110,
                 borderWidth: 1,
-                borderColor: "#E5E7EB",
+                borderColor: tokens.border,
               }}
             >
               <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 4 }}>
@@ -690,21 +699,21 @@ export function PersonalProfileScreen({
                     width: 28,
                     height: 28,
                     borderRadius: 6,
-                    backgroundColor: "#EAF9EF",
+                    backgroundColor: tokens.card,
                     alignItems: "center",
                     justifyContent: "center",
                     marginRight: 6,
                   }}
                 >
-                  <Ionicons name="shield" size={16} color="#07B33B" />
+                  <Ionicons name="shield" size={16} color={tokens.primary} />
                 </View>
-                <Text style={{ fontSize: 14, fontWeight: "800", color: "#0B5D2A" }}>TIER 2</Text>
+                <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.primaryDark }]}>TIER 2</Text>
               </View>
-              <Text style={{ fontSize: 11, color: "#6B7280", marginBottom: 6 }}>
+              <Text style={[typography.caption, { color: tokens.textSecondary, marginBottom: 6 }]}>
                 Trusted Member
               </Text>
               <TouchableOpacity>
-                <Text style={{ fontSize: 11, fontWeight: "700", color: "#07B33B" }}>
+                <Text style={[typography.smallLabel, { color: tokens.primary }]}>
                   View Benefits &gt;
                 </Text>
               </TouchableOpacity>
@@ -716,15 +725,15 @@ export function PersonalProfileScreen({
             style={{
               flexDirection: "row",
               borderTopWidth: 1,
-              borderTopColor: "#F3F4F6",
+              borderTopColor: tokens.border,
               marginTop: 16,
               paddingTop: 14,
             }}
           >
-            <StatCol icon="calendar-outline" label={"Member since"} value="May 2024" />
-            <StatCol icon="shield-checkmark-outline" label="Trust Score" value="85/100" />
-            <StatCol icon="people-outline" label="Groups" value="7" />
-            <StatCol icon="swap-horizontal-outline" label="Transactions" value="124" last />
+            <StatCol icon="calendar-outline" label={"Member since"} value="May 2024" tokens={tokens} />
+            <StatCol icon="shield-checkmark-outline" label="Trust Score" value="85/100" tokens={tokens} />
+            <StatCol icon="people-outline" label="Groups" value="7" tokens={tokens} />
+            <StatCol icon="swap-horizontal-outline" label="Transactions" value="124" last tokens={tokens} />
           </View>
 
           {/* Profile completion banner */}
@@ -732,12 +741,12 @@ export function PersonalProfileScreen({
             style={{
               flexDirection: "row",
               alignItems: "center",
-              backgroundColor: "#F9FAFB",
+              backgroundColor: tokens.background,
               borderRadius: 14,
               padding: 14,
               marginTop: 14,
               borderWidth: 1,
-              borderColor: "#E5E7EB",
+              borderColor: tokens.border,
             }}
           >
             <View
@@ -745,21 +754,21 @@ export function PersonalProfileScreen({
                 width: 36,
                 height: 36,
                 borderRadius: 18,
-                backgroundColor: "#EAF9EF",
+                backgroundColor: tokens.card,
                 alignItems: "center",
                 justifyContent: "center",
                 marginRight: 12,
                 flexShrink: 0,
               }}
             >
-              <Ionicons name="person-circle-outline" size={20} color="#07B33B" />
+              <Ionicons name="person-circle-outline" size={20} color={tokens.primary} />
             </View>
-            <Text style={{ flex: 1, fontSize: 12, color: "#6B7280", lineHeight: 17 }}>
+            <Text style={[typography.caption, { flex: 1, color: tokens.textSecondary }]}>
               Complete your profile to increase your limits and unlock more features.
             </Text>
             <View style={{ marginLeft: 14, alignItems: "center" }}>
-              <CircularProgress percent={80} />
-              <Text style={{ fontSize: 11, fontWeight: "700", color: "#07B33B", marginTop: 5 }}>
+              <CircularProgress percent={80} tokens={tokens} />
+              <Text style={[typography.smallLabel, { color: tokens.primary, marginTop: 5 }]}>
                 Complete
               </Text>
             </View>
@@ -776,23 +785,23 @@ export function PersonalProfileScreen({
               marginBottom: 12,
             }}
           >
-            <Text style={{ fontSize: 17, fontWeight: "800", color: "#1F2937" }}>
+            <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>
               Personal Information
             </Text>
             <TouchableOpacity
               onPress={() => navigation.navigate("EditProfile")}
               style={{ flexDirection: "row", alignItems: "center" }}
             >
-              <Text style={{ fontSize: 14, fontWeight: "700", color: "#07B33B", marginRight: 4 }}>
+              <Text style={[typography.label, { color: tokens.primary, marginRight: 4 }]}>
                 Edit
               </Text>
-              <Ionicons name="create-outline" size={16} color="#07B33B" />
+              <Ionicons name="create-outline" size={16} color={tokens.primary} />
             </TouchableOpacity>
           </View>
 
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 18,
               shadowColor: "#000",
               shadowOpacity: 0.05,
@@ -802,13 +811,14 @@ export function PersonalProfileScreen({
               overflow: "hidden",
             }}
           >
-            <InfoRow icon="person-outline" label="Full Name" value="Emeka Okafor" />
+            <InfoRow icon="person-outline" label="Full Name" value="Emeka Okafor" tokens={tokens} />
             <InfoRow
               icon="call-outline"
               label="Phone Number"
               value="+234 901 234 5678"
               verified
               onPress={() => navigation.navigate("ChangePhone")}
+              tokens={tokens}
             />
             <InfoRow
               icon="mail-outline"
@@ -816,18 +826,20 @@ export function PersonalProfileScreen({
               value="emeka.okafor@email.com"
               verified
               onPress={() => navigation.navigate("ChangeEmail")}
+              tokens={tokens}
             />
             <InfoRow
               icon="calendar-outline"
               label="Date of Birth"
               value="July 10, 1992"
               cannotChange
+              tokens={tokens}
             />
 
             {/* Combined BVN + NIN row (PIN-gated) */}
-            <IdentityRow onPress={handleIdentityTap} />
+            <IdentityRow onPress={handleIdentityTap} tokens={tokens} />
 
-            <InfoRow icon="location-outline" label="Address" value="Lagos, Nigeria" last />
+            <InfoRow icon="location-outline" label="Address" value="Lagos, Nigeria" last tokens={tokens} />
           </View>
         </View>
       </ScrollView>
@@ -837,6 +849,7 @@ export function PersonalProfileScreen({
         visible={pinVisible}
         onClose={() => setPinVisible(false)}
         onSuccess={handlePinSuccess}
+        tokens={tokens}
       />
     </SafeAreaView>
   );

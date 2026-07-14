@@ -13,6 +13,8 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import { useState, useEffect, useRef } from "react";
 import { NIGERIAN_BANKS } from "../data/mockData";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 const SCREEN_H = Dimensions.get("window").height;
 // Minimum gap between the top of the sheet and the top of the screen
@@ -25,6 +27,7 @@ type Props = {
 };
 
 export function BankPickerModal({ visible, onClose, onSelect }: Props) {
+  const { tokens } = useTheme();
   const [search, setSearch] = useState("");
   const [kbHeight, setKbHeight] = useState(0);
   const inputRef = useRef<TextInput>(null);
@@ -115,7 +118,7 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
         {/* maxHeight shrinks so the sheet never clips off the top.          */}
         <View
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderTopLeftRadius: 24,
             borderTopRightRadius: 24,
             maxHeight: sheetMaxH,
@@ -132,7 +135,7 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
                 width: 36,
                 height: 4,
                 borderRadius: 2,
-                backgroundColor: "#E5E7EB",
+                backgroundColor: tokens.border,
               }}
             />
           </View>
@@ -148,9 +151,7 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
               paddingBottom: 14,
             }}
           >
-            <Text
-              style={{ fontSize: 19, fontWeight: "800", color: "#0B5D2A" }}
-            >
+            <Text style={[typography.screenTitle, { fontSize: 19, color: tokens.primaryDark }]}>
               Select Bank
             </Text>
             <TouchableOpacity
@@ -160,12 +161,12 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
                 width: 36,
                 height: 36,
                 borderRadius: 18,
-                backgroundColor: "#F3F4F6",
+                backgroundColor: tokens.background,
                 alignItems: "center",
                 justifyContent: "center",
               }}
             >
-              <Ionicons name="close" size={20} color="#374151" />
+              <Ionicons name="close" size={20} color={tokens.textPrimary} />
             </TouchableOpacity>
           </View>
 
@@ -178,27 +179,23 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
               marginBottom: search.length > 0 ? 6 : 12,
               flexDirection: "row",
               alignItems: "center",
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               borderRadius: 16,
               paddingHorizontal: 16,
               paddingVertical: 14,
               borderWidth: 1.5,
-              borderColor: "#D4F0DD",
+              borderColor: tokens.border,
             }}
           >
-            <Ionicons name="search" size={18} color="#07B33B" />
+            <Ionicons name="search" size={18} color={tokens.primary} />
             <TextInput
               ref={inputRef}
-              style={{
-                flex: 1,
-                marginLeft: 10,
-                fontSize: 16,
-                fontWeight: "600",
-                color: "#1F2937",
-                padding: 0,
-              }}
+              style={[
+                typography.cardTitle,
+                { flex: 1, marginLeft: 10, color: tokens.textPrimary, padding: 0 },
+              ]}
               placeholder="Search banks…"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               value={search}
               // onChangeText updates `filtered` synchronously — no submit needed
               onChangeText={setSearch}
@@ -216,7 +213,7 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
                 }}
                 hitSlop={8}
               >
-                <Ionicons name="close-circle" size={18} color="#9CA3AF" />
+                <Ionicons name="close-circle" size={18} color={tokens.textSecondary} />
               </TouchableOpacity>
             )}
           </View>
@@ -224,13 +221,10 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
           {/* Results count — only shown while searching */}
           {search.length > 0 && (
             <Text
-              style={{
-                fontSize: 12,
-                fontWeight: "600",
-                color: "#6B7280",
-                paddingHorizontal: 20,
-                marginBottom: 8,
-              }}
+              style={[
+                typography.smallLabel,
+                { fontSize: 12, color: tokens.textSecondary, paddingHorizontal: 20, marginBottom: 8 },
+              ]}
             >
               {filtered.length > 0
                 ? `${filtered.length} bank${filtered.length !== 1 ? "s" : ""} found`
@@ -262,9 +256,9 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
                   paddingVertical: 13,
                   marginBottom: 6,
                   borderRadius: 14,
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   borderWidth: 1,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
                 <View
@@ -272,51 +266,31 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
                     width: 40,
                     height: 40,
                     borderRadius: 12,
-                    backgroundColor: "#fff",
+                    backgroundColor: tokens.surface,
                     alignItems: "center",
                     justifyContent: "center",
                     marginRight: 14,
                     borderWidth: 1,
-                    borderColor: "#D4F0DD",
+                    borderColor: tokens.border,
                   }}
                 >
-                  <Ionicons name="business" size={18} color="#07B33B" />
+                  <Ionicons name="business" size={18} color={tokens.primary} />
                 </View>
-                <Text
-                  style={{
-                    fontSize: 15,
-                    fontWeight: "700",
-                    color: "#1F2937",
-                    flex: 1,
-                  }}
-                >
+                <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary, flex: 1 }]}>
                   {item.name}
                 </Text>
-                <Ionicons name="chevron-forward" size={16} color="#07B33B" />
+                <Ionicons name="chevron-forward" size={16} color={tokens.primary} />
               </TouchableOpacity>
             )}
             ListEmptyComponent={
               <View
                 style={{ alignItems: "center", paddingVertical: 40 }}
               >
-                <Ionicons name="search-outline" size={40} color="#D1D5DB" />
-                <Text
-                  style={{
-                    fontSize: 15,
-                    fontWeight: "600",
-                    color: "#9CA3AF",
-                    marginTop: 12,
-                  }}
-                >
+                <Ionicons name="search-outline" size={40} color={tokens.disabled} />
+                <Text style={[typography.cardTitle, { color: tokens.textSecondary, marginTop: 12 }]}>
                   No banks found
                 </Text>
-                <Text
-                  style={{
-                    fontSize: 13,
-                    color: "#B0B7C3",
-                    marginTop: 4,
-                  }}
-                >
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 4 }]}>
                   Try a different search term
                 </Text>
               </View>

@@ -13,10 +13,13 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function GetStartedScreen({
   navigation,
 }: RootStackScreenProps<"GetStarted">) {
+  const { tokens } = useTheme();
   const [phoneNumber, setPhoneNumber] = useState("");
   const [sending, setSending] = useState(false);
 
@@ -48,7 +51,7 @@ export function GetStartedScreen({
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -58,30 +61,31 @@ export function GetStartedScreen({
             onPress={() => navigation.goBack()}
             className="h-10 w-10 items-center justify-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
           </TouchableOpacity>
         </View>
 
         <View className="flex-1 px-6 pt-6">
-          <Text className="text-3xl font-bold text-gray-900">
+          <Text style={[typography.display, { color: tokens.textPrimary }]}>
             Get started{"\n"}with{" "}
-            <Text className="text-green-500">Chiuba</Text>
+            <Text style={{ color: tokens.primary }}>Chiuba</Text>
           </Text>
-          <Text className="text-base text-gray-500 mt-3">
+          <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 12 }]}>
             Enter your phone number{"\n"}to continue
           </Text>
 
           <View className="mt-8">
-            <View className="flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100">
-              <Text className="text-lg mr-1" style={{ width: 40, height: 40, lineHeight: 40, textAlign: "center" }}>🇳🇬</Text>
-              <Text className="text-lg text-gray-700 font-semibold mr-3">
+            <View className="flex-row items-center rounded-2xl px-5 py-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+              <Text style={{ fontSize: 18, width: 40, height: 40, lineHeight: 40, textAlign: "center" }}>🇳🇬</Text>
+              <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginRight: 12 }]}>
                 +234
               </Text>
-              <View className="h-6 w-px bg-gray-300 mr-3" />
+              <View className="h-6 w-px mr-3" style={{ backgroundColor: tokens.border }} />
               <TextInput
-                className="flex-1 text-lg font-semibold text-gray-900"
+                className="flex-1"
+                style={[typography.cardTitle, { color: tokens.textPrimary }]}
                 placeholder="Enter phone number"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 keyboardType="phone-pad"
                 value={phoneNumber}
                 onChangeText={formatPhone}
@@ -90,8 +94,8 @@ export function GetStartedScreen({
             </View>
 
             <View className="flex-row items-center mt-4">
-              <Ionicons name="checkmark-circle" size={18} color="#07B33B" />
-              <Text className="text-sm text-gray-500 ml-2">
+              <Ionicons name="checkmark-circle" size={18} color={tokens.primary} />
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginLeft: 8 }]}>
                 We'll send you a verification code
               </Text>
             </View>
@@ -100,31 +104,28 @@ export function GetStartedScreen({
 
         <View className="px-6 pb-8">
           <TouchableOpacity
-            className={`rounded-2xl py-5 items-center ${
-              isValid ? "bg-green-500" : "bg-gray-200"
-            }`}
-            style={
-              isValid
+            className="rounded-2xl py-5 items-center"
+            style={{
+              backgroundColor: isValid ? tokens.primary : tokens.disabled,
+              ...(isValid
                 ? {
-                    shadowColor: "#07B33B",
+                    shadowColor: tokens.primary,
                     shadowOpacity: 0.4,
                     shadowRadius: 10,
                     shadowOffset: { width: 0, height: 4 },
                     elevation: 6,
                   }
-                : undefined
-            }
+                : {}),
+            }}
             onPress={handleSendCode}
             activeOpacity={isValid ? 0.8 : 1}
             disabled={sending}
           >
             {sending ? (
-              <ActivityIndicator color="#fff" />
+              <ActivityIndicator color={tokens.onPrimary} />
             ) : (
               <Text
-                className={`text-lg font-bold ${
-                  isValid ? "text-white" : "text-gray-400"
-                }`}
+                style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
               >
                 Send Verification Code
               </Text>
@@ -132,11 +133,11 @@ export function GetStartedScreen({
           </TouchableOpacity>
 
           <View className="flex-row justify-center mt-4">
-            <Text className="text-base text-gray-500">
+            <Text style={[typography.body, { color: tokens.textSecondary }]}>
               Already have an account?{" "}
             </Text>
             <TouchableOpacity onPress={() => navigation.navigate("Login")}>
-              <Text className="text-base font-bold text-green-500">
+              <Text style={[typography.cardTitle, { color: tokens.primary }]}>
                 Login
               </Text>
             </TouchableOpacity>

@@ -18,23 +18,28 @@ import {
 } from "../../data/leaderDashboardData";
 import { AVAILABLE_GROUPS } from "../../data/groupSavingsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 function ActionQueueCard({
   member,
   onCall,
   onViewHistory,
+  tokens,
 }: {
   member: ActionQueueMember;
   onCall: (member: ActionQueueMember) => void;
   onViewHistory: (member: ActionQueueMember) => void;
+  tokens: ThemeTokens;
 }) {
   return (
     <View
       style={{
         borderRadius: 18,
         borderWidth: 1,
-        borderColor: "#FDE68A",
-        backgroundColor: "#FFFBEB",
+        borderColor: `${tokens.warning}4D`,
+        backgroundColor: `${tokens.warning}1A`,
         padding: 16,
         marginBottom: 14,
       }}
@@ -42,17 +47,17 @@ function ActionQueueCard({
       <View className="flex-row items-center flex-1">
         <View
           className="h-11 w-11 rounded-full items-center justify-center mr-3"
-          style={{ backgroundColor: "#FEF3C7" }}
+          style={{ backgroundColor: `${tokens.warning}33` }}
         >
-          <Text className="text-sm font-bold" style={{ color: "#92400E" }}>
+          <Text style={[typography.label, { color: tokens.warning }]}>
             {member.initials}
           </Text>
         </View>
         <View className="flex-1">
-          <Text className="text-base font-bold text-gray-900">
+          <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
             {member.name}
           </Text>
-          <Text className="text-sm mt-0.5" style={{ color: "#92400E" }}>
+          <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.warning }]}>
             ₦{member.amountOwed.toLocaleString()} owed · no response{" "}
             {member.daysOverdue} day{member.daysOverdue !== 1 ? "s" : ""} after
             the reminder
@@ -66,13 +71,13 @@ function ActionQueueCard({
           onPress={() => onCall(member)}
           className="flex-1 flex-row items-center justify-center"
           style={{
-            backgroundColor: "#07B33B",
+            backgroundColor: tokens.primary,
             borderRadius: 12,
             paddingVertical: 11,
           }}
         >
-          <Ionicons name="call-outline" size={17} color="#fff" />
-          <Text className="text-sm font-bold text-white ml-2">
+          <Ionicons name="call-outline" size={17} color={tokens.onPrimary} />
+          <Text style={[typography.label, { marginLeft: 8, color: tokens.onPrimary }]}>
             Call Member
           </Text>
         </TouchableOpacity>
@@ -82,17 +87,16 @@ function ActionQueueCard({
           onPress={() => onViewHistory(member)}
           className="flex-1 flex-row items-center justify-center"
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderRadius: 12,
             paddingVertical: 11,
             borderWidth: 1,
-            borderColor: "#D4F0DD",
+            borderColor: tokens.border,
           }}
         >
-          <Ionicons name="time-outline" size={17} color="#0B5D2A" />
+          <Ionicons name="time-outline" size={17} color={tokens.primaryDark} />
           <Text
-            className="text-sm font-bold ml-2"
-            style={{ color: "#0B5D2A" }}
+            style={[typography.label, { marginLeft: 8, color: tokens.primaryDark }]}
           >
             History
           </Text>
@@ -102,7 +106,7 @@ function ActionQueueCard({
   );
 }
 
-function EmptyQueueState() {
+function EmptyQueueState({ tokens }: { tokens: ThemeTokens }) {
   return (
     <View
       className="items-center justify-center"
@@ -110,38 +114,40 @@ function EmptyQueueState() {
     >
       <View
         className="h-16 w-16 rounded-full items-center justify-center mb-4"
-        style={{ backgroundColor: "#EAF9EF" }}
+        style={{ backgroundColor: tokens.card }}
       >
-        <Ionicons name="checkmark-circle-outline" size={32} color="#07B33B" />
+        <Ionicons name="checkmark-circle-outline" size={32} color={tokens.primary} />
       </View>
-      <Text className="text-base font-bold text-gray-900">All caught up</Text>
-      <Text className="text-sm text-center mt-1 px-8" style={{ color: "#6B7280" }}>
+      <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>All caught up</Text>
+      <Text style={[typography.secondaryBody, { textAlign: "center", marginTop: 4, paddingHorizontal: 32, color: tokens.textSecondary }]}>
         No members need your attention right now.
       </Text>
     </View>
   );
 }
 
+function statusMeta(status: "paid_on_time" | "paid_late" | "missed", tokens: ThemeTokens) {
+  switch (status) {
+    case "paid_on_time":
+      return { label: "Paid on time", color: tokens.success };
+    case "paid_late":
+      return { label: "Paid late", color: "#F97316" };
+    case "missed":
+      return { label: "Missed", color: tokens.error };
+  }
+}
+
 function MemberHistoryModal({
   member,
   onClose,
+  tokens,
 }: {
   member: ActionQueueMember | null;
   onClose: () => void;
+  tokens: ThemeTokens;
 }) {
   if (!member) return null;
   const summary = MEMBER_HISTORY[member.id];
-
-  const statusMeta = (status: "paid_on_time" | "paid_late" | "missed") => {
-    switch (status) {
-      case "paid_on_time":
-        return { label: "Paid on time", color: "#07B33B" };
-      case "paid_late":
-        return { label: "Paid late", color: "#F97316" };
-      case "missed":
-        return { label: "Missed", color: "#DC2626" };
-    }
-  };
 
   return (
     <Modal
@@ -155,7 +161,7 @@ function MemberHistoryModal({
       >
         <View
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderTopLeftRadius: 24,
             borderTopRightRadius: 24,
             padding: 20,
@@ -163,14 +169,14 @@ function MemberHistoryModal({
           }}
         >
           <View className="flex-row items-center justify-between mb-1">
-            <Text className="text-lg font-bold text-gray-900">
+            <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>
               {member.name}
             </Text>
             <TouchableOpacity onPress={onClose}>
-              <Ionicons name="close" size={24} color="#6B7280" />
+              <Ionicons name="close" size={24} color={tokens.textSecondary} />
             </TouchableOpacity>
           </View>
-          <Text className="text-sm mb-5" style={{ color: "#6B7280" }}>
+          <Text style={[typography.secondaryBody, { marginBottom: 20, color: tokens.textSecondary }]}>
             Contribution history
           </Text>
 
@@ -179,51 +185,51 @@ function MemberHistoryModal({
               <View
                 className="flex-1 items-center"
                 style={{
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   borderRadius: 14,
                   paddingVertical: 12,
                   borderWidth: 1,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
-                <Text className="text-lg font-bold" style={{ color: "#0B5D2A" }}>
+                <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
                   {summary.totalContributions}
                 </Text>
-                <Text className="text-xs mt-0.5" style={{ color: "#6B7280" }}>
+                <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
                   Total cycles
                 </Text>
               </View>
               <View
                 className="flex-1 items-center"
                 style={{
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   borderRadius: 14,
                   paddingVertical: 12,
                   borderWidth: 1,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
-                <Text className="text-lg font-bold" style={{ color: "#0B5D2A" }}>
+                <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
                   {summary.missedCount}
                 </Text>
-                <Text className="text-xs mt-0.5" style={{ color: "#6B7280" }}>
+                <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
                   Missed
                 </Text>
               </View>
               <View
                 className="flex-1 items-center"
                 style={{
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   borderRadius: 14,
                   paddingVertical: 12,
                   borderWidth: 1,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
-                <Text className="text-lg font-bold" style={{ color: "#0B5D2A" }}>
+                <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
                   {summary.consecutiveOnTime}
                 </Text>
-                <Text className="text-xs mt-0.5 text-center" style={{ color: "#6B7280" }}>
+                <Text style={[typography.caption, { marginTop: 2, textAlign: "center", color: tokens.textSecondary }]}>
                   On-time streak
                 </Text>
               </View>
@@ -232,23 +238,23 @@ function MemberHistoryModal({
 
           <ScrollView showsVerticalScrollIndicator={false}>
             {summary?.history.map((entry) => {
-              const meta = statusMeta(entry.status);
+              const meta = statusMeta(entry.status, tokens);
               return (
                 <View
                   key={entry.cycle}
-                  className="flex-row items-center py-3 border-b border-gray-100"
+                  className="flex-row items-center py-3"
+                  style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}
                 >
                   <View className="flex-1">
-                    <Text className="text-base font-medium text-gray-900">
+                    <Text style={[typography.body, { color: tokens.textPrimary }]}>
                       Cycle {entry.cycle}
                     </Text>
-                    <Text className="text-sm mt-0.5" style={{ color: "#6B7280" }}>
+                    <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                       {entry.date}
                     </Text>
                   </View>
                   <Text
-                    className="text-sm font-bold"
-                    style={{ color: meta.color }}
+                    style={[typography.label, { color: meta.color }]}
                   >
                     {meta.label}
                   </Text>
@@ -266,6 +272,7 @@ export function GroupLeaderDashboardScreen({
   navigation,
   route,
 }: RootStackScreenProps<"GroupLeaderDashboard">) {
+  const { tokens } = useTheme();
   const { groupId } = route.params;
   const group = AVAILABLE_GROUPS.find((g) => g.id === groupId);
   const [refreshing, setRefreshing] = useState(false);
@@ -274,6 +281,7 @@ export function GroupLeaderDashboardScreen({
   );
 
   const queue = ACTION_QUEUE[groupId] ?? [];
+  const allCaughtUp = queue.length === 0;
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
@@ -287,14 +295,14 @@ export function GroupLeaderDashboardScreen({
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
-      <View className="bg-white px-5 pt-4 pb-4 border-b border-gray-100 flex-row items-center justify-between">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           className="flex-row items-center"
         >
-          <Ionicons name="arrow-back" size={26} color="#111" />
-          <Text className="text-xl font-bold text-gray-900 ml-4">
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+          <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>
             Follow-Ups
           </Text>
         </TouchableOpacity>
@@ -308,23 +316,22 @@ export function GroupLeaderDashboardScreen({
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            tintColor="#07B33B"
-            colors={["#07B33B"]}
+            tintColor={tokens.primary}
+            colors={[tokens.primary]}
           />
         }
       >
         <View className="px-5 pt-4">
           <View
             className="rounded-3xl p-6"
-            style={{ backgroundColor: queue.length === 0 ? "#07B33B" : "#B45309" }}
+            style={{ backgroundColor: allCaughtUp ? tokens.primary : tokens.warning }}
           >
             <Text
-              className="text-sm font-medium"
-              style={{ color: queue.length === 0 ? "#DCFCE7" : "#FDE68A" }}
+              style={[typography.label, { color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary, opacity: 0.8 }]}
             >
               {group?.name ?? "Your Group"}
             </Text>
-            <Text className="text-white text-2xl font-bold mt-2">
+            <Text style={[typography.display, { fontSize: 24, lineHeight: 29, marginTop: 8, color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary }]}>
               {queue.length === 0
                 ? "Everyone is on track"
                 : `${queue.length} member${queue.length === 1 ? "" : "s"} ${
@@ -332,8 +339,7 @@ export function GroupLeaderDashboardScreen({
                   } responded to a reminder`}
             </Text>
             <Text
-              className="text-sm mt-2"
-              style={{ color: queue.length === 0 ? "#DCFCE7" : "#FEF3C7" }}
+              style={[typography.secondaryBody, { marginTop: 8, color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary, opacity: 0.8 }]}
             >
               {queue.length === 0
                 ? "No one needs a follow-up call right now."
@@ -342,14 +348,15 @@ export function GroupLeaderDashboardScreen({
           </View>
 
           <View className="mt-6">
-            <Text className="text-base font-bold text-gray-900 mb-4">
+            <Text style={[typography.cardTitle, { marginBottom: 16, color: tokens.textPrimary }]}>
               Who needs my attention right now?
             </Text>
 
             {queue.length === 0 ? (
               <View
-                className="bg-white rounded-2xl"
+                className="rounded-2xl"
                 style={{
+                  backgroundColor: tokens.surface,
                   shadowColor: "#000",
                   shadowOpacity: 0.06,
                   shadowRadius: 12,
@@ -357,7 +364,7 @@ export function GroupLeaderDashboardScreen({
                   elevation: 3,
                 }}
               >
-                <EmptyQueueState />
+                <EmptyQueueState tokens={tokens} />
               </View>
             ) : (
               queue.map((member) => (
@@ -366,6 +373,7 @@ export function GroupLeaderDashboardScreen({
                   member={member}
                   onCall={handleCall}
                   onViewHistory={setHistoryMember}
+                  tokens={tokens}
                 />
               ))
             )}
@@ -376,6 +384,7 @@ export function GroupLeaderDashboardScreen({
       <MemberHistoryModal
         member={historyMember}
         onClose={() => setHistoryMember(null)}
+        tokens={tokens}
       />
     </SafeAreaView>
   );

@@ -3,6 +3,9 @@ import { View, Text, TouchableOpacity, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import type { ThemeTokens } from "../theme/tokens";
+import { typography } from "../theme/typography";
 
 type NotifType =
   | "auto-debit"
@@ -107,27 +110,41 @@ const NOTIFICATIONS: Notification[] = [
   },
 ];
 
-const TYPE_CONFIG: Record<
-  NotifType,
-  { icon: keyof typeof Ionicons.glyphMap; bg: string; color: string }
-> = {
-  "auto-debit":        { icon: "arrow-up-circle-outline",   bg: "#EAF9EF", color: "#07B33B" },
-  payout:              { icon: "cash-outline",              bg: "#FEF9C3", color: "#CA8A04" },
-  emergency:           { icon: "shield-outline",            bg: "#EAF9EF", color: "#07B33B" },
-  "low-balance":       { icon: "warning-outline",           bg: "#FFF7ED", color: "#EA580C" },
-  bonus:               { icon: "gift-outline",              bg: "#FEF9C3", color: "#CA8A04" },
-  group:               { icon: "people-outline",            bg: "#EDE9FE", color: "#7C3AED" },
-  "transfer-sent":     { icon: "arrow-up-outline",          bg: "#EDE9FE", color: "#7C3AED" },
-  "transfer-received": { icon: "arrow-down-outline",        bg: "#EAF9EF", color: "#07B33B" },
-  system:              { icon: "sparkles-outline",          bg: "#EAF9EF", color: "#07B33B" },
-};
+// Category colors are a fixed legend; types that already reused the app's own
+// brand green (auto-debit, emergency, transfer-received, system) tie to the
+// theme instead — everything else (reward/gold, warning, category-purple)
+// stays fixed, consistent with the rest of the app's status legends.
+function typeConfig(type: NotifType, tokens: ThemeTokens): {
+  icon: keyof typeof Ionicons.glyphMap; bg: string; color: string;
+} {
+  switch (type) {
+    case "auto-debit":
+      return { icon: "arrow-up-circle-outline", bg: tokens.card, color: tokens.primary };
+    case "payout":
+      return { icon: "cash-outline", bg: "#FEF9C3", color: "#CA8A04" };
+    case "emergency":
+      return { icon: "shield-outline", bg: tokens.card, color: tokens.primary };
+    case "low-balance":
+      return { icon: "warning-outline", bg: `${tokens.warning}26`, color: tokens.warning };
+    case "bonus":
+      return { icon: "gift-outline", bg: "#FEF9C3", color: "#CA8A04" };
+    case "group":
+      return { icon: "people-outline", bg: "#EDE9FE", color: "#7C3AED" };
+    case "transfer-sent":
+      return { icon: "arrow-up-outline", bg: "#EDE9FE", color: "#7C3AED" };
+    case "transfer-received":
+      return { icon: "arrow-down-outline", bg: tokens.card, color: tokens.primary };
+    case "system":
+      return { icon: "sparkles-outline", bg: tokens.card, color: tokens.primary };
+  }
+}
 
 const TODAY_IDS = ["n1", "n-tr1", "n-tr2"];
 const YESTERDAY_IDS = ["n2", "n3"];
 const EARLIER_IDS = ["n4", "n5", "n6", "n7", "n8"];
 
-function NotifCard({ notif }: { notif: Notification }) {
-  const cfg = TYPE_CONFIG[notif.type];
+function NotifCard({ notif, tokens }: { notif: Notification; tokens: ThemeTokens }) {
+  const cfg = typeConfig(notif.type, tokens);
   return (
     <View
       style={{
@@ -135,8 +152,8 @@ function NotifCard({ notif }: { notif: Notification }) {
         paddingVertical: 16,
         paddingHorizontal: 20,
         borderBottomWidth: 1,
-        borderBottomColor: "#F3F4F6",
-        backgroundColor: notif.read ? "#fff" : "#F7FDF9",
+        borderBottomColor: tokens.border,
+        backgroundColor: notif.read ? tokens.surface : tokens.card,
       }}
     >
       {!notif.read && (
@@ -145,7 +162,7 @@ function NotifCard({ notif }: { notif: Notification }) {
             width: 7,
             height: 7,
             borderRadius: 4,
-            backgroundColor: "#07B33B",
+            backgroundColor: tokens.primary,
             position: "absolute",
             left: 8,
             top: 22,
@@ -169,28 +186,25 @@ function NotifCard({ notif }: { notif: Notification }) {
       <View style={{ flex: 1 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
           <Text
-            style={{
-              fontSize: 15,
-              fontWeight: notif.read ? "600" : "700",
-              color: "#1F2937",
-              flex: 1,
-              marginRight: 8,
-            }}
+            style={[
+              typography.cardTitle,
+              { fontSize: 15, fontWeight: notif.read ? "600" : "700", color: tokens.textPrimary, flex: 1, marginRight: 8 },
+            ]}
           >
             {notif.title}
           </Text>
-          <Text style={{ fontSize: 12, color: "#9CA3AF", flexShrink: 0 }}>{notif.time}</Text>
+          <Text style={[typography.caption, { flexShrink: 0, color: tokens.textSecondary }]}>{notif.time}</Text>
         </View>
-        <Text style={{ fontSize: 13, color: "#6B7280", lineHeight: 19 }}>{notif.body}</Text>
+        <Text style={[typography.secondaryBody, { lineHeight: 19, color: tokens.textSecondary }]}>{notif.body}</Text>
       </View>
     </View>
   );
 }
 
-function SectionLabel({ label }: { label: string }) {
+function SectionLabel({ label, tokens }: { label: string; tokens: ThemeTokens }) {
   return (
-    <View style={{ paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8, backgroundColor: "#F9FAFB" }}>
-      <Text style={{ fontSize: 12, fontWeight: "700", color: "#9CA3AF", letterSpacing: 0.8 }}>
+    <View style={{ paddingHorizontal: 20, paddingTop: 20, paddingBottom: 8, backgroundColor: tokens.background }}>
+      <Text style={[typography.smallLabel, { color: tokens.textSecondary, letterSpacing: 0.8 }]}>
         {label.toUpperCase()}
       </Text>
     </View>
@@ -200,6 +214,7 @@ function SectionLabel({ label }: { label: string }) {
 export function NotificationInboxScreen({
   navigation,
 }: RootStackScreenProps<"NotificationInbox">) {
+  const { tokens } = useTheme();
   const [notifications, setNotifications] = useState(NOTIFICATIONS);
 
   const unreadCount = notifications.filter((n) => !n.read).length;
@@ -214,7 +229,7 @@ export function NotificationInboxScreen({
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.surface }}>
       {/* Header */}
       <View
         style={{
@@ -224,23 +239,23 @@ export function NotificationInboxScreen({
           paddingTop: 8,
           paddingBottom: 14,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <View style={{ flex: 1, alignItems: "center" }}>
-          <Text style={{ fontSize: 18, fontWeight: "700", color: "#0B5D2A" }}>
+          <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.primaryDark }]}>
             Notifications
             {unreadCount > 0 ? (
-              <Text style={{ color: "#07B33B" }}> · {unreadCount}</Text>
+              <Text style={{ color: tokens.primary }}> · {unreadCount}</Text>
             ) : null}
           </Text>
         </View>
         {unreadCount > 0 ? (
           <TouchableOpacity onPress={markAllRead} activeOpacity={0.7} hitSlop={8}>
-            <Text style={{ fontSize: 13, fontWeight: "600", color: "#07B33B" }}>
+            <Text style={[typography.label, { color: tokens.primary }]}>
               Mark all read
             </Text>
           </TouchableOpacity>
@@ -249,13 +264,13 @@ export function NotificationInboxScreen({
         )}
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} style={{ backgroundColor: "#fff" }}>
+      <ScrollView showsVerticalScrollIndicator={false} style={{ backgroundColor: tokens.surface }}>
         {Object.entries(grouped).map(([label, items]) =>
           items.length > 0 ? (
             <View key={label}>
-              <SectionLabel label={label} />
+              <SectionLabel label={label} tokens={tokens} />
               {items.map((n) => (
-                <NotifCard key={n.id} notif={n} />
+                <NotifCard key={n.id} notif={n} tokens={tokens} />
               ))}
             </View>
           ) : null
@@ -268,18 +283,18 @@ export function NotificationInboxScreen({
                 width: 72,
                 height: 72,
                 borderRadius: 36,
-                backgroundColor: "#EAF9EF",
+                backgroundColor: tokens.card,
                 alignItems: "center",
                 justifyContent: "center",
                 marginBottom: 20,
               }}
             >
-              <Ionicons name="notifications-outline" size={32} color="#07B33B" />
+              <Ionicons name="notifications-outline" size={32} color={tokens.primary} />
             </View>
-            <Text style={{ fontSize: 18, fontWeight: "700", color: "#1F2937", marginBottom: 8 }}>
+            <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.textPrimary, marginBottom: 8 }]}>
               You're all caught up
             </Text>
-            <Text style={{ fontSize: 14, color: "#6B7280", textAlign: "center", lineHeight: 22 }}>
+            <Text style={[typography.body, { textAlign: "center", lineHeight: 22, color: tokens.textSecondary }]}>
               When something happens in your group or wallet, it shows up here.
             </Text>
           </View>

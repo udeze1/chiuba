@@ -11,6 +11,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 const OTP_LENGTH = 6;
 // Dev/mock-mode only: the backend's /auth/request-otp always returns this
@@ -26,6 +28,7 @@ export function VerifyNumberScreen({
   navigation,
   route,
 }: RootStackScreenProps<"VerifyNumber">) {
+  const { tokens } = useTheme();
   const { phoneNumber } = route.params;
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(""));
   const [timer, setTimer] = useState(45);
@@ -63,7 +66,7 @@ export function VerifyNumberScreen({
   const timeStr = `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}`;
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -73,15 +76,15 @@ export function VerifyNumberScreen({
             onPress={() => navigation.goBack()}
             className="h-10 w-10 items-center justify-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
           </TouchableOpacity>
         </View>
 
         <View className="flex-1 px-6 pt-6">
-          <Text className="text-3xl font-bold text-gray-900">
+          <Text style={[typography.display, { color: tokens.textPrimary }]}>
             Verify your number
           </Text>
-          <Text className="text-base text-gray-500 mt-3">
+          <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 12 }]}>
             Enter the 6-digit code sent{"\n"}to {phoneNumber}
           </Text>
 
@@ -92,12 +95,15 @@ export function VerifyNumberScreen({
                 ref={(ref) => {
                   inputRefs.current[i] = ref;
                 }}
-                className={`h-16 w-14 rounded-2xl text-center text-2xl font-bold border-2 ${
-                  digit
-                    ? "border-green-500 bg-green-50"
-                    : "border-gray-200 bg-gray-50"
-                }`}
-                style={{ color: "#111" }}
+                className="h-16 w-14 rounded-2xl text-center"
+                style={{
+                  fontSize: 24,
+                  fontWeight: "700",
+                  color: tokens.textPrimary,
+                  borderWidth: 2,
+                  borderColor: digit ? tokens.primary : tokens.border,
+                  backgroundColor: digit ? tokens.card : tokens.surface,
+                }}
                 keyboardType="number-pad"
                 maxLength={1}
                 value={digit}
@@ -112,12 +118,12 @@ export function VerifyNumberScreen({
 
           <View className="items-center mt-6">
             {timer > 0 ? (
-              <Text className="text-sm text-green-500 font-medium">
+              <Text style={[typography.label, { color: tokens.primary }]}>
                 Resend code in {timeStr}
               </Text>
             ) : (
               <TouchableOpacity onPress={() => setTimer(45)}>
-                <Text className="text-sm text-green-500 font-semibold">
+                <Text style={[typography.label, { color: tokens.primary }]}>
                   Resend Code
                 </Text>
               </TouchableOpacity>
@@ -127,20 +133,19 @@ export function VerifyNumberScreen({
 
         <View className="px-6 pb-8">
           <TouchableOpacity
-            className={`rounded-2xl py-5 items-center ${
-              isComplete ? "bg-green-500" : "bg-gray-200"
-            }`}
-            style={
-              isComplete
+            className="rounded-2xl py-5 items-center"
+            style={{
+              backgroundColor: isComplete ? tokens.primary : tokens.disabled,
+              ...(isComplete
                 ? {
-                    shadowColor: "#07B33B",
+                    shadowColor: tokens.primary,
                     shadowOpacity: 0.4,
                     shadowRadius: 10,
                     shadowOffset: { width: 0, height: 4 },
                     elevation: 6,
                   }
-                : undefined
-            }
+                : {}),
+            }}
             onPress={() => {
               if (!isComplete) return;
               if (otp.join("") !== MOCK_OTP) {
@@ -152,9 +157,7 @@ export function VerifyNumberScreen({
             activeOpacity={isComplete ? 0.8 : 1}
           >
             <Text
-              className={`text-lg font-bold ${
-                isComplete ? "text-white" : "text-gray-400"
-              }`}
+              style={[typography.button, { color: isComplete ? tokens.onPrimary : tokens.textSecondary }]}
             >
               Verify Number
             </Text>

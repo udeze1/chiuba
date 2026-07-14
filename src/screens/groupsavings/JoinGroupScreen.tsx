@@ -4,24 +4,41 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { AVAILABLE_GROUPS, WALLET_BALANCE } from "../../data/groupSavingsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 function SummaryRow({
   label,
   value,
-  bold,
+  tokens,
 }: {
   label: string;
   value: string;
   bold?: boolean;
+  tokens: ThemeTokens;
 }) {
   return (
     <View className="flex-row items-center justify-between py-2.5">
-      <Text className="text-base text-gray-500">{label}</Text>
-      <Text
-        className={`text-base ${bold ? "font-bold text-gray-900" : "font-bold text-gray-900"}`}
-      >
+      <Text style={[typography.body, { color: tokens.textSecondary }]}>{label}</Text>
+      <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
         {value}
       </Text>
+    </View>
+  );
+}
+
+function Checkbox({ checked, tokens }: { checked: boolean; tokens: ThemeTokens }) {
+  return (
+    <View
+      className="h-6 w-6 rounded-lg items-center justify-center mt-0.5"
+      style={{
+        backgroundColor: checked ? tokens.primary : tokens.surface,
+        borderWidth: checked ? 0 : 2,
+        borderColor: tokens.border,
+      }}
+    >
+      {checked && <Ionicons name="checkmark" size={16} color={tokens.onPrimary} />}
     </View>
   );
 }
@@ -30,6 +47,7 @@ export function JoinGroupScreen({
   navigation,
   route,
 }: RootStackScreenProps<"JoinGroup">) {
+  const { tokens } = useTheme();
   const { groupId } = route.params;
   const group = AVAILABLE_GROUPS.find((g) => g.id === groupId)!;
 
@@ -41,19 +59,19 @@ export function JoinGroupScreen({
   const canContinue = authorizeDebit && agreeTerms;
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
-      <View className="bg-white px-5 pt-4 pb-4 border-b border-gray-100 flex-row items-center justify-between">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           className="flex-row items-center"
         >
-          <Ionicons name="arrow-back" size={26} color="#111" />
-          <Text className="text-xl font-bold text-gray-900 ml-4">
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+          <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>
             Join Group
           </Text>
         </TouchableOpacity>
         <TouchableOpacity>
-          <Ionicons name="share-outline" size={22} color="#111" />
+          <Ionicons name="share-outline" size={22} color={tokens.textPrimary} />
         </TouchableOpacity>
       </View>
 
@@ -64,72 +82,80 @@ export function JoinGroupScreen({
       >
         <View className="px-5 pt-5">
           <View
-            className="bg-green-50 rounded-2xl p-5 border border-green-100"
+            className="rounded-2xl p-5"
+            style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
           >
             <View className="flex-row items-center mb-4">
-              <View className="h-12 w-12 rounded-xl bg-green-50 items-center justify-center mr-3">
-                <Ionicons name="people" size={22} color="#07B33B" />
+              <View className="h-12 w-12 rounded-xl items-center justify-center mr-3" style={{ backgroundColor: tokens.surface }}>
+                <Ionicons name="people" size={22} color={tokens.primary} />
               </View>
               <View>
-                <Text className="text-base font-bold text-gray-900">
+                <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                   {group.name}
                 </Text>
-                <Text className="text-sm text-gray-500">{group.location}</Text>
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>{group.location}</Text>
               </View>
             </View>
 
-            <View className="h-px bg-gray-200 mb-2" />
+            <View className="h-px mb-2" style={{ backgroundColor: tokens.border }} />
 
             <SummaryRow
               label="Your contribution"
               value={`₦${group.contribution.toLocaleString()} / ${group.frequency}`}
               bold
+              tokens={tokens}
             />
-            <SummaryRow label="Start date" value={group.startDate} />
+            <SummaryRow label="Start date" value={group.startDate} tokens={tokens} />
             <SummaryRow
               label="Duration"
               value={`${group.duration} weeks`}
+              tokens={tokens}
             />
             <SummaryRow
               label="Total contribution"
               value={`₦${totalContribution.toLocaleString()}`}
               bold
+              tokens={tokens}
             />
             <SummaryRow
               label="Your payout slot"
               value={`Week ${payoutSlot}`}
+              tokens={tokens}
             />
             <SummaryRow
               label="You'll receive"
               value={`₦${totalContribution.toLocaleString()} on Mar 31`}
               bold
+              tokens={tokens}
             />
           </View>
 
           <View
-            className="flex-row items-center justify-between bg-gray-50 rounded-2xl p-5 mt-4 border border-gray-100"
+            className="flex-row items-center justify-between rounded-2xl p-5 mt-4"
+            style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
           >
             <View className="flex-row items-center">
-              <View className="h-12 w-12 rounded-xl bg-green-50 items-center justify-center mr-3">
-                <Ionicons name="wallet" size={22} color="#07B33B" />
+              <View className="h-12 w-12 rounded-xl items-center justify-center mr-3" style={{ backgroundColor: tokens.card }}>
+                <Ionicons name="wallet" size={22} color={tokens.primary} />
               </View>
               <View>
-                <Text className="text-base font-bold text-gray-900">
+                <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                   Your Chiuba Wallet
                 </Text>
-                <Text className="text-sm text-gray-500">
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
                   Available balance
                 </Text>
               </View>
             </View>
-            <Text className="text-xl font-bold text-gray-900">
+            <Text style={[typography.screenTitle, { color: tokens.textPrimary }]}>
               ₦{WALLET_BALANCE.toLocaleString()}
             </Text>
           </View>
 
           <View
-            className="bg-white rounded-2xl p-5 mt-4"
+            className="rounded-2xl p-5 mt-4"
             style={{
+              backgroundColor: tokens.surface,
               shadowColor: "#000",
               shadowOpacity: 0.06,
               shadowRadius: 12,
@@ -137,10 +163,10 @@ export function JoinGroupScreen({
               elevation: 3,
             }}
           >
-            <Text className="text-base font-bold text-gray-900 mb-2">
+            <Text style={[typography.cardTitle, { marginBottom: 8, color: tokens.textPrimary }]}>
               Authorize auto-debit
             </Text>
-            <Text className="text-base text-gray-500 mb-5 leading-5">
+            <Text style={[typography.body, { marginBottom: 20, lineHeight: 20, color: tokens.textSecondary }]}>
               ₦{group.contribution.toLocaleString()} will be automatically
               debited from your Chiuba wallet every {group.frequency}.
             </Text>
@@ -150,18 +176,8 @@ export function JoinGroupScreen({
               onPress={() => setAuthorizeDebit(!authorizeDebit)}
               activeOpacity={0.7}
             >
-              <View
-                className={`h-6 w-6 rounded-lg items-center justify-center mt-0.5 ${
-                  authorizeDebit
-                    ? "bg-green-500"
-                    : "border-2 border-gray-300 bg-white"
-                }`}
-              >
-                {authorizeDebit && (
-                  <Ionicons name="checkmark" size={16} color="#fff" />
-                )}
-              </View>
-              <Text className="text-base text-gray-700 font-medium ml-3 flex-1">
+              <Checkbox checked={authorizeDebit} tokens={tokens} />
+              <Text style={[typography.body, { marginLeft: 12, flex: 1, color: tokens.textPrimary }]}>
                 I authorize Chiuba to debit me weekly
               </Text>
             </TouchableOpacity>
@@ -171,18 +187,8 @@ export function JoinGroupScreen({
               onPress={() => setAgreeTerms(!agreeTerms)}
               activeOpacity={0.7}
             >
-              <View
-                className={`h-6 w-6 rounded-lg items-center justify-center mt-0.5 ${
-                  agreeTerms
-                    ? "bg-green-500"
-                    : "border-2 border-gray-300 bg-white"
-                }`}
-              >
-                {agreeTerms && (
-                  <Ionicons name="checkmark" size={16} color="#fff" />
-                )}
-              </View>
-              <Text className="text-base text-gray-700 font-medium ml-3 flex-1">
+              <Checkbox checked={agreeTerms} tokens={tokens} />
+              <Text style={[typography.body, { marginLeft: 12, flex: 1, color: tokens.textPrimary }]}>
                 I agree to the Group Saving terms and conditions
               </Text>
             </TouchableOpacity>
@@ -190,22 +196,21 @@ export function JoinGroupScreen({
         </View>
       </ScrollView>
 
-      <View className="px-5 pb-8 pt-4 bg-white border-t border-gray-100">
+      <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
         <TouchableOpacity
-          className={`rounded-2xl py-5 items-center ${
-            canContinue ? "bg-green-500" : "bg-gray-200"
-          }`}
-          style={
-            canContinue
+          className="rounded-2xl py-5 items-center"
+          style={{
+            backgroundColor: canContinue ? tokens.primary : tokens.disabled,
+            ...(canContinue
               ? {
-                  shadowColor: "#07B33B",
+                  shadowColor: tokens.primary,
                   shadowOpacity: 0.4,
                   shadowRadius: 10,
                   shadowOffset: { width: 0, height: 4 },
                   elevation: 6,
                 }
-              : undefined
-          }
+              : {}),
+          }}
           onPress={() => {
             if (canContinue) {
               navigation.navigate("ReviewConfirm", { groupId, payoutSlot });
@@ -214,9 +219,7 @@ export function JoinGroupScreen({
           activeOpacity={canContinue ? 0.8 : 1}
         >
           <Text
-            className={`text-lg font-bold ${
-              canContinue ? "text-white" : "text-gray-400"
-            }`}
+            style={[typography.button, { fontSize: 18, color: canContinue ? tokens.onPrimary : tokens.textSecondary }]}
           >
             Continue
           </Text>

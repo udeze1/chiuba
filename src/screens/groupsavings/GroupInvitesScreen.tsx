@@ -4,6 +4,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 type GroupInvite = {
   id: string;
@@ -20,29 +23,31 @@ function InviteCard({
   onAccept,
   onDecline,
   busy,
+  tokens,
 }: {
   invite: GroupInvite;
   onAccept: () => void;
   onDecline: () => void;
   busy: boolean;
+  tokens: ThemeTokens;
 }) {
   return (
     <View
       className="rounded-2xl p-5 mb-4"
-      style={{ backgroundColor: "#EAF9EF", borderWidth: 1, borderColor: "#D4F0DD" }}
+      style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
     >
       <View className="flex-row items-center mb-3">
-        <Ionicons name="people-circle-outline" size={28} color="#07B33B" />
+        <Ionicons name="people-circle-outline" size={28} color={tokens.primary} />
         <View className="ml-3 flex-1">
-          <Text className="text-lg font-bold text-gray-900">{invite.groupName}</Text>
-          <Text className="text-sm" style={{ color: "#6B7280" }}>{invite.location}</Text>
+          <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>{invite.groupName}</Text>
+          <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>{invite.location}</Text>
         </View>
       </View>
 
-      <Text className="text-sm mb-1" style={{ color: "#0B5D2A" }}>
+      <Text style={[typography.secondaryBody, { marginBottom: 4, color: tokens.primaryDark }]}>
         ₦{invite.contributionAmount.toLocaleString()} / {invite.frequency}
       </Text>
-      <Text className="text-sm mb-4" style={{ color: "#6B7280" }}>
+      <Text style={[typography.secondaryBody, { marginBottom: 16, color: tokens.textSecondary }]}>
         Invited by {invite.invitedByName}
       </Text>
 
@@ -52,32 +57,32 @@ function InviteCard({
           onPress={onAccept}
           disabled={busy}
           className="flex-1 items-center"
-          style={{ backgroundColor: "#07B33B", borderRadius: 12, paddingVertical: 12, opacity: busy ? 0.6 : 1 }}
+          style={{ backgroundColor: tokens.primary, borderRadius: 12, paddingVertical: 12, opacity: busy ? 0.6 : 1 }}
         >
-          {busy ? <ActivityIndicator color="#fff" size="small" /> : <Text className="text-white text-sm font-bold">Accept</Text>}
+          {busy ? <ActivityIndicator color={tokens.onPrimary} size="small" /> : <Text style={[typography.label, { color: tokens.onPrimary }]}>Accept</Text>}
         </TouchableOpacity>
         <TouchableOpacity
           activeOpacity={0.8}
           onPress={onDecline}
           disabled={busy}
           className="flex-1 items-center"
-          style={{ backgroundColor: "#fff", borderRadius: 12, paddingVertical: 12, borderWidth: 1, borderColor: "#D4F0DD", opacity: busy ? 0.6 : 1 }}
+          style={{ backgroundColor: tokens.surface, borderRadius: 12, paddingVertical: 12, borderWidth: 1, borderColor: tokens.border, opacity: busy ? 0.6 : 1 }}
         >
-          <Text className="text-sm font-bold" style={{ color: "#0B5D2A" }}>Decline</Text>
+          <Text style={[typography.label, { color: tokens.primaryDark }]}>Decline</Text>
         </TouchableOpacity>
       </View>
     </View>
   );
 }
 
-function EmptyState() {
+function EmptyState({ tokens }: { tokens: ThemeTokens }) {
   return (
     <View className="items-center justify-center" style={{ paddingVertical: 64 }}>
-      <View className="h-16 w-16 rounded-full items-center justify-center mb-4" style={{ backgroundColor: "#EAF9EF" }}>
-        <Ionicons name="mail-open-outline" size={30} color="#07B33B" />
+      <View className="h-16 w-16 rounded-full items-center justify-center mb-4" style={{ backgroundColor: tokens.card }}>
+        <Ionicons name="mail-open-outline" size={30} color={tokens.primary} />
       </View>
-      <Text className="text-base font-bold text-gray-900">No pending invitations</Text>
-      <Text className="text-sm text-center mt-1 px-8" style={{ color: "#6B7280" }}>
+      <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>No pending invitations</Text>
+      <Text style={[typography.secondaryBody, { textAlign: "center", marginTop: 4, paddingHorizontal: 32, color: tokens.textSecondary }]}>
         When a group leader invites you, it will show up here.
       </Text>
     </View>
@@ -85,6 +90,7 @@ function EmptyState() {
 }
 
 export function GroupInvitesScreen({ navigation }: RootStackScreenProps<"GroupInvites">) {
+  const { tokens } = useTheme();
   const [invites, setInvites] = useState<GroupInvite[]>([]);
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -134,21 +140,21 @@ export function GroupInvitesScreen({ navigation }: RootStackScreenProps<"GroupIn
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
-      <View className="bg-white px-5 pt-4 pb-4 border-b border-gray-100 flex-row items-center">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <View className="px-5 pt-4 pb-4 flex-row items-center" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <TouchableOpacity onPress={() => navigation.goBack()} className="flex-row items-center">
-          <Ionicons name="arrow-back" size={26} color="#111" />
-          <Text className="text-xl font-bold text-gray-900 ml-4">Group Invitations</Text>
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+          <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>Group Invitations</Text>
         </TouchableOpacity>
       </View>
 
       <ScrollView className="flex-1" showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingTop: 16 }}>
         {loading ? (
           <View style={{ paddingVertical: 64, alignItems: "center" }}>
-            <ActivityIndicator color="#07B33B" />
+            <ActivityIndicator color={tokens.primary} />
           </View>
         ) : invites.length === 0 ? (
-          <EmptyState />
+          <EmptyState tokens={tokens} />
         ) : (
           invites.map((invite) => (
             <InviteCard
@@ -157,6 +163,7 @@ export function GroupInvitesScreen({ navigation }: RootStackScreenProps<"GroupIn
               busy={busyId === invite.id}
               onAccept={() => handleAccept(invite.id, invite.groupName)}
               onDecline={() => handleDecline(invite.id)}
+              tokens={tokens}
             />
           ))
         )}

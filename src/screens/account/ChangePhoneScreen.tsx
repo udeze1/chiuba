@@ -12,12 +12,15 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 const CURRENT_PHONE = "+234 901 234 5678";
 
 export function ChangePhoneScreen({
   navigation,
 }: RootStackScreenProps<"ChangePhone">) {
+  const { tokens } = useTheme();
   const [newPhone, setNewPhone] = useState("");
 
   const isValid = newPhone.replace(/\D/g, "").length >= 10;
@@ -36,7 +39,7 @@ export function ChangePhoneScreen({
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
       {/* Header */}
       <View
         style={{
@@ -46,9 +49,9 @@ export function ChangePhoneScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity
@@ -57,9 +60,9 @@ export function ChangePhoneScreen({
           hitSlop={8}
           activeOpacity={0.7}
         >
-          <Ionicons name="arrow-back" size={26} color="#111827" />
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 18, fontWeight: "800", color: "#0B5D2A" }}>
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark, fontSize: 18 }]}>
           Change Phone Number
         </Text>
         <View style={{ width: 40 }} />
@@ -77,7 +80,7 @@ export function ChangePhoneScreen({
           {/* Current phone card */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 18,
               padding: 18,
               marginBottom: 20,
@@ -94,25 +97,23 @@ export function ChangePhoneScreen({
                   width: 36,
                   height: 36,
                   borderRadius: 18,
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   alignItems: "center",
                   justifyContent: "center",
                   marginRight: 12,
                 }}
               >
-                <Ionicons name="call-outline" size={17} color="#07B33B" />
+                <Ionicons name="call-outline" size={17} color={tokens.primary} />
               </View>
-              <Text style={{ fontSize: 13, color: "#6B7280", fontWeight: "600" }}>
+              <Text style={[typography.label, { color: tokens.textSecondary }]}>
                 Current Number
               </Text>
             </View>
             <Text
-              style={{
-                fontSize: 20,
-                fontWeight: "800",
-                color: "#1F2937",
-                marginLeft: 48,
-              }}
+              style={[
+                typography.display,
+                { fontSize: 20, lineHeight: 25, color: tokens.textPrimary, marginLeft: 48 },
+              ]}
             >
               {CURRENT_PHONE}
             </Text>
@@ -121,7 +122,7 @@ export function ChangePhoneScreen({
           {/* New phone input */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 18,
               padding: 18,
               marginBottom: 16,
@@ -133,14 +134,15 @@ export function ChangePhoneScreen({
             }}
           >
             <Text
-              style={{
-                fontSize: 12,
-                fontWeight: "700",
-                color: "#0B5D2A",
-                letterSpacing: 0.3,
-                textTransform: "uppercase",
-                marginBottom: 12,
-              }}
+              style={[
+                typography.label,
+                {
+                  color: tokens.primaryDark,
+                  letterSpacing: 0.3,
+                  textTransform: "uppercase",
+                  marginBottom: 12,
+                },
+              ]}
             >
               New Phone Number
             </Text>
@@ -148,32 +150,29 @@ export function ChangePhoneScreen({
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                backgroundColor: "#EAF9EF",
+                backgroundColor: tokens.card,
                 borderRadius: 14,
                 paddingHorizontal: 16,
                 paddingVertical: 14,
                 borderWidth: 1.5,
-                borderColor: newPhone.length > 0 ? "#07B33B" : "#D4F0DD",
+                borderColor: newPhone.length > 0 ? tokens.primary : tokens.border,
               }}
             >
               <Text
-                style={{ fontSize: 16, fontWeight: "700", color: "#0B5D2A", marginRight: 4 }}
+                style={[typography.cardTitle, { color: tokens.primaryDark, marginRight: 4 }]}
               >
                 🇳🇬  +234
               </Text>
               <View
-                style={{ width: 1, height: 22, backgroundColor: "#D4F0DD", marginHorizontal: 10 }}
+                style={{ width: 1, height: 22, backgroundColor: tokens.border, marginHorizontal: 10 }}
               />
               <TextInput
-                style={{
-                  flex: 1,
-                  fontSize: 18,
-                  fontWeight: "700",
-                  color: "#1F2937",
-                  padding: 0,
-                }}
+                style={[
+                  typography.cardTitle,
+                  { flex: 1, fontSize: 18, color: tokens.textPrimary, padding: 0 },
+                ]}
                 placeholder="000 000 0000"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 keyboardType="phone-pad"
                 value={newPhone}
                 onChangeText={formatPhone}
@@ -187,24 +186,20 @@ export function ChangePhoneScreen({
             style={{
               flexDirection: "row",
               alignItems: "flex-start",
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               borderRadius: 14,
               padding: 14,
               marginBottom: 28,
               borderWidth: 1,
-              borderColor: "#D4F0DD",
+              borderColor: tokens.border,
             }}
           >
-            <Ionicons name="information-circle-outline" size={18} color="#07B33B" style={{ marginTop: 1 }} />
+            <Ionicons name="information-circle-outline" size={18} color={tokens.primary} style={{ marginTop: 1 }} />
             <Text
-              style={{
-                flex: 1,
-                fontSize: 13,
-                color: "#0B5D2A",
-                marginLeft: 10,
-                lineHeight: 19,
-                fontWeight: "500",
-              }}
+              style={[
+                typography.secondaryBody,
+                { flex: 1, color: tokens.primaryDark, marginLeft: 10 },
+              ]}
             >
               A 6-digit verification code will be sent to your new number to confirm
               the change.
@@ -217,11 +212,11 @@ export function ChangePhoneScreen({
             disabled={!isValid}
             activeOpacity={0.8}
             style={{
-              backgroundColor: isValid ? "#07B33B" : "#E5E7EB",
+              backgroundColor: isValid ? tokens.primary : tokens.disabled,
               borderRadius: 18,
               paddingVertical: 18,
               alignItems: "center",
-              shadowColor: "#07B33B",
+              shadowColor: tokens.primary,
               shadowOpacity: isValid ? 0.4 : 0,
               shadowRadius: 10,
               shadowOffset: { width: 0, height: 4 },
@@ -229,11 +224,7 @@ export function ChangePhoneScreen({
             }}
           >
             <Text
-              style={{
-                fontSize: 17,
-                fontWeight: "800",
-                color: isValid ? "#fff" : "#9CA3AF",
-              }}
+              style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
             >
               Send Verification Code
             </Text>

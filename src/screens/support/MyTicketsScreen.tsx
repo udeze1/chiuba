@@ -9,6 +9,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 type TicketStatus = "Open" | "In Progress" | "Resolved" | "Closed";
 
@@ -56,49 +59,35 @@ const MOCK_TICKETS: Ticket[] = [
   },
 ];
 
-const STATUS_CONFIG: Record<
-  TicketStatus,
-  { badge: string; badgeText: string; icon: keyof typeof Ionicons.glyphMap; iconBg: string; iconColor: string }
-> = {
-  Open: {
-    badge: "#07B33B",
-    badgeText: "#fff",
-    icon: "help-circle-outline",
-    iconBg: "#EDE9FE",
-    iconColor: "#7C3AED",
-  },
-  "In Progress": {
-    badge: "#DBEAFE",
-    badgeText: "#1D4ED8",
-    icon: "alert-circle-outline",
-    iconBg: "#FFF7ED",
-    iconColor: "#EA580C",
-  },
-  Resolved: {
-    badge: "#DCFCE7",
-    badgeText: "#15803D",
-    icon: "checkmark-circle-outline",
-    iconBg: "#EAF9EF",
-    iconColor: "#07B33B",
-  },
-  Closed: {
-    badge: "#F3F4F6",
-    badgeText: "#6B7280",
-    icon: "close-circle-outline",
-    iconBg: "#FEE2E2",
-    iconColor: "#DC2626",
-  },
-};
+// Status colors: "Open" reuses the brand accent (it's the primary/active
+// state), "Resolved" ties to the semantic success token — both react to
+// theme/appearance. "In Progress"/"Closed" stay fixed, distinguishable
+// stage colors, matching the fixed-legend pattern used for statuses
+// elsewhere in the app.
+function statusConfig(status: TicketStatus, tokens: ThemeTokens): {
+  badge: string; badgeText: string; icon: keyof typeof Ionicons.glyphMap; iconBg: string; iconColor: string;
+} {
+  switch (status) {
+    case "Open":
+      return { badge: tokens.primary, badgeText: tokens.onPrimary, icon: "help-circle-outline", iconBg: "#EDE9FE", iconColor: "#7C3AED" };
+    case "In Progress":
+      return { badge: "#DBEAFE", badgeText: "#1D4ED8", icon: "alert-circle-outline", iconBg: "#FFF7ED", iconColor: "#EA580C" };
+    case "Resolved":
+      return { badge: `${tokens.success}26`, badgeText: tokens.success, icon: "checkmark-circle-outline", iconBg: tokens.card, iconColor: tokens.primary };
+    case "Closed":
+      return { badge: tokens.border, badgeText: tokens.textSecondary, icon: "close-circle-outline", iconBg: "#FEE2E2", iconColor: "#DC2626" };
+  }
+}
 
 const FILTERS: Array<"All" | TicketStatus> = ["All", "Open", "In Progress", "Resolved", "Closed"];
 
-function TicketCard({ ticket }: { ticket: Ticket }) {
-  const config = STATUS_CONFIG[ticket.status];
+function TicketCard({ ticket, tokens }: { ticket: Ticket; tokens: ThemeTokens }) {
+  const config = statusConfig(ticket.status, tokens);
   return (
     <TouchableOpacity
       activeOpacity={0.7}
       className="flex-row items-center px-4 py-4 mb-3 rounded-2xl"
-      style={{ backgroundColor: "#fff", borderWidth: 1, borderColor: "#D4F0DD" }}
+      style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
     >
       <View
         className="w-12 h-12 rounded-xl items-center justify-center mr-4"
@@ -109,35 +98,36 @@ function TicketCard({ ticket }: { ticket: Ticket }) {
 
       <View className="flex-1">
         <View className="flex-row items-center justify-between mb-1">
-          <Text className="text-[12px]" style={{ color: "#6B7280" }}>
+          <Text style={[typography.caption, { color: tokens.textSecondary }]}>
             {ticket.ref}
           </Text>
           <View
             className="px-2.5 py-0.5 rounded-full"
             style={{ backgroundColor: config.badge }}
           >
-            <Text className="text-[12px] font-bold" style={{ color: config.badgeText }}>
+            <Text style={[typography.smallLabel, { fontSize: 12, color: config.badgeText }]}>
               {ticket.status}
             </Text>
           </View>
         </View>
-        <Text className="text-[15px] font-bold mb-1" style={{ color: "#1F2937" }}>
+        <Text style={[typography.cardTitle, { fontSize: 15, marginBottom: 4, color: tokens.textPrimary }]}>
           {ticket.title}
         </Text>
-        <Text className="text-[12px]" style={{ color: "#6B7280" }}>
+        <Text style={[typography.caption, { color: tokens.textSecondary }]}>
           {ticket.date}
         </Text>
-        <Text className="text-[12px] mt-0.5" style={{ color: "#9CA3AF" }}>
+        <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
           {ticket.updatedAgo}
         </Text>
       </View>
 
-      <Ionicons name="chevron-forward" size={18} color="#9CA3AF" className="ml-2" />
+      <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} className="ml-2" />
     </TouchableOpacity>
   );
 }
 
 export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets">) {
+  const { tokens } = useTheme();
   const [activeFilter, setActiveFilter] = useState<"All" | TicketStatus>("All");
 
   const filtered =
@@ -146,7 +136,7 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
       : MOCK_TICKETS.filter((t) => t.status === activeFilter);
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       {/* Header */}
       <View className="flex-row items-center px-5 pt-2 pb-4">
         <TouchableOpacity
@@ -154,15 +144,15 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
           activeOpacity={0.7}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <View className="flex-1 items-center">
-          <Text className="text-[18px] font-bold" style={{ color: "#0B5D2A" }}>
+          <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.primaryDark }]}>
             My Tickets
           </Text>
         </View>
         <TouchableOpacity activeOpacity={0.7} hitSlop={8}>
-          <Ionicons name="funnel-outline" size={22} color="#1A1A1A" />
+          <Ionicons name="funnel-outline" size={22} color={tokens.textPrimary} />
         </TouchableOpacity>
       </View>
 
@@ -185,20 +175,16 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
                   height: 36,
                   paddingHorizontal: 16,
                   borderRadius: 18,
-                  backgroundColor: isActive ? "#07B33B" : "#fff",
+                  backgroundColor: isActive ? tokens.primary : tokens.surface,
                   borderWidth: 1,
-                  borderColor: isActive ? "#07B33B" : "#D4F0DD",
+                  borderColor: isActive ? tokens.primary : tokens.border,
                   alignItems: "center",
                   justifyContent: "center",
                   marginRight: index < FILTERS.length - 1 ? 8 : 0,
                 }}
               >
                 <Text
-                  style={{
-                    fontSize: 14,
-                    fontWeight: "600",
-                    color: isActive ? "#fff" : "#6B7280",
-                  }}
+                  style={[typography.cardTitle, { fontSize: 14, color: isActive ? tokens.onPrimary : tokens.textSecondary }]}
                 >
                   {filter}
                 </Text>
@@ -212,16 +198,16 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
       <FlatList
         data={filtered}
         keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <TicketCard ticket={item} />}
+        renderItem={({ item }) => <TicketCard ticket={item} tokens={tokens} />}
         contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40, paddingTop: 8 }}
         showsVerticalScrollIndicator={false}
         ListEmptyComponent={
           <View className="items-center justify-center py-16">
-            <Ionicons name="albums-outline" size={48} color="#D1D5DB" />
-            <Text className="text-[16px] font-semibold mt-4" style={{ color: "#9CA3AF" }}>
+            <Ionicons name="albums-outline" size={48} color={tokens.disabled} />
+            <Text style={[typography.cardTitle, { marginTop: 16, color: tokens.textSecondary }]}>
               No tickets found
             </Text>
-            <Text className="text-[14px] mt-1" style={{ color: "#9CA3AF" }}>
+            <Text style={[typography.secondaryBody, { fontSize: 14, marginTop: 4, color: tokens.textSecondary }]}>
               You have no {activeFilter !== "All" ? activeFilter.toLowerCase() : ""} tickets
             </Text>
           </View>

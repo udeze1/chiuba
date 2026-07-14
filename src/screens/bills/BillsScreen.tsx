@@ -18,8 +18,11 @@ import {
 } from "../../data/billsData";
 import type { BillProvider } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
+  const { tokens } = useTheme();
   const [selectedCategory, setSelectedCategory] = useState(BILL_CATEGORIES[0]);
   const [selectedProvider, setSelectedProvider] = useState<BillProvider | null>(null);
   const [customerNumber, setCustomerNumber] = useState("");
@@ -52,21 +55,21 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View className="bg-white px-5 pt-4 pb-4 flex-row items-center justify-between border-b border-gray-100">
+        <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             className="flex-row items-center"
           >
-            <Ionicons name="arrow-back" size={28} color="#111" />
-            <Text className="text-xl font-bold text-[#0B5D2A] ml-4">Bills</Text>
+            <Ionicons name="arrow-back" size={28} color={tokens.textPrimary} />
+            <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>Bills</Text>
           </TouchableOpacity>
           <TouchableOpacity>
-            <Text className="text-lg font-bold text-green-500">History</Text>
+            <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
 
@@ -77,7 +80,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
         >
 
           {/* Category Selector */}
-          <Text className="text-lg font-bold text-gray-900 mb-4">
+          <Text style={[typography.sectionTitle, { marginBottom: 16, color: tokens.textPrimary }]}>
             Select Category
           </Text>
           <View className="flex-row gap-3 mb-8">
@@ -86,11 +89,12 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
               return (
                 <TouchableOpacity
                   key={cat.id}
-                  className={`flex-1 items-center py-4 rounded-2xl border-2 ${
-                    isSelected
-                      ? "bg-green-50 border-green-500"
-                      : "bg-white border-green-100"
-                  }`}
+                  className="flex-1 items-center py-4 rounded-2xl"
+                  style={{
+                    borderWidth: 2,
+                    backgroundColor: isSelected ? tokens.card : tokens.surface,
+                    borderColor: isSelected ? tokens.primary : tokens.border,
+                  }}
                   onPress={() => {
                     setSelectedCategory(cat);
                     setSelectedProvider(null);
@@ -100,12 +104,10 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
                   <Ionicons
                     name={cat.icon as keyof typeof Ionicons.glyphMap}
                     size={28}
-                    color={isSelected ? "#07B33B" : "#9CA3AF"}
+                    color={isSelected ? tokens.primary : tokens.textSecondary}
                   />
                   <Text
-                    className={`text-sm font-bold mt-2 ${
-                      isSelected ? "text-green-600" : "text-gray-500"
-                    }`}
+                    style={[typography.smallLabel, { fontSize: 13, marginTop: 8, color: isSelected ? tokens.primaryDark : tokens.textSecondary }]}
                   >
                     {cat.name}
                   </Text>
@@ -115,59 +117,60 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           </View>
 
           {/* Provider Selector */}
-          <Text className="text-lg font-bold text-gray-900 mb-3">
+          <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Select Provider
           </Text>
           <TouchableOpacity
-            className="flex-row items-center justify-between bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-5"
+            className="flex-row items-center justify-between rounded-2xl px-5 py-4 mb-5"
+            style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
             onPress={() => setShowProviderPicker(!showProviderPicker)}
           >
             <Text
-              className={`text-base ${
-                selectedProvider
-                  ? "font-semibold text-gray-900"
-                  : "text-gray-400"
-              }`}
+              style={[
+                typography.body,
+                { fontWeight: selectedProvider ? "600" : "400", color: selectedProvider ? tokens.textPrimary : tokens.textSecondary },
+              ]}
             >
               {selectedProvider?.name || "Choose a provider"}
             </Text>
-            <Ionicons name="chevron-down" size={20} color="#6B7280" />
+            <Ionicons name="chevron-down" size={20} color={tokens.textSecondary} />
           </TouchableOpacity>
 
           {showProviderPicker && (
             <View
-              className="bg-white rounded-2xl mb-5 border border-gray-200 overflow-hidden"
-              style={{ shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
+              className="rounded-2xl mb-5 overflow-hidden"
+              style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border, shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
             >
               {providers.length > 0 ? (
                 providers.map((prov, i) => (
                   <TouchableOpacity
                     key={prov.id}
-                    className={`flex-row items-center justify-between px-5 py-4 ${
-                      i < providers.length - 1
-                        ? "border-b border-gray-100"
-                        : ""
-                    } ${selectedProvider?.id === prov.id ? "bg-green-50" : ""}`}
+                    className="flex-row items-center justify-between px-5 py-4"
+                    style={{
+                      borderBottomWidth: i < providers.length - 1 ? 1 : 0,
+                      borderBottomColor: tokens.border,
+                      backgroundColor: selectedProvider?.id === prov.id ? tokens.card : undefined,
+                    }}
                     onPress={() => {
                       setSelectedProvider(prov);
                       setShowProviderPicker(false);
                     }}
                   >
-                    <Text className="text-lg font-bold text-gray-900">
+                    <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
                       {prov.name}
                     </Text>
                     {selectedProvider?.id === prov.id && (
                       <Ionicons
                         name="checkmark-circle"
                         size={22}
-                        color="#07B33B"
+                        color={tokens.primary}
                       />
                     )}
                   </TouchableOpacity>
                 ))
               ) : (
                 <View className="px-5 py-4">
-                  <Text className="text-base text-gray-400">
+                  <Text style={[typography.body, { color: tokens.textSecondary }]}>
                     No providers for this category yet
                   </Text>
                 </View>
@@ -176,30 +179,32 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           )}
 
           {/* Customer Number */}
-          <Text className="text-lg font-bold text-gray-900 mb-3">
+          <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Customer Number
           </Text>
-          <View className="flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-8">
+          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-8" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
             <TextInput
-              className="flex-1 text-lg text-gray-900 font-semibold"
+              className="flex-1"
+              style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
               placeholder="Enter customer number"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               keyboardType="number-pad"
               value={customerNumber}
               onChangeText={setCustomerNumber}
               maxLength={13}
             />
-            <Ionicons name="document-text-outline" size={22} color="#9CA3AF" />
+            <Ionicons name="document-text-outline" size={22} color={tokens.textSecondary} />
           </View>
 
           {/* Amount + Pay */}
           <View className="flex-row items-center gap-3">
-            <View className="flex-1 flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100">
-              <Text className="text-lg text-gray-400 mr-2 font-semibold">₦</Text>
+            <View className="flex-1 flex-row items-center rounded-2xl px-5 py-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+              <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 8, color: tokens.textSecondary }]}>₦</Text>
               <TextInput
-                className="flex-1 text-lg text-gray-900 font-semibold"
+                className="flex-1"
+                style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
                 placeholder="Enter amount"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 keyboardType="number-pad"
                 value={customAmount}
                 onChangeText={(text) =>
@@ -208,23 +213,20 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
               />
             </View>
             <TouchableOpacity
-              className={`rounded-2xl px-8 py-4 ${
-                canPay ? "bg-green-500" : "bg-gray-200"
-              }`}
+              className="rounded-2xl px-8 py-4"
+              style={{ backgroundColor: canPay ? tokens.primary : tokens.disabled }}
               onPress={openPayment}
               activeOpacity={canPay ? 0.8 : 1}
             >
               <Text
-                className={`text-lg font-bold ${
-                  canPay ? "text-white" : "text-gray-400"
-                }`}
+                style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
               >
                 Pay
               </Text>
             </TouchableOpacity>
           </View>
 
-          <Text className="text-sm text-gray-400 mt-3">
+          <Text style={[typography.secondaryBody, { marginTop: 12, color: tokens.textSecondary }]}>
             Enter the amount to pay your bill
           </Text>
         </ScrollView>

@@ -12,6 +12,9 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 const PROFILE_DATA = {
   name: "Emeka Okafor",
@@ -31,6 +34,7 @@ function EditField({
   placeholder,
   keyboardType,
   autoCapitalize,
+  tokens,
 }: {
   label: string;
   value: string;
@@ -38,18 +42,20 @@ function EditField({
   placeholder?: string;
   keyboardType?: "default" | "email-address" | "phone-pad";
   autoCapitalize?: "none" | "sentences" | "words";
+  tokens: ThemeTokens;
 }) {
   return (
     <View style={{ marginBottom: 4 }}>
       <Text
-        style={{
-          fontSize: 12,
-          fontWeight: "700",
-          color: "#0B5D2A",
-          marginBottom: 8,
-          letterSpacing: 0.3,
-          textTransform: "uppercase",
-        }}
+        style={[
+          typography.label,
+          {
+            color: tokens.primaryDark,
+            marginBottom: 8,
+            letterSpacing: 0.3,
+            textTransform: "uppercase",
+          },
+        ]}
       >
         {label}
       </Text>
@@ -57,20 +63,21 @@ function EditField({
         value={value}
         onChangeText={onChangeText}
         placeholder={placeholder}
-        placeholderTextColor="#9CA3AF"
+        placeholderTextColor={tokens.textSecondary}
         keyboardType={keyboardType ?? "default"}
         autoCapitalize={autoCapitalize ?? "words"}
-        style={{
-          backgroundColor: "#EAF9EF",
-          borderWidth: 1.5,
-          borderColor: "#D4F0DD",
-          borderRadius: 14,
-          paddingHorizontal: 16,
-          paddingVertical: 15,
-          fontSize: 16,
-          fontWeight: "600",
-          color: "#1F2937",
-        }}
+        style={[
+          typography.cardTitle,
+          {
+            backgroundColor: tokens.card,
+            borderWidth: 1.5,
+            borderColor: tokens.border,
+            borderRadius: 14,
+            paddingHorizontal: 16,
+            paddingVertical: 15,
+            color: tokens.textPrimary,
+          },
+        ]}
       />
     </View>
   );
@@ -82,31 +89,34 @@ function LockedField({
   value,
   note,
   masked,
+  tokens,
 }: {
   label: string;
   value: string;
   note: string;
   masked?: boolean;
+  tokens: ThemeTokens;
 }) {
   return (
     <View style={{ marginBottom: 4 }}>
       <Text
-        style={{
-          fontSize: 12,
-          fontWeight: "700",
-          color: "#0B5D2A",
-          marginBottom: 8,
-          letterSpacing: 0.3,
-          textTransform: "uppercase",
-        }}
+        style={[
+          typography.label,
+          {
+            color: tokens.primaryDark,
+            marginBottom: 8,
+            letterSpacing: 0.3,
+            textTransform: "uppercase",
+          },
+        ]}
       >
         {label}
       </Text>
       <View
         style={{
-          backgroundColor: "#F3F4F6",
+          backgroundColor: tokens.background,
           borderWidth: 1.5,
-          borderColor: "#E5E7EB",
+          borderColor: tokens.border,
           borderRadius: 14,
           paddingHorizontal: 16,
           paddingVertical: 15,
@@ -115,15 +125,15 @@ function LockedField({
           justifyContent: "space-between",
         }}
       >
-        <Text style={{ fontSize: 16, fontWeight: "600", color: "#9CA3AF" }}>
+        <Text style={[typography.cardTitle, { color: tokens.textSecondary }]}>
           {masked ? "••••••••" + value : value}
         </Text>
-        <Ionicons name="lock-closed" size={16} color="#D1D5DB" />
+        <Ionicons name="lock-closed" size={16} color={tokens.textSecondary} />
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", marginTop: 6 }}>
-        <Ionicons name="information-circle-outline" size={13} color="#07B33B" />
+        <Ionicons name="information-circle-outline" size={13} color={tokens.primary} />
         <Text
-          style={{ fontSize: 12, color: "#07B33B", fontWeight: "500", marginLeft: 4 }}
+          style={[typography.caption, { color: tokens.primary, marginLeft: 4 }]}
         >
           {note}
         </Text>
@@ -136,26 +146,25 @@ function LockedField({
 function SectionCard({
   title,
   children,
+  tokens,
 }: {
   title: string;
   children: React.ReactNode;
+  tokens: ThemeTokens;
 }) {
   return (
     <View style={{ marginBottom: 20 }}>
       <Text
-        style={{
-          fontSize: 15,
-          fontWeight: "800",
-          color: "#1F2937",
-          marginBottom: 12,
-          paddingHorizontal: 4,
-        }}
+        style={[
+          typography.sectionTitle,
+          { fontSize: 15, lineHeight: 20, color: tokens.textPrimary, marginBottom: 12, paddingHorizontal: 4 },
+        ]}
       >
         {title}
       </Text>
       <View
         style={{
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderRadius: 18,
           padding: 18,
           gap: 16,
@@ -176,6 +185,7 @@ function SectionCard({
 export function EditProfileScreen({
   navigation,
 }: RootStackScreenProps<"EditProfile">) {
+  const { tokens } = useTheme();
   const [fullName, setFullName] = useState(PROFILE_DATA.name);
   const [email, setEmail] = useState(PROFILE_DATA.email);
   const [address, setAddress] = useState(PROFILE_DATA.address);
@@ -185,7 +195,7 @@ export function EditProfileScreen({
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
       {/* Header */}
       <View
         style={{
@@ -195,9 +205,9 @@ export function EditProfileScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity
@@ -206,10 +216,10 @@ export function EditProfileScreen({
           hitSlop={8}
           activeOpacity={0.7}
         >
-          <Ionicons name="arrow-back" size={26} color="#111827" />
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
         </TouchableOpacity>
 
-        <Text style={{ fontSize: 18, fontWeight: "800", color: "#0B5D2A" }}>
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark, fontSize: 18 }]}>
           Edit Profile
         </Text>
 
@@ -218,13 +228,13 @@ export function EditProfileScreen({
           hitSlop={8}
           activeOpacity={0.7}
           style={{
-            backgroundColor: "#EAF9EF",
+            backgroundColor: tokens.card,
             paddingHorizontal: 14,
             paddingVertical: 7,
             borderRadius: 20,
           }}
         >
-          <Text style={{ fontSize: 14, fontWeight: "700", color: "#07B33B" }}>
+          <Text style={[typography.label, { color: tokens.primary }]}>
             Save
           </Text>
         </TouchableOpacity>
@@ -241,7 +251,7 @@ export function EditProfileScreen({
           {/* Avatar card */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 20,
               padding: 24,
               alignItems: "center",
@@ -260,15 +270,15 @@ export function EditProfileScreen({
                   width: 88,
                   height: 88,
                   borderRadius: 44,
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   alignItems: "center",
                   justifyContent: "center",
                   borderWidth: 2,
-                  borderColor: "#D4F0DD",
+                  borderColor: tokens.border,
                 }}
               >
                 <Text
-                  style={{ fontSize: 28, fontWeight: "800", color: "#0B5D2A", letterSpacing: 1 }}
+                  style={[typography.display, { fontSize: 28, lineHeight: 32, color: tokens.primaryDark, letterSpacing: 1 }]}
                 >
                   {PROFILE_DATA.initials}
                 </Text>
@@ -282,34 +292,35 @@ export function EditProfileScreen({
                   width: 28,
                   height: 28,
                   borderRadius: 14,
-                  backgroundColor: "#07B33B",
+                  backgroundColor: tokens.primary,
                   alignItems: "center",
                   justifyContent: "center",
                   borderWidth: 2,
-                  borderColor: "#fff",
+                  borderColor: tokens.surface,
                 }}
               >
-                <Ionicons name="camera" size={13} color="#fff" />
+                <Ionicons name="camera" size={13} color={tokens.onPrimary} />
               </View>
             </View>
 
             <TouchableOpacity activeOpacity={0.7}>
-              <Text style={{ fontSize: 14, fontWeight: "700", color: "#07B33B" }}>
+              <Text style={[typography.label, { color: tokens.primary }]}>
                 Change Photo
               </Text>
             </TouchableOpacity>
             <TouchableOpacity activeOpacity={0.7} style={{ marginTop: 4 }}>
-              <Text style={{ fontSize: 13, color: "#9CA3AF" }}>Remove Photo</Text>
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>Remove Photo</Text>
             </TouchableOpacity>
           </View>
 
           {/* Editable fields */}
-          <SectionCard title="Personal Details">
+          <SectionCard title="Personal Details" tokens={tokens}>
             <EditField
               label="Full Name"
               value={fullName}
               onChangeText={setFullName}
               placeholder="Enter your full name"
+              tokens={tokens}
             />
             <EditField
               label="Email Address"
@@ -318,32 +329,37 @@ export function EditProfileScreen({
               placeholder="Add email for receipts and updates"
               keyboardType="email-address"
               autoCapitalize="none"
+              tokens={tokens}
             />
             <EditField
               label="Address"
               value={address}
               onChangeText={setAddress}
               placeholder="Street, City, State"
+              tokens={tokens}
             />
           </SectionCard>
 
           {/* Locked fields */}
-          <SectionCard title="Locked Information">
+          <SectionCard title="Locked Information" tokens={tokens}>
             <LockedField
               label="Phone Number"
               value={PROFILE_DATA.phone}
               note="Contact support to change phone number"
+              tokens={tokens}
             />
             <LockedField
               label="Date of Birth"
               value={PROFILE_DATA.dateOfBirth}
               note="Cannot be changed"
+              tokens={tokens}
             />
             <LockedField
               label="Bank Verification Number (BVN)"
               value={PROFILE_DATA.bvn}
               note="Contact support to update BVN"
               masked
+              tokens={tokens}
             />
           </SectionCard>
 
@@ -352,18 +368,18 @@ export function EditProfileScreen({
             onPress={handleSave}
             activeOpacity={0.8}
             style={{
-              backgroundColor: "#07B33B",
+              backgroundColor: tokens.primary,
               borderRadius: 18,
               paddingVertical: 18,
               alignItems: "center",
-              shadowColor: "#07B33B",
+              shadowColor: tokens.primary,
               shadowOpacity: 0.4,
               shadowRadius: 10,
               shadowOffset: { width: 0, height: 4 },
               elevation: 6,
             }}
           >
-            <Text style={{ fontSize: 17, fontWeight: "800", color: "#fff" }}>
+            <Text style={[typography.button, { color: tokens.onPrimary }]}>
               Save Changes
             </Text>
           </TouchableOpacity>

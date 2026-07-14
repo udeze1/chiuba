@@ -3,10 +3,13 @@ import { View, Text, TouchableOpacity, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function ChangePinScreen({
   navigation,
 }: RootStackScreenProps<"ChangePin">) {
+  const { tokens } = useTheme();
   const [pin, setPin] = useState("");
   const [confirmPin, setConfirmPin] = useState("");
   const [isConfirming, setIsConfirming] = useState(false);
@@ -63,7 +66,7 @@ export function ChangePinScreen({
   }, [isConfirming]);
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <View className="flex-row items-center px-5 pt-2 pb-3">
         <TouchableOpacity
           onPress={() => {
@@ -79,12 +82,11 @@ export function ChangePinScreen({
           activeOpacity={0.7}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <View className="flex-1 items-center mr-6">
           <Text
-            className="text-xl font-bold"
-            style={{ color: "#0B5D2A" }}
+            style={[typography.screenTitle, { color: tokens.primaryDark }]}
           >
             Change PIN
           </Text>
@@ -94,8 +96,7 @@ export function ChangePinScreen({
       <View className="flex-1 justify-between">
         <View className="items-center pt-12">
           <Text
-            className="text-[18px] font-semibold mb-8"
-            style={{ color: "#1F2937" }}
+            style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary, marginBottom: 32 }]}
           >
             {isConfirming ? "Confirm your 4-digit PIN" : "Enter new 4-digit PIN"}
           </Text>
@@ -108,10 +109,10 @@ export function ChangePinScreen({
                 className="mx-3 h-5 w-5 rounded-full"
                 style={{
                   backgroundColor:
-                    i < currentPin.length ? "#07B33B" : "transparent",
+                    i < currentPin.length ? tokens.primary : "transparent",
                   borderWidth: 2,
                   borderColor:
-                    i < currentPin.length ? "#07B33B" : "#D1D5DB",
+                    i < currentPin.length ? tokens.primary : tokens.disabled,
                 }}
               />
             ))}
@@ -142,7 +143,7 @@ export function ChangePinScreen({
                       <Ionicons
                         name="backspace-outline"
                         size={28}
-                        color="#1F2937"
+                        color={tokens.textPrimary}
                       />
                     </TouchableOpacity>
                   );
@@ -153,11 +154,10 @@ export function ChangePinScreen({
                     onPress={() => handlePress(key)}
                     activeOpacity={0.7}
                     className="h-16 w-20 rounded-2xl items-center justify-center"
-                    style={{ backgroundColor: "#F3F4F6" }}
+                    style={{ backgroundColor: tokens.surface }}
                   >
                     <Text
-                      className="text-2xl font-bold"
-                      style={{ color: "#1F2937" }}
+                      style={[typography.screenTitle, { fontSize: 24, color: tokens.textPrimary }]}
                     >
                       {key}
                     </Text>

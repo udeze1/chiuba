@@ -12,6 +12,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 const CURRENT_EMAIL = "emeka.okafor@email.com";
 
@@ -22,6 +24,7 @@ function isValidEmail(email: string) {
 export function ChangeEmailScreen({
   navigation,
 }: RootStackScreenProps<"ChangeEmail">) {
+  const { tokens } = useTheme();
   const [newEmail, setNewEmail] = useState("");
 
   const isValid = isValidEmail(newEmail) && newEmail.trim() !== CURRENT_EMAIL;
@@ -35,7 +38,7 @@ export function ChangeEmailScreen({
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
       {/* Header */}
       <View
         style={{
@@ -45,9 +48,9 @@ export function ChangeEmailScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity
@@ -56,9 +59,9 @@ export function ChangeEmailScreen({
           hitSlop={8}
           activeOpacity={0.7}
         >
-          <Ionicons name="arrow-back" size={26} color="#111827" />
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 18, fontWeight: "800", color: "#0B5D2A" }}>
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark, fontSize: 18 }]}>
           Change Email Address
         </Text>
         <View style={{ width: 40 }} />
@@ -76,7 +79,7 @@ export function ChangeEmailScreen({
           {/* Current email card */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 18,
               padding: 18,
               marginBottom: 20,
@@ -93,25 +96,23 @@ export function ChangeEmailScreen({
                   width: 36,
                   height: 36,
                   borderRadius: 18,
-                  backgroundColor: "#EAF9EF",
+                  backgroundColor: tokens.card,
                   alignItems: "center",
                   justifyContent: "center",
                   marginRight: 12,
                 }}
               >
-                <Ionicons name="mail-outline" size={17} color="#07B33B" />
+                <Ionicons name="mail-outline" size={17} color={tokens.primary} />
               </View>
-              <Text style={{ fontSize: 13, color: "#6B7280", fontWeight: "600" }}>
+              <Text style={[typography.label, { color: tokens.textSecondary }]}>
                 Current Email
               </Text>
             </View>
             <Text
-              style={{
-                fontSize: 16,
-                fontWeight: "700",
-                color: "#1F2937",
-                marginLeft: 48,
-              }}
+              style={[
+                typography.cardTitle,
+                { color: tokens.textPrimary, marginLeft: 48 },
+              ]}
             >
               {CURRENT_EMAIL}
             </Text>
@@ -120,7 +121,7 @@ export function ChangeEmailScreen({
           {/* New email input */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 18,
               padding: 18,
               marginBottom: 16,
@@ -132,31 +133,33 @@ export function ChangeEmailScreen({
             }}
           >
             <Text
-              style={{
-                fontSize: 12,
-                fontWeight: "700",
-                color: "#0B5D2A",
-                letterSpacing: 0.3,
-                textTransform: "uppercase",
-                marginBottom: 12,
-              }}
+              style={[
+                typography.label,
+                {
+                  color: tokens.primaryDark,
+                  letterSpacing: 0.3,
+                  textTransform: "uppercase",
+                  marginBottom: 12,
+                },
+              ]}
             >
               New Email Address
             </Text>
             <TextInput
-              style={{
-                backgroundColor: "#EAF9EF",
-                borderWidth: 1.5,
-                borderColor: newEmail.length > 0 ? "#07B33B" : "#D4F0DD",
-                borderRadius: 14,
-                paddingHorizontal: 16,
-                paddingVertical: 14,
-                fontSize: 16,
-                fontWeight: "600",
-                color: "#1F2937",
-              }}
+              style={[
+                typography.cardTitle,
+                {
+                  backgroundColor: tokens.card,
+                  borderWidth: 1.5,
+                  borderColor: newEmail.length > 0 ? tokens.primary : tokens.border,
+                  borderRadius: 14,
+                  paddingHorizontal: 16,
+                  paddingVertical: 14,
+                  color: tokens.textPrimary,
+                },
+              ]}
               placeholder="your@email.com"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               keyboardType="email-address"
               autoCapitalize="none"
               autoCorrect={false}
@@ -165,24 +168,14 @@ export function ChangeEmailScreen({
             />
             {newEmail.length > 0 && !isValidEmail(newEmail) && (
               <Text
-                style={{
-                  fontSize: 12,
-                  color: "#EF4444",
-                  marginTop: 6,
-                  fontWeight: "500",
-                }}
+                style={[typography.caption, { color: tokens.error, marginTop: 6 }]}
               >
                 Enter a valid email address
               </Text>
             )}
             {newEmail.trim() === CURRENT_EMAIL && (
               <Text
-                style={{
-                  fontSize: 12,
-                  color: "#F97316",
-                  marginTop: 6,
-                  fontWeight: "500",
-                }}
+                style={[typography.caption, { color: tokens.warning, marginTop: 6 }]}
               >
                 This is already your current email
               </Text>
@@ -194,24 +187,20 @@ export function ChangeEmailScreen({
             style={{
               flexDirection: "row",
               alignItems: "flex-start",
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               borderRadius: 14,
               padding: 14,
               marginBottom: 28,
               borderWidth: 1,
-              borderColor: "#D4F0DD",
+              borderColor: tokens.border,
             }}
           >
-            <Ionicons name="information-circle-outline" size={18} color="#07B33B" style={{ marginTop: 1 }} />
+            <Ionicons name="information-circle-outline" size={18} color={tokens.primary} style={{ marginTop: 1 }} />
             <Text
-              style={{
-                flex: 1,
-                fontSize: 13,
-                color: "#0B5D2A",
-                marginLeft: 10,
-                lineHeight: 19,
-                fontWeight: "500",
-              }}
+              style={[
+                typography.secondaryBody,
+                { flex: 1, color: tokens.primaryDark, marginLeft: 10 },
+              ]}
             >
               A verification link will be sent to your new email. Your address
               won't change until you confirm it.
@@ -224,11 +213,11 @@ export function ChangeEmailScreen({
             disabled={!isValid}
             activeOpacity={0.8}
             style={{
-              backgroundColor: isValid ? "#07B33B" : "#E5E7EB",
+              backgroundColor: isValid ? tokens.primary : tokens.disabled,
               borderRadius: 18,
               paddingVertical: 18,
               alignItems: "center",
-              shadowColor: "#07B33B",
+              shadowColor: tokens.primary,
               shadowOpacity: isValid ? 0.4 : 0,
               shadowRadius: 10,
               shadowOffset: { width: 0, height: 4 },
@@ -236,11 +225,7 @@ export function ChangeEmailScreen({
             }}
           >
             <Text
-              style={{
-                fontSize: 17,
-                fontWeight: "800",
-                color: isValid ? "#fff" : "#9CA3AF",
-              }}
+              style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
             >
               Send Verification Link
             </Text>

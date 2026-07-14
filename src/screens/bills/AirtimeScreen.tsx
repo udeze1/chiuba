@@ -14,8 +14,11 @@ import { CashbackBanner } from "../../components/bills/CashbackBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
 import { NETWORKS, AIRTIME_AMOUNTS, CASHBACK_PERCENT, WALLET_BALANCE_BILLS } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
+  const { tokens } = useTheme();
   const [selectedNetwork, setSelectedNetwork] = useState(NETWORKS[0]);
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
@@ -25,6 +28,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
   const amount = selectedAmount || Number(customAmount) || 0;
   const cashback = Math.round(amount * (CASHBACK_PERCENT / 100));
+  const canPay = amount > 0 && !!phoneNumber;
 
   function openPayment() {
     if (!amount || !phoneNumber) return;
@@ -45,23 +49,23 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View className="bg-white px-5 pt-4 pb-4 flex-row items-center justify-between border-b border-gray-100">
+        <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             className="flex-row items-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
-            <Text className="text-xl font-bold text-[#0B5D2A] ml-4">
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+            <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>
               Airtime
             </Text>
           </TouchableOpacity>
           <TouchableOpacity>
-            <Text className="text-base font-bold text-green-500">History</Text>
+            <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
 
@@ -76,50 +80,53 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
           {/* Network + Phone */}
           <View
-            className="mx-5 bg-white rounded-2xl p-5"
-            style={{ shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
+            className="mx-5 rounded-2xl p-5"
+            style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
           >
             <View className="flex-row items-center gap-3">
               <TouchableOpacity
-                className="flex-row items-center bg-green-50 rounded-2xl px-4 py-3.5 border border-green-100"
+                className="flex-row items-center rounded-2xl px-4 py-3.5"
+                style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
                 onPress={() => setShowNetworkPicker(!showNetworkPicker)}
               >
+                {/* Network's own brand color — not app theme, so its text
+                    stays a literal white for guaranteed readability. */}
                 <View
                   className="h-10 w-10 rounded-full items-center justify-center mr-2"
                   style={{ backgroundColor: selectedNetwork.color }}
                 >
-                  <Text className="text-white text-base font-bold">
+                  <Text style={[typography.cardTitle, { fontSize: 16, color: "#fff" }]}>
                     {selectedNetwork.name.charAt(0)}
                   </Text>
                 </View>
-                <Text className="text-lg font-bold text-gray-900 mr-1">
+                <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 4, color: tokens.textPrimary }]}>
                   {selectedNetwork.name}
                 </Text>
-                <Ionicons name="chevron-down" size={18} color="#6B7280" />
+                <Ionicons name="chevron-down" size={18} color={tokens.textSecondary} />
               </TouchableOpacity>
 
-              <View className="flex-1 flex-row items-center bg-green-50 rounded-2xl px-4 py-3.5 border border-green-100">
+              <View className="flex-1 flex-row items-center rounded-2xl px-4 py-3.5" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
                 <TextInput
-                  className="flex-1 text-lg text-gray-900 font-semibold"
+                  className="flex-1"
+                  style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
                   placeholder="Mobile Number"
-                  placeholderTextColor="#BDBDBD"
+                  placeholderTextColor={tokens.textSecondary}
                   keyboardType="phone-pad"
                   value={phoneNumber}
                   onChangeText={setPhoneNumber}
                   maxLength={11}
                 />
-                <Ionicons name="person-circle-outline" size={26} color="#BDBDBD" />
+                <Ionicons name="person-circle-outline" size={26} color={tokens.textSecondary} />
               </View>
             </View>
 
             {showNetworkPicker && (
-              <View className="mt-4 border-t border-gray-100 pt-3">
+              <View className="mt-4 pt-3" style={{ borderTopWidth: 1, borderTopColor: tokens.border }}>
                 {NETWORKS.map((net) => (
                   <TouchableOpacity
                     key={net.id}
-                    className={`flex-row items-center px-4 py-3.5 rounded-xl ${
-                      selectedNetwork.id === net.id ? "bg-green-50" : ""
-                    }`}
+                    className="flex-row items-center px-4 py-3.5 rounded-xl"
+                    style={{ backgroundColor: selectedNetwork.id === net.id ? tokens.card : undefined }}
                     onPress={() => {
                       setSelectedNetwork(net);
                       setShowNetworkPicker(false);
@@ -129,15 +136,15 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                       className="h-11 w-11 rounded-full mr-4 items-center justify-center"
                       style={{ backgroundColor: net.color }}
                     >
-                      <Text className="text-white text-base font-bold">
+                      <Text style={[typography.cardTitle, { fontSize: 16, color: "#fff" }]}>
                         {net.name.charAt(0)}
                       </Text>
                     </View>
-                    <Text className="text-lg font-bold text-gray-900 flex-1">
+                    <Text style={[typography.cardTitle, { fontSize: 18, flex: 1, color: tokens.textPrimary }]}>
                       {net.name}
                     </Text>
                     {selectedNetwork.id === net.id && (
-                      <Ionicons name="checkmark-circle" size={24} color="#07B33B" />
+                      <Ionicons name="checkmark-circle" size={24} color={tokens.primary} />
                     )}
                   </TouchableOpacity>
                 ))}
@@ -147,10 +154,10 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
           {/* Amount Grid */}
           <View
-            className="mx-5 mt-4 bg-white rounded-2xl p-5"
-            style={{ shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
+            className="mx-5 mt-4 rounded-2xl p-5"
+            style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
           >
-            <Text className="text-lg font-bold text-gray-900 mb-4">
+            <Text style={[typography.sectionTitle, { marginBottom: 16, color: tokens.textPrimary }]}>
               Select Amount
             </Text>
 
@@ -161,12 +168,13 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                 return (
                   <TouchableOpacity
                     key={amt}
-                    className={`rounded-2xl py-4 items-center ${
-                      isSelected
-                        ? "bg-green-500"
-                        : "bg-green-50 border border-green-100"
-                    }`}
-                    style={{ width: "31%" }}
+                    className="rounded-2xl py-4 items-center"
+                    style={{
+                      width: "31%",
+                      backgroundColor: isSelected ? tokens.primary : tokens.card,
+                      borderWidth: isSelected ? 0 : 1,
+                      borderColor: tokens.border,
+                    }}
                     onPress={() => {
                       setSelectedAmount(amt);
                       setCustomAmount("");
@@ -174,16 +182,15 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                     activeOpacity={0.7}
                   >
                     <Text
-                      className={`text-xs font-bold mb-1 ${
-                        isSelected ? "text-green-200" : "text-green-500"
-                      }`}
+                      style={[
+                        typography.smallLabel,
+                        { fontSize: 12, marginBottom: 4, color: isSelected ? tokens.onPrimary : tokens.primary, opacity: isSelected ? 0.85 : 1 },
+                      ]}
                     >
                       +₦{cb}
                     </Text>
                     <Text
-                      className={`text-xl font-bold ${
-                        isSelected ? "text-white" : "text-gray-900"
-                      }`}
+                      style={[typography.screenTitle, { color: isSelected ? tokens.onPrimary : tokens.textPrimary }]}
                     >
                       ₦{amt.toLocaleString()}
                     </Text>
@@ -193,12 +200,13 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
             </View>
 
             <View className="flex-row items-center mt-5 gap-3">
-              <View className="flex-1 flex-row items-center bg-green-50 rounded-2xl px-4 py-3.5 border border-green-100">
-                <Text className="text-xl text-gray-300 mr-2 font-bold">₦</Text>
+              <View className="flex-1 flex-row items-center rounded-2xl px-4 py-3.5" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+                <Text style={[typography.screenTitle, { marginRight: 8, color: tokens.textSecondary }]}>₦</Text>
                 <TextInput
-                  className="flex-1 text-xl text-gray-900 font-bold"
+                  className="flex-1"
+                  style={[typography.screenTitle, { color: tokens.textPrimary }]}
                   placeholder="Enter amount"
-                  placeholderTextColor="#D1D5DB"
+                  placeholderTextColor={tokens.textSecondary}
                   keyboardType="number-pad"
                   value={customAmount}
                   onChangeText={(text) => {
@@ -208,42 +216,39 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                 />
               </View>
               <TouchableOpacity
-                className={`rounded-2xl px-8 py-4 ${
-                  amount > 0 && phoneNumber ? "bg-green-500" : "bg-gray-200"
-                }`}
+                className="rounded-2xl px-8 py-4"
+                style={{
+                  backgroundColor: canPay ? tokens.primary : tokens.disabled,
+                  ...(canPay
+                    ? { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 }
+                    : {}),
+                }}
                 onPress={openPayment}
-                activeOpacity={amount > 0 && phoneNumber ? 0.8 : 1}
-                style={
-                  amount > 0 && phoneNumber
-                    ? { shadowColor: "#07B33B", shadowOpacity: 0.4, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 4 }
-                    : undefined
-                }
+                activeOpacity={canPay ? 0.8 : 1}
               >
                 <Text
-                  className={`text-lg font-bold ${
-                    amount > 0 && phoneNumber ? "text-white" : "text-gray-400"
-                  }`}
+                  style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
                 >
                   Pay
                 </Text>
               </TouchableOpacity>
             </View>
 
-            <Text className="text-sm text-gray-400 mt-3">
+            <Text style={[typography.secondaryBody, { marginTop: 12, color: tokens.textSecondary }]}>
               Select an amount above or enter manually
             </Text>
           </View>
 
           {/* Wallet Balance */}
           <View
-            className="mx-5 mt-4 bg-white rounded-2xl px-5 py-4 flex-row items-center justify-between"
-            style={{ shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
+            className="mx-5 mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between"
+            style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
           >
             <View className="flex-row items-center">
-              <Ionicons name="wallet" size={22} color="#07B33B" />
-              <Text className="text-base text-gray-500 ml-3 font-medium">Wallet Balance</Text>
+              <Ionicons name="wallet" size={22} color={tokens.primary} />
+              <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
             </View>
-            <Text className="text-lg font-bold text-gray-900">
+            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
               ₦{WALLET_BALANCE_BILLS.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
             </Text>
           </View>

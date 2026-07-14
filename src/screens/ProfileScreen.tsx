@@ -4,6 +4,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 const PROFILE = {
   name: "Chiuba Okafor",
@@ -36,8 +38,6 @@ const MY_GROUPS = [
   },
 ];
 
-const ICON_COLOR = "#0B5D2A";
-
 type SettingsItemProps = {
   icon: keyof typeof Ionicons.glyphMap;
   title: string;
@@ -46,6 +46,7 @@ type SettingsItemProps = {
 };
 
 function SettingsItem({ icon, title, subtitle, onPress }: SettingsItemProps) {
+  const { tokens } = useTheme();
   return (
     <TouchableOpacity
       className="flex-row items-center py-4"
@@ -55,16 +56,16 @@ function SettingsItem({ icon, title, subtitle, onPress }: SettingsItemProps) {
       <Ionicons
         name={icon}
         size={26}
-        color={ICON_COLOR}
+        color={tokens.primaryDark}
         style={{ width: 36 }}
       />
       <View className="flex-1 ml-3">
-        <Text className="text-[16px] font-bold text-[#1F2937]">{title}</Text>
+        <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{title}</Text>
         {subtitle && (
-          <Text className="text-[13px] text-[#6B7280] mt-0.5">{subtitle}</Text>
+          <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>{subtitle}</Text>
         )}
       </View>
-      <Ionicons name="chevron-forward" size={20} color="#C0C0C0" />
+      <Ionicons name="chevron-forward" size={20} color={tokens.textSecondary} />
     </TouchableOpacity>
   );
 }
@@ -72,17 +73,15 @@ function SettingsItem({ icon, title, subtitle, onPress }: SettingsItemProps) {
 export function ProfileScreen() {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { tokens } = useTheme();
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <View className="flex-row items-center justify-between px-5 pt-2 pb-3">
         <TouchableOpacity activeOpacity={0.7} hitSlop={8}>
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
-        <Text
-          className="text-xl font-bold"
-          style={{ color: "#0B5D2A" }}
-        >
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark }]}>
           Profile
         </Text>
         <TouchableOpacity
@@ -90,10 +89,7 @@ export function ProfileScreen() {
           hitSlop={8}
           onPress={() => navigation.navigate("EditProfile")}
         >
-          <Text
-            className="text-base font-bold"
-            style={{ color: "#0B5D2A" }}
-          >
+          <Text style={[typography.button, { color: tokens.primaryDark }]}>
             Edit
           </Text>
         </TouchableOpacity>
@@ -109,15 +105,12 @@ export function ProfileScreen() {
             <View
               className="h-28 w-28 rounded-full items-center justify-center"
               style={{
-                backgroundColor: "#F3F4F6",
+                backgroundColor: tokens.surface,
                 borderWidth: 4,
-                borderColor: "#D1D5DB",
+                borderColor: tokens.border,
               }}
             >
-              <Text
-                className="text-3xl font-bold"
-                style={{ color: "#0B5D2A" }}
-              >
+              <Text style={[typography.display, { color: tokens.primaryDark, fontSize: 30, lineHeight: 36 }]}>
                 {PROFILE.initials}
               </Text>
             </View>
@@ -125,51 +118,48 @@ export function ProfileScreen() {
               className="absolute bottom-0 right-0 h-10 w-10 rounded-full items-center justify-center"
               activeOpacity={0.7}
               style={{
-                backgroundColor: "#0B5D2A",
+                backgroundColor: tokens.primaryDark,
                 borderWidth: 3,
-                borderColor: "#FFFFFF",
+                borderColor: tokens.background,
               }}
             >
-              <Ionicons name="camera" size={18} color="white" />
+              <Ionicons name="camera" size={18} color={tokens.onPrimary} />
             </TouchableOpacity>
           </View>
 
-          <Text className="text-2xl font-bold text-[#1F2937] mb-1">
+          <Text style={[typography.screenTitle, { color: tokens.textPrimary, marginBottom: 4 }]}>
             {PROFILE.name}
           </Text>
-          <Text className="text-base text-[#6B7280] mb-1">{PROFILE.phone}</Text>
+          <Text style={[typography.body, { color: tokens.textSecondary, marginBottom: 4 }]}>{PROFILE.phone}</Text>
           <View className="flex-row items-center mb-1">
-            <Text className="text-base text-[#1F2937] font-medium">
+            <Text style={[typography.body, { color: tokens.textPrimary }]}>
               {PROFILE.accountNumber}
             </Text>
             <TouchableOpacity className="ml-2" activeOpacity={0.7} hitSlop={8}>
-              <Ionicons name="copy-outline" size={18} color="#9CA3AF" />
+              <Ionicons name="copy-outline" size={18} color={tokens.textSecondary} />
             </TouchableOpacity>
           </View>
-          <Text className="text-sm text-[#6B7280]">
+          <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
             Member since {PROFILE.memberSince}
           </Text>
         </View>
 
         <View className="mx-5 mt-4 mb-5">
-          <View style={{ height: 1, backgroundColor: "#D4F0DD" }} />
+          <View style={{ height: 1, backgroundColor: tokens.border }} />
         </View>
 
         <View className="px-5">
           <View className="flex-row items-center mb-4">
-            <Text className="text-xl font-bold text-[#1F2937]">My Groups</Text>
+            <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>My Groups</Text>
             <View
               className="ml-2.5 rounded-full items-center justify-center"
               style={{
-                backgroundColor: "#D4F0DD",
+                backgroundColor: tokens.border,
                 width: 26,
                 height: 26,
               }}
             >
-              <Text
-                className="text-sm font-bold"
-                style={{ color: "#0B5D2A" }}
-              >
+              <Text style={[typography.label, { color: tokens.primaryDark }]}>
                 {MY_GROUPS.length}
               </Text>
             </View>
@@ -180,31 +170,30 @@ export function ProfileScreen() {
               key={group.id}
               className="mb-3 rounded-2xl p-4"
               activeOpacity={0.7}
-              style={{ borderWidth: 1, borderColor: "#D4F0DD" }}
+              style={{ borderWidth: 1, borderColor: tokens.border }}
             >
               <View className="flex-row">
                 <View className="flex-1">
                   <View className="flex-row items-center mb-1.5">
-                    <Text className="text-[15px] mr-1.5">{group.emoji}</Text>
-                    <Text className="text-[16px] font-bold text-[#1F2937]">
+                    <Text style={[typography.body, { marginRight: 6 }]}>{group.emoji}</Text>
+                    <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                       {group.name}
                     </Text>
                   </View>
-                  <Text className="text-[13px] text-[#6B7280] mb-0.5">
+                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 2 }]}>
                     {group.type} • {group.progress}
                   </Text>
-                  <Text className="text-[13px] text-[#6B7280]">
+                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
                     Next: {group.nextAmount} on {group.nextDate}
                   </Text>
                 </View>
                 <View className="flex-row items-center ml-3">
                   <Text
-                    className="text-[15px] font-bold mr-1"
-                    style={{ color: "#DC2626" }}
+                    style={[typography.cardTitle, { color: tokens.error, marginRight: 4 }]}
                   >
                     {group.debitAmount}
                   </Text>
-                  <Ionicons name="chevron-forward" size={18} color="#C0C0C0" />
+                  <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
                 </View>
               </View>
             </TouchableOpacity>
@@ -212,11 +201,11 @@ export function ProfileScreen() {
         </View>
 
         <View className="mx-5 my-5">
-          <View style={{ height: 1, backgroundColor: "#D4F0DD" }} />
+          <View style={{ height: 1, backgroundColor: tokens.border }} />
         </View>
 
         <View className="px-5">
-          <Text className="text-xl font-bold text-[#1F2937] mb-2">
+          <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: 8 }]}>
             Account & Settings
           </Text>
           <SettingsItem
@@ -249,6 +238,18 @@ export function ProfileScreen() {
             onPress={() => navigation.navigate("Notifications")}
           />
           <SettingsItem
+            icon="contrast-outline"
+            title="Appearance"
+            subtitle="Light, Dark, System Default"
+            onPress={() => navigation.navigate("AppearanceSettings")}
+          />
+          <SettingsItem
+            icon="color-palette-outline"
+            title="Theme"
+            subtitle="Accent color"
+            onPress={() => navigation.navigate("ThemeSettings")}
+          />
+          <SettingsItem
             icon="settings-outline"
             title="Preferences"
             subtitle="Language, currency"
@@ -256,11 +257,11 @@ export function ProfileScreen() {
         </View>
 
         <View className="mx-5 my-5">
-          <View style={{ height: 1, backgroundColor: "#D4F0DD" }} />
+          <View style={{ height: 1, backgroundColor: tokens.border }} />
         </View>
 
         <View className="px-5">
-          <Text className="text-xl font-bold text-[#1F2937] mb-2">
+          <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: 8 }]}>
             Support & Legal
           </Text>
           <SettingsItem
@@ -283,9 +284,9 @@ export function ProfileScreen() {
           <TouchableOpacity
             className="rounded-2xl py-4 items-center"
             activeOpacity={0.7}
-            style={{ backgroundColor: "#FEF2F2" }}
+            style={{ backgroundColor: `${tokens.error}1A` }}
           >
-            <Text className="text-base font-bold" style={{ color: "#EF4444" }}>
+            <Text style={[typography.button, { color: tokens.error }]}>
               Log Out
             </Text>
           </TouchableOpacity>

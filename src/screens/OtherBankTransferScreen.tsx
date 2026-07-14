@@ -25,19 +25,24 @@ import {
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
-
-const cardShadow = {
-  shadowColor: "#000",
-  shadowOpacity: 0.06,
-  shadowRadius: 12,
-  shadowOffset: { width: 0, height: 3 },
-  elevation: 3,
-};
+import { spacing, radius, shadows } from "../theme/spacing";
+import { PrimaryButton } from "../components/forms/PrimaryButton";
+import { LabeledInputCard } from "../components/forms/LabeledInputCard";
+import { AmountInputCard } from "../components/forms/AmountInputCard";
+import { RecipientRow } from "../components/transfer/RecipientRow";
+import { ResolvedRecipientCard } from "../components/transfer/ResolvedRecipientCard";
+import { DetectedBankRow } from "../components/transfer/DetectedBankRow";
+import { initialsOf } from "../components/transfer/initials";
 
 const RANDOM_NAMES = [
   "Adaeze Okonkwo", "Tunde Bakare", "Fatima Bello",
   "Chinedu Igwe", "Blessing Osagie", "Ibrahim Musa",
 ];
+
+// Consistent gap between distinct fields in the Transfer Details area
+// (account number, amount, narration) — not used for the tight coupling
+// between a field and its own inline feedback (that stays spacing.xs).
+const FIELD_GAP = 18;
 
 type RecipientSuggestion = {
   id: string;
@@ -72,6 +77,7 @@ function isValidAccountClipboard(text: string): boolean {
 
 export function OtherBankTransferScreen({
   navigation,
+  route,
 }: RootStackScreenProps<"OtherBankTransfer">) {
   const { tokens } = useTheme();
   const [balanceHidden, setBalanceHidden] = useState(false);
@@ -172,6 +178,23 @@ export function OtherBankTransferScreen({
     handleAccountNumberChange(clipboardValue);
   }
 
+  // Consumes a recipient picked on the Recipients screen. navigate() back to
+  // this already-mounted screen merges the param in; clear it right after so
+  // re-focusing this screen later doesn't replay the same selection.
+  useEffect(() => {
+    const selected = route.params?.selectedRecipient;
+    if (!selected) return;
+    const bankEntry = NIGERIAN_BANKS.find((b) => b.name === selected.bank);
+    selectRecipientSuggestion({
+      id: selected.accountNumber,
+      name: selected.name,
+      bank: selected.bank,
+      bankCode: bankEntry?.code ?? "057",
+      accountNumber: selected.accountNumber,
+    });
+    navigation.setParams({ selectedRecipient: undefined });
+  }, [route.params?.selectedRecipient]);
+
   const canReview =
     !!selectedBank &&
     accountNumber.length === 10 &&
@@ -196,6 +219,11 @@ export function OtherBankTransferScreen({
   }
 
   const showAccountSuggestions = accountSuggestions.length > 0 && !accountName && !resolving;
+  // Mirrors DetectedBankRow's own visibility rule so the spacing above it
+  // matches exactly what will render.
+  const bankRowVisible = !!selectedBank || accountNumber.length >= 3;
+  const hasAccountInputTail = bankRowVisible || resolving || showAccountSuggestions || !!accountName;
+  const hasBankRowTail = resolving || showAccountSuggestions || !!accountName;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
@@ -219,67 +247,47 @@ export function OtherBankTransferScreen({
           style={{ flex: 1 }}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 120, paddingHorizontal: 20, paddingTop: 20 }}
+          contentContainerStyle={{ paddingBottom: 32, paddingHorizontal: spacing.lg, paddingTop: spacing.base }}
         >
-          {/* Green Balance Card */}
-          <View
-            style={[
-              { shadowColor: tokens.primary, shadowOpacity: 0.3, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 8 },
-              { backgroundColor: tokens.primary, borderRadius: 20, padding: 20, marginBottom: 24 },
-            ]}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-              <Text style={[typography.body, { fontSize: 14, color: tokens.onPrimary, opacity: 0.8 }]}>
-                Available Balance
-              </Text>
-              <TouchableOpacity onPress={() => setBalanceHidden(!balanceHidden)} hitSlop={8}>
-                <Ionicons
-                  name={balanceHidden ? "eye-off-outline" : "eye-outline"}
-                  size={20}
-                  color={tokens.onPrimary}
-                  style={{ opacity: 0.7 }}
-                />
-              </TouchableOpacity>
-            </View>
-            <Text style={[typography.display, { fontSize: 36, lineHeight: 40, color: tokens.onPrimary, marginTop: 2 }]}>
-              {balanceHidden ? "•••••••" : formatNaira(USER_BALANCE)}
-            </Text>
-            <Text style={[typography.caption, { color: tokens.onPrimary, opacity: 0.6, marginTop: 6 }]}>
-              CHiUBA Wallet
-            </Text>
-          </View>
-
-          <Text style={[typography.sectionTitle, { color: tokens.primaryDark, marginBottom: 14 }]}>
-            Transfer Details
-          </Text>
-
-          {/* Bank Selector */}
-          <TouchableOpacity
-            onPress={() => setBankPickerVisible(true)}
-            activeOpacity={0.8}
-          >
+          {/* Balance card — collapses entirely while suggestions are open, so the
+              suggestion list gets the maximum room above the keyboard. */}
+          {!showAccountSuggestions && (
             <View
               style={{
-                backgroundColor: tokens.card,
-                borderRadius: 18,
-                paddingHorizontal: 20,
-                paddingVertical: 16,
-                marginBottom: 12,
-                borderWidth: 1,
-                borderColor: tokens.border,
+                backgroundColor: tokens.primary,
+                borderRadius: radius.lg,
+                paddingHorizontal: spacing.lg,
+                paddingVertical: spacing.md,
+                marginBottom: spacing.md,
+                shadowColor: tokens.primary,
+                shadowOpacity: 0.3,
+                shadowRadius: 16,
+                shadowOffset: { width: 0, height: 6 },
+                elevation: 8,
               }}
             >
-              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>Select Bank</Text>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-                <Text
-                  style={[typography.sectionTitle, { color: selectedBank ? tokens.textPrimary : tokens.textSecondary }]}
-                >
-                  {selectedBank ? selectedBank.name : "Choose bank"}
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 2 }}>
+                <Text style={[typography.body, { fontSize: 13, color: tokens.onPrimary, opacity: 0.8 }]}>
+                  Available Balance
                 </Text>
-                <Ionicons name="chevron-down" size={20} color={selectedBank ? tokens.primary : tokens.textSecondary} />
+                <TouchableOpacity onPress={() => setBalanceHidden(!balanceHidden)} hitSlop={8}>
+                  <Ionicons
+                    name={balanceHidden ? "eye-off-outline" : "eye-outline"}
+                    size={18}
+                    color={tokens.onPrimary}
+                    style={{ opacity: 0.7 }}
+                  />
+                </TouchableOpacity>
               </View>
+              <Text style={[typography.display, { fontSize: 28, lineHeight: 33, color: tokens.onPrimary, marginTop: 2 }]}>
+                {balanceHidden ? "•••••••" : formatNaira(USER_BALANCE)}
+              </Text>
             </View>
-          </TouchableOpacity>
+          )}
+
+          <Text style={[typography.sectionTitle, { color: tokens.primaryDark, marginBottom: spacing.sm }]}>
+            Transfer Details
+          </Text>
 
           {/* Clipboard paste suggestion */}
           {clipboardValue && !accountNumber && (
@@ -288,10 +296,10 @@ export function OtherBankTransferScreen({
               activeOpacity={0.75}
               style={{
                 backgroundColor: tokens.card,
-                borderRadius: 14,
-                paddingHorizontal: 16,
-                paddingVertical: 11,
-                marginBottom: 10,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.base,
+                paddingVertical: spacing.sm + 2,
+                marginBottom: spacing.sm,
                 flexDirection: "row",
                 alignItems: "center",
                 borderWidth: 1,
@@ -299,107 +307,49 @@ export function OtherBankTransferScreen({
               }}
             >
               <Text style={[typography.body, { marginRight: 6 }]}>📋</Text>
-              <Text style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.primaryDark, flex: 1 }]}>
+              <Text style={[typography.secondaryBody, { fontSize: 13, fontWeight: "600", color: tokens.primaryDark, flex: 1 }]}>
                 Paste {clipboardValue}
               </Text>
               <Ionicons name="arrow-forward" size={14} color={tokens.primary} />
             </TouchableOpacity>
           )}
 
-          {/* Account Number Input */}
-          <View
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 18,
-              paddingHorizontal: 20,
-              paddingVertical: 16,
-              marginBottom: showAccountSuggestions ? 2 : 12,
-              borderWidth: 1,
-              borderColor: tokens.border,
-            }}
-          >
-            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>Account Number</Text>
-            <TextInput
-              style={[typography.screenTitle, { color: tokens.textPrimary, padding: 0, letterSpacing: 0.5 }]}
-              placeholder="0000000000"
-              placeholderTextColor={tokens.textSecondary}
+          {/* Account Number Input — now the primary first field. Tight gap to
+              its own inline feedback below (xs), full FIELD_GAP down to
+              Amount when nothing renders there. */}
+          <View style={{ marginBottom: hasAccountInputTail ? spacing.xs : FIELD_GAP }}>
+            <LabeledInputCard
+              label="Account Number"
               value={accountNumber}
               onChangeText={handleAccountNumberChange}
+              placeholder="0000000000"
               keyboardType="number-pad"
               maxLength={10}
+              helperText={accountNumber.length > 0 && accountNumber.length < 10 ? `${accountNumber.length}/10` : undefined}
             />
-            {accountNumber.length > 0 && accountNumber.length < 10 && (
-              <Text style={[typography.smallLabel, { color: tokens.textSecondary, marginTop: 4 }]}>
-                {accountNumber.length}/10 digits
-              </Text>
-            )}
           </View>
 
-          {/* Live Account Number Search Dropdown */}
-          {showAccountSuggestions && (
-            <View
-              style={[
-                cardShadow,
-                {
-                  backgroundColor: tokens.surface,
-                  borderRadius: 18,
-                  overflow: "hidden",
-                  marginBottom: 12,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                },
-              ]}
-            >
-              {accountSuggestions.map((s, i) => (
-                <TouchableOpacity
-                  key={s.id}
-                  onPress={() => selectRecipientSuggestion(s)}
-                  activeOpacity={0.7}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 20,
-                    paddingVertical: 13,
-                    borderBottomWidth: i < accountSuggestions.length - 1 ? 1 : 0,
-                    borderBottomColor: tokens.border,
-                  }}
-                >
-                  <View
-                    style={{
-                      height: 38,
-                      width: 38,
-                      borderRadius: 19,
-                      backgroundColor: tokens.card,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      marginRight: 12,
-                    }}
-                  >
-                    <Text style={[typography.cardTitle, { fontSize: 12, color: tokens.primary }]}>
-                      {s.name.split(" ").map((n) => n[0]).join("")}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.textPrimary }]}>{s.name}</Text>
-                    <Text style={[typography.caption, { marginTop: 1, color: tokens.textSecondary }]}>
-                      {s.accountNumber} · {s.bank}
-                    </Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={15} color={tokens.primary} />
-                </TouchableOpacity>
-              ))}
+          {/* Inline bank auto-detection — replaces the old "Choose Bank" gate.
+              Only takes up space (and a gap) when it actually renders. */}
+          {bankRowVisible && (
+            <View style={{ marginBottom: hasBankRowTail ? spacing.xs : FIELD_GAP }}>
+              <DetectedBankRow
+                selectedBank={selectedBank}
+                accountNumberLength={accountNumber.length}
+                onPressChange={() => setBankPickerVisible(true)}
+              />
             </View>
           )}
 
-          {/* Resolving Indicator */}
-          {resolving && (
+          {/* Below the input: exactly one of — resolving / suggestions / resolved / recent */}
+          {resolving ? (
             <View
               style={{
                 backgroundColor: tokens.card,
-                borderRadius: 18,
-                paddingHorizontal: 20,
-                paddingVertical: 14,
-                marginBottom: 12,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.base,
+                paddingVertical: spacing.md,
+                marginBottom: FIELD_GAP,
                 borderWidth: 1,
                 borderColor: tokens.border,
                 flexDirection: "row",
@@ -407,125 +357,85 @@ export function OtherBankTransferScreen({
               }}
             >
               <Ionicons name="hourglass-outline" size={18} color={tokens.primary} />
-              <Text style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.primary, marginLeft: 10 }]}>
+              <Text style={[typography.secondaryBody, { fontSize: 13, fontWeight: "600", color: tokens.primary, marginLeft: spacing.sm }]}>
                 Verifying account...
               </Text>
             </View>
-          )}
-
-          {/* Recipient Confirmation Card — compact, inline verified badge */}
-          {accountName && !resolving && (
+          ) : showAccountSuggestions ? (
             <View
-              style={{
-                backgroundColor: tokens.card,
-                borderRadius: 18,
-                paddingHorizontal: 16,
-                paddingVertical: 12,
-                marginBottom: 12,
-                borderWidth: 1,
-                borderColor: tokens.border,
-                flexDirection: "row",
-                alignItems: "center",
-              }}
+              style={[
+                shadows.card,
+                {
+                  backgroundColor: tokens.surface,
+                  borderRadius: radius.md,
+                  overflow: "hidden",
+                  marginBottom: FIELD_GAP,
+                  borderWidth: 1,
+                  borderColor: tokens.border,
+                },
+              ]}
             >
-              <View
-                style={{
-                  height: 44,
-                  width: 44,
-                  borderRadius: 22,
-                  backgroundColor: tokens.primary,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  marginRight: 12,
-                }}
-              >
-                <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.onPrimary }]}>
-                  {accountName.split(" ").map((n) => n[0]).join("")}
-                </Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: "row", alignItems: "center" }}>
-                  <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.primaryDark }]}>{accountName}</Text>
-                  <Ionicons name="checkmark-circle" size={16} color={tokens.primary} style={{ marginLeft: 5 }} />
-                </View>
-                <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
-                  {selectedBank?.name}
-                </Text>
-              </View>
+              {accountSuggestions.map((s, i) => (
+                <RecipientRow
+                  key={s.id}
+                  initials={initialsOf(s.name)}
+                  name={s.name}
+                  subtitle={`${s.accountNumber} · ${s.bank}`}
+                  onPress={() => selectRecipientSuggestion(s)}
+                  isLast={i === accountSuggestions.length - 1}
+                />
+              ))}
             </View>
-          )}
-
-          {/* Amount */}
-          <View
-            onLayout={(e) => { amountY.current = e.nativeEvent.layout.y; }}
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 18,
-              paddingHorizontal: 20,
-              paddingVertical: 16,
-              marginBottom: 12,
-              borderWidth: 1,
-              borderColor: tokens.border,
-            }}
-          >
-            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>Amount</Text>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Text style={[typography.display, { fontSize: 24, lineHeight: 29, color: tokens.textSecondary, marginRight: 4 }]}>₦</Text>
-              <TextInput
-                ref={amountRef}
-                style={[typography.display, { flex: 1, fontSize: 32, lineHeight: 38, color: tokens.textPrimary, padding: 0 }]}
-                placeholder="0.00"
-                placeholderTextColor={tokens.textSecondary}
-                value={amount}
-                onChangeText={setAmount}
-                keyboardType="numeric"
-                returnKeyType="next"
-                onFocus={() => setTimeout(() => scrollToY(amountY.current), 250)}
-                onSubmitEditing={() => narrationRef.current?.focus()}
+          ) : accountName ? (
+            <View style={{ marginBottom: FIELD_GAP }}>
+              <ResolvedRecipientCard
+                initials={initialsOf(accountName)}
+                name={accountName}
+                subtitle={selectedBank?.name ?? ""}
               />
             </View>
+          ) : null}
+
+          {/* Amount */}
+          <View style={{ marginBottom: FIELD_GAP }}>
+            <AmountInputCard
+              value={amount}
+              onChangeText={setAmount}
+              inputRef={amountRef}
+              onFocus={() => setTimeout(() => scrollToY(amountY.current), 250)}
+              onSubmitEditing={() => narrationRef.current?.focus()}
+              onLayout={(e) => { amountY.current = e.nativeEvent.layout.y; }}
+            />
           </View>
 
           {/* Narration */}
-          <View
-            onLayout={(e) => { narrationY.current = e.nativeEvent.layout.y; }}
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 18,
-              paddingHorizontal: 20,
-              paddingVertical: 16,
-              marginBottom: 12,
-              borderWidth: 1,
-              borderColor: tokens.border,
-            }}
-          >
-            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>
-              Narration <Text style={{ color: tokens.textSecondary }}>(Optional)</Text>
-            </Text>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <TextInput
-                ref={narrationRef}
-                style={[typography.cardTitle, { flex: 1, fontSize: 17, color: tokens.textPrimary, padding: 0 }]}
-                placeholder="What's this for?"
-                placeholderTextColor={tokens.textSecondary}
-                value={narration}
-                onChangeText={(t) => setNarration(t.slice(0, 50))}
-                maxLength={50}
-                returnKeyType="done"
-                onFocus={() => setTimeout(() => scrollToY(narrationY.current), 250)}
-              />
-              <Text style={[typography.caption, { marginLeft: 8, color: tokens.textSecondary }]}>{narration.length}/50</Text>
-            </View>
+          <View style={{ marginBottom: spacing.sm }}>
+            <LabeledInputCard
+              label="Narration (Optional)"
+              value={narration}
+              onChangeText={(t) => setNarration(t.slice(0, 50))}
+              placeholder="What's this for?"
+              maxLength={50}
+              returnKeyType="done"
+              helperText={`${narration.length}/50`}
+              inputRef={narrationRef}
+              onFocus={() => setTimeout(() => scrollToY(narrationY.current), 250)}
+              onLayout={(e) => { narrationY.current = e.nativeEvent.layout.y; }}
+            />
           </View>
 
-          {/* Save Beneficiary */}
-          <View
+          {/* Save Beneficiary — whole row toggles; Switch itself ignores touches
+              (pointerEvents="none") so tapping it doesn't double-fire the toggle. */}
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => setSaveBeneficiary((v) => !v)}
             style={{
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              marginVertical: 16,
+              marginVertical: spacing.md,
               paddingHorizontal: 4,
+              paddingVertical: spacing.xs,
             }}
           >
             <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>Save as Beneficiary</Text>
@@ -534,22 +444,34 @@ export function OtherBankTransferScreen({
               onValueChange={setSaveBeneficiary}
               trackColor={{ false: tokens.disabled, true: tokens.primaryLight }}
               thumbColor={saveBeneficiary ? tokens.primary : "#fff"}
+              pointerEvents="none"
             />
-          </View>
+          </TouchableOpacity>
 
-          {/* Recent Recipients */}
+          {/* Recent Recipients — convenience shortcut at the bottom, out of the transfer flow */}
           {RECENT_RECIPIENTS.length > 0 && (
-            <View style={[cardShadow, { backgroundColor: tokens.surface, borderRadius: 18, padding: 20, marginTop: 4 }]}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
-                <Text style={[typography.cardTitle, { fontSize: 16, color: tokens.textPrimary }]}>Recent Recipients</Text>
-                <Text style={[typography.label, { color: tokens.primary }]}>See All</Text>
+            <View
+              style={[
+                shadows.card,
+                { backgroundColor: tokens.surface, borderRadius: radius.lg, padding: spacing.base, marginTop: spacing.base },
+              ]}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.sm }}>
+                <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>Recent Recipients</Text>
+                <TouchableOpacity onPress={() => navigation.navigate("Recipients", { type: "other-bank" })} hitSlop={8}>
+                  <Text style={[typography.label, { color: tokens.primary }]}>See all</Text>
+                </TouchableOpacity>
               </View>
               {RECENT_RECIPIENTS.map((r, i) => {
                 const bankEntry = NIGERIAN_BANKS.find((b) => b.name === r.bank);
                 return (
-                  <TouchableOpacity
+                  <RecipientRow
                     key={r.id}
-                    activeOpacity={0.7}
+                    avatarSize={48}
+                    initials={initialsOf(r.name)}
+                    name={r.name}
+                    subtitle={r.bank}
+                    isLast={i === RECENT_RECIPIENTS.length - 1}
                     onPress={() =>
                       selectRecipientSuggestion({
                         id: r.id,
@@ -559,70 +481,17 @@ export function OtherBankTransferScreen({
                         accountNumber: r.accountNumber,
                       })
                     }
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingVertical: 13,
-                      borderBottomWidth: i < RECENT_RECIPIENTS.length - 1 ? 1 : 0,
-                      borderBottomColor: tokens.border,
-                    }}
-                  >
-                    <View
-                      style={{
-                        height: 44,
-                        width: 44,
-                        borderRadius: 22,
-                        backgroundColor: tokens.card,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        marginRight: 14,
-                      }}
-                    >
-                      <Text style={[typography.cardTitle, { fontSize: 12, color: tokens.primary }]}>
-                        {r.name.split(" ").map((n) => n[0]).join("")}
-                      </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.textPrimary }]}>{r.name}</Text>
-                      <Text style={[typography.caption, { marginTop: 1, color: tokens.textSecondary }]}>{r.bank}</Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={17} color={tokens.textSecondary} />
-                  </TouchableOpacity>
+                  />
                 );
               })}
             </View>
           )}
         </ScrollView>
 
-        {/* Bottom Button */}
-        <View
-          style={{
-            backgroundColor: tokens.surface,
-            borderTopWidth: 1,
-            borderTopColor: tokens.border,
-            paddingHorizontal: 20,
-            paddingBottom: Platform.OS === "ios" ? 32 : 24,
-            paddingTop: 16,
-          }}
-        >
-          <TouchableOpacity
-            style={[
-              {
-                borderRadius: 18,
-                paddingVertical: 18,
-                alignItems: "center" as const,
-                backgroundColor: canReview ? tokens.primary : tokens.disabled,
-              },
-              canReview ? { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 } : undefined,
-            ]}
-            onPress={handleReview}
-            disabled={!canReview}
-            activeOpacity={0.8}
-          >
-            <Text style={[typography.button, { fontSize: 17, color: canReview ? tokens.onPrimary : tokens.textSecondary }]}>
-              Review Transfer
-            </Text>
-          </TouchableOpacity>
+        {/* Bottom Button — extra horizontal inset so the pill floats above
+            the edge rather than stretching full-bleed */}
+        <View style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border, paddingHorizontal: spacing.xl, paddingBottom: Platform.OS === "ios" ? 32 : 24, paddingTop: spacing.md }}>
+          <PrimaryButton label="Review Transfer" size="full" disabled={!canReview} onPress={handleReview} />
         </View>
 
         <BankPickerModal

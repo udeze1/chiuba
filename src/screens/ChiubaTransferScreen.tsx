@@ -23,19 +23,23 @@ import {
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
-
-const cardShadow = {
-  shadowColor: "#000",
-  shadowOpacity: 0.06,
-  shadowRadius: 12,
-  shadowOffset: { width: 0, height: 3 },
-  elevation: 3,
-};
+import { spacing, radius, shadows } from "../theme/spacing";
+import { PrimaryButton } from "../components/forms/PrimaryButton";
+import { LabeledInputCard } from "../components/forms/LabeledInputCard";
+import { AmountInputCard } from "../components/forms/AmountInputCard";
+import { RecipientRow } from "../components/transfer/RecipientRow";
+import { ResolvedRecipientCard } from "../components/transfer/ResolvedRecipientCard";
+import { initialsOf } from "../components/transfer/initials";
 
 const RANDOM_NAMES = [
   "Adaeze Okonkwo", "Tunde Bakare", "Fatima Bello",
   "Chinedu Igwe", "Blessing Osagie", "Ibrahim Musa",
 ];
+
+// Consistent gap between distinct fields in the Transfer Details area
+// (recipient/account, amount, narration) — not used for the tight coupling
+// between a field and its own inline feedback (that stays spacing.xs).
+const FIELD_GAP = 18;
 
 type Suggestion = { name: string; rawIdentifier: string; displayId: string };
 
@@ -80,6 +84,7 @@ function isValidChiubaClipboard(text: string): boolean {
 
 export function ChiubaTransferScreen({
   navigation,
+  route,
 }: RootStackScreenProps<"ChiubaTransfer">) {
   const { tokens } = useTheme();
   const [balanceHidden, setBalanceHidden] = useState(false);
@@ -167,6 +172,17 @@ export function ChiubaTransferScreen({
     handleRecipientChange(pasted);
   }
 
+  // Consumes a recipient picked on the Recipients screen. navigate() back to
+  // this already-mounted screen merges the param in; clear it right after so
+  // re-focusing this screen later doesn't replay the same selection.
+  useEffect(() => {
+    const selected = route.params?.selectedRecipient;
+    if (!selected) return;
+    const displayId = selected.identifier.startsWith("0") ? selected.identifier : `@${selected.identifier}`;
+    selectSuggestion({ name: selected.name, rawIdentifier: selected.identifier, displayId });
+    navigation.setParams({ selectedRecipient: undefined });
+  }, [route.params?.selectedRecipient]);
+
   const canReview = !!recipient && !!recipientName && !!amount && parseFloat(amount) > 0;
 
   function handleReview() {
@@ -186,13 +202,13 @@ export function ChiubaTransferScreen({
 
   const recentChiuba = [...CHIUBA_RECENT_RECIPIENTS].sort((a, b) => b.frequency - a.frequency);
   const showSuggestions = suggestions.length > 0 && !recipientName;
+  const hasRecipientFeedback = resolving || showSuggestions || !!recipientName;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
-        keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 0}
       >
         {/* Header */}
         <View style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16 }}>
@@ -210,37 +226,45 @@ export function ChiubaTransferScreen({
           style={{ flex: 1 }}
           showsVerticalScrollIndicator={false}
           keyboardShouldPersistTaps="handled"
-          contentContainerStyle={{ paddingBottom: 120, paddingHorizontal: 20, paddingTop: 20 }}
+          contentContainerStyle={{ paddingBottom: 32, paddingHorizontal: spacing.lg, paddingTop: spacing.base }}
         >
-          {/* Green Balance Card */}
-          <View
-            style={[
-              { shadowColor: tokens.primary, shadowOpacity: 0.3, shadowRadius: 16, shadowOffset: { width: 0, height: 6 }, elevation: 8 },
-              { backgroundColor: tokens.primary, borderRadius: 20, padding: 20, marginBottom: 24 },
-            ]}
-          >
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
-              <Text style={[typography.body, { fontSize: 14, color: tokens.onPrimary, opacity: 0.8 }]}>
-                Available Balance
+          {/* Balance card — collapses entirely while suggestions are open, so the
+              suggestion list gets the maximum room above the keyboard. */}
+          {!showSuggestions && (
+            <View
+              style={{
+                backgroundColor: tokens.primary,
+                borderRadius: radius.lg,
+                paddingHorizontal: spacing.lg,
+                paddingVertical: spacing.md,
+                marginBottom: spacing.md,
+                shadowColor: tokens.primary,
+                shadowOpacity: 0.3,
+                shadowRadius: 16,
+                shadowOffset: { width: 0, height: 6 },
+                elevation: 8,
+              }}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 2 }}>
+                <Text style={[typography.body, { fontSize: 13, color: tokens.onPrimary, opacity: 0.8 }]}>
+                  Available Balance
+                </Text>
+                <TouchableOpacity onPress={() => setBalanceHidden(!balanceHidden)} hitSlop={8}>
+                  <Ionicons
+                    name={balanceHidden ? "eye-off-outline" : "eye-outline"}
+                    size={18}
+                    color={tokens.onPrimary}
+                    style={{ opacity: 0.7 }}
+                  />
+                </TouchableOpacity>
+              </View>
+              <Text style={[typography.display, { fontSize: 28, lineHeight: 33, color: tokens.onPrimary, marginTop: 2 }]}>
+                {balanceHidden ? "•••••••" : formatNaira(USER_BALANCE)}
               </Text>
-              <TouchableOpacity onPress={() => setBalanceHidden(!balanceHidden)} hitSlop={8}>
-                <Ionicons
-                  name={balanceHidden ? "eye-off-outline" : "eye-outline"}
-                  size={20}
-                  color={tokens.onPrimary}
-                  style={{ opacity: 0.7 }}
-                />
-              </TouchableOpacity>
             </View>
-            <Text style={[typography.display, { fontSize: 36, lineHeight: 40, color: tokens.onPrimary, marginTop: 2 }]}>
-              {balanceHidden ? "•••••••" : formatNaira(USER_BALANCE)}
-            </Text>
-            <Text style={[typography.caption, { color: tokens.onPrimary, opacity: 0.6, marginTop: 6 }]}>
-              CHiUBA Wallet
-            </Text>
-          </View>
+          )}
 
-          <Text style={[typography.sectionTitle, { color: tokens.primaryDark, marginBottom: 14 }]}>
+          <Text style={[typography.sectionTitle, { color: tokens.primaryDark, marginBottom: spacing.sm }]}>
             Transfer Details
           </Text>
 
@@ -251,10 +275,10 @@ export function ChiubaTransferScreen({
               activeOpacity={0.75}
               style={{
                 backgroundColor: tokens.card,
-                borderRadius: 14,
-                paddingHorizontal: 16,
-                paddingVertical: 11,
-                marginBottom: 10,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.base,
+                paddingVertical: spacing.sm + 2,
+                marginBottom: spacing.sm,
                 flexDirection: "row",
                 alignItems: "center",
                 borderWidth: 1,
@@ -262,34 +286,21 @@ export function ChiubaTransferScreen({
               }}
             >
               <Text style={[typography.body, { marginRight: 6 }]}>📋</Text>
-              <Text style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.primaryDark, flex: 1 }]}>
+              <Text style={[typography.secondaryBody, { fontSize: 13, fontWeight: "600", color: tokens.primaryDark, flex: 1 }]}>
                 Paste {clipboardValue}
               </Text>
               <Ionicons name="arrow-forward" size={14} color={tokens.primary} />
             </TouchableOpacity>
           )}
 
-          {/* Recipient Input */}
-          <View
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 18,
-              paddingHorizontal: 20,
-              paddingVertical: 16,
-              marginBottom: showSuggestions ? 2 : 12,
-              borderWidth: 1,
-              borderColor: tokens.border,
-            }}
-          >
-            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>
-              Phone Number or Username
-            </Text>
-            <TextInput
-              style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary, padding: 0 }]}
-              placeholder="e.g. 08012345678 or @username"
-              placeholderTextColor={tokens.textSecondary}
+          {/* Recipient Input — tight gap to its own inline feedback below (xs),
+              but a full FIELD_GAP down to Amount when nothing renders there. */}
+          <View style={{ marginBottom: hasRecipientFeedback ? spacing.xs : FIELD_GAP }}>
+            <LabeledInputCard
+              label="Phone Number or Username"
               value={recipient}
               onChangeText={handleRecipientChange}
+              placeholder="e.g. 08012345678 or @username"
               keyboardType="phone-pad"
               autoCapitalize="none"
               returnKeyType="next"
@@ -297,69 +308,15 @@ export function ChiubaTransferScreen({
             />
           </View>
 
-          {/* Live Search Dropdown */}
-          {showSuggestions && (
-            <View
-              style={[
-                cardShadow,
-                {
-                  backgroundColor: tokens.surface,
-                  borderRadius: 18,
-                  overflow: "hidden",
-                  marginBottom: 12,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                },
-              ]}
-            >
-              {suggestions.map((s, i) => (
-                <TouchableOpacity
-                  key={i}
-                  onPress={() => selectSuggestion(s)}
-                  activeOpacity={0.7}
-                  style={{
-                    flexDirection: "row",
-                    alignItems: "center",
-                    paddingHorizontal: 20,
-                    paddingVertical: 13,
-                    borderBottomWidth: i < suggestions.length - 1 ? 1 : 0,
-                    borderBottomColor: tokens.border,
-                  }}
-                >
-                  <View
-                    style={{
-                      height: 38,
-                      width: 38,
-                      borderRadius: 19,
-                      backgroundColor: tokens.card,
-                      alignItems: "center",
-                      justifyContent: "center",
-                      marginRight: 12,
-                    }}
-                  >
-                    <Text style={[typography.cardTitle, { fontSize: 12, color: tokens.primary }]}>
-                      {s.name.split(" ").map((n) => n[0]).join("")}
-                    </Text>
-                  </View>
-                  <View style={{ flex: 1 }}>
-                    <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.textPrimary }]}>{s.name}</Text>
-                    <Text style={[typography.caption, { marginTop: 1, color: tokens.textSecondary }]}>{s.displayId}</Text>
-                  </View>
-                  <Ionicons name="chevron-forward" size={15} color={tokens.primary} />
-                </TouchableOpacity>
-              ))}
-            </View>
-          )}
-
-          {/* Resolving Indicator */}
-          {resolving && (
+          {/* Below the input: exactly one of — resolving / suggestions / resolved / recent */}
+          {resolving ? (
             <View
               style={{
                 backgroundColor: tokens.card,
-                borderRadius: 18,
-                paddingHorizontal: 20,
-                paddingVertical: 14,
-                marginBottom: 12,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.base,
+                paddingVertical: spacing.md,
+                marginBottom: FIELD_GAP,
                 borderWidth: 1,
                 borderColor: tokens.border,
                 flexDirection: "row",
@@ -367,125 +324,85 @@ export function ChiubaTransferScreen({
               }}
             >
               <Ionicons name="hourglass-outline" size={18} color={tokens.primary} />
-              <Text style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.primary, marginLeft: 10 }]}>
+              <Text style={[typography.secondaryBody, { fontSize: 13, fontWeight: "600", color: tokens.primary, marginLeft: spacing.sm }]}>
                 Finding recipient...
               </Text>
             </View>
-          )}
-
-          {/* Recipient Confirmation Card — compact, subtle badge */}
-          {recipientName && !resolving && (
+          ) : showSuggestions ? (
             <View
-              style={{
-                backgroundColor: tokens.card,
-                borderRadius: 18,
-                paddingHorizontal: 16,
-                paddingVertical: 12,
-                marginBottom: 12,
-                borderWidth: 1,
-                borderColor: tokens.border,
-                flexDirection: "row",
-                alignItems: "center",
-              }}
+              style={[
+                shadows.card,
+                {
+                  backgroundColor: tokens.surface,
+                  borderRadius: radius.md,
+                  overflow: "hidden",
+                  marginBottom: FIELD_GAP,
+                  borderWidth: 1,
+                  borderColor: tokens.border,
+                },
+              ]}
             >
-              <View
-                style={{
-                  height: 44,
-                  width: 44,
-                  borderRadius: 22,
-                  backgroundColor: tokens.primary,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  marginRight: 12,
-                }}
-              >
-                <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.onPrimary }]}>
-                  {recipientName.split(" ").map((n) => n[0]).join("")}
-                </Text>
-              </View>
-              <View style={{ flex: 1 }}>
-                <View style={{ flexDirection: "row", alignItems: "center" }}>
-                  <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.primaryDark }]}>{recipientName}</Text>
-                  <Ionicons name="checkmark-circle" size={16} color={tokens.primary} style={{ marginLeft: 5 }} />
-                </View>
-                <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
-                  CHiUBA · {recipient}
-                </Text>
-              </View>
+              {suggestions.map((s, i) => (
+                <RecipientRow
+                  key={i}
+                  initials={initialsOf(s.name)}
+                  name={s.name}
+                  subtitle={s.displayId}
+                  onPress={() => selectSuggestion(s)}
+                  isLast={i === suggestions.length - 1}
+                />
+              ))}
             </View>
-          )}
-
-          {/* Amount */}
-          <View
-            onLayout={(e) => { amountY.current = e.nativeEvent.layout.y; }}
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 18,
-              paddingHorizontal: 20,
-              paddingVertical: 16,
-              marginBottom: 12,
-              borderWidth: 1,
-              borderColor: tokens.border,
-            }}
-          >
-            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>Amount</Text>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <Text style={[typography.display, { fontSize: 24, lineHeight: 29, color: tokens.textSecondary, marginRight: 4 }]}>₦</Text>
-              <TextInput
-                ref={amountRef}
-                style={[typography.display, { flex: 1, fontSize: 32, lineHeight: 38, color: tokens.textPrimary, padding: 0 }]}
-                placeholder="0.00"
-                placeholderTextColor={tokens.textSecondary}
-                value={amount}
-                onChangeText={setAmount}
-                keyboardType="numeric"
-                returnKeyType="next"
-                onFocus={() => setTimeout(() => scrollToY(amountY.current), 250)}
-                onSubmitEditing={() => narrationRef.current?.focus()}
+          ) : recipientName ? (
+            <View style={{ marginBottom: FIELD_GAP }}>
+              <ResolvedRecipientCard
+                initials={initialsOf(recipientName)}
+                name={recipientName}
+                subtitle={`CHiUBA · ${recipient}`}
               />
             </View>
+          ) : null}
+
+          {/* Amount */}
+          <View style={{ marginBottom: FIELD_GAP }}>
+            <AmountInputCard
+              value={amount}
+              onChangeText={setAmount}
+              inputRef={amountRef}
+              onFocus={() => setTimeout(() => scrollToY(amountY.current), 250)}
+              onSubmitEditing={() => narrationRef.current?.focus()}
+              onLayout={(e) => { amountY.current = e.nativeEvent.layout.y; }}
+            />
           </View>
 
           {/* Narration */}
-          <View
-            onLayout={(e) => { narrationY.current = e.nativeEvent.layout.y; }}
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 18,
-              paddingHorizontal: 20,
-              paddingVertical: 16,
-              marginBottom: 12,
-              borderWidth: 1,
-              borderColor: tokens.border,
-            }}
-          >
-            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 6 }]}>
-              Narration <Text style={{ color: tokens.textSecondary }}>(Optional)</Text>
-            </Text>
-            <View style={{ flexDirection: "row", alignItems: "center" }}>
-              <TextInput
-                ref={narrationRef}
-                style={[typography.cardTitle, { flex: 1, fontSize: 17, color: tokens.textPrimary, padding: 0 }]}
-                placeholder="What's this for?"
-                placeholderTextColor={tokens.textSecondary}
-                value={narration}
-                onChangeText={(t) => setNarration(t.slice(0, 50))}
-                maxLength={50}
-                returnKeyType="done"
-                onFocus={() => setTimeout(() => scrollToY(narrationY.current), 250)}
-              />
-              <Text style={[typography.caption, { marginLeft: 8, color: tokens.textSecondary }]}>{narration.length}/50</Text>
-            </View>
+          <View style={{ marginBottom: spacing.sm }}>
+            <LabeledInputCard
+              label="Narration (Optional)"
+              value={narration}
+              onChangeText={(t) => setNarration(t.slice(0, 50))}
+              placeholder="What's this for?"
+              maxLength={50}
+              returnKeyType="done"
+              helperText={`${narration.length}/50`}
+              inputRef={narrationRef}
+              onFocus={() => setTimeout(() => scrollToY(narrationY.current), 250)}
+              onLayout={(e) => { narrationY.current = e.nativeEvent.layout.y; }}
+            />
           </View>
 
-          {/* Save Beneficiary */}
-          <View
+          {/* Save Beneficiary — whole row toggles; Switch itself ignores touches
+              (pointerEvents="none") so tapping it doesn't double-fire the toggle. */}
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => setSaveBeneficiary((v) => !v)}
             style={{
               flexDirection: "row",
               alignItems: "center",
               justifyContent: "space-between",
-              marginVertical: 16,
+              marginVertical: spacing.md,
               paddingHorizontal: 4,
+              paddingVertical: spacing.xs,
             }}
           >
             <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>Save as Beneficiary</Text>
@@ -494,12 +411,18 @@ export function ChiubaTransferScreen({
               onValueChange={setSaveBeneficiary}
               trackColor={{ false: tokens.disabled, true: tokens.primaryLight }}
               thumbColor={saveBeneficiary ? tokens.primary : "#fff"}
+              pointerEvents="none"
             />
-          </View>
+          </TouchableOpacity>
 
           {/* Instant Transfer Banner */}
-          <View style={[cardShadow, { backgroundColor: tokens.surface, borderRadius: 18, padding: 18, flexDirection: "row", alignItems: "center", marginBottom: 10 }]}>
-            <View style={{ height: 40, width: 40, borderRadius: 20, backgroundColor: tokens.card, alignItems: "center", justifyContent: "center", marginRight: 14 }}>
+          <View
+            style={[
+              shadows.card,
+              { backgroundColor: tokens.surface, borderRadius: radius.lg, padding: spacing.base, flexDirection: "row", alignItems: "center", marginBottom: spacing.base },
+            ]}
+          >
+            <View style={{ height: 40, width: 40, borderRadius: 20, backgroundColor: tokens.card, alignItems: "center", justifyContent: "center", marginRight: spacing.md }}>
               <Ionicons name="flash" size={20} color={tokens.warning} />
             </View>
             <Text style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.textPrimary, flex: 1 }]}>
@@ -507,76 +430,42 @@ export function ChiubaTransferScreen({
             </Text>
           </View>
 
-          {/* Recent CHiUBA Recipients */}
+          {/* Recent Recipients — convenience shortcut at the bottom, out of the transfer flow */}
           {recentChiuba.length > 0 && (
-            <View style={[cardShadow, { backgroundColor: tokens.surface, borderRadius: 18, padding: 20, marginTop: 8 }]}>
-              <Text style={[typography.cardTitle, { fontSize: 16, color: tokens.textPrimary, marginBottom: 14 }]}>
-                Recent Recipients
-              </Text>
+            <View
+              style={[
+                shadows.card,
+                { backgroundColor: tokens.surface, borderRadius: radius.lg, padding: spacing.base },
+              ]}
+            >
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.sm }}>
+                <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>Recent Recipients</Text>
+                <TouchableOpacity onPress={() => navigation.navigate("Recipients", { type: "chiuba" })} hitSlop={8}>
+                  <Text style={[typography.label, { color: tokens.primary }]}>See all</Text>
+                </TouchableOpacity>
+              </View>
               {recentChiuba.map((r, i) => {
                 const displayId = r.identifier.startsWith("0") ? r.identifier : `@${r.identifier}`;
                 return (
-                  <TouchableOpacity
+                  <RecipientRow
                     key={r.id}
-                    activeOpacity={0.7}
-                    onPress={() =>
-                      selectSuggestion({ name: r.name, rawIdentifier: r.identifier, displayId })
-                    }
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      paddingVertical: 13,
-                      borderBottomWidth: i < recentChiuba.length - 1 ? 1 : 0,
-                      borderBottomColor: tokens.border,
-                    }}
-                  >
-                    <View
-                      style={{
-                        height: 44,
-                        width: 44,
-                        borderRadius: 22,
-                        backgroundColor: tokens.card,
-                        alignItems: "center",
-                        justifyContent: "center",
-                        marginRight: 14,
-                      }}
-                    >
-                      <Text style={[typography.cardTitle, { fontSize: 12, color: tokens.primary }]}>
-                        {r.name.split(" ").map((n) => n[0]).join("")}
-                      </Text>
-                    </View>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.textPrimary }]}>{r.name}</Text>
-                      <Text style={[typography.caption, { marginTop: 1, color: tokens.textSecondary }]}>{displayId}</Text>
-                    </View>
-                    <Ionicons name="chevron-forward" size={17} color={tokens.textSecondary} />
-                  </TouchableOpacity>
+                    avatarSize={48}
+                    initials={initialsOf(r.name)}
+                    name={r.name}
+                    subtitle={displayId}
+                    isLast={i === recentChiuba.length - 1}
+                    onPress={() => selectSuggestion({ name: r.name, rawIdentifier: r.identifier, displayId })}
+                  />
                 );
               })}
             </View>
           )}
         </ScrollView>
 
-        {/* Bottom Button */}
-        <View style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border, paddingHorizontal: 20, paddingBottom: Platform.OS === "ios" ? 32 : 24, paddingTop: 16 }}>
-          <TouchableOpacity
-            style={[
-              {
-                borderRadius: 18,
-                paddingVertical: 18,
-                alignItems: "center" as const,
-                backgroundColor: canReview ? tokens.primary : tokens.disabled,
-              },
-              canReview ? { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 } : undefined,
-            ]}
-            onPress={handleReview}
-            disabled={!canReview}
-            activeOpacity={0.8}
-          >
-            <Text style={[typography.button, { fontSize: 17, color: canReview ? tokens.onPrimary : tokens.textSecondary }]}>
-              Review Transfer
-            </Text>
-          </TouchableOpacity>
+        {/* Bottom Button — extra horizontal inset so the pill floats above
+            the edge rather than stretching full-bleed */}
+        <View style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border, paddingHorizontal: spacing.xl, paddingBottom: Platform.OS === "ios" ? 32 : 24, paddingTop: spacing.md }}>
+          <PrimaryButton label="Review Transfer" size="full" disabled={!canReview} onPress={handleReview} />
         </View>
       </KeyboardAvoidingView>
     </SafeAreaView>

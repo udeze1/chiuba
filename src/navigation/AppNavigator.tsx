@@ -9,6 +9,7 @@ import { ActivityScreen } from "../screens/ActivityScreen";
 import { ProfileScreen } from "../screens/ProfileScreen";
 import { OtherBankTransferScreen } from "../screens/OtherBankTransferScreen";
 import { ChiubaTransferScreen } from "../screens/ChiubaTransferScreen";
+import { RecipientsScreen } from "../screens/RecipientsScreen";
 import { TransferReviewScreen } from "../screens/TransferReviewScreen";
 import { TransferSuccessScreen } from "../screens/TransferSuccessScreen";
 import { WelcomeScreen } from "../screens/onboarding/WelcomeScreen";
@@ -188,6 +189,11 @@ export function AppNavigator() {
       <Stack.Screen
         name="ChiubaTransfer"
         component={ChiubaTransferScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Recipients"
+        component={RecipientsScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

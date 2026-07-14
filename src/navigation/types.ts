@@ -16,8 +16,9 @@ export type RootStackParamList = {
   VerifyIdentity: { phoneNumber: string };
   CreatePin: { phoneNumber: string };
   MainTabs: NavigatorScreenParams<TabParamList>;
-  OtherBankTransfer: undefined;
-  ChiubaTransfer: undefined;
+  OtherBankTransfer: { selectedRecipient?: { name: string; bank: string; accountNumber: string } };
+  ChiubaTransfer: { selectedRecipient?: { name: string; identifier: string } };
+  Recipients: { type: "chiuba" } | { type: "other-bank" };
   TransferReview: {
     type: "other-bank" | "chiuba";
     bankName?: string;

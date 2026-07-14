@@ -14,8 +14,11 @@ import { PaymentModal } from "../../components/bills/PaymentModal";
 import { BOOKMAKERS, BETTING_AMOUNTS, WALLET_BALANCE_BILLS } from "../../data/billsData";
 import type { Bookmaker } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
+  const { tokens } = useTheme();
   const [selectedBookmaker, setSelectedBookmaker] = useState<Bookmaker>(BOOKMAKERS[2]);
   const [accountId, setAccountId] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
@@ -45,23 +48,23 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
-        <View className="bg-white px-5 pt-4 pb-4 flex-row items-center justify-between border-b border-gray-100">
+        <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             className="flex-row items-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
-            <Text className="text-xl font-bold text-[#0B5D2A] ml-4">
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+            <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>
               Betting
             </Text>
           </TouchableOpacity>
           <TouchableOpacity>
-            <Text className="text-lg font-bold text-green-500">History</Text>
+            <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
 
@@ -72,42 +75,46 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         >
 
           {/* Bookmaker Selector */}
-          <Text className="text-xl font-bold text-gray-900 mb-3">
+          <Text style={[typography.screenTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Select Bookmaker
           </Text>
           <TouchableOpacity
-            className="flex-row items-center justify-between bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-5"
+            className="flex-row items-center justify-between rounded-2xl px-5 py-4 mb-5"
+            style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
             onPress={() => setShowBookmakerPicker(!showBookmakerPicker)}
           >
             <View className="flex-row items-center">
+              {/* Bookmaker brand color — not app theme, so its text stays a
+                  literal white for guaranteed readability. */}
               <View
                 className="h-14 w-14 rounded-xl items-center justify-center mr-4"
                 style={{ backgroundColor: selectedBookmaker.color }}
               >
-                <Text className="text-white text-lg font-bold">
+                <Text style={[typography.cardTitle, { fontSize: 18, color: "#fff" }]}>
                   {selectedBookmaker.name.slice(0, 2).toUpperCase()}
                 </Text>
               </View>
-              <Text className="text-xl font-bold text-gray-900">
+              <Text style={[typography.screenTitle, { color: tokens.textPrimary }]}>
                 {selectedBookmaker.name}
               </Text>
             </View>
-            <Ionicons name="chevron-down" size={20} color="#6B7280" />
+            <Ionicons name="chevron-down" size={20} color={tokens.textSecondary} />
           </TouchableOpacity>
 
           {showBookmakerPicker && (
             <View
-              className="bg-white rounded-2xl mb-6 border border-gray-200 overflow-hidden"
-              style={{ shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
+              className="rounded-2xl mb-6 overflow-hidden"
+              style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border, shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
             >
               {BOOKMAKERS.map((bk, i) => (
                 <TouchableOpacity
                   key={bk.id}
-                  className={`flex-row items-center px-5 py-4 ${
-                    i < BOOKMAKERS.length - 1
-                      ? "border-b border-gray-100"
-                      : ""
-                  } ${selectedBookmaker.id === bk.id ? "bg-green-50" : ""}`}
+                  className="flex-row items-center px-5 py-4"
+                  style={{
+                    borderBottomWidth: i < BOOKMAKERS.length - 1 ? 1 : 0,
+                    borderBottomColor: tokens.border,
+                    backgroundColor: selectedBookmaker.id === bk.id ? tokens.card : undefined,
+                  }}
                   onPress={() => {
                     setSelectedBookmaker(bk);
                     setShowBookmakerPicker(false);
@@ -117,18 +124,18 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
                     className="h-14 w-14 rounded-xl items-center justify-center mr-4"
                     style={{ backgroundColor: bk.color }}
                   >
-                    <Text className="text-white text-lg font-bold">
+                    <Text style={[typography.cardTitle, { fontSize: 18, color: "#fff" }]}>
                       {bk.name.slice(0, 2).toUpperCase()}
                     </Text>
                   </View>
-                  <Text className="text-xl font-bold text-gray-900 flex-1">
+                  <Text style={[typography.screenTitle, { flex: 1, color: tokens.textPrimary }]}>
                     {bk.name}
                   </Text>
                   {selectedBookmaker.id === bk.id && (
                     <Ionicons
                       name="checkmark-circle"
                       size={24}
-                      color="#07B33B"
+                      color={tokens.primary}
                     />
                   )}
                 </TouchableOpacity>
@@ -137,30 +144,32 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
           )}
 
           {/* Account ID */}
-          <Text className="text-xl font-bold text-gray-900 mb-3">
+          <Text style={[typography.screenTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Wallet / Account ID
           </Text>
-          <View className="flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100 mb-8">
+          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-8" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
             <TextInput
-              className="flex-1 text-lg text-gray-900 font-semibold"
+              className="flex-1"
+              style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
               placeholder="Enter your account ID"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               keyboardType="number-pad"
               value={accountId}
               onChangeText={setAccountId}
               maxLength={12}
             />
-            <Ionicons name="person-outline" size={22} color="#9CA3AF" />
+            <Ionicons name="person-outline" size={22} color={tokens.textSecondary} />
           </View>
 
           {/* Amount + Pay */}
           <View className="flex-row items-center gap-3 mb-5">
-            <View className="flex-1 flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100">
-              <Text className="text-lg text-gray-400 mr-2 font-semibold">₦</Text>
+            <View className="flex-1 flex-row items-center rounded-2xl px-5 py-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+              <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 8, color: tokens.textSecondary }]}>₦</Text>
               <TextInput
-                className="flex-1 text-lg text-gray-900 font-semibold"
+                className="flex-1"
+                style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
                 placeholder="Enter amount"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 keyboardType="number-pad"
                 value={customAmount}
                 onChangeText={(text) => {
@@ -170,16 +179,13 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
               />
             </View>
             <TouchableOpacity
-              className={`rounded-2xl px-8 py-4 ${
-                canPay ? "bg-green-500" : "bg-gray-200"
-              }`}
+              className="rounded-2xl px-8 py-4"
+              style={{ backgroundColor: canPay ? tokens.primary : tokens.disabled }}
               onPress={openPayment}
               activeOpacity={canPay ? 0.8 : 1}
             >
               <Text
-                className={`text-lg font-bold ${
-                  canPay ? "text-white" : "text-gray-400"
-                }`}
+                style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
               >
                 Pay
               </Text>
@@ -193,11 +199,12 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
               return (
                 <TouchableOpacity
                   key={amt}
-                  className={`flex-1 py-3.5 rounded-2xl items-center border-2 ${
-                    isSelected
-                      ? "bg-green-500 border-green-500"
-                      : "bg-white border-green-100"
-                  }`}
+                  className="flex-1 py-3.5 rounded-2xl items-center"
+                  style={{
+                    borderWidth: 2,
+                    backgroundColor: isSelected ? tokens.primary : tokens.surface,
+                    borderColor: isSelected ? tokens.primary : tokens.border,
+                  }}
                   onPress={() => {
                     setSelectedAmount(amt);
                     setCustomAmount("");
@@ -205,9 +212,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
                   activeOpacity={0.7}
                 >
                   <Text
-                    className={`text-lg font-bold ${
-                      isSelected ? "text-white" : "text-gray-900"
-                    }`}
+                    style={[typography.screenTitle, { color: isSelected ? tokens.onPrimary : tokens.textPrimary }]}
                   >
                     ₦{amt.toLocaleString()}
                   </Text>
@@ -216,7 +221,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
             })}
           </View>
 
-          <Text className="text-base text-gray-400 mt-4">
+          <Text style={[typography.body, { marginTop: 16, color: tokens.textSecondary }]}>
             Enter amount or select quick amount
           </Text>
         </ScrollView>

@@ -13,6 +13,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { WALLET_BALANCE } from "../../data/groupSavingsData";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 const QUICK_AMOUNTS = [1000, 2000, 5000, 10000, 20000, 50000];
 
@@ -25,6 +27,7 @@ const LINKED_BANK = "Zenith Bank  ••••1234";
 export function AddMoneyGroupScreen({
   navigation,
 }: RootStackScreenProps<"AddMoneyGroup">) {
+  const { tokens } = useTheme();
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
   const [customAmount, setCustomAmount] = useState("");
 
@@ -63,7 +66,7 @@ export function AddMoneyGroupScreen({
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         style={{ flex: 1 }}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -76,23 +79,16 @@ export function AddMoneyGroupScreen({
             paddingHorizontal: 20,
             paddingTop: 8,
             paddingBottom: 14,
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderBottomWidth: 1,
-            borderBottomColor: "#F3F4F6",
+            borderBottomColor: tokens.border,
           }}
         >
           <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
-            <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+            <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
           </TouchableOpacity>
           <Text
-            style={{
-              flex: 1,
-              textAlign: "center",
-              fontSize: 18,
-              fontWeight: "700",
-              color: "#0B5D2A",
-              marginRight: 24,
-            }}
+            style={[typography.screenTitle, { flex: 1, textAlign: "center", fontSize: 18, color: tokens.primaryDark, marginRight: 24 }]}
           >
             Add Money
           </Text>
@@ -106,16 +102,16 @@ export function AddMoneyGroupScreen({
           {/* Wallet Balance Card */}
           <View
             style={{
-              backgroundColor: "#07B33B",
+              backgroundColor: tokens.primary,
               borderRadius: 20,
               padding: 20,
               marginBottom: 16,
             }}
           >
-            <Text style={{ fontSize: 13, color: "rgba(255,255,255,0.8)", fontWeight: "600" }}>
+            <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.8 }]}>
               CHiUBA Wallet Balance
             </Text>
-            <Text style={{ fontSize: 36, fontWeight: "800", color: "#fff", marginTop: 4 }}>
+            <Text style={[typography.display, { fontSize: 36, lineHeight: 40, color: tokens.onPrimary, marginTop: 4 }]}>
               ₦{WALLET_BALANCE.toLocaleString()}
             </Text>
             <View style={{ flexDirection: "row", alignItems: "center", marginTop: 10 }}>
@@ -124,15 +120,11 @@ export function AddMoneyGroupScreen({
                   paddingHorizontal: 10,
                   paddingVertical: 4,
                   borderRadius: 20,
-                  backgroundColor: isBalanceLow ? "#FEF3C7" : "rgba(255,255,255,0.2)",
+                  backgroundColor: isBalanceLow ? `${tokens.warning}33` : `${tokens.onPrimary}33`,
                 }}
               >
                 <Text
-                  style={{
-                    fontSize: 12,
-                    fontWeight: "700",
-                    color: isBalanceLow ? "#B45309" : "#fff",
-                  }}
+                  style={[typography.smallLabel, { fontSize: 12, color: isBalanceLow ? tokens.warning : tokens.onPrimary }]}
                 >
                   {isBalanceLow ? "⚠ Low balance" : "✓ Sufficient for next debit"}
                 </Text>
@@ -143,12 +135,12 @@ export function AddMoneyGroupScreen({
           {/* Auto-debit Reminder */}
           <View
             style={{
-              backgroundColor: isBalanceLow ? "#FFF7ED" : "#EAF9EF",
+              backgroundColor: isBalanceLow ? `${tokens.warning}1A` : tokens.card,
               borderRadius: 16,
               padding: 16,
               marginBottom: 24,
               borderWidth: 1,
-              borderColor: isBalanceLow ? "#FDE68A" : "#D4F0DD",
+              borderColor: isBalanceLow ? `${tokens.warning}4D` : tokens.border,
               flexDirection: "row",
               alignItems: "flex-start",
             }}
@@ -156,31 +148,23 @@ export function AddMoneyGroupScreen({
             <Ionicons
               name="calendar-outline"
               size={20}
-              color={isBalanceLow ? "#B45309" : "#07B33B"}
+              color={isBalanceLow ? tokens.warning : tokens.primary}
               style={{ marginRight: 12, marginTop: 2 }}
             />
             <View style={{ flex: 1 }}>
               <Text
-                style={{
-                  fontSize: 14,
-                  fontWeight: "700",
-                  color: isBalanceLow ? "#92400E" : "#0B5D2A",
-                }}
+                style={[typography.cardTitle, { fontSize: 14, color: isBalanceLow ? tokens.textPrimary : tokens.primaryDark }]}
               >
                 {isBalanceLow
                   ? `Top up before ${NEXT_DEBIT_DATE}`
                   : `You're set for Week ${NEXT_DEBIT_WEEK}`}
               </Text>
               <Text
-                style={{
-                  fontSize: 13,
-                  color: isBalanceLow ? "#B45309" : "#07B33B",
-                  marginTop: 3,
-                }}
+                style={[typography.secondaryBody, { color: isBalanceLow ? tokens.warning : tokens.primary, marginTop: 3 }]}
               >
                 ₦{CONTRIBUTION_AMOUNT.toLocaleString()} auto-debit · {NEXT_DEBIT_DATE}
               </Text>
-              <Text style={{ fontSize: 12, color: "#6B7280", marginTop: 2 }}>
+              <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
                 {GROUP_NAME}
               </Text>
             </View>
@@ -188,7 +172,7 @@ export function AddMoneyGroupScreen({
 
           {/* Amount Label */}
           <Text
-            style={{ fontSize: 16, fontWeight: "700", color: "#1F2937", marginBottom: 14 }}
+            style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 14 }]}
           >
             How much do you want to add?
           </Text>
@@ -214,17 +198,13 @@ export function AddMoneyGroupScreen({
                     paddingVertical: 14,
                     borderRadius: 14,
                     alignItems: "center",
-                    backgroundColor: isSelected ? "#EAF9EF" : "#fff",
+                    backgroundColor: isSelected ? tokens.card : tokens.surface,
                     borderWidth: 1.5,
-                    borderColor: isSelected ? "#07B33B" : "#D4F0DD",
+                    borderColor: isSelected ? tokens.primary : tokens.border,
                   }}
                 >
                   <Text
-                    style={{
-                      fontSize: 14,
-                      fontWeight: "700",
-                      color: isSelected ? "#07B33B" : "#1F2937",
-                    }}
+                    style={[typography.cardTitle, { fontSize: 14, color: isSelected ? tokens.primary : tokens.textPrimary }]}
                   >
                     ₦{amt.toLocaleString()}
                   </Text>
@@ -236,10 +216,10 @@ export function AddMoneyGroupScreen({
           {/* Custom Amount */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 14,
               borderWidth: 1.5,
-              borderColor: customAmount ? "#07B33B" : "#D4F0DD",
+              borderColor: customAmount ? tokens.primary : tokens.border,
               flexDirection: "row",
               alignItems: "center",
               paddingHorizontal: 16,
@@ -247,32 +227,32 @@ export function AddMoneyGroupScreen({
               marginBottom: 24,
             }}
           >
-            <Text style={{ fontSize: 16, fontWeight: "700", color: "#9CA3AF", marginRight: 6 }}>
+            <Text style={[typography.cardTitle, { color: tokens.textSecondary, marginRight: 6 }]}>
               ₦
             </Text>
             <TextInput
               placeholder="Enter custom amount"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               keyboardType="numeric"
               value={customAmount ? parseInt(customAmount).toLocaleString() : ""}
               onChangeText={handleCustomChange}
-              style={{ flex: 1, fontSize: 15, color: "#1F2937" }}
+              style={[typography.body, { flex: 1, color: tokens.textPrimary }]}
             />
           </View>
 
           {/* From Account */}
           <Text
-            style={{ fontSize: 16, fontWeight: "700", color: "#1F2937", marginBottom: 12 }}
+            style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 12 }]}
           >
             From
           </Text>
           <TouchableOpacity
             activeOpacity={0.7}
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 16,
               borderWidth: 1,
-              borderColor: "#D4F0DD",
+              borderColor: tokens.border,
               flexDirection: "row",
               alignItems: "center",
               padding: 16,
@@ -284,23 +264,23 @@ export function AddMoneyGroupScreen({
                 width: 42,
                 height: 42,
                 borderRadius: 12,
-                backgroundColor: "#EAF9EF",
+                backgroundColor: tokens.card,
                 alignItems: "center",
                 justifyContent: "center",
                 marginRight: 14,
               }}
             >
-              <Ionicons name="card-outline" size={20} color="#07B33B" />
+              <Ionicons name="card-outline" size={20} color={tokens.primary} />
             </View>
             <View style={{ flex: 1 }}>
-              <Text style={{ fontSize: 15, fontWeight: "700", color: "#1F2937" }}>
+              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                 {LINKED_BANK}
               </Text>
-              <Text style={{ fontSize: 13, color: "#6B7280", marginTop: 2 }}>
+              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                 Linked bank account
               </Text>
             </View>
-            <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+            <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
           </TouchableOpacity>
 
           {/* Add Money Button */}
@@ -308,7 +288,7 @@ export function AddMoneyGroupScreen({
             activeOpacity={0.8}
             onPress={handleAddMoney}
             style={{
-              backgroundColor: resolvedAmount >= 100 ? "#07B33B" : "#D4F0DD",
+              backgroundColor: resolvedAmount >= 100 ? tokens.primary : tokens.disabled,
               borderRadius: 18,
               paddingVertical: 17,
               alignItems: "center",
@@ -316,11 +296,7 @@ export function AddMoneyGroupScreen({
             }}
           >
             <Text
-              style={{
-                fontSize: 17,
-                fontWeight: "700",
-                color: resolvedAmount >= 100 ? "#fff" : "#9CA3AF",
-              }}
+              style={[typography.button, { fontSize: 17, color: resolvedAmount >= 100 ? tokens.onPrimary : tokens.textSecondary }]}
             >
               {resolvedAmount >= 100
                 ? `Add ₦${resolvedAmount.toLocaleString()}`
@@ -330,10 +306,10 @@ export function AddMoneyGroupScreen({
 
           {/* Disclaimer */}
           <View style={{ alignItems: "center", paddingHorizontal: 8 }}>
-            <Text style={{ fontSize: 12, color: "#9CA3AF", textAlign: "center", lineHeight: 18 }}>
+            <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, color: tokens.textSecondary }]}>
               Funds will be credited to your CHiUBA wallet instantly.
             </Text>
-            <Text style={{ fontSize: 12, color: "#9CA3AF", textAlign: "center", lineHeight: 18, marginTop: 2 }}>
+            <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, marginTop: 2, color: tokens.textSecondary }]}>
               Your ₦{CONTRIBUTION_AMOUNT.toLocaleString()} contribution will be auto-debited on {NEXT_DEBIT_DATE}. No action needed.
             </Text>
           </View>

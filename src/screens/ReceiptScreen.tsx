@@ -2,6 +2,8 @@ import { View, Text, TouchableOpacity, ScrollView, Share } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 type ReceiptField = {
   label: string;
@@ -10,6 +12,7 @@ type ReceiptField = {
 };
 
 export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Receipt">) {
+  const { tokens } = useTheme();
   const {
     transactionType,
     amount,
@@ -24,9 +27,9 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
   } = route.params;
 
   const statusConfig = {
-    successful: { label: "Successful", color: "#07B33B", bg: "#EAF9EF", icon: "checkmark-circle" as const },
-    failed:     { label: "Failed",     color: "#DC2626", bg: "#FEE2E2", icon: "close-circle" as const },
-    pending:    { label: "Pending",    color: "#B45309", bg: "#FEF3C7", icon: "time" as const },
+    successful: { label: "Successful", color: tokens.success, bg: `${tokens.success}26`, icon: "checkmark-circle" as const },
+    failed:     { label: "Failed",     color: tokens.error,   bg: `${tokens.error}26`,   icon: "close-circle" as const },
+    pending:    { label: "Pending",    color: tokens.warning, bg: `${tokens.warning}26`, icon: "time" as const },
   }[status];
 
   const handleShare = async () => {
@@ -38,7 +41,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
   };
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
       {/* Header */}
       <View
         style={{
@@ -47,23 +50,16 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 14,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <Text
-          style={{
-            flex: 1,
-            textAlign: "center",
-            fontSize: 18,
-            fontWeight: "700",
-            color: "#0B5D2A",
-            marginRight: 24,
-          }}
+          style={[typography.screenTitle, { flex: 1, textAlign: "center", fontSize: 18, color: tokens.primaryDark, marginRight: 24 }]}
         >
           Receipt
         </Text>
@@ -76,7 +72,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
         {/* Receipt Card */}
         <View
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderRadius: 24,
             overflow: "hidden",
             shadowColor: "#000",
@@ -93,7 +89,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
               paddingTop: 36,
               paddingBottom: 28,
               paddingHorizontal: 24,
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
             }}
           >
             <View
@@ -111,18 +107,15 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
             </View>
 
             <Text
-              style={{
-                fontSize: 36,
-                fontWeight: "800",
-                color: isCredit ? "#07B33B" : "#0B5D2A",
-                letterSpacing: -0.5,
-                marginBottom: 6,
-              }}
+              style={[
+                typography.display,
+                { fontSize: 36, lineHeight: 40, color: isCredit ? tokens.success : tokens.textPrimary, letterSpacing: -0.5, marginBottom: 6 },
+              ]}
             >
               {isCredit ? "+" : "-"}{amount}
             </Text>
 
-            <Text style={{ fontSize: 15, color: "#6B7280", marginBottom: 14 }}>
+            <Text style={[typography.body, { marginBottom: 14, color: tokens.textSecondary }]}>
               {transactionType}
             </Text>
 
@@ -138,7 +131,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
               }}
             >
               <Ionicons name={statusConfig.icon} size={15} color={statusConfig.color} />
-              <Text style={{ fontSize: 13, fontWeight: "700", color: statusConfig.color }}>
+              <Text style={[typography.label, { color: statusConfig.color }]}>
                 {statusConfig.label}
               </Text>
             </View>
@@ -151,7 +144,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
                 width: 20,
                 height: 20,
                 borderRadius: 10,
-                backgroundColor: "#F9FAFB",
+                backgroundColor: tokens.background,
                 marginLeft: -10,
               }}
             />
@@ -160,7 +153,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
                 flex: 1,
                 borderStyle: "dashed",
                 borderWidth: 1,
-                borderColor: "#E5E7EB",
+                borderColor: tokens.border,
                 height: 0,
               }}
             />
@@ -169,7 +162,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
                 width: 20,
                 height: 20,
                 borderRadius: 10,
-                backgroundColor: "#F9FAFB",
+                backgroundColor: tokens.background,
                 marginRight: -10,
               }}
             />
@@ -186,20 +179,17 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
                   alignItems: "flex-start",
                   paddingVertical: 14,
                   borderBottomWidth: index < fields.length - 1 ? 1 : 0,
-                  borderBottomColor: "#F3F4F6",
+                  borderBottomColor: tokens.border,
                 }}
               >
-                <Text style={{ fontSize: 14, color: "#6B7280", flex: 1 }}>
+                <Text style={[typography.secondaryBody, { fontSize: 14, color: tokens.textSecondary, flex: 1 }]}>
                   {field.label}
                 </Text>
                 <Text
-                  style={{
-                    fontSize: 14,
-                    fontWeight: "700",
-                    color: field.valueColor ?? "#1F2937",
-                    flex: 1,
-                    textAlign: "right",
-                  }}
+                  style={[
+                    typography.cardTitle,
+                    { fontSize: 14, color: field.valueColor ?? tokens.textPrimary, flex: 1, textAlign: "right" },
+                  ]}
                   numberOfLines={2}
                 >
                   {field.value}
@@ -211,20 +201,20 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
           {/* Reference + Timestamp footer */}
           <View
             style={{
-              backgroundColor: "#F9FAFB",
+              backgroundColor: tokens.background,
               paddingHorizontal: 24,
               paddingVertical: 16,
               alignItems: "center",
               gap: 4,
             }}
           >
-            <Text style={{ fontSize: 11, color: "#9CA3AF", fontWeight: "600", letterSpacing: 0.5 }}>
+            <Text style={[typography.smallLabel, { color: tokens.textSecondary }]}>
               REFERENCE
             </Text>
-            <Text style={{ fontSize: 13, fontWeight: "700", color: "#1F2937" }}>
+            <Text style={[typography.label, { color: tokens.textPrimary }]}>
               {reference}
             </Text>
-            <Text style={{ fontSize: 12, color: "#9CA3AF", marginTop: 4 }}>
+            <Text style={[typography.caption, { marginTop: 4, color: tokens.textSecondary }]}>
               {timestamp}
             </Text>
 
@@ -235,14 +225,14 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
                   width: 18,
                   height: 18,
                   borderRadius: 5,
-                  backgroundColor: "#07B33B",
+                  backgroundColor: tokens.primary,
                   alignItems: "center",
                   justifyContent: "center",
                 }}
               >
-                <Ionicons name="shield-checkmark" size={11} color="#fff" />
+                <Ionicons name="shield-checkmark" size={11} color={tokens.onPrimary} />
               </View>
-              <Text style={{ fontSize: 12, fontWeight: "700", color: "#07B33B" }}>
+              <Text style={[typography.smallLabel, { fontSize: 12, color: tokens.primary }]}>
                 CHiUBA · Secured & Verified
               </Text>
             </View>
@@ -253,9 +243,9 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
       {/* Bottom Buttons */}
       <View
         style={{
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderTopWidth: 1,
-          borderTopColor: "#F3F4F6",
+          borderTopColor: tokens.border,
           paddingHorizontal: 20,
           paddingTop: 14,
           paddingBottom: 28,
@@ -271,14 +261,14 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
             justifyContent: "center",
             borderRadius: 16,
             paddingVertical: 16,
-            backgroundColor: "#EAF9EF",
+            backgroundColor: tokens.card,
             borderWidth: 1,
-            borderColor: "#D4F0DD",
+            borderColor: tokens.border,
             gap: 8,
           }}
         >
-          <Ionicons name="share-outline" size={20} color="#07B33B" />
-          <Text style={{ fontSize: 16, fontWeight: "700", color: "#07B33B" }}>
+          <Ionicons name="share-outline" size={20} color={tokens.primary} />
+          <Text style={[typography.button, { color: tokens.primary }]}>
             Share Receipt
           </Text>
         </TouchableOpacity>
@@ -290,10 +280,10 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
             borderRadius: 16,
             paddingVertical: 16,
             alignItems: "center",
-            backgroundColor: "#07B33B",
+            backgroundColor: tokens.primary,
           }}
         >
-          <Text style={{ fontSize: 16, fontWeight: "700", color: "#fff" }}>Done</Text>
+          <Text style={[typography.button, { color: tokens.onPrimary }]}>Done</Text>
         </TouchableOpacity>
       </View>
     </SafeAreaView>

@@ -10,6 +10,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 type Tab = "BVN" | "NIN";
 
@@ -17,6 +19,7 @@ export function VerifyIdentityScreen({
   navigation,
   route,
 }: RootStackScreenProps<"VerifyIdentity">) {
+  const { tokens } = useTheme();
   const { phoneNumber } = route.params;
   const [activeTab, setActiveTab] = useState<Tab>("BVN");
   const [bvn, setBvn] = useState("");
@@ -32,7 +35,7 @@ export function VerifyIdentityScreen({
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -42,37 +45,34 @@ export function VerifyIdentityScreen({
             onPress={() => navigation.goBack()}
             className="h-10 w-10 items-center justify-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
           </TouchableOpacity>
         </View>
 
         <View className="flex-1 px-6 pt-6">
           <View className="flex-row items-center">
-            <Text className="text-3xl font-bold text-gray-900 mr-3">
+            <Text style={[typography.display, { color: tokens.textPrimary, marginRight: 12 }]}>
               Verify your {activeTab === "BVN" ? "identity" : "NIN"}
             </Text>
-            <View className="h-8 w-8 rounded-full bg-green-500 items-center justify-center">
-              <Ionicons name="checkmark" size={20} color="#fff" />
+            <View className="h-8 w-8 rounded-full items-center justify-center" style={{ backgroundColor: tokens.primary }}>
+              <Ionicons name="checkmark" size={20} color={tokens.onPrimary} />
             </View>
           </View>
-          <Text className="text-base text-gray-500 mt-3 leading-relaxed">
+          <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 12 }]}>
             As required by CBN, we verify your{"\n"}BVN and NIN to secure your
             account.
           </Text>
 
-          <View className="flex-row mt-8 border-b border-gray-200">
+          <View className="flex-row mt-8" style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}>
             {(["BVN", "NIN"] as Tab[]).map((tab) => (
               <TouchableOpacity
                 key={tab}
                 onPress={() => setActiveTab(tab)}
-                className={`flex-1 py-4 items-center ${
-                  activeTab === tab ? "border-b-[3px] border-green-500" : ""
-                }`}
+                className="flex-1 py-4 items-center"
+                style={activeTab === tab ? { borderBottomWidth: 3, borderBottomColor: tokens.primary } : undefined}
               >
                 <Text
-                  className={`text-lg font-bold ${
-                    activeTab === tab ? "text-green-500" : "text-gray-400"
-                  }`}
+                  style={[typography.cardTitle, { color: activeTab === tab ? tokens.primary : tokens.textSecondary }]}
                 >
                   {tab}
                 </Text>
@@ -81,33 +81,34 @@ export function VerifyIdentityScreen({
           </View>
 
           <View className="mt-6">
-            <Text className="text-base font-semibold text-gray-900">
+            <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
               Enter your {activeTab}
             </Text>
-            <Text className="text-sm text-gray-500 mt-1">
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 4 }]}>
               Input 11-digit number
             </Text>
 
             <TextInput
-              className="bg-green-50 rounded-2xl px-5 py-4 mt-3 text-lg font-semibold text-gray-900 border border-green-100"
+              className="rounded-2xl px-5 py-4 mt-3"
+              style={[typography.cardTitle, { backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border, color: tokens.textPrimary }]}
               placeholder={`Enter 11-digit ${activeTab}`}
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               keyboardType="number-pad"
               value={currentValue}
               onChangeText={handleInput}
               maxLength={11}
             />
 
-            <View className="flex-row items-start bg-green-50 rounded-2xl p-5 mt-5">
+            <View className="flex-row items-start rounded-2xl p-5 mt-5" style={{ backgroundColor: tokens.card }}>
               <Ionicons
                 name="call"
                 size={24}
-                color="#07B33B"
+                color={tokens.primary}
                 style={{ marginTop: 2 }}
               />
-              <Text className="flex-1 text-base text-gray-700 font-medium ml-3 leading-5">
+              <Text style={[typography.body, { color: tokens.textPrimary, marginLeft: 12, flex: 1 }]}>
                 Dial{" "}
-                <Text className="font-bold">
+                <Text style={{ fontWeight: "600" }}>
                   {activeTab === "BVN" ? "*565*0#" : "*565*0#"}
                 </Text>{" "}
                 from your registered SIM to get your {activeTab}.
@@ -118,20 +119,19 @@ export function VerifyIdentityScreen({
 
         <View className="px-6 pb-8">
           <TouchableOpacity
-            className={`rounded-2xl py-5 items-center ${
-              isValid ? "bg-green-500" : "bg-gray-200"
-            }`}
-            style={
-              isValid
+            className="rounded-2xl py-5 items-center"
+            style={{
+              backgroundColor: isValid ? tokens.primary : tokens.disabled,
+              ...(isValid
                 ? {
-                    shadowColor: "#07B33B",
+                    shadowColor: tokens.primary,
                     shadowOpacity: 0.4,
                     shadowRadius: 10,
                     shadowOffset: { width: 0, height: 4 },
                     elevation: 6,
                   }
-                : undefined
-            }
+                : {}),
+            }}
             onPress={() => {
               if (isValid) {
                 navigation.navigate("CreatePin", { phoneNumber });
@@ -140,9 +140,7 @@ export function VerifyIdentityScreen({
             activeOpacity={isValid ? 0.8 : 1}
           >
             <Text
-              className={`text-lg font-bold ${
-                isValid ? "text-white" : "text-gray-400"
-              }`}
+              style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
             >
               Continue
             </Text>

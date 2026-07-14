@@ -13,6 +13,9 @@ import { Ionicons } from "@expo/vector-icons";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { getSession } from "../../lib/session";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 type GroupDetail = {
   id: string;
@@ -29,11 +32,12 @@ type GroupMember = {
   fullName: string;
 };
 
-function SectionCard({ title, children }: { title: string; children: React.ReactNode }) {
+function SectionCard({ title, children, tokens }: { title: string; children: React.ReactNode; tokens: ThemeTokens }) {
   return (
     <View
-      className="bg-white rounded-2xl p-5 mt-5"
+      className="rounded-2xl p-5 mt-5"
       style={{
+        backgroundColor: tokens.surface,
         shadowColor: "#000",
         shadowOpacity: 0.06,
         shadowRadius: 12,
@@ -41,7 +45,7 @@ function SectionCard({ title, children }: { title: string; children: React.React
         elevation: 3,
       }}
     >
-      <Text className="text-base font-bold text-gray-900 mb-4">{title}</Text>
+      <Text style={[typography.cardTitle, { marginBottom: 16, color: tokens.textPrimary }]}>{title}</Text>
       {children}
     </View>
   );
@@ -53,57 +57,59 @@ function FieldInput({
   onChangeText,
   editable = true,
   keyboardType,
+  tokens,
 }: {
   label: string;
   value: string;
   onChangeText: (v: string) => void;
   editable?: boolean;
   keyboardType?: "default" | "numeric" | "phone-pad";
+  tokens: ThemeTokens;
 }) {
   return (
     <View className="mb-4">
-      <Text className="text-sm font-bold mb-2" style={{ color: "#6B7280" }}>
+      <Text style={[typography.label, { marginBottom: 8, color: tokens.textSecondary }]}>
         {label}
       </Text>
       <View
         className="flex-row items-center"
         style={{
-          backgroundColor: editable ? "#EAF9EF" : "#F3F4F6",
+          backgroundColor: editable ? tokens.card : tokens.background,
           borderRadius: 14,
           borderWidth: 1,
-          borderColor: editable ? "#D4F0DD" : "#E5E7EB",
+          borderColor: editable ? tokens.border : tokens.border,
           paddingHorizontal: 16,
           paddingVertical: 14,
         }}
       >
         <TextInput
-          className="flex-1 text-base font-semibold"
-          style={{ color: editable ? "#1F2937" : "#9CA3AF" }}
+          className="flex-1"
+          style={[typography.cardTitle, { color: editable ? tokens.textPrimary : tokens.textSecondary }]}
           value={value}
           onChangeText={onChangeText}
           editable={editable}
           keyboardType={keyboardType}
         />
-        {!editable && <Ionicons name="lock-closed" size={16} color="#9CA3AF" />}
+        {!editable && <Ionicons name="lock-closed" size={16} color={tokens.textSecondary} />}
       </View>
     </View>
   );
 }
 
-function LockedNotice({ text }: { text: string }) {
+function LockedNotice({ text, tokens }: { text: string; tokens: ThemeTokens }) {
   return (
     <View
       className="flex-row items-start mb-4"
       style={{
-        backgroundColor: "#FFFBEB",
-        borderColor: "#FDE68A",
+        backgroundColor: `${tokens.warning}1A`,
+        borderColor: `${tokens.warning}4D`,
         borderWidth: 1,
         borderRadius: 14,
         padding: 14,
       }}
     >
-      <Ionicons name="information-circle-outline" size={18} color="#92400E" style={{ marginTop: 1 }} />
-      <Text className="text-sm ml-2 flex-1" style={{ color: "#92400E" }}>
+      <Ionicons name="information-circle-outline" size={18} color={tokens.warning} style={{ marginTop: 1 }} />
+      <Text style={[typography.secondaryBody, { marginLeft: 8, flex: 1, color: tokens.textPrimary }]}>
         {text}
       </Text>
     </View>
@@ -114,6 +120,7 @@ export function GroupSettingsScreen({
   navigation,
   route,
 }: RootStackScreenProps<"GroupSettings">) {
+  const { tokens } = useTheme();
   const { groupId } = route.params;
 
   const [loading, setLoading] = useState(true);
@@ -165,16 +172,16 @@ export function GroupSettingsScreen({
 
   if (loading) {
     return (
-      <SafeAreaView className="flex-1 bg-gray-50 items-center justify-center">
-        <ActivityIndicator color="#07B33B" />
+      <SafeAreaView className="flex-1 items-center justify-center" style={{ backgroundColor: tokens.background }}>
+        <ActivityIndicator color={tokens.primary} />
       </SafeAreaView>
     );
   }
 
   if (!group) {
     return (
-      <SafeAreaView className="flex-1 bg-gray-50 items-center justify-center">
-        <Text className="text-gray-400">Group not found</Text>
+      <SafeAreaView className="flex-1 items-center justify-center" style={{ backgroundColor: tokens.background }}>
+        <Text style={[typography.body, { color: tokens.textSecondary }]}>Group not found</Text>
       </SafeAreaView>
     );
   }
@@ -309,11 +316,11 @@ export function GroupSettingsScreen({
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
-      <View className="bg-white px-5 pt-4 pb-4 border-b border-gray-100 flex-row items-center">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <View className="px-5 pt-4 pb-4 flex-row items-center" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <TouchableOpacity onPress={() => navigation.goBack()} className="flex-row items-center">
-          <Ionicons name="arrow-back" size={26} color="#111" />
-          <Text className="text-xl font-bold text-gray-900 ml-4">Group Settings</Text>
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+          <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>Group Settings</Text>
         </TouchableOpacity>
       </View>
 
@@ -321,46 +328,48 @@ export function GroupSettingsScreen({
         <View className="px-5">
           {isActive && (
             <View className="mt-5">
-              <LockedNotice text="Contributions are already active for this group. Contribution amount, frequency, member cap, and payout order are locked for the rest of the cycle." />
+              <LockedNotice text="Contributions are already active for this group. Contribution amount, frequency, member cap, and payout order are locked for the rest of the cycle." tokens={tokens} />
             </View>
           )}
 
-          <SectionCard title="Group Details">
-            <FieldInput label="Name" value={name} onChangeText={setName} />
-            <FieldInput label="Location" value={location} onChangeText={setLocation} />
+          <SectionCard title="Group Details" tokens={tokens}>
+            <FieldInput label="Name" value={name} onChangeText={setName} tokens={tokens} />
+            <FieldInput label="Location" value={location} onChangeText={setLocation} tokens={tokens} />
             <FieldInput
               label="Contribution Amount (₦)"
               value={contribution}
               onChangeText={setContribution}
               editable={!isActive}
               keyboardType="numeric"
+              tokens={tokens}
             />
             {isLeader && (
               <TouchableOpacity
                 activeOpacity={0.8}
                 onPress={handleSave}
                 disabled={saving}
-                style={{ backgroundColor: "#07B33B", borderRadius: 14, paddingVertical: 14, alignItems: "center", marginTop: 4, opacity: saving ? 0.6 : 1 }}
+                style={{ backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 14, alignItems: "center", marginTop: 4, opacity: saving ? 0.6 : 1 }}
               >
-                {saving ? <ActivityIndicator color="#fff" /> : <Text className="text-white text-base font-bold">Save Changes</Text>}
+                {saving ? <ActivityIndicator color={tokens.onPrimary} /> : <Text style={[typography.button, { color: tokens.onPrimary }]}>Save Changes</Text>}
               </TouchableOpacity>
             )}
           </SectionCard>
 
           {isLeader && (
-            <SectionCard title="Invite a Member">
-              <Text className="text-sm mb-3" style={{ color: "#6B7280" }}>
+            <SectionCard title="Invite a Member" tokens={tokens}>
+              <Text style={[typography.secondaryBody, { marginBottom: 12, color: tokens.textSecondary }]}>
                 Only you, as group leader, can invite someone into this group.
               </Text>
               <View className="flex-row items-center" style={{ gap: 10 }}>
                 <View
                   className="flex-1 flex-row items-center"
-                  style={{ backgroundColor: "#EAF9EF", borderRadius: 14, borderWidth: 1, borderColor: "#D4F0DD", paddingHorizontal: 16, paddingVertical: 14 }}
+                  style={{ backgroundColor: tokens.card, borderRadius: 14, borderWidth: 1, borderColor: tokens.border, paddingHorizontal: 16, paddingVertical: 14 }}
                 >
                   <TextInput
-                    className="flex-1 text-base font-semibold text-gray-900"
+                    className="flex-1"
+                    style={[typography.cardTitle, { color: tokens.textPrimary }]}
                     placeholder="Phone number"
-                    placeholderTextColor="#9CA3AF"
+                    placeholderTextColor={tokens.textSecondary}
                     value={phoneNumber}
                     onChangeText={setPhoneNumber}
                     keyboardType="phone-pad"
@@ -370,24 +379,25 @@ export function GroupSettingsScreen({
                   activeOpacity={0.8}
                   onPress={handleSendInvite}
                   disabled={inviting}
-                  style={{ backgroundColor: "#07B33B", borderRadius: 14, paddingHorizontal: 20, paddingVertical: 14, opacity: inviting ? 0.6 : 1 }}
+                  style={{ backgroundColor: tokens.primary, borderRadius: 14, paddingHorizontal: 20, paddingVertical: 14, opacity: inviting ? 0.6 : 1 }}
                 >
-                  {inviting ? <ActivityIndicator color="#fff" size="small" /> : <Text className="text-white text-base font-bold">Invite</Text>}
+                  {inviting ? <ActivityIndicator color={tokens.onPrimary} size="small" /> : <Text style={[typography.button, { color: tokens.onPrimary }]}>Invite</Text>}
                 </TouchableOpacity>
               </View>
 
               {outgoingInvites.length > 0 && (
                 <View className="mt-4">
-                  <Text className="text-sm font-bold mb-2" style={{ color: "#6B7280" }}>
+                  <Text style={[typography.label, { marginBottom: 8, color: tokens.textSecondary }]}>
                     Pending ({outgoingInvites.length})
                   </Text>
                   {outgoingInvites.map((invite) => (
                     <View
                       key={invite.user_id}
-                      className="flex-row items-center justify-between py-2.5 border-b border-gray-100"
+                      className="flex-row items-center justify-between py-2.5"
+                      style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}
                     >
-                      <Text className="text-base text-gray-900">{invite.fullName}</Text>
-                      <Text className="text-sm" style={{ color: "#6B7280" }}>
+                      <Text style={[typography.body, { color: tokens.textPrimary }]}>{invite.fullName}</Text>
+                      <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
                         Invite pending
                       </Text>
                     </View>
@@ -398,12 +408,12 @@ export function GroupSettingsScreen({
           )}
 
           {isLeader && (
-            <SectionCard title="Transfer Leadership">
-              <Text className="text-sm mb-3" style={{ color: "#6B7280" }}>
+            <SectionCard title="Transfer Leadership" tokens={tokens}>
+              <Text style={[typography.secondaryBody, { marginBottom: 12, color: tokens.textSecondary }]}>
                 Pick another active member to take over as leader. This happens immediately, no confirmation needed from them.
               </Text>
               {activeMembers.length === 0 ? (
-                <Text className="text-sm" style={{ color: "#9CA3AF" }}>No other active members yet.</Text>
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>No other active members yet.</Text>
               ) : (
                 activeMembers.map((member, index) => (
                   <TouchableOpacity
@@ -411,16 +421,20 @@ export function GroupSettingsScreen({
                     activeOpacity={0.7}
                     onPress={() => handleTransferLeadership(member)}
                     disabled={transferring}
-                    className={`flex-row items-center py-3 ${index < activeMembers.length - 1 ? "border-b border-gray-100" : ""}`}
-                    style={{ opacity: transferring ? 0.6 : 1 }}
+                    className="flex-row items-center py-3"
+                    style={{
+                      opacity: transferring ? 0.6 : 1,
+                      borderBottomWidth: index < activeMembers.length - 1 ? 1 : 0,
+                      borderBottomColor: tokens.border,
+                    }}
                   >
-                    <View className="h-10 w-10 rounded-full bg-green-50 items-center justify-center mr-3">
-                      <Text className="text-sm font-bold text-green-600">
+                    <View className="h-10 w-10 rounded-full items-center justify-center mr-3" style={{ backgroundColor: tokens.card }}>
+                      <Text style={[typography.label, { color: tokens.primaryDark }]}>
                         {member.fullName.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase()}
                       </Text>
                     </View>
-                    <Text className="flex-1 text-base font-semibold text-gray-900">{member.fullName}</Text>
-                    <Ionicons name="chevron-forward" size={18} color="#9CA3AF" />
+                    <Text style={[typography.cardTitle, { flex: 1, color: tokens.textPrimary }]}>{member.fullName}</Text>
+                    <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
                   </TouchableOpacity>
                 ))
               )}
@@ -428,8 +442,8 @@ export function GroupSettingsScreen({
           )}
 
           {isLeader ? (
-            <SectionCard title="Dissolve Group">
-              <Text className="text-sm mb-4" style={{ color: "#6B7280" }}>
+            <SectionCard title="Dissolve Group" tokens={tokens}>
+              <Text style={[typography.secondaryBody, { marginBottom: 16, color: tokens.textSecondary }]}>
                 {isActive
                   ? "This group has active contributions and can't be dissolved from the app."
                   : "This permanently ends the group before any contributions have started."}
@@ -443,23 +457,23 @@ export function GroupSettingsScreen({
                   paddingVertical: 14,
                   alignItems: "center",
                   borderWidth: 1,
-                  borderColor: isActive ? "#E5E7EB" : "#FCA5A5",
-                  backgroundColor: isActive ? "#F9FAFB" : "#FEF2F2",
+                  borderColor: isActive ? tokens.border : `${tokens.error}66`,
+                  backgroundColor: isActive ? tokens.background : `${tokens.error}1A`,
                   opacity: actioning ? 0.6 : 1,
                 }}
               >
                 {actioning ? (
-                  <ActivityIndicator color="#DC2626" size="small" />
+                  <ActivityIndicator color={tokens.error} size="small" />
                 ) : (
-                  <Text className="text-base font-bold" style={{ color: isActive ? "#9CA3AF" : "#DC2626" }}>
+                  <Text style={[typography.button, { color: isActive ? tokens.textSecondary : tokens.error }]}>
                     Dissolve Group
                   </Text>
                 )}
               </TouchableOpacity>
             </SectionCard>
           ) : (
-            <SectionCard title="Leave Group">
-              <Text className="text-sm mb-4" style={{ color: "#6B7280" }}>
+            <SectionCard title="Leave Group" tokens={tokens}>
+              <Text style={[typography.secondaryBody, { marginBottom: 16, color: tokens.textSecondary }]}>
                 {isActive
                   ? "You can only leave before the group's cycle starts. Once contributions begin, reach out to your group leader."
                   : "You can leave freely — the cycle hasn't started yet."}
@@ -473,15 +487,15 @@ export function GroupSettingsScreen({
                   paddingVertical: 14,
                   alignItems: "center",
                   borderWidth: 1,
-                  borderColor: isActive ? "#E5E7EB" : "#FCA5A5",
-                  backgroundColor: isActive ? "#F9FAFB" : "#FEF2F2",
+                  borderColor: isActive ? tokens.border : `${tokens.error}66`,
+                  backgroundColor: isActive ? tokens.background : `${tokens.error}1A`,
                   opacity: actioning ? 0.6 : 1,
                 }}
               >
                 {actioning ? (
-                  <ActivityIndicator color="#DC2626" size="small" />
+                  <ActivityIndicator color={tokens.error} size="small" />
                 ) : (
-                  <Text className="text-base font-bold" style={{ color: isActive ? "#9CA3AF" : "#DC2626" }}>
+                  <Text style={[typography.button, { color: isActive ? tokens.textSecondary : tokens.error }]}>
                     Leave Group
                   </Text>
                 )}

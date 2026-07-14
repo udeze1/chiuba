@@ -3,6 +3,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 // Mock identity data (real app pulls from user profile)
 const IDENTITY = {
@@ -16,22 +19,22 @@ function formatDocNumber(num: string) {
   return num.replace(/(\d{4})(\d{4})(\d{3})/, "$1 $2 $3");
 }
 
-function VerifiedBadge() {
+function VerifiedBadge({ tokens }: { tokens: ThemeTokens }) {
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
-        backgroundColor: "#EAF9EF",
+        backgroundColor: tokens.card,
         borderRadius: 20,
         paddingHorizontal: 10,
         paddingVertical: 4,
         alignSelf: "flex-start",
       }}
     >
-      <Ionicons name="checkmark-circle" size={13} color="#07B33B" />
+      <Ionicons name="checkmark-circle" size={13} color={tokens.primary} />
       <Text
-        style={{ fontSize: 11, fontWeight: "700", color: "#07B33B", marginLeft: 4 }}
+        style={[typography.smallLabel, { color: tokens.primary, marginLeft: 4 }]}
       >
         Verified
       </Text>
@@ -46,6 +49,7 @@ function DocSection({
   note,
   onCopy,
   last,
+  tokens,
 }: {
   iconName: keyof typeof Ionicons.glyphMap;
   title: string;
@@ -53,6 +57,7 @@ function DocSection({
   note?: string;
   onCopy: () => void;
   last?: boolean;
+  tokens: ThemeTokens;
 }) {
   return (
     <View style={{ paddingHorizontal: 20, paddingVertical: 20 }}>
@@ -71,32 +76,29 @@ function DocSection({
               width: 36,
               height: 36,
               borderRadius: 10,
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               alignItems: "center",
               justifyContent: "center",
               marginRight: 10,
             }}
           >
-            <Ionicons name={iconName} size={18} color="#07B33B" />
+            <Ionicons name={iconName} size={18} color={tokens.primary} />
           </View>
           <Text
-            style={{ fontSize: 13, fontWeight: "700", color: "#6B7280" }}
+            style={[typography.label, { color: tokens.textSecondary }]}
           >
             {title}
           </Text>
         </View>
-        <VerifiedBadge />
+        <VerifiedBadge tokens={tokens} />
       </View>
 
       {/* Number display */}
       <Text
-        style={{
-          fontSize: 28,
-          fontWeight: "800",
-          color: "#0B5D2A",
-          letterSpacing: 3,
-          marginBottom: 6,
-        }}
+        style={[
+          typography.display,
+          { color: tokens.primaryDark, letterSpacing: 3, marginBottom: 6 },
+        ]}
       >
         {formatDocNumber(number)}
       </Text>
@@ -104,7 +106,7 @@ function DocSection({
       {/* Note (e.g. linked bank) */}
       {note && (
         <Text
-          style={{ fontSize: 12, color: "#9CA3AF", marginBottom: 14 }}
+          style={[typography.caption, { color: tokens.textSecondary, marginBottom: 14 }]}
         >
           {note}
         </Text>
@@ -118,31 +120,28 @@ function DocSection({
           flexDirection: "row",
           alignItems: "center",
           alignSelf: "flex-start",
-          backgroundColor: "#F3F4F6",
+          backgroundColor: tokens.surface,
+          borderWidth: 1,
+          borderColor: tokens.border,
           borderRadius: 20,
           paddingHorizontal: 14,
           paddingVertical: 7,
         }}
       >
-        <Ionicons name="copy-outline" size={14} color="#07B33B" />
+        <Ionicons name="copy-outline" size={14} color={tokens.primary} />
         <Text
-          style={{
-            fontSize: 13,
-            fontWeight: "700",
-            color: "#07B33B",
-            marginLeft: 6,
-          }}
+          style={[typography.label, { color: tokens.primary, marginLeft: 6 }]}
         >
           Copy
         </Text>
       </TouchableOpacity>
 
-      {/* Grey divider — only between sections */}
+      {/* Divider — only between sections */}
       {!last && (
         <View
           style={{
             height: 1,
-            backgroundColor: "#E5E7EB",
+            backgroundColor: tokens.border,
             marginTop: 20,
             marginHorizontal: -20,
           }}
@@ -155,6 +154,8 @@ function DocSection({
 export function BvnNinScreen({
   navigation,
 }: RootStackScreenProps<"BvnNin">) {
+  const { tokens } = useTheme();
+
   async function copyBvn() {
     await Clipboard.setStringAsync(IDENTITY.bvn);
     Alert.alert("Copied", "BVN copied to clipboard");
@@ -166,7 +167,7 @@ export function BvnNinScreen({
   }
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }} edges={["top"]}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
       {/* Header */}
       <View
         style={{
@@ -176,9 +177,9 @@ export function BvnNinScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity
@@ -186,9 +187,9 @@ export function BvnNinScreen({
           style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={26} color="#111827" />
+          <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
         </TouchableOpacity>
-        <Text style={{ fontSize: 18, fontWeight: "800", color: "#0B5D2A" }}>
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark, fontSize: 18 }]}>
           BVN & NIN
         </Text>
         <View style={{ width: 40 }} />
@@ -203,34 +204,30 @@ export function BvnNinScreen({
           style={{
             flexDirection: "row",
             alignItems: "flex-start",
-            backgroundColor: "#FFF7ED",
+            backgroundColor: `${tokens.warning}1A`,
             borderRadius: 14,
             padding: 14,
             marginBottom: 20,
             borderWidth: 1,
-            borderColor: "#FED7AA",
+            borderColor: `${tokens.warning}4D`,
           }}
         >
-          <Ionicons name="warning-outline" size={18} color="#F97316" style={{ marginTop: 1 }} />
+          <Ionicons name="warning-outline" size={18} color={tokens.warning} style={{ marginTop: 1 }} />
           <Text
-            style={{
-              flex: 1,
-              fontSize: 13,
-              color: "#92400E",
-              marginLeft: 10,
-              lineHeight: 19,
-              fontWeight: "500",
-            }}
+            style={[
+              typography.secondaryBody,
+              { flex: 1, color: tokens.textPrimary, marginLeft: 10 },
+            ]}
           >
             Keep this information private. Never share your BVN or NIN with
             anyone — not even CHiUBA staff.
           </Text>
         </View>
 
-        {/* Single card containing BVN + grey line + NIN */}
+        {/* Single card containing BVN + divider + NIN */}
         <View
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             borderRadius: 20,
             shadowColor: "#000",
             shadowOpacity: 0.06,
@@ -246,6 +243,7 @@ export function BvnNinScreen({
             number={IDENTITY.bvn}
             note={`Linked to ${IDENTITY.bvnLinkedBank}`}
             onCopy={copyBvn}
+            tokens={tokens}
           />
           <DocSection
             iconName="card-outline"
@@ -253,6 +251,7 @@ export function BvnNinScreen({
             number={IDENTITY.nin}
             onCopy={copyNin}
             last
+            tokens={tokens}
           />
         </View>
 
@@ -265,9 +264,9 @@ export function BvnNinScreen({
             paddingHorizontal: 4,
           }}
         >
-          <Ionicons name="lock-closed-outline" size={14} color="#9CA3AF" />
+          <Ionicons name="lock-closed-outline" size={14} color={tokens.textSecondary} />
           <Text
-            style={{ fontSize: 12, color: "#9CA3AF", marginLeft: 6, flex: 1, lineHeight: 17 }}
+            style={[typography.caption, { color: tokens.textSecondary, marginLeft: 6, flex: 1 }]}
           >
             This screen required your transaction PIN to open and is protected
             from screenshots.

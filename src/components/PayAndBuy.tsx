@@ -3,6 +3,8 @@ import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 type Action = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -12,6 +14,9 @@ type Action = {
   screen: keyof RootStackParamList;
 };
 
+// Each bill category keeps its own fixed, recognizable color (a legend, not
+// a theme accent) — consistent with how category icons are handled
+// elsewhere (QuickActions, HomeScreen).
 const payActions: Action[] = [
   { icon: "phone-portrait-outline", label: "Airtime", bg: "#EAF9EF", iconColor: "#07B33B", screen: "Airtime" },
   { icon: "wifi", label: "Data", bg: "#E0F2FE", iconColor: "#0EA5E9", screen: "Data" },
@@ -22,11 +27,12 @@ const payActions: Action[] = [
 
 export function PayAndBuy() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { tokens } = useTheme();
 
   return (
     <View
       style={{
-        backgroundColor: "#fff",
+        backgroundColor: tokens.surface,
         borderRadius: 20,
         padding: 20,
         shadowColor: "#000",
@@ -36,7 +42,7 @@ export function PayAndBuy() {
         elevation: 4,
       }}
     >
-      <Text style={{ fontSize: 17, fontWeight: "700", color: "#1F2937", marginBottom: 18 }}>
+      <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: 18 }]}>
         Pay & Buy
       </Text>
       <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
@@ -52,7 +58,7 @@ export function PayAndBuy() {
                 width: 54,
                 height: 54,
                 borderRadius: 16,
-                backgroundColor: "#F5F5F7",
+                backgroundColor: tokens.background,
                 alignItems: "center",
                 justifyContent: "center",
                 marginBottom: 10,
@@ -60,7 +66,7 @@ export function PayAndBuy() {
             >
               <Ionicons name={action.icon} size={24} color={action.iconColor} />
             </View>
-            <Text style={{ fontSize: 12, fontWeight: "600", color: "#6B7280" }}>
+            <Text style={[typography.smallLabel, { fontSize: 12, color: tokens.textSecondary }]}>
               {action.label}
             </Text>
           </TouchableOpacity>

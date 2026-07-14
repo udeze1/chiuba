@@ -4,13 +4,14 @@ import {
   Text,
   TouchableOpacity,
   Alert,
-  Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as LocalAuthentication from "expo-local-authentication";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { verifyPin as verifyStoredPin, getSession } from "../../lib/session";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 const PIN_LENGTH = 4;
 
@@ -22,6 +23,7 @@ const PAD: (string | null)[] = [
 ];
 
 export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
+  const { tokens } = useTheme();
   const [pin, setPin] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [shake, setShake] = useState(false);
@@ -111,7 +113,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
   const biometricLabel = biometricType === "face" ? "Face ID" : "Fingerprint";
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#fff" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
       <View style={{ flex: 1, paddingHorizontal: 28 }}>
 
         {/* Logo */}
@@ -121,23 +123,23 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
               width: 72,
               height: 72,
               borderRadius: 22,
-              backgroundColor: "#07B33B",
+              backgroundColor: tokens.primary,
               alignItems: "center",
               justifyContent: "center",
               marginBottom: 20,
-              shadowColor: "#07B33B",
+              shadowColor: tokens.primary,
               shadowOpacity: 0.35,
               shadowRadius: 16,
               shadowOffset: { width: 0, height: 6 },
               elevation: 8,
             }}
           >
-            <Text style={{ fontSize: 32, fontWeight: "800", color: "#fff" }}>C</Text>
+            <Text style={[typography.display, { fontSize: 32, lineHeight: 36, color: tokens.onPrimary }]}>C</Text>
           </View>
-          <Text style={{ fontSize: 26, fontWeight: "800", color: "#0B5D2A" }}>
+          <Text style={[typography.display, { fontSize: 26, lineHeight: 32, color: tokens.primaryDark }]}>
             Welcome back
           </Text>
-          <Text style={{ fontSize: 15, color: "#6B7280", marginTop: 6 }}>
+          <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 6 }]}>
             Emeka · 0801 **** 678
           </Text>
         </View>
@@ -154,7 +156,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
                     width: 16,
                     height: 16,
                     borderRadius: 8,
-                    backgroundColor: filled ? "#07B33B" : "#E5E7EB",
+                    backgroundColor: filled ? tokens.primary : tokens.disabled,
                     transform: [{ scale: filled ? 1.15 : 1 }],
                   }}
                 />
@@ -163,11 +165,11 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
           </View>
 
           {error ? (
-            <Text style={{ fontSize: 13, color: "#DC2626", fontWeight: "600" }}>
+            <Text style={[typography.label, { color: tokens.error }]}>
               {error}
             </Text>
           ) : (
-            <Text style={{ fontSize: 13, color: "#9CA3AF" }}>Enter your 4-digit PIN</Text>
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>Enter your 4-digit PIN</Text>
           )}
         </View>
 
@@ -194,19 +196,17 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
                         width: 76,
                         height: 76,
                         borderRadius: 38,
-                        backgroundColor: "#EAF9EF",
+                        backgroundColor: tokens.card,
                         alignItems: "center",
                         justifyContent: "center",
                       }}
                     >
-                      <Ionicons name={biometricIcon} size={28} color="#07B33B" />
+                      <Ionicons name={biometricIcon} size={28} color={tokens.primary} />
                       <Text
-                        style={{
-                          fontSize: 10,
-                          fontWeight: "700",
-                          color: "#07B33B",
-                          marginTop: 3,
-                        }}
+                        style={[
+                          typography.smallLabel,
+                          { color: tokens.primary, marginTop: 3 },
+                        ]}
                       >
                         {biometricLabel}
                       </Text>
@@ -231,7 +231,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
                         justifyContent: "center",
                       }}
                     >
-                      <Ionicons name="backspace-outline" size={26} color="#1F2937" />
+                      <Ionicons name="backspace-outline" size={26} color={tokens.textPrimary} />
                     </TouchableOpacity>
                   );
                 }
@@ -245,7 +245,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
                       width: 76,
                       height: 76,
                       borderRadius: 38,
-                      backgroundColor: "#F5F5F7",
+                      backgroundColor: tokens.surface,
                       alignItems: "center",
                       justifyContent: "center",
                     }}
@@ -254,7 +254,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
                       style={{
                         fontSize: 26,
                         fontWeight: "600",
-                        color: "#1F2937",
+                        color: tokens.textPrimary,
                       }}
                     >
                       {key}
@@ -286,7 +286,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
             )
           }
         >
-          <Text style={{ fontSize: 14, fontWeight: "600", color: "#07B33B" }}>
+          <Text style={[typography.label, { color: tokens.primary }]}>
             Forgot PIN?
           </Text>
         </TouchableOpacity>
@@ -295,9 +295,9 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
           activeOpacity={0.7}
           onPress={() => navigation.navigate("GetStarted")}
         >
-          <Text style={{ fontSize: 14, color: "#9CA3AF" }}>
+          <Text style={[typography.body, { color: tokens.textSecondary }]}>
             Not you?{" "}
-            <Text style={{ fontWeight: "700", color: "#1F2937" }}>Switch account</Text>
+            <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>Switch account</Text>
           </Text>
         </TouchableOpacity>
       </View>

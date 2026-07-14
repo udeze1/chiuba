@@ -3,6 +3,9 @@ import { View, Text, TouchableOpacity, ScrollView } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 const FUND_TOTAL = 75000;
 const CURRENT_CYCLE = 4;
@@ -25,14 +28,17 @@ const BONUS_DISTRIBUTION = [
 
 type BonusStatus = "DISTRIBUTED" | "UPCOMING" | "LOCKED";
 
-function badgeStyle(status: BonusStatus) {
+// A fixed 3-way status legend (done / upcoming / locked) — only the "done"
+// state ties to the semantic success token; the rest stay distinguishable
+// regardless of the selected accent theme.
+function badgeStyle(status: BonusStatus, tokens: ThemeTokens) {
   switch (status) {
     case "DISTRIBUTED":
-      return { bg: "#DCFCE7", text: "#15803D" };
+      return { bg: `${tokens.success}26`, text: tokens.success };
     case "UPCOMING":
-      return { bg: "#FEF3C7", text: "#B45309" };
+      return { bg: `${tokens.warning}26`, text: tokens.warning };
     case "LOCKED":
-      return { bg: "#F3F4F6", text: "#9CA3AF" };
+      return { bg: tokens.border, text: tokens.textSecondary };
   }
 }
 
@@ -42,17 +48,19 @@ function SectionCard({
   expanded,
   onToggle,
   children,
+  tokens,
 }: {
   icon: keyof typeof Ionicons.glyphMap;
   title: string;
   expanded: boolean;
   onToggle: () => void;
   children: React.ReactNode;
+  tokens: ThemeTokens;
 }) {
   return (
     <View
       style={{
-        backgroundColor: "#fff",
+        backgroundColor: tokens.surface,
         borderRadius: 20,
         marginBottom: 16,
         shadowColor: "#000",
@@ -72,22 +80,16 @@ function SectionCard({
           padding: 20,
         }}
       >
-        <Ionicons name={icon} size={20} color="#07B33B" />
+        <Ionicons name={icon} size={20} color={tokens.primary} />
         <Text
-          style={{
-            flex: 1,
-            fontSize: 16,
-            fontWeight: "700",
-            color: "#1F2937",
-            marginLeft: 10,
-          }}
+          style={[typography.cardTitle, { flex: 1, color: tokens.textPrimary, marginLeft: 10 }]}
         >
           {title}
         </Text>
         <Ionicons
           name={expanded ? "chevron-up" : "chevron-down"}
           size={18}
-          color="#9CA3AF"
+          color={tokens.textSecondary}
         />
       </TouchableOpacity>
 
@@ -95,7 +97,7 @@ function SectionCard({
         <View
           style={{
             borderTopWidth: 1,
-            borderTopColor: "#F3F4F6",
+            borderTopColor: tokens.border,
             paddingHorizontal: 20,
             paddingBottom: 20,
           }}
@@ -110,6 +112,7 @@ function SectionCard({
 export function EmergencyFundScreen({
   navigation,
 }: RootStackScreenProps<"EmergencyFund">) {
+  const { tokens } = useTheme();
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [usageExpanded, setUsageExpanded] = useState(false);
   const [bonusExpanded, setBonusExpanded] = useState(false);
@@ -117,7 +120,7 @@ export function EmergencyFundScreen({
   const progressPercent = (CURRENT_CYCLE / TOTAL_CYCLES) * 100;
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
       {/* Header */}
       <View
         style={{
@@ -126,9 +129,9 @@ export function EmergencyFundScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 12,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity
@@ -136,17 +139,10 @@ export function EmergencyFundScreen({
           activeOpacity={0.7}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <Text
-          style={{
-            flex: 1,
-            textAlign: "center",
-            fontSize: 18,
-            fontWeight: "700",
-            color: "#0B5D2A",
-            marginRight: 24,
-          }}
+          style={[typography.screenTitle, { flex: 1, textAlign: "center", fontSize: 18, color: tokens.primaryDark, marginRight: 24 }]}
         >
           Emergency Fund
         </Text>
@@ -159,7 +155,7 @@ export function EmergencyFundScreen({
         {/* Hero */}
         <View
           style={{
-            backgroundColor: "#fff",
+            backgroundColor: tokens.surface,
             alignItems: "center",
             paddingTop: 36,
             paddingBottom: 36,
@@ -171,31 +167,22 @@ export function EmergencyFundScreen({
               width: 72,
               height: 72,
               borderRadius: 36,
-              backgroundColor: "#EAF9EF",
+              backgroundColor: tokens.card,
               alignItems: "center",
               justifyContent: "center",
               marginBottom: 20,
             }}
           >
-            <Ionicons name="shield-outline" size={34} color="#07B33B" />
+            <Ionicons name="shield-outline" size={34} color={tokens.primary} />
           </View>
 
           <Text
-            style={{
-              fontSize: 44,
-              fontWeight: "800",
-              color: "#0B5D2A",
-              letterSpacing: -1,
-            }}
+            style={[typography.display, { fontSize: 44, lineHeight: 48, color: tokens.primaryDark, letterSpacing: -1 }]}
           >
             ₦{FUND_TOTAL.toLocaleString()}
           </Text>
           <Text
-            style={{
-              fontSize: 15,
-              color: "#6B7280",
-              marginTop: 8,
-            }}
+            style={[typography.body, { marginTop: 8, color: tokens.textSecondary }]}
           >
             Your group safety grows every cycle.
           </Text>
@@ -205,7 +192,7 @@ export function EmergencyFundScreen({
           {/* Cycle Progress Card */}
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderRadius: 20,
               padding: 20,
               marginBottom: 16,
@@ -218,17 +205,11 @@ export function EmergencyFundScreen({
           >
             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 12 }}>
               <Text
-                style={{
-                  flex: 1,
-                  fontSize: 11,
-                  fontWeight: "700",
-                  color: "#9CA3AF",
-                  letterSpacing: 1,
-                }}
+                style={[typography.smallLabel, { flex: 1, color: tokens.textSecondary, letterSpacing: 1 }]}
               >
                 CYCLE PROGRESS
               </Text>
-              <Text style={{ fontSize: 14, fontWeight: "700", color: "#07B33B" }}>
+              <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.primary }]}>
                 {CURRENT_CYCLE} of {TOTAL_CYCLES}
               </Text>
             </View>
@@ -237,7 +218,7 @@ export function EmergencyFundScreen({
             <View
               style={{
                 height: 8,
-                backgroundColor: "#F3F4F6",
+                backgroundColor: tokens.border,
                 borderRadius: 4,
                 marginBottom: 14,
               }}
@@ -246,19 +227,19 @@ export function EmergencyFundScreen({
                 style={{
                   height: 8,
                   borderRadius: 4,
-                  backgroundColor: "#07B33B",
+                  backgroundColor: tokens.primary,
                   width: `${progressPercent}%`,
                 }}
               />
             </View>
 
-            <Text style={{ fontSize: 15, color: "#1F2937" }}>
+            <Text style={[typography.body, { color: tokens.textPrimary }]}>
               Next bonus unlocks at{" "}
-              <Text style={{ fontWeight: "700" }}>Cycle {NEXT_BONUS_CYCLE}</Text>
+              <Text style={{ fontWeight: "600" }}>Cycle {NEXT_BONUS_CYCLE}</Text>
             </Text>
-            <Text style={{ fontSize: 14, color: "#07B33B", marginTop: 4 }}>
+            <Text style={[typography.secondaryBody, { fontSize: 14, color: tokens.primary, marginTop: 4 }]}>
               Estimated bonus:{" "}
-              <Text style={{ fontWeight: "700" }}>₦{ESTIMATED_BONUS.toLocaleString()}</Text>
+              <Text style={{ fontWeight: "600" }}>₦{ESTIMATED_BONUS.toLocaleString()}</Text>
             </Text>
           </View>
 
@@ -268,6 +249,7 @@ export function EmergencyFundScreen({
             title="Fund History"
             expanded={historyExpanded}
             onToggle={() => setHistoryExpanded(!historyExpanded)}
+            tokens={tokens}
           >
             {FUND_HISTORY.map((item, index) => {
               const isCurrent = item.cycle === CURRENT_CYCLE;
@@ -279,28 +261,24 @@ export function EmergencyFundScreen({
                     alignItems: "center",
                     paddingVertical: 14,
                     borderBottomWidth: index < FUND_HISTORY.length - 1 ? 1 : 0,
-                    borderBottomColor: "#F3F4F6",
+                    borderBottomColor: tokens.border,
                     borderLeftWidth: isCurrent ? 3 : 0,
-                    borderLeftColor: "#07B33B",
+                    borderLeftColor: tokens.primary,
                     paddingLeft: isCurrent ? 12 : 0,
                     marginLeft: isCurrent ? -12 : 0,
                   }}
                 >
                   <View style={{ flex: 1 }}>
                     <Text
-                      style={{
-                        fontSize: 15,
-                        fontWeight: isCurrent ? "700" : "600",
-                        color: "#1F2937",
-                      }}
+                      style={[typography.cardTitle, { fontSize: 15, fontWeight: isCurrent ? "700" : "600", color: tokens.textPrimary }]}
                     >
                       Cycle {item.cycle}
                     </Text>
-                    <Text style={{ fontSize: 13, color: "#9CA3AF", marginTop: 2 }}>
+                    <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                       {item.month} · {item.members} members
                     </Text>
                   </View>
-                  <Text style={{ fontSize: 15, fontWeight: "700", color: "#1F2937" }}>
+                  <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                     ₦{item.amount.toLocaleString()}
                   </Text>
                 </View>
@@ -314,6 +292,7 @@ export function EmergencyFundScreen({
             title="Fund Usage"
             expanded={usageExpanded}
             onToggle={() => setUsageExpanded(!usageExpanded)}
+            tokens={tokens}
           >
             {[
               {
@@ -342,23 +321,23 @@ export function EmergencyFundScreen({
                   alignItems: "flex-start",
                   paddingVertical: 14,
                   borderBottomWidth: index < arr.length - 1 ? 1 : 0,
-                  borderBottomColor: "#F3F4F6",
+                  borderBottomColor: tokens.border,
                 }}
               >
                 <View style={{ flex: 1 }}>
-                  <Text style={{ fontSize: 15, fontWeight: "600", color: "#1F2937" }}>
+                  <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                     {item.label}
                   </Text>
-                  <Text style={{ fontSize: 13, color: "#9CA3AF", marginTop: 2 }}>
+                  <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                     {item.sub}
                   </Text>
                   {item.note ? (
-                    <Text style={{ fontSize: 12, color: "#9CA3AF", marginTop: 2 }}>
+                    <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
                       {item.note}
                     </Text>
                   ) : null}
                 </View>
-                <Text style={{ fontSize: 15, fontWeight: "700", color: "#1F2937" }}>
+                <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
                   {item.amount}
                 </Text>
               </View>
@@ -371,9 +350,10 @@ export function EmergencyFundScreen({
             title="Bonus Distribution"
             expanded={bonusExpanded}
             onToggle={() => setBonusExpanded(!bonusExpanded)}
+            tokens={tokens}
           >
             {BONUS_DISTRIBUTION.map((item, index) => {
-              const badge = badgeStyle(item.status);
+              const badge = badgeStyle(item.status, tokens);
               return (
                 <View
                   key={item.cycle}
@@ -382,22 +362,22 @@ export function EmergencyFundScreen({
                     alignItems: "center",
                     paddingVertical: 14,
                     borderBottomWidth: index < BONUS_DISTRIBUTION.length - 1 ? 1 : 0,
-                    borderBottomColor: "#F3F4F6",
+                    borderBottomColor: tokens.border,
                   }}
                 >
                   <Ionicons
                     name="trending-up"
                     size={16}
-                    color={item.status === "LOCKED" ? "#9CA3AF" : "#07B33B"}
+                    color={item.status === "LOCKED" ? tokens.textSecondary : tokens.primary}
                     style={{ marginRight: 10 }}
                   />
                   <Text
-                    style={{ fontSize: 15, fontWeight: "600", color: "#1F2937", flex: 1 }}
+                    style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary, flex: 1 }]}
                   >
                     Cycle {item.cycle}
                   </Text>
                   <Text
-                    style={{ fontSize: 15, fontWeight: "700", color: "#1F2937", marginRight: 12 }}
+                    style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary, marginRight: 12 }]}
                   >
                     ₦{item.amount.toLocaleString()}
                   </Text>
@@ -410,7 +390,7 @@ export function EmergencyFundScreen({
                     }}
                   >
                     <Text
-                      style={{ fontSize: 11, fontWeight: "700", color: badge.text }}
+                      style={[typography.smallLabel, { color: badge.text }]}
                     >
                       {item.status}
                     </Text>

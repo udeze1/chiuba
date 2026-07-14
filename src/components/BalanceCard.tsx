@@ -2,6 +2,8 @@ import { View, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
 import { formatNaira, USER_BALANCE } from "../data/mockData";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 type BalanceCardProps = {
   compact?: boolean;
@@ -10,36 +12,61 @@ type BalanceCardProps = {
 
 export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardProps) {
   const [hidden, setHidden] = useState(false);
+  const { tokens } = useTheme();
 
   return (
     <View
-      className={`rounded-2xl ${compact ? "bg-white p-5" : "bg-green-500 p-5"}`}
-      style={{ shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
+      className="rounded-2xl p-5"
+      style={{
+        backgroundColor: compact ? tokens.surface : tokens.primary,
+        shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3,
+      }}
     >
       <View className="flex-row items-center justify-between mb-1">
-        <Text className={`text-base font-medium ${compact ? "text-gray-400" : "text-green-100"}`}>{label}</Text>
+        <Text
+          style={[typography.body, { color: compact ? tokens.textSecondary : tokens.onPrimary, opacity: compact ? 1 : 0.75 }]}
+        >
+          {label}
+        </Text>
         <TouchableOpacity onPress={() => setHidden(!hidden)} hitSlop={8}>
           <Ionicons
             name={hidden ? "eye-off-outline" : "eye-outline"}
             size={20}
-            color={compact ? "#BDBDBD" : "rgba(255,255,255,0.7)"}
+            color={compact ? tokens.textSecondary : tokens.onPrimary}
+            style={{ opacity: compact ? 1 : 0.7 }}
           />
         </TouchableOpacity>
       </View>
 
-      <Text className={`font-bold mt-1 ${compact ? "text-3xl text-gray-900" : "text-4xl text-white"}`}>
+      <Text
+        style={[
+          typography.display,
+          {
+            fontSize: compact ? 30 : 36,
+            lineHeight: compact ? 36 : 40,
+            marginTop: 4,
+            color: compact ? tokens.textPrimary : tokens.onPrimary,
+          },
+        ]}
+      >
         {hidden ? "••••••" : formatNaira(USER_BALANCE)}
       </Text>
 
       {!compact && (
         <View className="flex-row items-center gap-3 mt-5">
-          <TouchableOpacity className="flex-1 flex-row items-center justify-center rounded-2xl py-3.5" style={{ backgroundColor: "rgba(255,255,255,0.2)" }}>
-            <Ionicons name="add" size={18} color="white" />
-            <Text className="text-white text-base font-semibold ml-1.5">Add Money</Text>
+          <TouchableOpacity
+            className="flex-1 flex-row items-center justify-center rounded-2xl py-3.5"
+            style={{ backgroundColor: `${tokens.onPrimary}33` }}
+          >
+            <Ionicons name="add" size={18} color={tokens.onPrimary} />
+            <Text style={[typography.button, { color: tokens.onPrimary, marginLeft: 6 }]}>Add Money</Text>
           </TouchableOpacity>
-          <TouchableOpacity className="flex-1 flex-row items-center justify-center rounded-2xl py-3.5" style={{ backgroundColor: "rgba(255,255,255,0.2)" }}>
-            <Ionicons name="arrow-up" size={18} color="white" />
-            <Text className="text-white text-base font-semibold ml-1.5">Send</Text>
+          <TouchableOpacity
+            className="flex-1 flex-row items-center justify-center rounded-2xl py-3.5"
+            style={{ backgroundColor: `${tokens.onPrimary}33` }}
+          >
+            <Ionicons name="arrow-up" size={18} color={tokens.onPrimary} />
+            <Text style={[typography.button, { color: tokens.onPrimary, marginLeft: 6 }]}>Send</Text>
           </TouchableOpacity>
         </View>
       )}

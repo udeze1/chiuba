@@ -6,27 +6,32 @@ import {
   TouchableOpacity,
   FlatList,
   RefreshControl,
-  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { AVAILABLE_GROUPS, FILTER_CHIPS } from "../../data/groupSavingsData";
 import type { SavingsGroup } from "../../data/groupSavingsData";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 function GroupCard({
   group,
   onViewDetails,
+  tokens,
 }: {
   group: SavingsGroup;
   onViewDetails: () => void;
+  tokens: ThemeTokens;
 }) {
   const spotsLeft = group.totalMembers - group.currentMembers;
 
   return (
     <View
-      className="bg-white rounded-2xl p-5 mb-4"
+      className="rounded-2xl p-5 mb-4"
       style={{
+        backgroundColor: tokens.surface,
         shadowColor: "#000",
         shadowOpacity: 0.06,
         shadowRadius: 12,
@@ -35,27 +40,27 @@ function GroupCard({
       }}
     >
       <View className="flex-row items-start mb-3">
-        <View className="h-3 w-3 rounded-full bg-green-500 mt-2 mr-3" />
+        <View className="h-3 w-3 rounded-full mt-2 mr-3" style={{ backgroundColor: tokens.primary }} />
         <View className="flex-1">
-          <Text className="text-xl font-bold text-gray-900">{group.name}</Text>
-          <Text className="text-base text-gray-500 mt-0.5">{group.location}</Text>
+          <Text style={[typography.screenTitle, { color: tokens.textPrimary }]}>{group.name}</Text>
+          <Text style={[typography.body, { marginTop: 2, color: tokens.textSecondary }]}>{group.location}</Text>
         </View>
       </View>
 
-      <Text className="text-2xl font-bold text-gray-900 mb-3">
+      <Text style={[typography.display, { fontSize: 24, lineHeight: 29, marginBottom: 12, color: tokens.textPrimary }]}>
         ₦{group.contribution.toLocaleString()}{" "}
-        <Text className="text-sm font-normal text-gray-500">
+        <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
           / {group.frequency}
         </Text>
       </Text>
 
       <View className="flex-row items-center mb-3">
-        <Text className="text-base text-gray-600">
+        <Text style={[typography.body, { color: tokens.textSecondary }]}>
           {group.currentMembers}/{group.totalMembers} members
         </Text>
         {spotsLeft > 0 && (
-          <View className="bg-green-50 rounded-full px-4 py-1.5 ml-3">
-            <Text className="text-sm font-bold text-green-600">
+          <View className="rounded-full px-4 py-1.5 ml-3" style={{ backgroundColor: tokens.card }}>
+            <Text style={[typography.label, { color: tokens.primaryDark }]}>
               {spotsLeft} spot{spotsLeft > 1 ? "s" : ""} left
             </Text>
           </View>
@@ -63,35 +68,36 @@ function GroupCard({
       </View>
 
       <View className="flex-row items-center">
-        <Text className="text-sm text-gray-500">{group.type}</Text>
-        <View className="h-1 w-1 rounded-full bg-gray-400 mx-2" />
-        <Text className="text-sm text-gray-500">
+        <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>{group.type}</Text>
+        <View className="h-1 w-1 rounded-full mx-2" style={{ backgroundColor: tokens.disabled }} />
+        <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
           Starts {group.startDate}
         </Text>
       </View>
 
       <TouchableOpacity
-        className="flex-row items-center justify-center mt-4 py-3.5 border-2 border-green-500 rounded-2xl"
+        className="flex-row items-center justify-center mt-4 py-3.5 rounded-2xl"
+        style={{ borderWidth: 2, borderColor: tokens.primary }}
         onPress={onViewDetails}
         activeOpacity={0.7}
       >
-        <Text className="text-green-500 text-base font-bold mr-1">
+        <Text style={[typography.button, { marginRight: 4, color: tokens.primary }]}>
           View Details
         </Text>
-        <Ionicons name="chevron-forward" size={18} color="#07B33B" />
+        <Ionicons name="chevron-forward" size={18} color={tokens.primary} />
       </TouchableOpacity>
     </View>
   );
 }
 
-function EmptyState() {
+function EmptyState({ tokens }: { tokens: ThemeTokens }) {
   return (
     <View className="flex-1 items-center justify-center py-20">
-      <Ionicons name="search-outline" size={48} color="#D1D5DB" />
-      <Text className="text-lg font-bold text-gray-400 mt-4">
+      <Ionicons name="search-outline" size={48} color={tokens.disabled} />
+      <Text style={[typography.sectionTitle, { marginTop: 16, color: tokens.textSecondary }]}>
         No groups found
       </Text>
-      <Text className="text-base text-gray-400 mt-1">
+      <Text style={[typography.body, { marginTop: 4, color: tokens.textSecondary }]}>
         Try adjusting your search or filters
       </Text>
     </View>
@@ -101,6 +107,7 @@ function EmptyState() {
 export function AvailableGroupsScreen({
   navigation,
 }: RootStackScreenProps<"AvailableGroups">) {
+  const { tokens } = useTheme();
   const [search, setSearch] = useState("");
   const [activeFilter, setActiveFilter] = useState("Near Me");
   const [refreshing, setRefreshing] = useState(false);
@@ -117,29 +124,30 @@ export function AvailableGroupsScreen({
   }, []);
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
-      <View className="bg-white px-5 pt-4 pb-4 border-b border-gray-100">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <View className="px-5 pt-4 pb-4" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <View className="flex-row items-center justify-between mb-4">
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             className="flex-row items-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
-            <Text className="text-xl font-bold text-gray-900 ml-4">
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+            <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>
               Available Groups
             </Text>
           </TouchableOpacity>
           <TouchableOpacity>
-            <Ionicons name="funnel-outline" size={22} color="#111" />
+            <Ionicons name="funnel-outline" size={22} color={tokens.textPrimary} />
           </TouchableOpacity>
         </View>
 
-        <View className="flex-row items-center bg-green-50 rounded-2xl px-5 py-4 border border-green-100">
-          <Ionicons name="search" size={22} color="#9CA3AF" />
+        <View className="flex-row items-center rounded-2xl px-5 py-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+          <Ionicons name="search" size={22} color={tokens.textSecondary} />
           <TextInput
-            className="flex-1 text-base font-medium text-gray-900 ml-3"
+            className="flex-1"
+            style={[typography.body, { marginLeft: 12, color: tokens.textPrimary }]}
             placeholder="Search by location, amount..."
-            placeholderTextColor="#9CA3AF"
+            placeholderTextColor={tokens.textSecondary}
             value={search}
             onChangeText={setSearch}
           />
@@ -152,24 +160,26 @@ export function AvailableGroupsScreen({
           showsHorizontalScrollIndicator={false}
           className="mt-3"
           contentContainerStyle={{ gap: 8 }}
-          renderItem={({ item }) => (
-            <TouchableOpacity
-              className={`px-5 py-2.5 rounded-full border ${
-                activeFilter === item
-                  ? "bg-green-500 border-green-500"
-                  : "bg-white border-green-100"
-              }`}
-              onPress={() => setActiveFilter(item)}
-            >
-              <Text
-                className={`text-base ${
-                  activeFilter === item ? "font-bold text-white" : "font-semibold text-gray-700"
-                }`}
+          renderItem={({ item }) => {
+            const active = activeFilter === item;
+            return (
+              <TouchableOpacity
+                className="px-5 py-2.5 rounded-full"
+                style={{
+                  backgroundColor: active ? tokens.primary : tokens.surface,
+                  borderWidth: 1,
+                  borderColor: active ? tokens.primary : tokens.border,
+                }}
+                onPress={() => setActiveFilter(item)}
               >
-                {item}
-              </Text>
-            </TouchableOpacity>
-          )}
+                <Text
+                  style={[typography.cardTitle, { color: active ? tokens.onPrimary : tokens.textPrimary }]}
+                >
+                  {item}
+                </Text>
+              </TouchableOpacity>
+            );
+          }}
         />
       </View>
 
@@ -178,13 +188,13 @@ export function AvailableGroupsScreen({
         keyExtractor={(item) => item.id}
         contentContainerStyle={{ padding: 24, paddingTop: 16 }}
         showsVerticalScrollIndicator={false}
-        ListEmptyComponent={EmptyState}
+        ListEmptyComponent={<EmptyState tokens={tokens} />}
         refreshControl={
           <RefreshControl
             refreshing={refreshing}
             onRefresh={onRefresh}
-            tintColor="#07B33B"
-            colors={["#07B33B"]}
+            tintColor={tokens.primary}
+            colors={[tokens.primary]}
           />
         }
         renderItem={({ item }) => (
@@ -193,6 +203,7 @@ export function AvailableGroupsScreen({
             onViewDetails={() =>
               navigation.navigate("GroupDetails", { groupId: item.id })
             }
+            tokens={tokens}
           />
         )}
       />

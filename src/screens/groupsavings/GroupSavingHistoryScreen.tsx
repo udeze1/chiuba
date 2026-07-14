@@ -4,6 +4,9 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import type { RootStackParamList } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 type TxType = "contribution" | "payout" | "emergency" | "bonus";
 
@@ -120,6 +123,12 @@ const FILTERS: { key: FilterType; label: string }[] = [
   { key: "bonus", label: "Bonuses" },
 ];
 
+// Transaction-type colors are a fixed category legend, not a theme accent —
+// they're also baked into Receipt screen route params (buildReceipt below),
+// which are static values that can't re-evaluate against a live theme once
+// navigated to. "Emergency" reuses the brand green since the Emergency Fund
+// is itself a green-branded feature; payout/bonus use the fixed gold "reward"
+// color from CLAUDE.md's brand palette (gold = reward/completion moments).
 const TYPE_CONFIG: Record<TxType, {
   icon: keyof typeof Ionicons.glyphMap;
   bg: string;
@@ -181,7 +190,7 @@ function buildReceipt(item: Transaction): RootStackParamList["Receipt"] {
   };
 }
 
-function TxRow({ item, onPress }: { item: Transaction; onPress: () => void }) {
+function TxRow({ item, onPress, tokens }: { item: Transaction; onPress: () => void; tokens: ThemeTokens }) {
   const cfg = TYPE_CONFIG[item.type];
   return (
     <TouchableOpacity
@@ -193,8 +202,8 @@ function TxRow({ item, onPress }: { item: Transaction; onPress: () => void }) {
         paddingVertical: 16,
         paddingHorizontal: 20,
         borderBottomWidth: 1,
-        borderBottomColor: "#F9FAFB",
-        backgroundColor: "#fff",
+        borderBottomColor: tokens.background,
+        backgroundColor: tokens.surface,
       }}
     >
       <View
@@ -212,25 +221,21 @@ function TxRow({ item, onPress }: { item: Transaction; onPress: () => void }) {
       </View>
 
       <View style={{ flex: 1 }}>
-        <Text style={{ fontSize: 15, fontWeight: "600", color: "#1F2937" }}>
+        <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
           {item.title}
         </Text>
-        <Text style={{ fontSize: 12, color: "#9CA3AF", marginTop: 3 }}>
+        <Text style={[typography.caption, { marginTop: 3, color: tokens.textSecondary }]}>
           {item.subtitle}
         </Text>
       </View>
 
       <View style={{ alignItems: "flex-end" }}>
         <Text
-          style={{
-            fontSize: 15,
-            fontWeight: "700",
-            color: item.credit ? "#07B33B" : "#1F2937",
-          }}
+          style={[typography.cardTitle, { fontSize: 15, color: item.credit ? tokens.success : tokens.textPrimary }]}
         >
           {item.credit ? "+" : "-"}₦{item.amount.toLocaleString()}
         </Text>
-        <Text style={{ fontSize: 11, color: "#9CA3AF", marginTop: 3 }}>
+        <Text style={[typography.caption, { fontSize: 11, marginTop: 3, color: tokens.textSecondary }]}>
           {item.date}
         </Text>
       </View>
@@ -241,6 +246,7 @@ function TxRow({ item, onPress }: { item: Transaction; onPress: () => void }) {
 export function GroupSavingHistoryScreen({
   navigation,
 }: RootStackScreenProps<"GroupSavingHistory">) {
+  const { tokens } = useTheme();
   const [activeFilter, setActiveFilter] = useState<FilterType>("All");
 
   const filtered =
@@ -254,7 +260,7 @@ export function GroupSavingHistoryScreen({
   const totalOut = filtered.filter((t) => !t.credit).reduce((s, t) => s + t.amount, 0);
 
   return (
-    <SafeAreaView style={{ flex: 1, backgroundColor: "#F9FAFB" }}>
+    <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
       {/* Header */}
       <View
         style={{
@@ -263,23 +269,16 @@ export function GroupSavingHistoryScreen({
           paddingHorizontal: 20,
           paddingTop: 8,
           paddingBottom: 14,
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderBottomWidth: 1,
-          borderBottomColor: "#F3F4F6",
+          borderBottomColor: tokens.border,
         }}
       >
         <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <Text
-          style={{
-            flex: 1,
-            textAlign: "center",
-            fontSize: 18,
-            fontWeight: "700",
-            color: "#0B5D2A",
-            marginRight: 24,
-          }}
+          style={[typography.screenTitle, { flex: 1, textAlign: "center", fontSize: 18, color: tokens.primaryDark, marginRight: 24 }]}
         >
           Transaction History
         </Text>
@@ -289,7 +288,7 @@ export function GroupSavingHistoryScreen({
       <View
         style={{
           flexDirection: "row",
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           paddingHorizontal: 20,
           paddingBottom: 16,
           gap: 12,
@@ -298,37 +297,37 @@ export function GroupSavingHistoryScreen({
         <View
           style={{
             flex: 1,
-            backgroundColor: "#EAF9EF",
+            backgroundColor: tokens.card,
             borderRadius: 14,
             padding: 14,
           }}
         >
-          <Text style={{ fontSize: 12, color: "#07B33B", fontWeight: "600", marginBottom: 4 }}>
+          <Text style={[typography.label, { fontSize: 12, color: tokens.primary, marginBottom: 4 }]}>
             Total received
           </Text>
-          <Text style={{ fontSize: 18, fontWeight: "800", color: "#0B5D2A" }}>
+          <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.primaryDark }]}>
             +₦{totalIn.toLocaleString()}
           </Text>
         </View>
         <View
           style={{
             flex: 1,
-            backgroundColor: "#F3F4F6",
+            backgroundColor: tokens.background,
             borderRadius: 14,
             padding: 14,
           }}
         >
-          <Text style={{ fontSize: 12, color: "#6B7280", fontWeight: "600", marginBottom: 4 }}>
+          <Text style={[typography.label, { fontSize: 12, color: tokens.textSecondary, marginBottom: 4 }]}>
             Total contributed
           </Text>
-          <Text style={{ fontSize: 18, fontWeight: "800", color: "#1F2937" }}>
+          <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.textPrimary }]}>
             -₦{totalOut.toLocaleString()}
           </Text>
         </View>
       </View>
 
       {/* Filters */}
-      <View style={{ backgroundColor: "#fff", borderBottomWidth: 1, borderBottomColor: "#F3F4F6" }}>
+      <View style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <SectionList
           horizontal
           sections={[{ title: "", data: [] }]}
@@ -348,15 +347,11 @@ export function GroupSavingHistoryScreen({
                       borderRadius: 17,
                       alignItems: "center",
                       justifyContent: "center",
-                      backgroundColor: isActive ? "#07B33B" : "#F3F4F6",
+                      backgroundColor: isActive ? tokens.primary : tokens.background,
                     }}
                   >
                     <Text
-                      style={{
-                        fontSize: 13,
-                        fontWeight: "600",
-                        color: isActive ? "#fff" : "#6B7280",
-                      }}
+                      style={[typography.label, { color: isActive ? tokens.onPrimary : tokens.textSecondary }]}
                     >
                       {f.label}
                     </Text>
@@ -374,7 +369,7 @@ export function GroupSavingHistoryScreen({
         sections={sections}
         keyExtractor={(item) => item.id}
         renderItem={({ item }) => (
-          <TxRow item={item} onPress={() => navigation.navigate("Receipt", buildReceipt(item))} />
+          <TxRow item={item} onPress={() => navigation.navigate("Receipt", buildReceipt(item))} tokens={tokens} />
         )}
         renderSectionHeader={({ section }) => (
           <View
@@ -382,10 +377,10 @@ export function GroupSavingHistoryScreen({
               paddingHorizontal: 20,
               paddingTop: 18,
               paddingBottom: 8,
-              backgroundColor: "#F9FAFB",
+              backgroundColor: tokens.background,
             }}
           >
-            <Text style={{ fontSize: 12, fontWeight: "700", color: "#9CA3AF", letterSpacing: 0.8 }}>
+            <Text style={[typography.smallLabel, { fontSize: 12, color: tokens.textSecondary, letterSpacing: 0.8 }]}>
               {section.title.toUpperCase()}
             </Text>
           </View>
@@ -394,8 +389,8 @@ export function GroupSavingHistoryScreen({
         contentContainerStyle={{ paddingBottom: 40 }}
         ListEmptyComponent={
           <View style={{ alignItems: "center", paddingTop: 60 }}>
-            <Ionicons name="receipt-outline" size={40} color="#D1D5DB" />
-            <Text style={{ fontSize: 16, fontWeight: "600", color: "#9CA3AF", marginTop: 16 }}>
+            <Ionicons name="receipt-outline" size={40} color={tokens.disabled} />
+            <Text style={[typography.cardTitle, { color: tokens.textSecondary, marginTop: 16 }]}>
               No transactions yet
             </Text>
           </View>

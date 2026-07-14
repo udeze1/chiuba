@@ -9,6 +9,8 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { CASHBACK_BALANCE, WALLET_BALANCE_BILLS } from "../../data/billsData";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export interface PaymentDetail {
   label: string;
@@ -32,6 +34,7 @@ export function PaymentModal({
   details,
   cashback,
 }: PaymentModalProps) {
+  const { tokens } = useTheme();
   const [useCashback, setUseCashback] = useState(true);
   const hasCashback = cashback > 0;
 
@@ -42,14 +45,15 @@ export function PaymentModal({
       presentationStyle="pageSheet"
       onRequestClose={onClose}
     >
-      <View className="flex-1 bg-white">
+      <View className="flex-1" style={{ backgroundColor: tokens.background }}>
         <View className="flex-row items-center justify-between px-6 pt-14 pb-2">
-          <Text className="text-lg font-medium text-gray-400">Pay</Text>
+          <Text style={[typography.sectionTitle, { color: tokens.textSecondary }]}>Pay</Text>
           <TouchableOpacity
             onPress={onClose}
-            className="h-10 w-10 rounded-full bg-gray-100 items-center justify-center"
+            className="h-10 w-10 rounded-full items-center justify-center"
+            style={{ backgroundColor: tokens.surface }}
           >
-            <Ionicons name="close" size={24} color="#111" />
+            <Ionicons name="close" size={24} color={tokens.textPrimary} />
           </TouchableOpacity>
         </View>
 
@@ -59,21 +63,20 @@ export function PaymentModal({
           contentContainerStyle={{ paddingBottom: 24 }}
         >
           <View className="items-center mt-4 mb-8">
-            <Text className="text-5xl font-bold text-gray-900">
+            <Text style={[typography.display, { fontSize: 40, lineHeight: 46, color: tokens.textPrimary }]}>
               ₦{amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
             </Text>
           </View>
 
-          <View className="bg-green-50 rounded-2xl p-5 mb-6 border border-green-100">
+          <View className="rounded-2xl p-5 mb-6" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
             {details.map((detail, i) => (
               <View
                 key={i}
-                className={`flex-row items-center justify-between py-3.5 ${
-                  i < details.length - 1 ? "border-b border-gray-200" : ""
-                }`}
+                className="flex-row items-center justify-between py-3.5"
+                style={i < details.length - 1 ? { borderBottomWidth: 1, borderBottomColor: tokens.border } : undefined}
               >
-                <Text className="text-base text-gray-500">{detail.label}</Text>
-                <Text className="text-base font-bold text-gray-900">
+                <Text style={[typography.body, { color: tokens.textSecondary }]}>{detail.label}</Text>
+                <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                   {detail.value}
                 </Text>
               </View>
@@ -84,51 +87,51 @@ export function PaymentModal({
             <>
               <View className="flex-row items-center justify-between mb-2">
                 <View>
-                  <Text className="text-base font-bold text-gray-900">
+                  <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                     Use Cashback
                   </Text>
-                  <Text className="text-sm text-gray-400">
+                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>
                     ₦{CASHBACK_BALANCE.toFixed(2)} available
                   </Text>
                 </View>
                 <Switch
                   value={useCashback}
                   onValueChange={setUseCashback}
-                  trackColor={{ false: "#E5E7EB", true: "#07B33B" }}
+                  trackColor={{ false: tokens.disabled, true: tokens.primary }}
                   thumbColor="#fff"
                 />
               </View>
-              <Text className="text-base font-bold text-green-500 mb-6">
+              <Text style={[typography.cardTitle, { color: tokens.primary, marginBottom: 24 }]}>
                 +₦{cashback} Cashback
               </Text>
             </>
           )}
 
-          <Text className="text-base font-bold text-gray-900 mb-3">
+          <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 12 }]}>
             Payment Method
           </Text>
-          <View className="flex-row items-center bg-green-50 rounded-2xl p-5 border-2 border-green-100">
-            <Ionicons name="wallet" size={24} color="#07B33B" />
+          <View className="flex-row items-center rounded-2xl p-5" style={{ backgroundColor: tokens.card, borderWidth: 2, borderColor: tokens.border }}>
+            <Ionicons name="wallet" size={24} color={tokens.primary} />
             <View className="flex-1 ml-4">
-              <Text className="text-base font-bold text-gray-900">
+              <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                 Available Balance
               </Text>
-              <Text className="text-sm text-gray-500">
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>
                 ₦{WALLET_BALANCE_BILLS.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
               </Text>
             </View>
-            <Ionicons name="checkmark-circle" size={28} color="#07B33B" />
+            <Ionicons name="checkmark-circle" size={28} color={tokens.primary} />
           </View>
         </ScrollView>
 
-        <View className="px-6 pb-10 pt-4 bg-white border-t border-gray-100">
+        <View className="px-6 pb-10 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
           <TouchableOpacity
-            className="bg-green-500 rounded-2xl py-5 items-center"
+            className="rounded-2xl py-5 items-center"
             onPress={onPay}
             activeOpacity={0.8}
-            style={{ shadowColor: "#07B33B", shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
+            style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
           >
-            <Text className="text-white text-lg font-bold">
+            <Text style={[typography.sectionTitle, { color: tokens.onPrimary }]}>
               Pay ₦{amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
             </Text>
           </TouchableOpacity>

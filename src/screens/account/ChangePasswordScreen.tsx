@@ -10,10 +10,13 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 export function ChangePasswordScreen({
   navigation,
 }: RootStackScreenProps<"ChangePassword">) {
+  const { tokens } = useTheme();
   const [currentPassword, setCurrentPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
@@ -40,19 +43,18 @@ export function ChangePasswordScreen({
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <View className="flex-row items-center px-5 pt-2 pb-3">
         <TouchableOpacity
           onPress={() => navigation.goBack()}
           activeOpacity={0.7}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
         <View className="flex-1 items-center mr-6">
           <Text
-            className="text-xl font-bold"
-            style={{ color: "#0B5D2A", fontStyle: "italic" }}
+            style={[typography.screenTitle, { color: tokens.primaryDark }]}
           >
             Change Password
           </Text>
@@ -68,27 +70,26 @@ export function ChangePasswordScreen({
         <View className="items-center pt-6 pb-4">
           <View
             className="h-16 w-16 rounded-full items-center justify-center mb-4"
-            style={{ backgroundColor: "#EAF9EF" }}
+            style={{ backgroundColor: tokens.card }}
           >
-            <Ionicons name="shield-outline" size={32} color="#0B5D2A" />
+            <Ionicons name="shield-outline" size={32} color={tokens.primaryDark} />
           </View>
           <Text
-            className="text-[15px] text-center px-10 mb-4"
-            style={{ color: "#6B7280" }}
+            style={[typography.body, { color: tokens.textSecondary, textAlign: "center", paddingHorizontal: 40, marginBottom: 16 }]}
           >
             Your security matters to us. Choose a password you'll remember.
           </Text>
           <View
             className="flex-row items-center rounded-full px-4 py-2"
-            style={{ backgroundColor: "#F3F4F6" }}
+            style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
           >
             <Ionicons
               name="time-outline"
               size={16}
-              color="#6B7280"
+              color={tokens.textSecondary}
               style={{ marginRight: 6 }}
             />
-            <Text className="text-[13px]" style={{ color: "#6B7280" }}>
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
               Last changed 3 months ago
             </Text>
           </View>
@@ -98,8 +99,7 @@ export function ChangePasswordScreen({
           {/* Current Password */}
           <View className="mb-5">
             <Text
-              className="text-[15px] font-bold mb-2"
-              style={{ color: "#1F2937" }}
+              style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 8 }]}
             >
               Current Password
             </Text>
@@ -107,18 +107,18 @@ export function ChangePasswordScreen({
               className="flex-row items-center rounded-xl px-4"
               style={{
                 borderWidth: 1,
-                borderColor: "#D4F0DD",
-                backgroundColor: "#FFFFFF",
+                borderColor: tokens.border,
+                backgroundColor: tokens.surface,
               }}
             >
               <TextInput
                 value={currentPassword}
                 onChangeText={setCurrentPassword}
                 placeholder="Enter current password"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 secureTextEntry={!showCurrent}
-                className="flex-1 py-4 text-[16px]"
-                style={{ color: "#1F2937" }}
+                className="flex-1 py-4"
+                style={[typography.cardTitle, { color: tokens.textPrimary }]}
               />
               <TouchableOpacity
                 onPress={() => setShowCurrent(!showCurrent)}
@@ -127,7 +127,7 @@ export function ChangePasswordScreen({
                 <Ionicons
                   name={showCurrent ? "eye-off-outline" : "eye-outline"}
                   size={22}
-                  color="#9CA3AF"
+                  color={tokens.textSecondary}
                 />
               </TouchableOpacity>
             </View>
@@ -136,8 +136,7 @@ export function ChangePasswordScreen({
           {/* New Password */}
           <View className="mb-5">
             <Text
-              className="text-[15px] font-bold mb-2"
-              style={{ color: "#1F2937" }}
+              style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 8 }]}
             >
               New Password
             </Text>
@@ -145,18 +144,18 @@ export function ChangePasswordScreen({
               className="flex-row items-center rounded-xl px-4"
               style={{
                 borderWidth: 1,
-                borderColor: "#D4F0DD",
-                backgroundColor: "#FFFFFF",
+                borderColor: tokens.border,
+                backgroundColor: tokens.surface,
               }}
             >
               <TextInput
                 value={newPassword}
                 onChangeText={setNewPassword}
                 placeholder="At least 8 characters"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 secureTextEntry={!showNew}
-                className="flex-1 py-4 text-[16px]"
-                style={{ color: "#1F2937" }}
+                className="flex-1 py-4"
+                style={[typography.cardTitle, { color: tokens.textPrimary }]}
               />
               <TouchableOpacity
                 onPress={() => setShowNew(!showNew)}
@@ -165,7 +164,7 @@ export function ChangePasswordScreen({
                 <Ionicons
                   name={showNew ? "eye-off-outline" : "eye-outline"}
                   size={22}
-                  color="#9CA3AF"
+                  color={tokens.textSecondary}
                 />
               </TouchableOpacity>
             </View>
@@ -174,8 +173,7 @@ export function ChangePasswordScreen({
           {/* Confirm New Password */}
           <View className="mb-8">
             <Text
-              className="text-[15px] font-bold mb-2"
-              style={{ color: "#1F2937" }}
+              style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 8 }]}
             >
               Confirm New Password
             </Text>
@@ -183,18 +181,18 @@ export function ChangePasswordScreen({
               className="flex-row items-center rounded-xl px-4"
               style={{
                 borderWidth: 1,
-                borderColor: "#D4F0DD",
-                backgroundColor: "#FFFFFF",
+                borderColor: tokens.border,
+                backgroundColor: tokens.surface,
               }}
             >
               <TextInput
                 value={confirmPassword}
                 onChangeText={setConfirmPassword}
                 placeholder="Re-enter new password"
-                placeholderTextColor="#9CA3AF"
+                placeholderTextColor={tokens.textSecondary}
                 secureTextEntry={!showConfirm}
-                className="flex-1 py-4 text-[16px]"
-                style={{ color: "#1F2937" }}
+                className="flex-1 py-4"
+                style={[typography.cardTitle, { color: tokens.textPrimary }]}
               />
               <TouchableOpacity
                 onPress={() => setShowConfirm(!showConfirm)}
@@ -203,7 +201,7 @@ export function ChangePasswordScreen({
                 <Ionicons
                   name={showConfirm ? "eye-off-outline" : "eye-outline"}
                   size={22}
-                  color="#9CA3AF"
+                  color={tokens.textSecondary}
                 />
               </TouchableOpacity>
             </View>
@@ -214,16 +212,15 @@ export function ChangePasswordScreen({
             onPress={handleUpdate}
             activeOpacity={0.8}
             className="rounded-2xl py-4 items-center mb-4"
-            style={{ backgroundColor: "#07B33B" }}
+            style={{ backgroundColor: tokens.primary }}
           >
-            <Text className="text-[17px] font-bold text-white">
+            <Text style={[typography.button, { color: tokens.onPrimary }]}>
               Update Password
             </Text>
           </TouchableOpacity>
 
           <Text
-            className="text-[13px] text-center"
-            style={{ color: "#6B7280" }}
+            style={[typography.secondaryBody, { color: tokens.textSecondary, textAlign: "center" }]}
           >
             Forgot your current password? Contact support for help.
           </Text>

@@ -13,6 +13,9 @@ import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { derivePassword, syntheticEmail, saveSession, savePinHash } from "../../lib/session";
+import { useTheme } from "../../theme/ThemeProvider";
+import type { ThemeTokens } from "../../theme/tokens";
+import { typography } from "../../theme/typography";
 
 const PIN_LENGTH = 4;
 
@@ -22,12 +25,14 @@ function PinRow({
   onChange,
   onComplete,
   inputRefs,
+  tokens,
 }: {
   label: string;
   value: string[];
   onChange: (digits: string[]) => void;
   onComplete?: () => void;
   inputRefs: React.MutableRefObject<(TextInput | null)[]>;
+  tokens: ThemeTokens;
 }) {
   function handleChange(text: string, index: number) {
     if (!/^\d*$/.test(text)) return;
@@ -53,7 +58,7 @@ function PinRow({
 
   return (
     <View>
-      <Text className="text-lg font-bold text-gray-900 mb-4">{label}</Text>
+      <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 16 }]}>{label}</Text>
       <View className="flex-row gap-3">
         {value.map((digit, i) => (
           <View key={i} className="relative">
@@ -61,12 +66,15 @@ function PinRow({
               ref={(ref) => {
                 inputRefs.current[i] = ref;
               }}
-              className={`h-16 w-14 rounded-2xl text-center text-2xl font-bold border-2 ${
-                digit
-                  ? "border-green-500 bg-green-50"
-                  : "border-gray-200 bg-gray-50"
-              }`}
-              style={{ color: "transparent" }}
+              className="h-16 w-14 rounded-2xl text-center"
+              style={{
+                fontSize: 24,
+                fontWeight: "700",
+                borderWidth: 2,
+                borderColor: digit ? tokens.primary : tokens.border,
+                backgroundColor: digit ? tokens.card : tokens.surface,
+                color: "transparent",
+              }}
               keyboardType="number-pad"
               maxLength={1}
               value={digit}
@@ -88,7 +96,7 @@ function PinRow({
                   width: 10,
                   height: 10,
                   borderRadius: 5,
-                  backgroundColor: "#111",
+                  backgroundColor: tokens.textPrimary,
                 }}
                 pointerEvents="none"
               />
@@ -104,6 +112,7 @@ export function CreatePinScreen({
   navigation,
   route,
 }: RootStackScreenProps<"CreatePin">) {
+  const { tokens } = useTheme();
   const { phoneNumber } = route.params;
   const [pin, setPin] = useState<string[]>(Array(PIN_LENGTH).fill(""));
   const [confirmPin, setConfirmPin] = useState<string[]>(
@@ -167,7 +176,7 @@ export function CreatePinScreen({
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : undefined}
@@ -177,20 +186,20 @@ export function CreatePinScreen({
             onPress={() => navigation.goBack()}
             className="h-10 w-10 items-center justify-center"
           >
-            <Ionicons name="arrow-back" size={26} color="#111" />
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
           </TouchableOpacity>
         </View>
 
         <View className="flex-1 px-6 pt-6">
           <View className="flex-row items-center justify-between">
-            <Text className="text-3xl font-bold text-gray-900">
+            <Text style={[typography.display, { color: tokens.textPrimary }]}>
               Create your PIN
             </Text>
-            <View className="h-11 w-11 rounded-xl bg-green-500 items-center justify-center">
-              <Ionicons name="lock-closed" size={22} color="#fff" />
+            <View className="h-11 w-11 rounded-xl items-center justify-center" style={{ backgroundColor: tokens.primary }}>
+              <Ionicons name="lock-closed" size={22} color={tokens.onPrimary} />
             </View>
           </View>
-          <Text className="text-base text-gray-500 mt-3">
+          <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 12 }]}>
             Create a 4-digit PIN to secure{"\n"}your Chiuba account.
           </Text>
 
@@ -204,6 +213,7 @@ export function CreatePinScreen({
               }}
               onComplete={() => confirmRefs.current[0]?.focus()}
               inputRefs={pinRefs}
+              tokens={tokens}
             />
           </View>
 
@@ -216,41 +226,39 @@ export function CreatePinScreen({
                 setError("");
               }}
               inputRefs={confirmRefs}
+              tokens={tokens}
             />
           </View>
 
           {error ? (
-            <Text className="text-red-500 text-sm mt-4">{error}</Text>
+            <Text style={[typography.secondaryBody, { color: tokens.error, marginTop: 16 }]}>{error}</Text>
           ) : null}
         </View>
 
         <View className="px-6 pb-8">
           <TouchableOpacity
-            className={`rounded-2xl py-5 items-center ${
-              isComplete ? "bg-green-500" : "bg-gray-200"
-            }`}
-            style={
-              isComplete
+            className="rounded-2xl py-5 items-center"
+            style={{
+              backgroundColor: isComplete ? tokens.primary : tokens.disabled,
+              ...(isComplete
                 ? {
-                    shadowColor: "#07B33B",
+                    shadowColor: tokens.primary,
                     shadowOpacity: 0.4,
                     shadowRadius: 10,
                     shadowOffset: { width: 0, height: 4 },
                     elevation: 6,
                   }
-                : undefined
-            }
+                : {}),
+            }}
             onPress={handleContinue}
             activeOpacity={isComplete ? 0.8 : 1}
             disabled={submitting}
           >
             {submitting ? (
-              <ActivityIndicator color="#fff" />
+              <ActivityIndicator color={tokens.onPrimary} />
             ) : (
               <Text
-                className={`text-lg font-bold ${
-                  isComplete ? "text-white" : "text-gray-400"
-                }`}
+                style={[typography.button, { color: isComplete ? tokens.onPrimary : tokens.textSecondary }]}
               >
                 Continue
               </Text>

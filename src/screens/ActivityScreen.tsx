@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useNavigation } from "@react-navigation/native";
@@ -6,6 +7,8 @@ import type { RootStackParamList } from "../navigation/types";
 import type { Transaction } from "../data/mockData";
 import { TransactionItem } from "../components/TransactionItem";
 import { RECENT_TRANSACTIONS } from "../data/mockData";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 function buildReceiptParams(txn: Transaction): RootStackParamList["Receipt"] {
   const isCredit = txn.type === "credit";
@@ -59,34 +62,48 @@ function buildReceiptParams(txn: Transaction): RootStackParamList["Receipt"] {
 
 export function ActivityScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { tokens } = useTheme();
+  const [activeFilter, setActiveFilter] = useState(0);
 
   const openReceipt = (txn: Transaction) => {
     navigation.navigate("Receipt", buildReceiptParams(txn));
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50">
-      <View className="bg-white px-5 pt-4 pb-4 border-b border-gray-100">
-        <Text className="text-xl font-bold text-[#0B5D2A]">Activity</Text>
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <View className="px-5 pt-4 pb-4" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
+        <Text style={[typography.screenTitle, { color: tokens.primaryDark }]}>Activity</Text>
       </View>
 
       <ScrollView className="flex-1" showsVerticalScrollIndicator={false}>
         <View className="mx-5 mt-4 flex-row gap-3 mb-5">
-          {["All", "Sent", "Received", "Bills"].map((filter, i) => (
-            <TouchableOpacity
-              key={filter}
-              className={`px-5 py-2.5 rounded-full border ${i === 0 ? "bg-green-500 border-green-500" : "bg-green-50 border-green-100"}`}
-            >
-              <Text className={`text-base ${i === 0 ? "font-bold text-white" : "font-semibold text-gray-700"}`}>
-                {filter}
-              </Text>
-            </TouchableOpacity>
-          ))}
+          {["All", "Sent", "Received", "Bills"].map((filter, i) => {
+            const isActive = activeFilter === i;
+            return (
+              <TouchableOpacity
+                key={filter}
+                className="px-5 py-2.5 rounded-full"
+                style={{
+                  borderWidth: 1,
+                  backgroundColor: isActive ? tokens.primary : tokens.card,
+                  borderColor: isActive ? tokens.primary : tokens.border,
+                }}
+                onPress={() => setActiveFilter(i)}
+              >
+                <Text
+                  style={[typography.cardTitle, { color: isActive ? tokens.onPrimary : tokens.textPrimary }]}
+                >
+                  {filter}
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
         </View>
 
         <View
-          className="mx-5 bg-white rounded-2xl p-5"
+          className="mx-5 rounded-2xl p-5"
           style={{
+            backgroundColor: tokens.surface,
             shadowColor: "#000",
             shadowOpacity: 0.06,
             shadowRadius: 12,
@@ -94,18 +111,19 @@ export function ActivityScreen() {
             elevation: 3,
           }}
         >
-          <Text className="text-sm font-bold text-[#6B7280] uppercase tracking-wide mb-3">Today</Text>
+          <Text className="uppercase" style={[typography.smallLabel, { marginBottom: 12, color: tokens.textSecondary }]}>Today</Text>
           {RECENT_TRANSACTIONS.slice(0, 2).map((txn, i) => (
             <View key={txn.id}>
               <TransactionItem item={txn} onPress={() => openReceipt(txn)} />
-              {i < 1 && <View className="h-px bg-gray-100 mx-1" />}
+              {i < 1 && <View className="h-px mx-1" style={{ backgroundColor: tokens.border }} />}
             </View>
           ))}
         </View>
 
         <View
-          className="mx-5 mt-4 bg-white rounded-2xl p-5"
+          className="mx-5 mt-4 rounded-2xl p-5"
           style={{
+            backgroundColor: tokens.surface,
             shadowColor: "#000",
             shadowOpacity: 0.06,
             shadowRadius: 12,
@@ -113,18 +131,19 @@ export function ActivityScreen() {
             elevation: 3,
           }}
         >
-          <Text className="text-sm font-bold text-[#6B7280] uppercase tracking-wide mb-3">Yesterday</Text>
+          <Text className="uppercase" style={[typography.smallLabel, { marginBottom: 12, color: tokens.textSecondary }]}>Yesterday</Text>
           {RECENT_TRANSACTIONS.slice(2, 4).map((txn, i) => (
             <View key={txn.id}>
               <TransactionItem item={txn} onPress={() => openReceipt(txn)} />
-              {i < 1 && <View className="h-px bg-gray-100 mx-1" />}
+              {i < 1 && <View className="h-px mx-1" style={{ backgroundColor: tokens.border }} />}
             </View>
           ))}
         </View>
 
         <View
-          className="mx-5 mt-4 bg-white rounded-2xl p-5 mb-6"
+          className="mx-5 mt-4 rounded-2xl p-5 mb-6"
           style={{
+            backgroundColor: tokens.surface,
             shadowColor: "#000",
             shadowOpacity: 0.06,
             shadowRadius: 12,
@@ -132,7 +151,7 @@ export function ActivityScreen() {
             elevation: 3,
           }}
         >
-          <Text className="text-sm font-bold text-[#6B7280] uppercase tracking-wide mb-3">Earlier</Text>
+          <Text className="uppercase" style={[typography.smallLabel, { marginBottom: 12, color: tokens.textSecondary }]}>Earlier</Text>
           {RECENT_TRANSACTIONS.slice(4).map((txn) => (
             <View key={txn.id}>
               <TransactionItem item={txn} onPress={() => openReceipt(txn)} />

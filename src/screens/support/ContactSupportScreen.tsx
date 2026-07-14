@@ -12,6 +12,8 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { useTheme } from "../../theme/ThemeProvider";
+import { typography } from "../../theme/typography";
 
 const TOPICS = [
   "Transactions & Payments",
@@ -71,6 +73,7 @@ export function ContactSupportScreen({
   navigation,
   route,
 }: RootStackScreenProps<"ContactSupport">) {
+  const { tokens } = useTheme();
   const initialTopic = route.params?.topic ?? "Transactions & Payments";
   const [selectedTopic, setSelectedTopic] = useState(initialTopic);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -97,7 +100,7 @@ export function ContactSupportScreen({
   };
 
   return (
-    <SafeAreaView className="flex-1 bg-white">
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <KeyboardAvoidingView
         className="flex-1"
         behavior={Platform.OS === "ios" ? "padding" : "height"}
@@ -110,7 +113,7 @@ export function ContactSupportScreen({
           activeOpacity={0.7}
           hitSlop={8}
         >
-          <Ionicons name="arrow-back" size={24} color="#1A1A1A" />
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
         </TouchableOpacity>
       </View>
 
@@ -122,36 +125,36 @@ export function ContactSupportScreen({
       >
         <View className="px-5">
           {/* Title */}
-          <Text className="text-[28px] font-bold" style={{ color: "#0B5D2A" }}>
+          <Text style={[typography.display, { fontSize: 28, lineHeight: 32, color: tokens.primaryDark }]}>
             Contact Support
           </Text>
-          <Text className="text-[15px] mt-1 mb-5" style={{ color: "#6B7280" }}>
+          <Text style={[typography.body, { marginTop: 4, marginBottom: 20, color: tokens.textSecondary }]}>
             Tell us how we can help
           </Text>
 
           {/* Security Banner */}
           <View
             className="flex-row items-center px-4 py-4 rounded-2xl mb-6"
-            style={{ backgroundColor: "#EAF9EF", borderWidth: 1, borderColor: "#D4F0DD" }}
+            style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
           >
             <View
               className="w-10 h-10 rounded-xl items-center justify-center mr-3"
-              style={{ backgroundColor: "#C3F0D2" }}
+              style={{ backgroundColor: tokens.primaryLight }}
             >
-              <Ionicons name="shield-checkmark-outline" size={20} color="#07B33B" />
+              <Ionicons name="shield-checkmark-outline" size={20} color={tokens.primary} />
             </View>
             <View className="flex-1">
-              <Text className="text-[15px] font-bold" style={{ color: "#0B5D2A" }}>
+              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.primaryDark }]}>
                 Your information is safe with us
               </Text>
-              <Text className="text-[13px] mt-0.5" style={{ color: "#6B7280" }}>
+              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
                 All tickets are encrypted and secure
               </Text>
             </View>
           </View>
 
           {/* Topic Dropdown */}
-          <Text className="text-[16px] font-bold mb-3" style={{ color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             What do you need help with?
           </Text>
 
@@ -160,25 +163,25 @@ export function ContactSupportScreen({
             onPress={() => setDropdownOpen(!dropdownOpen)}
             className="flex-row items-center justify-between px-4 py-4 rounded-2xl mb-1"
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderWidth: 1.5,
-              borderColor: dropdownOpen ? "#07B33B" : "#D4F0DD",
+              borderColor: dropdownOpen ? tokens.primary : tokens.border,
             }}
           >
-            <Text className="text-[15px]" style={{ color: "#1F2937" }}>
+            <Text style={[typography.body, { color: tokens.textPrimary }]}>
               {selectedTopic}
             </Text>
             <Ionicons
               name={dropdownOpen ? "chevron-up" : "chevron-down"}
               size={18}
-              color="#6B7280"
+              color={tokens.textSecondary}
             />
           </TouchableOpacity>
 
           {dropdownOpen && (
             <View
               className="rounded-2xl overflow-hidden mb-2"
-              style={{ borderWidth: 1, borderColor: "#D4F0DD" }}
+              style={{ borderWidth: 1, borderColor: tokens.border }}
             >
               {TOPICS.map((topic, index) => (
                 <TouchableOpacity
@@ -188,15 +191,14 @@ export function ContactSupportScreen({
                   className="px-4 py-4"
                   style={{
                     borderBottomWidth: index < TOPICS.length - 1 ? 1 : 0,
-                    borderBottomColor: "#F3F4F6",
+                    borderBottomColor: tokens.border,
                   }}
                 >
                   <Text
-                    className="text-[15px]"
-                    style={{
-                      color: topic === selectedTopic ? "#07B33B" : "#1F2937",
-                      fontWeight: topic === selectedTopic ? "700" : "400",
-                    }}
+                    style={[
+                      typography.body,
+                      { color: topic === selectedTopic ? tokens.primary : tokens.textPrimary, fontWeight: topic === selectedTopic ? "700" : "400" },
+                    ]}
                   >
                     {topic}
                   </Text>
@@ -206,7 +208,7 @@ export function ContactSupportScreen({
           )}
 
           {/* Issue Radio List */}
-          <Text className="text-[16px] font-bold mt-4 mb-3" style={{ color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { marginTop: 16, marginBottom: 12, color: tokens.textPrimary }]}>
             Please select an issue
           </Text>
 
@@ -219,31 +221,27 @@ export function ContactSupportScreen({
                 onPress={() => setSelectedIssue(issue)}
                 className="flex-row items-center px-4 py-4 mb-3 rounded-2xl"
                 style={{
-                  backgroundColor: isSelected ? "#EAF9EF" : "#fff",
+                  backgroundColor: isSelected ? tokens.card : tokens.surface,
                   borderWidth: 1.5,
-                  borderColor: isSelected ? "#07B33B" : "#D4F0DD",
+                  borderColor: isSelected ? tokens.primary : tokens.border,
                 }}
               >
                 <View
                   className="w-5 h-5 rounded-full items-center justify-center mr-3"
                   style={{
                     borderWidth: 2,
-                    borderColor: isSelected ? "#07B33B" : "#D1D5DB",
+                    borderColor: isSelected ? tokens.primary : tokens.disabled,
                   }}
                 >
                   {isSelected && (
                     <View
                       className="w-2.5 h-2.5 rounded-full"
-                      style={{ backgroundColor: "#07B33B" }}
+                      style={{ backgroundColor: tokens.primary }}
                     />
                   )}
                 </View>
                 <Text
-                  className="text-[15px]"
-                  style={{
-                    color: "#1F2937",
-                    fontWeight: isSelected ? "600" : "400",
-                  }}
+                  style={[typography.body, { color: tokens.textPrimary, fontWeight: isSelected ? "600" : "400" }]}
                 >
                   {issue}
                 </Text>
@@ -252,32 +250,31 @@ export function ContactSupportScreen({
           })}
 
           {/* Describe Issue */}
-          <Text className="text-[16px] font-bold mt-2 mb-3" style={{ color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { marginTop: 8, marginBottom: 12, color: tokens.textPrimary }]}>
             Describe your issue
           </Text>
           <View
             className="rounded-2xl px-4 pt-4 pb-3"
-            style={{ borderWidth: 1.5, borderColor: "#D4F0DD", backgroundColor: "#fff" }}
+            style={{ borderWidth: 1.5, borderColor: tokens.border, backgroundColor: tokens.surface }}
           >
             <TextInput
               multiline
               numberOfLines={5}
               placeholder="Tell us what happened..."
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               value={description}
               onChangeText={(t) => t.length <= 500 && setDescription(t)}
-              className="text-[15px]"
-              style={{ color: "#1F2937", minHeight: 100, textAlignVertical: "top" }}
+              style={[typography.body, { color: tokens.textPrimary, minHeight: 100, textAlignVertical: "top" }]}
             />
-            <Text className="text-[12px] text-right mt-2" style={{ color: "#9CA3AF" }}>
+            <Text style={[typography.caption, { textAlign: "right", marginTop: 8, color: tokens.textSecondary }]}>
               {description.length}/500
             </Text>
           </View>
 
           {/* Supporting Evidence */}
-          <Text className="text-[16px] font-bold mt-5 mb-3" style={{ color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { marginTop: 20, marginBottom: 12, color: tokens.textPrimary }]}>
             Add supporting evidence{" "}
-            <Text className="font-normal" style={{ color: "#6B7280" }}>
+            <Text style={{ fontWeight: "400", color: tokens.textSecondary }}>
               (optional)
             </Text>
           </Text>
@@ -286,37 +283,36 @@ export function ContactSupportScreen({
             className="items-center justify-center py-8 rounded-2xl mb-5"
             style={{
               borderWidth: 1.5,
-              borderColor: "#D4F0DD",
+              borderColor: tokens.border,
               borderStyle: "dashed",
             }}
           >
-            <Ionicons name="cloud-upload-outline" size={32} color="#9CA3AF" />
-            <Text className="text-[15px] font-semibold mt-3" style={{ color: "#1F2937" }}>
+            <Ionicons name="cloud-upload-outline" size={32} color={tokens.textSecondary} />
+            <Text style={[typography.cardTitle, { fontSize: 15, marginTop: 12, color: tokens.textPrimary }]}>
               Upload screenshot or receipt
             </Text>
-            <Text className="text-[13px] mt-1" style={{ color: "#6B7280" }}>
+            <Text style={[typography.secondaryBody, { marginTop: 4, color: tokens.textSecondary }]}>
               PNG, JPG or PDF (Max 5MB)
             </Text>
           </TouchableOpacity>
 
           {/* Transaction ID */}
-          <Text className="text-[16px] font-bold mb-3" style={{ color: "#1F2937" }}>
+          <Text style={[typography.cardTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Transaction ID{" "}
-            <Text className="font-normal" style={{ color: "#6B7280" }}>
+            <Text style={{ fontWeight: "400", color: tokens.textSecondary }}>
               (optional)
             </Text>
           </Text>
           <View
             className="rounded-2xl px-4 py-4 mb-8"
-            style={{ borderWidth: 1.5, borderColor: "#D4F0DD", backgroundColor: "#fff" }}
+            style={{ borderWidth: 1.5, borderColor: tokens.border, backgroundColor: tokens.surface }}
           >
             <TextInput
               placeholder="e.g. TXN1234567890"
-              placeholderTextColor="#9CA3AF"
+              placeholderTextColor={tokens.textSecondary}
               value={transactionId}
               onChangeText={setTransactionId}
-              className="text-[15px]"
-              style={{ color: "#1F2937" }}
+              style={[typography.body, { color: tokens.textPrimary }]}
             />
           </View>
 
@@ -325,11 +321,11 @@ export function ContactSupportScreen({
             activeOpacity={0.8}
             onPress={handleSubmit}
             className="py-4 rounded-2xl items-center mb-3"
-            style={{ backgroundColor: "#07B33B" }}
+            style={{ backgroundColor: tokens.primary }}
           >
-            <Text className="text-[17px] font-bold text-white">Submit Ticket</Text>
+            <Text style={[typography.button, { fontSize: 17, color: tokens.onPrimary }]}>Submit Ticket</Text>
           </TouchableOpacity>
-          <Text className="text-center text-[13px]" style={{ color: "#6B7280" }}>
+          <Text style={[typography.secondaryBody, { textAlign: "center", color: tokens.textSecondary }]}>
             We typically respond within 2-24 hours
           </Text>
         </View>

@@ -1,6 +1,8 @@
 import { View, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import type { Transaction } from "../data/mockData";
+import { useTheme } from "../theme/ThemeProvider";
+import { typography } from "../theme/typography";
 
 export function TransactionItem({
   item,
@@ -9,6 +11,7 @@ export function TransactionItem({
   item: Transaction;
   onPress?: () => void;
 }) {
+  const { tokens } = useTheme();
   const isCredit = item.type === "credit";
 
   return (
@@ -19,25 +22,25 @@ export function TransactionItem({
     >
       <View
         className="mr-4 h-12 w-12 items-center justify-center rounded-2xl"
-        style={{ backgroundColor: isCredit ? "#EAF9EF" : "#FFF3E0" }}
+        style={{ backgroundColor: isCredit ? tokens.card : "#FFF3E0" }}
       >
         <Ionicons
           name={isCredit ? "arrow-down" : "arrow-up"}
           size={20}
-          color={isCredit ? "#07B33B" : "#E65100"}
+          color={isCredit ? tokens.primary : "#E65100"}
         />
       </View>
       <View className="flex-1">
-        <Text className="text-base font-bold text-gray-900">{item.title}</Text>
-        <Text className="text-sm text-gray-500 mt-0.5">{item.subtitle}</Text>
+        <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{item.title}</Text>
+        <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>{item.subtitle}</Text>
       </View>
       <View className="items-end">
         <Text
-          className={`text-base font-bold ${isCredit ? "text-green-600" : "text-gray-900"}`}
+          style={[typography.cardTitle, { color: isCredit ? tokens.success : tokens.textPrimary }]}
         >
           {isCredit ? "+" : "-"}₦{item.amount}
         </Text>
-        <Text className="text-xs text-gray-400 mt-0.5">{item.time}</Text>
+        <Text style={[typography.caption, { color: tokens.textSecondary, marginTop: 2 }]}>{item.time}</Text>
       </View>
     </TouchableOpacity>
   );

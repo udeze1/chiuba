@@ -11,6 +11,9 @@ import { useState } from "react";
 import * as LocalAuthentication from "expo-local-authentication";
 import { generateReference } from "../data/mockData";
 import type { RootStackScreenProps } from "../navigation/types";
+import { useTheme } from "../theme/ThemeProvider";
+import type { ThemeTokens } from "../theme/tokens";
+import { typography } from "../theme/typography";
 
 const cardShadow = {
   shadowColor: "#000",
@@ -18,14 +21,6 @@ const cardShadow = {
   shadowRadius: 12,
   shadowOffset: { width: 0, height: 3 },
   elevation: 3,
-};
-
-const greenButtonShadow = {
-  shadowColor: "#07B33B",
-  shadowOpacity: 0.4,
-  shadowRadius: 10,
-  shadowOffset: { width: 0, height: 4 },
-  elevation: 6,
 };
 
 const PIN_LENGTH = 4;
@@ -41,6 +36,7 @@ export function TransferReviewScreen({
   navigation,
   route,
 }: RootStackScreenProps<"TransferReview">) {
+  const { tokens } = useTheme();
   const { type, bankName, accountNumber, accountName, amount, narration } = route.params;
   const [processing, setProcessing] = useState(false);
   const [pinModalVisible, setPinModalVisible] = useState(false);
@@ -111,18 +107,18 @@ export function TransferReviewScreen({
   }
 
   return (
-    <SafeAreaView className="flex-1 bg-gray-50" edges={["top"]}>
+    <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }} edges={["top"]}>
       {/* Header */}
-      <View className="bg-white border-b border-gray-100 px-5 pt-4 pb-4">
+      <View className="px-5 pt-4 pb-4" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <View className="flex-row items-center justify-between">
           <TouchableOpacity
             onPress={() => navigation.goBack()}
             className="h-11 w-11 items-center justify-center"
             hitSlop={8}
           >
-            <Ionicons name="arrow-back" size={26} color="#111827" />
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
           </TouchableOpacity>
-          <Text className="text-xl font-bold text-[#0B5D2A]">Review Transfer</Text>
+          <Text style={[typography.screenTitle, { color: tokens.primaryDark }]}>Review Transfer</Text>
           <View className="w-11" />
         </View>
       </View>
@@ -130,31 +126,32 @@ export function TransferReviewScreen({
       <View className="flex-1 px-5 pt-6">
         {/* Amount Display Card */}
         <View
-          className="bg-white rounded-2xl p-5 items-center mb-6"
-          style={cardShadow}
+          className="rounded-2xl p-5 items-center mb-6"
+          style={{ ...cardShadow, backgroundColor: tokens.surface }}
         >
-          <View className="h-20 w-20 rounded-full bg-green-50 items-center justify-center mb-4">
+          <View className="h-20 w-20 rounded-full items-center justify-center mb-4" style={{ backgroundColor: tokens.card }}>
             <Ionicons
               name={type === "chiuba" ? "send" : "business"}
               size={34}
-              color="#07B33B"
+              color={tokens.primary}
             />
           </View>
-          <Text className="text-base text-gray-500 mb-2">You are sending</Text>
-          <Text className="text-3xl font-bold text-gray-900">{formattedAmount}</Text>
+          <Text style={[typography.body, { marginBottom: 8, color: tokens.textSecondary }]}>You are sending</Text>
+          <Text style={[typography.display, { fontSize: 30, lineHeight: 36, color: tokens.textPrimary }]}>{formattedAmount}</Text>
         </View>
 
         {/* Detail Summary Card */}
-        <View className="bg-green-50 rounded-2xl p-5 border border-green-100">
-          <DetailRow label="To" value={accountName} />
+        <View className="rounded-2xl p-5" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+          <DetailRow label="To" value={accountName} tokens={tokens} />
           <DetailRow
             label={type === "chiuba" ? "CHiUBA ID" : "Account Number"}
             value={accountNumber}
+            tokens={tokens}
           />
-          {bankName && <DetailRow label="Bank" value={bankName} />}
-          {narration && <DetailRow label="Narration" value={narration} />}
-          <DetailRow label="Fee" value={fee} />
-          <View className="border-b border-gray-200 my-1" />
+          {bankName && <DetailRow label="Bank" value={bankName} tokens={tokens} />}
+          {narration && <DetailRow label="Narration" value={narration} tokens={tokens} />}
+          <DetailRow label="Fee" value={fee} tokens={tokens} />
+          <View style={{ borderBottomWidth: 1, borderBottomColor: tokens.border, marginVertical: 4 }} />
           <DetailRow
             label="Total"
             value={
@@ -163,6 +160,7 @@ export function TransferReviewScreen({
                 : `₦${(parseFloat(amount) + 10).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",")}`
             }
             bold
+            tokens={tokens}
           />
         </View>
 
@@ -170,20 +168,20 @@ export function TransferReviewScreen({
       </View>
 
       {/* Bottom Button */}
-      <View className="bg-white border-t border-gray-100 px-5 pb-8 pt-4">
+      <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
         <TouchableOpacity
-          className="rounded-2xl py-5 bg-green-500 flex-row items-center justify-center"
+          className="rounded-2xl py-5 flex-row items-center justify-center"
           onPress={handleAuth}
           disabled={processing}
           activeOpacity={0.8}
-          style={greenButtonShadow}
+          style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
         >
           {processing ? (
-            <ActivityIndicator color="white" />
+            <ActivityIndicator color={tokens.onPrimary} />
           ) : (
             <>
-              <Text className="text-lg font-bold text-white mr-2">Confirm Transfer</Text>
-              <Ionicons name="lock-closed" size={18} color="white" />
+              <Text style={[typography.button, { marginRight: 8, color: tokens.onPrimary }]}>Confirm Transfer</Text>
+              <Ionicons name="lock-closed" size={18} color={tokens.onPrimary} />
             </>
           )}
         </TouchableOpacity>
@@ -205,7 +203,7 @@ export function TransferReviewScreen({
         >
           <View
             style={{
-              backgroundColor: "#fff",
+              backgroundColor: tokens.surface,
               borderTopLeftRadius: 28,
               borderTopRightRadius: 28,
               paddingHorizontal: 28,
@@ -218,7 +216,7 @@ export function TransferReviewScreen({
               style={{
                 width: 40,
                 height: 4,
-                backgroundColor: "#E5E7EB",
+                backgroundColor: tokens.border,
                 borderRadius: 2,
                 alignSelf: "center",
                 marginBottom: 24,
@@ -235,10 +233,10 @@ export function TransferReviewScreen({
               }}
             >
               <View>
-                <Text style={{ fontSize: 19, fontWeight: "800", color: "#0B5D2A" }}>
+                <Text style={[typography.screenTitle, { fontSize: 19, color: tokens.primaryDark }]}>
                   Confirm with PIN
                 </Text>
-                <Text style={{ fontSize: 13, color: "#6B7280", marginTop: 3 }}>
+                <Text style={[typography.secondaryBody, { marginTop: 3, color: tokens.textSecondary }]}>
                   Enter your 4-digit transaction PIN
                 </Text>
               </View>
@@ -248,19 +246,19 @@ export function TransferReviewScreen({
                   height: 36,
                   width: 36,
                   borderRadius: 18,
-                  backgroundColor: "#F3F4F6",
+                  backgroundColor: tokens.background,
                   alignItems: "center",
                   justifyContent: "center",
                 }}
               >
-                <Ionicons name="close" size={20} color="#6B7280" />
+                <Ionicons name="close" size={20} color={tokens.textSecondary} />
               </TouchableOpacity>
             </View>
 
             {/* Amount reminder */}
             <View
               style={{
-                backgroundColor: "#EAF9EF",
+                backgroundColor: tokens.card,
                 borderRadius: 14,
                 paddingVertical: 12,
                 paddingHorizontal: 16,
@@ -270,9 +268,9 @@ export function TransferReviewScreen({
                 alignItems: "center",
               }}
             >
-              <Ionicons name="shield-checkmark-outline" size={18} color="#07B33B" />
+              <Ionicons name="shield-checkmark-outline" size={18} color={tokens.primary} />
               <Text
-                style={{ fontSize: 14, fontWeight: "600", color: "#0B5D2A", marginLeft: 10 }}
+                style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.primaryDark, marginLeft: 10 }]}
               >
                 Sending {formattedAmount} to {accountName}
               </Text>
@@ -288,7 +286,7 @@ export function TransferReviewScreen({
                       width: 14,
                       height: 14,
                       borderRadius: 7,
-                      backgroundColor: i < modalPin.length ? "#07B33B" : "#E5E7EB",
+                      backgroundColor: i < modalPin.length ? tokens.primary : tokens.disabled,
                       transform: [{ scale: i < modalPin.length ? 1.2 : 1 }],
                     }}
                   />
@@ -296,12 +294,7 @@ export function TransferReviewScreen({
               </View>
               {pinError ? (
                 <Text
-                  style={{
-                    fontSize: 13,
-                    color: "#DC2626",
-                    fontWeight: "600",
-                    marginTop: 10,
-                  }}
+                  style={[typography.secondaryBody, { color: tokens.error, fontWeight: "600", marginTop: 10 }]}
                 >
                   {pinError}
                 </Text>
@@ -338,7 +331,7 @@ export function TransferReviewScreen({
                             justifyContent: "center",
                           }}
                         >
-                          <Ionicons name="backspace-outline" size={24} color="#1F2937" />
+                          <Ionicons name="backspace-outline" size={24} color={tokens.textPrimary} />
                         </TouchableOpacity>
                       );
                     }
@@ -351,13 +344,13 @@ export function TransferReviewScreen({
                           width: 72,
                           height: 72,
                           borderRadius: 36,
-                          backgroundColor: "#F5F5F7",
+                          backgroundColor: tokens.background,
                           alignItems: "center",
                           justifyContent: "center",
                         }}
                       >
                         <Text
-                          style={{ fontSize: 24, fontWeight: "600", color: "#1F2937" }}
+                          style={[typography.screenTitle, { fontSize: 24, color: tokens.textPrimary }]}
                         >
                           {key}
                         </Text>
@@ -378,16 +371,18 @@ function DetailRow({
   label,
   value,
   bold,
+  tokens,
 }: {
   label: string;
   value: string;
   bold?: boolean;
+  tokens: ThemeTokens;
 }) {
   return (
-    <View className="flex-row items-center justify-between py-4 border-b border-gray-100 last:border-b-0">
-      <Text className="text-base text-gray-500">{label}</Text>
+    <View className="flex-row items-center justify-between py-4" style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}>
+      <Text style={[typography.body, { color: tokens.textSecondary }]}>{label}</Text>
       <Text
-        className={`text-base ${bold ? "font-bold text-gray-900" : "font-bold text-gray-900"}`}
+        style={[typography.cardTitle, { color: tokens.textPrimary }]}
       >
         {value}
       </Text>

@@ -2,6 +2,7 @@ import { createNativeStackNavigator } from "@react-navigation/native-stack";
 import { createBottomTabNavigator } from "@react-navigation/bottom-tabs";
 import { Ionicons } from "@expo/vector-icons";
 import { View, Text } from "react-native";
+import { useTheme } from "../theme/ThemeProvider";
 
 import { HomeScreen } from "../screens/HomeScreen";
 import { ActivityScreen } from "../screens/ActivityScreen";
@@ -51,6 +52,8 @@ import { NotificationsScreen } from "../screens/account/NotificationsScreen";
 import { HelpSupportScreen } from "../screens/support/HelpSupportScreen";
 import { ContactSupportScreen } from "../screens/support/ContactSupportScreen";
 import { MyTicketsScreen } from "../screens/support/MyTicketsScreen";
+import { ThemeScreen } from "../screens/account/ThemeScreen";
+import { AppearanceScreen } from "../screens/account/AppearanceScreen";
 
 import type { RootStackParamList, TabParamList } from "./types";
 
@@ -66,13 +69,19 @@ function TabIcon({
   focused: boolean;
   label: string;
 }) {
+  const { tokens } = useTheme();
   return (
     <View className="items-center pt-2">
-      <Ionicons name={name} size={24} color={focused ? "#07B33B" : "#BDBDBD"} />
+      <Ionicons name={name} size={24} color={focused ? tokens.primary : tokens.disabled} />
       <Text
         numberOfLines={1}
-        className={`text-xs mt-1.5 ${focused ? "text-green-600 font-bold" : "text-gray-400"}`}
-        style={{ width: 60, textAlign: "center" }}
+        className="text-xs mt-1.5"
+        style={{
+          width: 60,
+          textAlign: "center",
+          color: focused ? tokens.primaryDark : tokens.textSecondary,
+          fontWeight: focused ? "bold" : "normal",
+        }}
       >
         {label}
       </Text>
@@ -81,15 +90,16 @@ function TabIcon({
 }
 
 function MainTabs() {
+  const { tokens } = useTheme();
   return (
     <Tab.Navigator
       screenOptions={{
         headerShown: false,
         tabBarShowLabel: false,
         tabBarStyle: {
-          backgroundColor: "#fff",
+          backgroundColor: tokens.surface,
           borderTopWidth: 1,
-          borderTopColor: "#F5F5F5",
+          borderTopColor: tokens.border,
           height: 80,
           paddingBottom: 12,
           elevation: 0,
@@ -363,6 +373,16 @@ export function AppNavigator() {
       <Stack.Screen
         name="MyTickets"
         component={MyTicketsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ThemeSettings"
+        component={ThemeScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="AppearanceSettings"
+        component={AppearanceScreen}
         options={{ animation: "slide_from_right" }}
       />
     </Stack.Navigator>

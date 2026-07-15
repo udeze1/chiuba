@@ -19,6 +19,7 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
+import { radius } from "../../theme/spacing";
 
 type GroupDetail = {
   id: string;
@@ -400,7 +401,7 @@ export function GroupSettingsScreen({
                 activeOpacity={0.8}
                 onPress={handleSave}
                 disabled={saving}
-                style={{ backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 14, alignItems: "center", marginTop: 4, opacity: saving ? 0.6 : 1 }}
+                style={{ backgroundColor: tokens.primary, borderRadius: radius.full, paddingVertical: 14, alignItems: "center", marginTop: 4, opacity: saving ? 0.6 : 1 }}
               >
                 {saving ? <ActivityIndicator color={tokens.onPrimary} /> : <Text style={[typography.button, { color: tokens.onPrimary }]}>Save Changes</Text>}
               </TouchableOpacity>
@@ -422,7 +423,7 @@ export function GroupSettingsScreen({
               </View>
               <View className="flex-row gap-3 mb-3">
                 <TouchableOpacity
-                  className="flex-1 rounded-2xl py-3.5 items-center flex-row justify-center"
+                  className="flex-1 rounded-full py-3.5 items-center flex-row justify-center"
                   activeOpacity={0.7}
                   style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
                   onPress={handleCopyLink}
@@ -439,7 +440,7 @@ export function GroupSettingsScreen({
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  className="flex-1 rounded-2xl py-3.5 items-center flex-row justify-center"
+                  className="flex-1 rounded-full py-3.5 items-center flex-row justify-center"
                   activeOpacity={0.8}
                   style={{ backgroundColor: tokens.primary }}
                   onPress={handleShareLink}
@@ -485,7 +486,7 @@ export function GroupSettingsScreen({
                   activeOpacity={0.8}
                   onPress={handleSendInvite}
                   disabled={inviting}
-                  style={{ backgroundColor: tokens.primary, borderRadius: 14, paddingHorizontal: 20, paddingVertical: 14, opacity: inviting ? 0.6 : 1 }}
+                  style={{ backgroundColor: tokens.primary, borderRadius: radius.full, paddingHorizontal: 20, paddingVertical: 14, opacity: inviting ? 0.6 : 1 }}
                 >
                   {inviting ? <ActivityIndicator color={tokens.onPrimary} size="small" /> : <Text style={[typography.button, { color: tokens.onPrimary }]}>Invite</Text>}
                 </TouchableOpacity>
@@ -559,7 +560,7 @@ export function GroupSettingsScreen({
                 onPress={handleDissolve}
                 disabled={actioning}
                 style={{
-                  borderRadius: 14,
+                  borderRadius: radius.full,
                   paddingVertical: 14,
                   alignItems: "center",
                   borderWidth: 1,
@@ -589,7 +590,7 @@ export function GroupSettingsScreen({
                 onPress={handleLeave}
                 disabled={actioning}
                 style={{
-                  borderRadius: 14,
+                  borderRadius: radius.full,
                   paddingVertical: 14,
                   alignItems: "center",
                   borderWidth: 1,

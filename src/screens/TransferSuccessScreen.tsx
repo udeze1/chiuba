@@ -46,7 +46,7 @@ export function TransferSuccessScreen({
       {/* Bottom Pinned Buttons */}
       <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center mb-3"
+          className="rounded-full py-5 items-center mb-3"
           onPress={() => navigation.popToTop()}
           activeOpacity={0.8}
           style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
@@ -55,7 +55,7 @@ export function TransferSuccessScreen({
         </TouchableOpacity>
 
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center"
+          className="rounded-full py-5 items-center"
           style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
           activeOpacity={0.7}
           onPress={() =>

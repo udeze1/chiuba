@@ -112,7 +112,7 @@ export function ReferralScreen({ navigation }: RootStackScreenProps<"Referral">)
 
               <View className="w-full flex-row gap-3">
                 <TouchableOpacity
-                  className="flex-1 rounded-2xl py-4 items-center flex-row justify-center"
+                  className="flex-1 rounded-full py-4 items-center flex-row justify-center"
                   activeOpacity={0.7}
                   style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
                   onPress={handleCopy}
@@ -128,7 +128,7 @@ export function ReferralScreen({ navigation }: RootStackScreenProps<"Referral">)
                   </Text>
                 </TouchableOpacity>
                 <TouchableOpacity
-                  className="flex-1 rounded-2xl py-4 items-center flex-row justify-center"
+                  className="flex-1 rounded-full py-4 items-center flex-row justify-center"
                   activeOpacity={0.8}
                   style={{ backgroundColor: tokens.primary }}
                   onPress={handleShare}

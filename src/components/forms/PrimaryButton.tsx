@@ -34,7 +34,7 @@ export function PrimaryButton({ label, onPress, disabled, variant = "filled", si
       <Animated.View
         style={[
           {
-            borderRadius: radius.lg,
+            borderRadius: radius.full,
             paddingVertical: spacing.base,
             alignItems: "center",
             justifyContent: "center",

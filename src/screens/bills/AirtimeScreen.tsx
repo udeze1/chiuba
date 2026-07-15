@@ -216,7 +216,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                 />
               </View>
               <TouchableOpacity
-                className="rounded-2xl px-8 py-4"
+                className="rounded-full px-8 py-4"
                 style={{
                   backgroundColor: canPay ? tokens.primary : tokens.disabled,
                   ...(canPay

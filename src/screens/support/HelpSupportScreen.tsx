@@ -185,7 +185,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
           </View>
           <TouchableOpacity
             activeOpacity={0.8}
-            className="flex-row items-center justify-center mt-4 py-4 rounded-2xl"
+            className="flex-row items-center justify-center mt-4 py-4 rounded-full"
             style={{ backgroundColor: tokens.primary }}
           >
             <Ionicons name="chatbubble-outline" size={18} color={tokens.onPrimary} />

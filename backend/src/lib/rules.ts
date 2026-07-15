@@ -16,7 +16,10 @@ export const ENFORCEMENT_RULES = {
 } as const;
 
 // ── CBN Tier Limits (regulatory — always enforced) ────────────────────────────
-const CBN_LIMITS: Record<number, { dailyLimit: number; maxBalance: number | null }> = {
+// Exported so anything showing limits to the user (GET /wallet/account-limits)
+// reads the exact same numbers enforceRules() enforces against — never a
+// separate copy that could drift.
+export const CBN_LIMITS: Record<number, { dailyLimit: number; maxBalance: number | null }> = {
   1: { dailyLimit: 50_000,    maxBalance: 300_000 },
   2: { dailyLimit: 200_000,   maxBalance: 500_000 },
   3: { dailyLimit: 5_000_000, maxBalance: null },   // Tier 3 = unlimited balance
@@ -50,7 +53,7 @@ export type RuleResult = {
 
 // ── Data helpers ──────────────────────────────────────────────────────────────
 
-async function getUserKycTier(userId: string): Promise<number> {
+export async function getUserKycTier(userId: string): Promise<number> {
   const { data } = await supabase
     .from("kyc_profiles")
     .select("kyc_tier")

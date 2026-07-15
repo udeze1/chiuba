@@ -219,7 +219,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
 
         <View className="px-5 pb-6 pt-3" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
           <TouchableOpacity
-            className="rounded-2xl py-4 items-center"
+            className="rounded-full py-4 items-center"
             style={{
               backgroundColor: canPay ? tokens.primary : tokens.disabled,
               ...(canPay

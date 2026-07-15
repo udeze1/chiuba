@@ -348,7 +348,7 @@ export function ContactSupportScreen({
             activeOpacity={0.8}
             onPress={handleSubmit}
             disabled={submitting}
-            className="py-4 rounded-2xl items-center mb-3"
+            className="py-4 rounded-full items-center mb-3"
             style={{ backgroundColor: tokens.primary, opacity: submitting ? 0.7 : 1 }}
           >
             {submitting ? (

@@ -209,6 +209,23 @@ router.post("/verify-identity", async (req, res) => {
 
     await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
 
+    // Successful BVN/NIN verification is CBN Tier 1 — never downgrades an
+    // already-higher tier (e.g. admin-approved Tier 2/3 via POST /admin/kyc/:id/approve).
+    const { data: existingKyc } = await supabase
+      .from("kyc_profiles")
+      .select("kyc_tier")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (!existingKyc || (existingKyc.kyc_tier ?? 0) < 1) {
+      await supabase.from("kyc_profiles").upsert({
+        user_id:     userId,
+        kyc_tier:    1,
+        kyc_status:  "tier1_verified",
+        submitted_at: new Date().toISOString(),
+        approved_at:  new Date().toISOString(),
+      });
+    }
+
     let token: string | null = null;
     let refreshToken: string | null = null;
     if (email) {

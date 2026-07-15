@@ -146,7 +146,7 @@ export function HowItWorksScreen({
 
       <View className="px-5 pb-8">
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center"
+          className="rounded-full py-5 items-center"
           style={{
             backgroundColor: tokens.primary,
             shadowColor: tokens.primary,

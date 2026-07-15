@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   View,
   Text,
@@ -14,6 +14,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { usePrivacy } from "../theme/PrivacyProvider";
 import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
+import { apiRequest } from "../lib/apiClient";
 
 // ─── Circular progress ring (two-half D-shape rotation) ──────────────────────
 const CP_SIZE = 56;
@@ -539,6 +540,13 @@ export function PersonalProfileScreen({
   const { tokens } = useTheme();
   const { hideStats, setHideStats } = usePrivacy();
   const [pinVisible, setPinVisible] = useState(false);
+  const [currentTier, setCurrentTier] = useState<number | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ currentTier: number }>("/wallet/account-limits")
+      .then((data) => setCurrentTier(data.currentTier))
+      .catch((err) => console.error("[PROFILE] Failed to load account tier:", (err as Error).message));
+  }, []);
 
   function handleIdentityTap() {
     setPinVisible(true);
@@ -682,8 +690,10 @@ export function PersonalProfileScreen({
               </View>
             </View>
 
-            {/* Tier 2 card */}
-            <View
+            {/* Tier card */}
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={() => navigation.navigate("AccountLimits")}
               style={{
                 marginLeft: 10,
                 backgroundColor: tokens.background,
@@ -709,17 +719,17 @@ export function PersonalProfileScreen({
                 >
                   <Ionicons name="shield" size={16} color={tokens.primary} />
                 </View>
-                <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.primaryDark }]}>TIER 2</Text>
+                <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.primaryDark }]}>
+                  TIER {currentTier ?? "—"}
+                </Text>
               </View>
               <Text style={[typography.caption, { color: tokens.textSecondary, marginBottom: 6 }]}>
                 Trusted Member
               </Text>
-              <TouchableOpacity>
-                <Text style={[typography.smallLabel, { color: tokens.primary }]}>
-                  View Benefits &gt;
-                </Text>
-              </TouchableOpacity>
-            </View>
+              <Text style={[typography.smallLabel, { color: tokens.primary }]}>
+                View Benefits &gt;
+              </Text>
+            </TouchableOpacity>
           </View>
 
           {/* Stats row */}

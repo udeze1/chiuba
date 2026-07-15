@@ -170,7 +170,7 @@ export function TransferReviewScreen({
       {/* Bottom Button */}
       <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
         <TouchableOpacity
-          className="rounded-2xl py-5 flex-row items-center justify-center"
+          className="rounded-full py-5 flex-row items-center justify-center"
           onPress={handleAuth}
           disabled={processing}
           activeOpacity={0.8}

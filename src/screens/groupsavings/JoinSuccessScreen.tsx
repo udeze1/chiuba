@@ -91,7 +91,7 @@ export function JoinSuccessScreen({
 
       <View className="px-5 pb-8">
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center mb-3"
+          className="rounded-full py-5 items-center mb-3"
           style={{
             backgroundColor: tokens.primary,
             shadowColor: tokens.primary,
@@ -117,7 +117,7 @@ export function JoinSuccessScreen({
         </TouchableOpacity>
 
         <TouchableOpacity
-          className="rounded-2xl py-4 items-center"
+          className="rounded-full py-4 items-center"
           style={{ borderWidth: 2, borderColor: tokens.primary }}
           onPress={() =>
             navigation.reset({

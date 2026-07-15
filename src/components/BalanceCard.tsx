@@ -55,14 +55,14 @@ export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardPro
       {!compact && (
         <View className="flex-row items-center gap-3 mt-5">
           <TouchableOpacity
-            className="flex-1 flex-row items-center justify-center rounded-2xl py-3.5"
+            className="flex-1 flex-row items-center justify-center rounded-full py-3.5"
             style={{ backgroundColor: `${tokens.onPrimary}33` }}
           >
             <Ionicons name="add" size={18} color={tokens.onPrimary} />
             <Text style={[typography.button, { color: tokens.onPrimary, marginLeft: 6 }]}>Add Money</Text>
           </TouchableOpacity>
           <TouchableOpacity
-            className="flex-1 flex-row items-center justify-center rounded-2xl py-3.5"
+            className="flex-1 flex-row items-center justify-center rounded-full py-3.5"
             style={{ backgroundColor: `${tokens.onPrimary}33` }}
           >
             <Ionicons name="arrow-up" size={18} color={tokens.onPrimary} />

@@ -70,7 +70,7 @@ export function WelcomeScreen({
 
       <View className="px-6 pb-10">
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center mb-4"
+          className="rounded-full py-5 items-center mb-4"
           style={{
             backgroundColor: tokens.primary,
             shadowColor: tokens.primary,
@@ -88,7 +88,7 @@ export function WelcomeScreen({
         </TouchableOpacity>
 
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center"
+          className="rounded-full py-5 items-center"
           style={{ borderWidth: 2, borderColor: tokens.primary }}
           onPress={() => navigation.navigate("MainTabs", { screen: "Home" })}
           activeOpacity={0.8}

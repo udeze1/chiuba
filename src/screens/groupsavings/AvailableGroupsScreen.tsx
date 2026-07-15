@@ -76,7 +76,7 @@ function GroupCard({
       </View>
 
       <TouchableOpacity
-        className="flex-row items-center justify-center mt-4 py-3.5 rounded-2xl"
+        className="flex-row items-center justify-center mt-4 py-3.5 rounded-full"
         style={{ borderWidth: 2, borderColor: tokens.primary }}
         onPress={onViewDetails}
         activeOpacity={0.7}

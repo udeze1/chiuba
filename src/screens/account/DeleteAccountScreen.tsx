@@ -118,7 +118,7 @@ export function DeleteAccountScreen({ navigation }: RootStackScreenProps<"Delete
           <View className="flex-1" />
 
           <TouchableOpacity
-            className="rounded-2xl py-4 items-center mb-4"
+            className="rounded-full py-4 items-center mb-4"
             activeOpacity={0.8}
             style={{ backgroundColor: tokens.error }}
             onPress={() => setStep("pin")}

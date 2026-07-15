@@ -170,7 +170,7 @@ export function VerifyIdentityScreen({
 
         <View className="px-6 pb-8">
           <TouchableOpacity
-            className="rounded-2xl py-5 items-center"
+            className="rounded-full py-5 items-center"
             style={{
               backgroundColor: isValid ? tokens.primary : tokens.disabled,
               opacity: submitting ? 0.7 : 1,

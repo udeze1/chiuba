@@ -126,7 +126,7 @@ export function PaymentModal({
 
         <View className="px-6 pb-10 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
           <TouchableOpacity
-            className="rounded-2xl py-5 items-center"
+            className="rounded-full py-5 items-center"
             onPress={onPay}
             activeOpacity={0.8}
             style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}

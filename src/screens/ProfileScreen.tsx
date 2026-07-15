@@ -317,7 +317,7 @@ export function ProfileScreen() {
 
         <View className="mx-5 mt-6 mb-4">
           <TouchableOpacity
-            className="rounded-2xl py-4 items-center"
+            className="rounded-full py-4 items-center"
             activeOpacity={0.7}
             style={{ backgroundColor: `${tokens.error}1A` }}
             onPress={() => setShowLogoutModal(true)}
@@ -361,7 +361,7 @@ export function ProfileScreen() {
             </Text>
             <View className="flex-row gap-3">
               <TouchableOpacity
-                className="flex-1 rounded-2xl py-4 items-center"
+                className="flex-1 rounded-full py-4 items-center"
                 activeOpacity={0.7}
                 style={{ backgroundColor: tokens.card }}
                 onPress={() => setShowLogoutModal(false)}
@@ -370,7 +370,7 @@ export function ProfileScreen() {
                 <Text style={[typography.button, { color: tokens.textPrimary }]}>Cancel</Text>
               </TouchableOpacity>
               <TouchableOpacity
-                className="flex-1 rounded-2xl py-4 items-center"
+                className="flex-1 rounded-full py-4 items-center"
                 activeOpacity={0.7}
                 style={{ backgroundColor: tokens.error }}
                 onPress={handleLogout}

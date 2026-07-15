@@ -198,7 +198,7 @@ export function GroupDetailsScreen({
 
       <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center"
+          className="rounded-full py-5 items-center"
           style={{
             backgroundColor: tokens.primary,
             shadowColor: tokens.primary,

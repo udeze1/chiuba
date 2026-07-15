@@ -5,7 +5,7 @@ import { emitEvent } from "../lib/events";
 import { creditAccount, debitAccount, transferBetweenAccounts } from "../lib/ledger";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
-import { enforceRules } from "../lib/rules";
+import { enforceRules, getUserKycTier, CBN_LIMITS } from "../lib/rules";
 import {
   triggerLiquidityEvent,
   lockSettlementReserve,
@@ -54,6 +54,39 @@ router.get("/balance", async (req, res) => {
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch balance" });
+  }
+});
+
+// ─── GET /wallet/account-limits ────────────────────────────────────────────────
+// Powers the Account Limits screen — reads the same CBN_LIMITS/getUserKycTier
+// that enforceRules() enforces against, so what's shown can never drift from
+// what's actually allowed.
+router.get("/account-limits", async (req, res) => {
+  try {
+    const [account, tier, profileRes] = await Promise.all([
+      getUserAccount(req.userId),
+      getUserKycTier(req.userId),
+      supabase.from("profiles").select("full_name").eq("user_id", req.userId).maybeSingle(),
+    ]);
+
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+
+    const tiers = Object.entries(CBN_LIMITS)
+      .map(([tierNumber, limits]) => ({ tier: Number(tierNumber), ...limits }))
+      .sort((a, b) => a.tier - b.tier);
+
+    res.json({
+      success: true,
+      accountNumber: account.account_number,
+      fullName: profileRes.data?.full_name ?? null,
+      currentTier: tier,
+      tiers,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch account limits" });
   }
 });
 

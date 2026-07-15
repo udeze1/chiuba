@@ -211,7 +211,7 @@ export function ChangePasswordScreen({
           <TouchableOpacity
             onPress={handleUpdate}
             activeOpacity={0.8}
-            className="rounded-2xl py-4 items-center mb-4"
+            className="rounded-full py-4 items-center mb-4"
             style={{ backgroundColor: tokens.primary }}
           >
             <Text style={[typography.button, { color: tokens.onPrimary }]}>

@@ -128,7 +128,7 @@ export function GroupInvitePreviewScreen({ navigation, route }: RootStackScreenP
             ) : null}
 
             <TouchableOpacity
-              className="w-full rounded-2xl py-4 items-center mb-3"
+              className="w-full rounded-full py-4 items-center mb-3"
               activeOpacity={0.8}
               style={{ backgroundColor: tokens.primary, opacity: joining ? 0.7 : 1 }}
               onPress={handleJoin}

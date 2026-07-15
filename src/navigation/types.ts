@@ -78,6 +78,7 @@ export type RootStackParamList = {
   Betting: undefined;
   PersonalProfile: undefined;
   Referral: undefined;
+  AccountLimits: undefined;
   BvnNin: undefined;
   ChangePhone: undefined;
   ChangeEmail: undefined;

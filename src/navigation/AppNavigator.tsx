@@ -49,6 +49,7 @@ import { EditProfileScreen } from "../screens/account/EditProfileScreen";
 import { LinkedAccountsScreen } from "../screens/account/LinkedAccountsScreen";
 import { SecurityScreen } from "../screens/account/SecurityScreen";
 import { DeleteAccountScreen } from "../screens/account/DeleteAccountScreen";
+import { AccountLimitsScreen } from "../screens/account/AccountLimitsScreen";
 import { ChangePinScreen } from "../screens/account/ChangePinScreen";
 import { ChangePasswordScreen } from "../screens/account/ChangePasswordScreen";
 import { NotificationsScreen } from "../screens/account/NotificationsScreen";
@@ -368,6 +369,11 @@ export function AppNavigator({
       <Stack.Screen
         name="DeleteAccount"
         component={DeleteAccountScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="AccountLimits"
+        component={AccountLimitsScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

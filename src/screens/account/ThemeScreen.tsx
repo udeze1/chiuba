@@ -101,7 +101,7 @@ export function ThemeScreen({ navigation }: RootStackScreenProps<"ThemeSettings"
 
           <TouchableOpacity
             activeOpacity={0.8}
-            className="rounded-2xl py-4 items-center"
+            className="rounded-full py-4 items-center"
             style={{ backgroundColor: tokens.primary }}
           >
             <Text style={[typography.button, { color: tokens.onPrimary }]}>

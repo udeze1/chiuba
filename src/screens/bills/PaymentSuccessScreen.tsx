@@ -114,7 +114,7 @@ export function PaymentSuccessScreen({
 
       <View className="px-6 pb-8">
         <TouchableOpacity
-          className="rounded-2xl py-5 items-center mb-3"
+          className="rounded-full py-5 items-center mb-3"
           style={{ backgroundColor: tokens.primary }}
           onPress={() =>
             navigation.reset({

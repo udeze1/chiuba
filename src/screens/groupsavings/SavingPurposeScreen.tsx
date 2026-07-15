@@ -71,7 +71,8 @@ export function SavingPurposeScreen({
 
       <View className="flex-1 px-5 pt-8">
         <Text style={[typography.display, { fontSize: 30, lineHeight: 36, color: tokens.textPrimary }]}>
-          What are you{"\n"}saving for?
+          What are you{"\n"}
+          <Text style={{ color: tokens.primary }}>saving</Text> for?
         </Text>
         <Text style={[typography.body, { marginTop: 12, color: tokens.textSecondary }]}>
           Choose what matters most to you.

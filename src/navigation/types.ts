@@ -2,11 +2,15 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { CompositeScreenProps, NavigatorScreenParams } from "@react-navigation/native";
 
-export type StatementFilterKey = "all" | "sent" | "received" | "group_savings" | "bills";
+export type StatementCategoryKey =
+  | "all" | "transfers" | "group_savings" | "bills_utilities" | "airtime_data"
+  | "deposits" | "withdrawals" | "interest" | "charges_fees";
+
+export type StatementStatusKey = "all" | "successful" | "pending" | "failed" | "reversed";
 
 export type TabParamList = {
   Home: undefined;
-  Activity: { initialFilter?: StatementFilterKey } | undefined;
+  Activity: { initialFilter?: StatementCategoryKey } | undefined;
   Profile: undefined;
 };
 
@@ -70,6 +74,20 @@ export type RootStackParamList = {
     fields: Array<{ label: string; value: string; valueColor?: string }>;
     reference: string;
     timestamp: string;
+  };
+  TransactionDetails: {
+    transactionId: string;
+    reference: string | null;
+    amount: number;
+    isCredit: boolean;
+    status: StatementStatusKey;
+    category: StatementCategoryKey;
+    description: string;
+    counterparty: string | null;
+    feeAmount: number;
+    channel: string;
+    balanceAfter: number | null;
+    createdAt: string;
   };
   Airtime: undefined;
   Data: undefined;

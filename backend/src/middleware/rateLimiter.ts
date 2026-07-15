@@ -62,6 +62,20 @@ export const groupPayoutLimiter = rateLimit({
   message: { error: "Group payout rate limit exceeded. Only 1 payout per 10 minutes." },
 });
 
+// ── Statement generation — per USER ───────────────────────────────────────────
+// PDF/CSV generation is comparatively expensive (queries a full date range,
+// renders a document, encrypts, uploads) — bounded well below transfer-level
+// traffic. Duplicate-request prevention (statement_requests status check)
+// handles the "double-tap Continue" case; this handles sustained abuse.
+export const statementLimiter = rateLimit({
+  windowMs:     15 * 60 * 1000,
+  max:          5,
+  keyGenerator: userKey,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Too many statement requests. Please try again in 15 minutes." },
+});
+
 // ── Admin endpoints ────────────────────────────────────────────────────────────
 // Looser than auth but still bounded. Admin abuse has high blast radius.
 export const adminLimiter = rateLimit({

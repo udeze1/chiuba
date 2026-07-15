@@ -287,8 +287,11 @@ export function ActivityScreen({ navigation, route }: TabScreenProps<"Activity">
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
-      <View className="px-5 pt-4 pb-4" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
+      <View className="flex-row items-center justify-between px-5 pt-4 pb-4" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
         <Text style={[typography.screenTitle, { color: tokens.primaryDark }]}>Transaction History</Text>
+        <TouchableOpacity activeOpacity={0.7} onPress={() => navigation.navigate("DownloadStatement")} hitSlop={8}>
+          <Text style={[typography.button, { color: tokens.primary }]}>Download</Text>
+        </TouchableOpacity>
       </View>
 
       <View className="flex-row px-5 pt-4 pb-3" style={{ gap: 10 }}>

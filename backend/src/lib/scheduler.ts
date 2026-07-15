@@ -11,6 +11,7 @@ import { runCapacityPipeline } from "./capacity";
 import { runGroupBehaviorPipeline } from "./groupBehavior";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
+import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -141,6 +142,22 @@ const JOBS: JobDef[] = [
         errors: result.deadLettered > 0 ? [`${result.deadLettered} notification(s) dead-lettered — see notification_dead_letter`] : [],
       };
     },
+  },
+  {
+    name:        "statement_generation",
+    schedule:    "* * * * *",        // every minute — one pending request claimed per tick (see statementGenerator.ts)
+    timezone:    "Africa/Lagos",
+    description: "Download Statement: claim one pending statement_requests row, render + encrypt + upload, mark completed/failed",
+    timeoutMs:   60 * 1000,          // rendering a large PDF is the slow part; stay under the 1-minute cadence
+    run:         () => runStatementGeneration(),
+  },
+  {
+    name:        "statement_cleanup",
+    schedule:    "0 3 * * *",        // 3am WAT daily
+    timezone:    "Africa/Lagos",
+    description: "Delete expired statement files from storage and null the pointer (request row itself is never deleted — it's the audit trail)",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runStatementCleanup(),
   },
 ];
 

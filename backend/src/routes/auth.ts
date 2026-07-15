@@ -508,11 +508,15 @@ router.post("/verify-otp", async (req, res) => {
 // Returns the authenticated user's profile
 router.get("/me", authMiddleware, async (req, res) => {
   try {
+    // Split into separate queries rather than one PostgREST embed — accounts.owner_id
+    // is polymorphic (a user OR a group), so it carries no real foreign key for
+    // PostgREST to auto-detect, and embedding it here always failed with PGRST200
+    // ("no relationship found"), masked as a generic 404 by the check below. This
+    // route had no real caller until now, so the bug went unnoticed.
     const { data: user, error } = await supabase
       .from("users")
       .select(`
         id, phone_number, email, status, created_at,
-        accounts ( id, account_number, balance, currency, account_status ),
         identity_verification ( phone_verified, bvn_verified, nin_verified, verification_level, verification_status )
       `)
       .eq("id", req.userId)
@@ -523,7 +527,21 @@ router.get("/me", authMiddleware, async (req, res) => {
       return;
     }
 
-    res.json({ success: true, user });
+    // Verification state lives in Supabase Auth (email_confirmed_at), not our
+    // own users table — read once here so callers (e.g. Download Statement's
+    // "edit only if unverified" rule) don't each need their own admin lookup.
+    const [{ data: authUser }, { data: profile }, { data: account }] = await Promise.all([
+      supabase.auth.admin.getUserById(req.userId),
+      supabase.from("profiles").select("address").eq("user_id", req.userId).maybeSingle(),
+      supabase.from("accounts").select("id, account_number, balance, currency, account_status").eq("owner_id", req.userId).eq("owner_type", "user").maybeSingle(),
+    ]);
+
+    res.json({
+      success: true,
+      user: { ...user, accounts: account ? [account] : [] },
+      emailVerified: !!authUser?.user?.email_confirmed_at,
+      hasAddress: !!profile?.address,
+    });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to fetch profile";
     res.status(500).json({ error: message });

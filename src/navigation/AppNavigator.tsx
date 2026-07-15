@@ -35,6 +35,7 @@ import { AddMoneyGroupScreen } from "../screens/groupsavings/AddMoneyGroupScreen
 import { NotificationInboxScreen } from "../screens/NotificationInboxScreen";
 import { ReceiptScreen } from "../screens/ReceiptScreen";
 import { TransactionDetailsScreen } from "../screens/TransactionDetailsScreen";
+import { DownloadStatementScreen } from "../screens/DownloadStatementScreen";
 import { AirtimeScreen } from "../screens/bills/AirtimeScreen";
 import { DataScreen } from "../screens/bills/DataScreen";
 import { TvScreen } from "../screens/bills/TvScreen";
@@ -301,6 +302,11 @@ export function AppNavigator({
         name="TransactionDetails"
         component={TransactionDetailsScreen}
         options={{ animation: "slide_from_bottom" }}
+      />
+      <Stack.Screen
+        name="DownloadStatement"
+        component={DownloadStatementScreen}
+        options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
         name="Airtime"

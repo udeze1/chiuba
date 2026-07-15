@@ -15,9 +15,11 @@ import {
   markForecastFailed,
 } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
-import { transferLimiter } from "../middleware/rateLimiter";
+import { transferLimiter, statementLimiter } from "../middleware/rateLimiter";
 import { vfd } from "../lib/vfd";
 import { fetchStatementEntries, getAccountCreatedAt, summarize, type StatementCategory, type StatementStatus } from "../lib/statementData";
+import { decryptBuffer } from "../lib/statementEncryption";
+import { writeAuditLog } from "../lib/compliance";
 
 const router = Router();
 router.use(authMiddleware);
@@ -204,6 +206,176 @@ router.get("/statement", async (req, res) => {
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch statement" });
+  }
+});
+
+// ─── POST /wallet/statement/download-request ─────────────────────────────────
+// Kicks off async PDF/CSV generation (backend/src/lib/scheduler.ts's
+// statement_generation job does the actual work) — never generated inline,
+// since rendering + encrypting + uploading a large account's statement
+// shouldn't hold an HTTP connection open.
+// Body: { startDate, endDate (YYYY-MM-DD), category?, format, includeBalance?, includeAddress?, passwordProtect? }
+const MAX_STATEMENT_RANGE_DAYS = 366 * 2;
+
+router.post("/statement/download-request", statementLimiter, async (req, res) => {
+  const { startDate, endDate, category, format, includeBalance, includeAddress, passwordProtect } = req.body;
+
+  if (!startDate || !endDate || !format || (format !== "pdf" && format !== "csv")) {
+    res.status(400).json({ error: "startDate, endDate, and a valid format ('pdf' or 'csv') are required" });
+    return;
+  }
+  const start = new Date(startDate);
+  const end = new Date(endDate);
+  if (isNaN(start.getTime()) || isNaN(end.getTime()) || end < start) {
+    res.status(400).json({ error: "Invalid date range" });
+    return;
+  }
+  const rangeDays = (end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24);
+  if (rangeDays > MAX_STATEMENT_RANGE_DAYS) {
+    res.status(400).json({ error: "Statement range cannot exceed 2 years" });
+    return;
+  }
+  if (end > new Date()) {
+    res.status(400).json({ error: "End date cannot be in the future" });
+    return;
+  }
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+
+    // Duplicate-request prevention — one in-flight generation per user at a time.
+    const { data: existing } = await supabase
+      .from("statement_requests")
+      .select("id, status")
+      .eq("user_id", req.userId)
+      .in("status", ["pending", "processing"])
+      .maybeSingle();
+
+    if (existing) {
+      res.status(202).json({ success: true, requestId: existing.id, status: existing.status, duplicate: true });
+      return;
+    }
+
+    const { data: created, error: insertError } = await supabase
+      .from("statement_requests")
+      .insert({
+        user_id: req.userId,
+        account_id: account.id,
+        start_date: startDate,
+        end_date: endDate,
+        category: category ?? "all",
+        format,
+        include_balance: !!includeBalance,
+        include_address: !!includeAddress,
+        password_protect: !!passwordProtect,
+      })
+      .select("id, status")
+      .single();
+
+    if (insertError || !created) {
+      res.status(500).json({ error: "Failed to create statement request" });
+      return;
+    }
+
+    await writeAuditLog({
+      action: "statement_requested",
+      userId: req.userId,
+      entityId: created.id,
+      entityType: "statement_request",
+      metadata: { startDate, endDate, category: category ?? "all", format },
+    });
+
+    res.status(202).json({ success: true, requestId: created.id, status: created.status });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to request statement" });
+  }
+});
+
+// ─── GET /wallet/statement/download-request/:id ──────────────────────────────
+// Status poll. Never exposes another user's request — always scoped to req.userId.
+router.get("/statement/download-request/:id", async (req, res) => {
+  try {
+    const { data: request, error } = await supabase
+      .from("statement_requests")
+      .select("id, status, format, expires_at, error_message, requested_at, completed_at")
+      .eq("id", req.params.id)
+      .eq("user_id", req.userId)
+      .maybeSingle();
+
+    if (error || !request) {
+      res.status(404).json({ error: "Statement request not found" });
+      return;
+    }
+
+    const isExpired = request.status === "completed" && request.expires_at && new Date(request.expires_at) < new Date();
+
+    res.json({
+      success: true,
+      requestId: request.id,
+      status: isExpired ? "expired" : request.status,
+      format: request.format,
+      errorMessage: request.error_message,
+      requestedAt: request.requested_at,
+      completedAt: request.completed_at,
+      downloadUrl: request.status === "completed" && !isExpired ? `/wallet/statement/download-request/${request.id}/file` : null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check statement status" });
+  }
+});
+
+// ─── GET /wallet/statement/download-request/:id/file ─────────────────────────
+// Decrypts server-side and streams — the client never sees a raw storage URL
+// or the encryption key. Ownership + expiry re-checked here, not just at poll time.
+router.get("/statement/download-request/:id/file", async (req, res) => {
+  try {
+    const { data: request, error } = await supabase
+      .from("statement_requests")
+      .select("id, status, format, file_path, file_iv, expires_at, start_date, end_date")
+      .eq("id", req.params.id)
+      .eq("user_id", req.userId)
+      .maybeSingle();
+
+    if (error || !request) {
+      res.status(404).json({ error: "Statement request not found" });
+      return;
+    }
+    if (request.status !== "completed" || !request.file_path || !request.file_iv) {
+      res.status(409).json({ error: "Statement is not ready yet" });
+      return;
+    }
+    if (request.expires_at && new Date(request.expires_at) < new Date()) {
+      res.status(410).json({ error: "This statement has expired. Please request a new one." });
+      return;
+    }
+
+    const { data: fileData, error: downloadError } = await supabase.storage.from("statements").download(request.file_path);
+    if (downloadError || !fileData) {
+      res.status(500).json({ error: "Failed to retrieve statement file" });
+      return;
+    }
+
+    const encrypted = Buffer.from(await fileData.arrayBuffer());
+    const decrypted = decryptBuffer(encrypted, request.file_iv);
+
+    await writeAuditLog({
+      action: "statement_downloaded",
+      userId: req.userId,
+      entityId: request.id,
+      entityType: "statement_request",
+      metadata: { format: request.format },
+    });
+
+    const filename = `CHiUBA-Statement-${request.start_date}-to-${request.end_date}.${request.format}`;
+    res.setHeader("Content-Type", request.format === "pdf" ? "application/pdf" : "text/csv");
+    res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
+    res.send(decrypted);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to download statement" });
   }
 });
 

@@ -75,6 +75,7 @@ export type RootStackParamList = {
     reference: string;
     timestamp: string;
   };
+  DownloadStatement: undefined;
   TransactionDetails: {
     transactionId: string;
     reference: string | null;

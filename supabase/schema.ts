@@ -2176,6 +2176,53 @@ export type Database = {
         }
         Relationships: []
       }
+      group_health_snapshots: {
+        Row: {
+          band: string
+          composition_score: number | null
+          created_at: string
+          group_id: string
+          high_risk_members: number
+          id: string
+          low_risk_members: number
+          medium_risk_members: number
+          performance_score: number | null
+          score: number
+        }
+        Insert: {
+          band: string
+          composition_score?: number | null
+          created_at?: string
+          group_id: string
+          high_risk_members: number
+          id?: string
+          low_risk_members: number
+          medium_risk_members: number
+          performance_score?: number | null
+          score: number
+        }
+        Update: {
+          band?: string
+          composition_score?: number | null
+          created_at?: string
+          group_id?: string
+          high_risk_members?: number
+          id?: string
+          low_risk_members?: number
+          medium_risk_members?: number
+          performance_score?: number | null
+          score?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_health_snapshots_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       group_members: {
         Row: {
           consecutive_on_time: number | null
@@ -4179,6 +4226,81 @@ export type Database = {
         }
         Relationships: []
       }
+      statement_requests: {
+        Row: {
+          account_id: string
+          category: string
+          completed_at: string | null
+          end_date: string
+          error_message: string | null
+          expires_at: string | null
+          file_iv: string | null
+          file_path: string | null
+          format: string
+          id: string
+          include_address: boolean
+          include_balance: boolean
+          password_protect: boolean
+          requested_at: string
+          start_date: string
+          status: string
+          user_id: string
+        }
+        Insert: {
+          account_id: string
+          category?: string
+          completed_at?: string | null
+          end_date: string
+          error_message?: string | null
+          expires_at?: string | null
+          file_iv?: string | null
+          file_path?: string | null
+          format: string
+          id?: string
+          include_address?: boolean
+          include_balance?: boolean
+          password_protect?: boolean
+          requested_at?: string
+          start_date: string
+          status?: string
+          user_id: string
+        }
+        Update: {
+          account_id?: string
+          category?: string
+          completed_at?: string | null
+          end_date?: string
+          error_message?: string | null
+          expires_at?: string | null
+          file_iv?: string | null
+          file_path?: string | null
+          format?: string
+          id?: string
+          include_address?: boolean
+          include_balance?: boolean
+          password_protect?: boolean
+          requested_at?: string
+          start_date?: string
+          status?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "statement_requests_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "accounts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "statement_requests_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       str_reports: {
         Row: {
           created_at: string
@@ -5207,6 +5329,7 @@ export type Database = {
       users: {
         Row: {
           created_at: string | null
+          deleted_at: string | null
           email: string | null
           id: string
           identity_state: string | null
@@ -5216,6 +5339,7 @@ export type Database = {
         }
         Insert: {
           created_at?: string | null
+          deleted_at?: string | null
           email?: string | null
           id?: string
           identity_state?: string | null
@@ -5225,6 +5349,7 @@ export type Database = {
         }
         Update: {
           created_at?: string | null
+          deleted_at?: string | null
           email?: string | null
           id?: string
           identity_state?: string | null
@@ -5301,6 +5426,10 @@ export type Database = {
           p_referral_code: string
           p_user_id: string
         }
+        Returns: undefined
+      }
+      delete_user_account: {
+        Args: { p_tombstone_phone: string; p_user_id: string }
         Returns: undefined
       }
       process_ledger_credit: {
@@ -5460,6 +5589,23 @@ export type Database = {
         | "payout_provider_rejected"
         | "payout_provider_switched"
         | "payout_manual_review_required"
+        | "group_activated"
+        | "group_health_degraded"
+        | "streak_milestone"
+        | "group_frozen"
+        | "group_unfrozen"
+        | "account_frozen"
+        | "account_unfrozen"
+        | "fraud_flag_resolved"
+        | "trust_band_changed"
+        | "trust_score_declining"
+        | "support_ticket_created"
+        | "support_ticket_replied"
+        | "support_ticket_status_updated"
+        | "support_ticket_resolved"
+        | "member_invited"
+        | "member_removed"
+        | "group_leadership_changed"
       evidence_type:
         | "contribution_pattern"
         | "payout_behavior"
@@ -5896,6 +6042,23 @@ export const Constants = {
         "payout_provider_rejected",
         "payout_provider_switched",
         "payout_manual_review_required",
+        "group_activated",
+        "group_health_degraded",
+        "streak_milestone",
+        "group_frozen",
+        "group_unfrozen",
+        "account_frozen",
+        "account_unfrozen",
+        "fraud_flag_resolved",
+        "trust_band_changed",
+        "trust_score_declining",
+        "support_ticket_created",
+        "support_ticket_replied",
+        "support_ticket_status_updated",
+        "support_ticket_resolved",
+        "member_invited",
+        "member_removed",
+        "group_leadership_changed",
       ],
       evidence_type: [
         "contribution_pattern",

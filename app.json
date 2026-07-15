@@ -3,6 +3,7 @@
     "name": "chiuba",
     "slug": "chiuba",
     "version": "1.0.0",
+    "scheme": "chiuba",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",

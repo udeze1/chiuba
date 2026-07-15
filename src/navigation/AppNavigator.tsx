@@ -23,6 +23,7 @@ import { HowItWorksScreen } from "../screens/groupsavings/HowItWorksScreen";
 import { AvailableGroupsScreen } from "../screens/groupsavings/AvailableGroupsScreen";
 import { GroupDetailsScreen } from "../screens/groupsavings/GroupDetailsScreen";
 import { JoinGroupScreen } from "../screens/groupsavings/JoinGroupScreen";
+import { GroupInvitePreviewScreen } from "../screens/groupsavings/GroupInvitePreviewScreen";
 import { ReviewConfirmScreen } from "../screens/groupsavings/ReviewConfirmScreen";
 import { JoinSuccessScreen } from "../screens/groupsavings/JoinSuccessScreen";
 import { GroupDashboardScreen } from "../screens/groupsavings/GroupDashboardScreen";
@@ -41,12 +42,14 @@ import { BillsScreen } from "../screens/bills/BillsScreen";
 import { BettingScreen } from "../screens/bills/BettingScreen";
 import { PaymentSuccessScreen } from "../screens/bills/PaymentSuccessScreen";
 import { PersonalProfileScreen } from "../screens/PersonalProfileScreen";
+import { ReferralScreen } from "../screens/ReferralScreen";
 import { BvnNinScreen } from "../screens/account/BvnNinScreen";
 import { ChangePhoneScreen } from "../screens/account/ChangePhoneScreen";
 import { ChangeEmailScreen } from "../screens/account/ChangeEmailScreen";
 import { EditProfileScreen } from "../screens/account/EditProfileScreen";
 import { LinkedAccountsScreen } from "../screens/account/LinkedAccountsScreen";
 import { SecurityScreen } from "../screens/account/SecurityScreen";
+import { DeleteAccountScreen } from "../screens/account/DeleteAccountScreen";
 import { ChangePinScreen } from "../screens/account/ChangePinScreen";
 import { ChangePasswordScreen } from "../screens/account/ChangePasswordScreen";
 import { NotificationsScreen } from "../screens/account/NotificationsScreen";
@@ -151,9 +154,15 @@ function MainTabs() {
   );
 }
 
-export function AppNavigator() {
+export function AppNavigator({
+  initialRouteName,
+  initialPhoneNumber,
+}: {
+  initialRouteName?: keyof RootStackParamList;
+  initialPhoneNumber?: string;
+}) {
   return (
-    <Stack.Navigator screenOptions={{ headerShown: false }}>
+    <Stack.Navigator screenOptions={{ headerShown: false }} initialRouteName={initialRouteName ?? "Welcome"}>
       <Stack.Screen name="Welcome" component={WelcomeScreen} />
       <Stack.Screen
         name="Login"
@@ -179,6 +188,7 @@ export function AppNavigator() {
         name="CreatePin"
         component={CreatePinScreen}
         options={{ animation: "slide_from_right" }}
+        initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
       <Stack.Screen name="MainTabs" component={MainTabs} />
       <Stack.Screen
@@ -229,6 +239,11 @@ export function AppNavigator() {
       <Stack.Screen
         name="JoinGroup"
         component={JoinGroupScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="GroupInvitePreview"
+        component={GroupInvitePreviewScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
@@ -322,6 +337,11 @@ export function AppNavigator() {
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
+        name="Referral"
+        component={ReferralScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
         name="BvnNin"
         component={BvnNinScreen}
         options={{ animation: "slide_from_right" }}
@@ -349,6 +369,11 @@ export function AppNavigator() {
       <Stack.Screen
         name="Security"
         component={SecurityScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="DeleteAccount"
+        component={DeleteAccountScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

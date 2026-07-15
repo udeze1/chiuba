@@ -8,12 +8,14 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
 
 const TOPICS = [
   "Transactions & Payments",
@@ -22,6 +24,7 @@ const TOPICS = [
   "Savings & Groups",
   "Cards & Withdrawals",
   "KYC & Verification",
+  "Feedback & Suggestions",
 ];
 
 const ISSUES: Record<string, string[]> = {
@@ -67,6 +70,12 @@ const ISSUES: Record<string, string[]> = {
     "BVN not verified",
     "Other verification issue",
   ],
+  "Feedback & Suggestions": [
+    "General feedback",
+    "Feature request",
+    "App experience issue",
+    "Other feedback",
+  ],
 };
 
 export function ContactSupportScreen({
@@ -80,6 +89,7 @@ export function ContactSupportScreen({
   const [selectedIssue, setSelectedIssue] = useState(ISSUES[initialTopic][0]);
   const [description, setDescription] = useState("");
   const [transactionId, setTransactionId] = useState("");
+  const [submitting, setSubmitting] = useState(false);
 
   const handleTopicSelect = (topic: string) => {
     setSelectedTopic(topic);
@@ -87,16 +97,33 @@ export function ContactSupportScreen({
     setDropdownOpen(false);
   };
 
-  const handleSubmit = () => {
+  const handleSubmit = async () => {
     if (!description.trim()) {
       Alert.alert("Required", "Please describe your issue before submitting.");
       return;
     }
-    Alert.alert(
-      "Ticket Submitted",
-      "We typically respond within 2-24 hours. You can track your ticket in My Tickets.",
-      [{ text: "OK", onPress: () => navigation.navigate("MyTickets") }]
-    );
+    setSubmitting(true);
+    try {
+      await apiRequest("/support/tickets", {
+        method: "POST",
+        body: {
+          topic: selectedTopic,
+          issue: selectedIssue,
+          description: description.trim(),
+          transactionId: transactionId.trim() || undefined,
+        },
+      });
+      Alert.alert(
+        "Ticket Submitted",
+        "We typically respond within 2-24 hours. You can track your ticket in My Tickets.",
+        [{ text: "OK", onPress: () => navigation.navigate("MyTickets") }]
+      );
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't submit right now. Check your connection and try again.";
+      Alert.alert("Submission failed", message);
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -320,10 +347,15 @@ export function ContactSupportScreen({
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={handleSubmit}
+            disabled={submitting}
             className="py-4 rounded-2xl items-center mb-3"
-            style={{ backgroundColor: tokens.primary }}
+            style={{ backgroundColor: tokens.primary, opacity: submitting ? 0.7 : 1 }}
           >
-            <Text style={[typography.button, { fontSize: 17, color: tokens.onPrimary }]}>Submit Ticket</Text>
+            {submitting ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text style={[typography.button, { fontSize: 17, color: tokens.onPrimary }]}>Submit Ticket</Text>
+            )}
           </TouchableOpacity>
           <Text style={[typography.secondaryBody, { textAlign: "center", color: tokens.textSecondary }]}>
             We typically respond within 2-24 hours

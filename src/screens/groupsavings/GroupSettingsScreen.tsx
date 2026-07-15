@@ -7,11 +7,14 @@ import {
   ScrollView,
   Alert,
   ActivityIndicator,
+  Share,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import * as Clipboard from "expo-clipboard";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { getSession } from "../../lib/session";
+import { buildGroupInviteLink } from "../../lib/linkConfig";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
@@ -23,6 +26,7 @@ type GroupDetail = {
   location: string | null;
   status: string;
   contribution_amount: number;
+  invite_code: string | null;
 };
 
 type GroupMember = {
@@ -138,6 +142,8 @@ export function GroupSettingsScreen({
   const [inviting, setInviting] = useState(false);
   const [transferring, setTransferring] = useState(false);
   const [actioning, setActioning] = useState(false);
+  const [regeneratingLink, setRegeneratingLink] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
 
   const isLeader = yourRole === "leader";
   const isActive = group?.status === "active";
@@ -225,6 +231,52 @@ export function GroupSettingsScreen({
     } finally {
       setInviting(false);
     }
+  };
+
+  const handleCopyLink = async () => {
+    if (!group.invite_code) return;
+    await Clipboard.setStringAsync(buildGroupInviteLink(group.invite_code));
+    setLinkCopied(true);
+    setTimeout(() => setLinkCopied(false), 2000);
+  };
+
+  const handleShareLink = async () => {
+    if (!group.invite_code) return;
+    try {
+      await Share.share({
+        message: `Join "${group.name}" on CHiUBA: ${buildGroupInviteLink(group.invite_code)}`,
+      });
+    } catch {
+      // User cancelled the share sheet — nothing to do
+    }
+  };
+
+  const handleRegenerateLink = () => {
+    Alert.alert(
+      "Regenerate invite link?",
+      "The old link will stop working immediately. Anyone you already shared it with will need the new one.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Regenerate",
+          style: "destructive",
+          onPress: async () => {
+            setRegeneratingLink(true);
+            try {
+              const data = await apiRequest<{ inviteCode: string }>(`/groups/${groupId}/invite-link/regenerate`, {
+                method: "POST",
+              });
+              setGroup((prev) => (prev ? { ...prev, invite_code: data.inviteCode } : prev));
+            } catch (err) {
+              const message = err instanceof ApiError ? err.message : "Couldn't regenerate the link. Try again.";
+              Alert.alert("Couldn't regenerate link", message);
+            } finally {
+              setRegeneratingLink(false);
+            }
+          },
+        },
+      ]
+    );
   };
 
   const handleTransferLeadership = (member: GroupMember) => {
@@ -354,6 +406,60 @@ export function GroupSettingsScreen({
               </TouchableOpacity>
             )}
           </SectionCard>
+
+          {isLeader && (
+            <SectionCard title="Invite via Link" tokens={tokens}>
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 16 }]}>
+                Share this link — anyone who opens it can join {group.name} directly.
+              </Text>
+              <View
+                className="rounded-xl px-4 py-3 mb-4"
+                style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
+              >
+                <Text style={[typography.body, { color: tokens.textPrimary }]} numberOfLines={1}>
+                  {group.invite_code ? buildGroupInviteLink(group.invite_code) : "No invite link yet"}
+                </Text>
+              </View>
+              <View className="flex-row gap-3 mb-3">
+                <TouchableOpacity
+                  className="flex-1 rounded-2xl py-3.5 items-center flex-row justify-center"
+                  activeOpacity={0.7}
+                  style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
+                  onPress={handleCopyLink}
+                  disabled={!group.invite_code}
+                >
+                  <Ionicons
+                    name={linkCopied ? "checkmark" : "copy-outline"}
+                    size={16}
+                    color={linkCopied ? tokens.primary : tokens.textPrimary}
+                    style={{ marginRight: 6 }}
+                  />
+                  <Text style={[typography.button, { fontSize: 14, color: linkCopied ? tokens.primary : tokens.textPrimary }]}>
+                    {linkCopied ? "Copied!" : "Copy"}
+                  </Text>
+                </TouchableOpacity>
+                <TouchableOpacity
+                  className="flex-1 rounded-2xl py-3.5 items-center flex-row justify-center"
+                  activeOpacity={0.8}
+                  style={{ backgroundColor: tokens.primary }}
+                  onPress={handleShareLink}
+                  disabled={!group.invite_code}
+                >
+                  <Ionicons name="share-social-outline" size={16} color={tokens.onPrimary} style={{ marginRight: 6 }} />
+                  <Text style={[typography.button, { fontSize: 14, color: tokens.onPrimary }]}>Share</Text>
+                </TouchableOpacity>
+              </View>
+              <TouchableOpacity activeOpacity={0.7} onPress={handleRegenerateLink} disabled={regeneratingLink}>
+                {regeneratingLink ? (
+                  <ActivityIndicator color={tokens.error} size="small" />
+                ) : (
+                  <Text style={[typography.label, { color: tokens.error, textAlign: "center" }]}>
+                    Regenerate link
+                  </Text>
+                )}
+              </TouchableOpacity>
+            </SectionCard>
+          )}
 
           {isLeader && (
             <SectionCard title="Invite a Member" tokens={tokens}>

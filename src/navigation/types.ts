@@ -38,6 +38,7 @@ export type RootStackParamList = {
   AvailableGroups: undefined;
   GroupDetails: { groupId: string };
   JoinGroup: { groupId: string };
+  GroupInvitePreview: { inviteCode: string };
   ReviewConfirm: {
     groupId: string;
     payoutSlot: number;
@@ -75,12 +76,14 @@ export type RootStackParamList = {
   Bills: undefined;
   Betting: undefined;
   PersonalProfile: undefined;
+  Referral: undefined;
   BvnNin: undefined;
   ChangePhone: undefined;
   ChangeEmail: undefined;
   EditProfile: undefined;
   LinkedAccounts: undefined;
   Security: undefined;
+  DeleteAccount: undefined;
   ChangePin: undefined;
   ChangePassword: undefined;
   Notifications: undefined;

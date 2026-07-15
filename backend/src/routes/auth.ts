@@ -1,10 +1,73 @@
+import crypto from "crypto";
 import { Router } from "express";
 import { supabase, createAuthClient } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
 import { recordConsents, writeAuditLog } from "../lib/compliance";
 import { authMiddleware } from "../middleware/auth";
+import { generateUniqueCode } from "../lib/codes";
+import { getKYCProvider } from "../lib/kyc";
 
 const router = Router();
+
+// In mock/dev mode: auto-confirm phone/email so login works without real SMS
+// OTP or an email verification link. In production: require both.
+function isMockMode(): boolean {
+  return process.env.VFD_MOCK_MODE === "true" || process.env.NODE_ENV !== "production";
+}
+
+type CreateAccountResult =
+  | { success: true; userId: string; accountNumber: string; referralCode: string }
+  | { success: false; statusCode: number; error: string };
+
+// Shared by /auth/register and /auth/verify-identity — creates the Supabase
+// auth user + all application records (users, profiles, accounts, kyc, etc.)
+// atomically via the create_user_onboarding RPC, rolling back the auth user
+// if the RPC fails so no orphaned auth record is left behind.
+async function createUserAccount(input: {
+  phone: string;
+  email?: string | null;
+  password: string;
+  fullName?: string | null;
+}): Promise<CreateAccountResult> {
+  const { phone, email, password, fullName } = input;
+
+  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
+    phone,
+    email: email ?? undefined,
+    password,
+    phone_confirm: isMockMode(),
+    email_confirm: isMockMode() && !!email,
+  });
+
+  if (authError || !authData.user) {
+    return { success: false, statusCode: 400, error: authError?.message ?? "Failed to create auth user" };
+  }
+
+  const userId = authData.user.id;
+  const accountNumber = generateAccountNumber();
+  const referralCode = `CHB-${await generateUniqueCode(async (code) => {
+    const { data } = await supabase.from("profiles").select("user_id").eq("referral_code", `CHB-${code}`).maybeSingle();
+    return !!data;
+  })}`;
+
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { error: rpcError } = await (supabase as any).rpc("create_user_onboarding", {
+    p_user_id: userId,
+    p_phone: phone,
+    p_email: email ?? null,
+    p_full_name: fullName ?? null,
+    p_account_number: accountNumber,
+    p_referral_code: referralCode,
+  });
+
+  if (rpcError) {
+    // Application records failed — delete auth user to maintain consistency
+    await supabase.auth.admin.deleteUser(userId);
+    return { success: false, statusCode: 500, error: `Onboarding failed: ${rpcError.message}` };
+  }
+
+  return { success: true, userId, accountNumber, referralCode };
+}
 
 // POST /auth/register
 // Creates auth user + all application records atomically, returns session token
@@ -16,55 +79,19 @@ router.post("/register", async (req, res) => {
     return;
   }
 
-  // In mock/dev mode: auto-confirm phone so login works without real SMS OTP.
-  // In production: set phone_confirm: false and require OTP verification.
-  const isMockMode =
-    process.env.VFD_MOCK_MODE === "true" || process.env.NODE_ENV !== "production";
-
   try {
-    // 1. Create auth user
-    const { data: authData, error: authError } = await supabase.auth.admin.createUser({
-      phone,
-      email,
-      password,
-      phone_confirm: isMockMode,
-      // Auto-confirm email in mock/dev mode so email+password login works immediately.
-      // In production: false — require email verification link.
-      email_confirm: isMockMode && !!email,
-    });
-
-    if (authError || !authData.user) {
-      res.status(400).json({ error: authError?.message ?? "Failed to create auth user" });
+    const result = await createUserAccount({ phone, email, password, fullName });
+    if (!result.success) {
+      res.status(result.statusCode).json({ error: result.error });
       return;
     }
+    const { userId, accountNumber, referralCode } = result;
 
-    const userId = authData.user.id;
-    const accountNumber = generateAccountNumber();
-    const referralCode = `CHB-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-
-    // 2. Create all application records atomically (users, profiles, accounts, kyc, etc.)
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    const { error: rpcError } = await (supabase as any).rpc("create_user_onboarding", {
-      p_user_id: userId,
-      p_phone: phone,
-      p_email: email ?? null,
-      p_full_name: fullName ?? null,
-      p_account_number: accountNumber,
-      p_referral_code: referralCode,
-    });
-
-    if (rpcError) {
-      // Application records failed — delete auth user to maintain consistency
-      await supabase.auth.admin.deleteUser(userId);
-      res.status(500).json({ error: `Onboarding failed: ${rpcError.message}` });
-      return;
-    }
-
-    // 3. Sign in immediately to return a session token
+    // Sign in immediately to return a session token
     // Phone+password may require explicit Supabase config, so we use email+password (reliable in all configs)
     // If no email provided in dev mode, token is null — user must call /auth/login separately
     let token: string | null = null;
-    if (isMockMode && email) {
+    if (isMockMode() && email) {
       const { data: signInData } = await createAuthClient().auth.signInWithPassword({
         email,
         password,
@@ -72,7 +99,7 @@ router.post("/register", async (req, res) => {
       token = signInData?.session?.access_token ?? null;
     }
 
-    // 4. Record consents — fire-and-forget (never block registration on consent write)
+    // Record consents — fire-and-forget (never block registration on consent write)
     recordConsents({
       userId,
       policyVersion:           consents?.policyVersion ?? "1.0.0",
@@ -81,7 +108,7 @@ router.post("/register", async (req, res) => {
       marketingCommunications: consents?.marketingCommunications ?? false,
     }).catch(err => console.error("[COMPLIANCE] Consent recording failed:", (err as Error).message));
 
-    // 5. Emit audit event — only after confirmed full success
+    // Emit audit event — only after confirmed full success
     await emitEvent({
       eventType: "account_created",
       aggregateId: userId,
@@ -109,6 +136,148 @@ router.post("/register", async (req, res) => {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Registration failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /auth/verify-identity
+// Verifies BVN/NIN through the KYC provider abstraction (backend/src/lib/kyc) and,
+// only on success, creates the account using the provider-verified legal name —
+// the app never asks the user to type a name, and nothing is created on failure.
+router.post("/verify-identity", async (req, res) => {
+  const { type, value, phoneNumber, email } = req.body as {
+    type?: "BVN" | "NIN"; value?: string; phoneNumber?: string; email?: string;
+  };
+
+  if (!phoneNumber || !type || (type !== "BVN" && type !== "NIN")) {
+    res.status(400).json({ error: "phoneNumber and type ('BVN' or 'NIN') are required" });
+    return;
+  }
+  if (!value || !/^\d{11}$/.test(value)) {
+    res.status(400).json({ error: `${type} must be exactly 11 digits` });
+    return;
+  }
+
+  try {
+    const provider = getKYCProvider();
+    const result = type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value);
+
+    if (!result.success) {
+      res.status(422).json({ error: result.message ?? "We couldn't verify your identity. Please check your details and try again." });
+      return;
+    }
+
+    // Never stored, never returned — only used transiently below to sign in
+    // and issue a session. The PIN (set later via /auth/set-pin) becomes the
+    // account's real credential.
+    const placeholderPassword = crypto.randomBytes(24).toString("hex");
+
+    const accountResult = await createUserAccount({
+      phone: phoneNumber,
+      email,
+      password: placeholderPassword,
+      fullName: result.verifiedFullName,
+    });
+    if (!accountResult.success) {
+      res.status(accountResult.statusCode).json({ error: accountResult.error });
+      return;
+    }
+    const { userId, accountNumber, referralCode } = accountResult;
+
+    const valueHash = crypto.createHash("sha256").update(value).digest("hex");
+
+    await supabase.from("identity_verification").upsert({
+      user_id:             userId,
+      bvn_verified:        type === "BVN",
+      nin_verified:        type === "NIN",
+      provider:            "vfd",
+      provider_reference:  result.providerReference,
+      verification_level:  1,
+      verification_status: "verified",
+      updated_at:          new Date().toISOString(),
+    });
+
+    const checksTable = type === "BVN" ? "bvn_checks" : "nin_checks";
+    const hashColumn = type === "BVN" ? "bvn_hash" : "nin_hash";
+    await supabase.from(checksTable).insert({
+      user_id:      userId,
+      [hashColumn]: valueHash,
+      match_score:  result.matchScore ?? null,
+      provider:     "vfd",
+      status:       "verified",
+    });
+
+    await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
+
+    let token: string | null = null;
+    let refreshToken: string | null = null;
+    if (email) {
+      const { data: signInData } = await createAuthClient().auth.signInWithPassword({
+        email,
+        password: placeholderPassword,
+      });
+      token = signInData?.session?.access_token ?? null;
+      refreshToken = signInData?.session?.refresh_token ?? null;
+    }
+
+    await emitEvent({
+      eventType: "account_created",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { userId, accountNumber, phone: phoneNumber, referralCode },
+      initiatedBy: userId,
+      source: "onboarding",
+    });
+
+    await writeAuditLog({
+      action:     "kyc_verified",
+      userId,
+      entityId:   userId,
+      entityType: "user",
+      metadata:   { type, provider: "vfd", providerReference: result.providerReference, ip: req.ip ?? null },
+    });
+
+    res.status(201).json({
+      success:          true,
+      userId,
+      accountNumber,
+      referralCode,
+      token,
+      refreshToken,
+      verifiedFullName: result.verifiedFullName,
+      message:          "Identity verified and account created",
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Identity verification failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /auth/set-pin
+// Turns the placeholder-password account created at /auth/verify-identity into
+// one the user can actually log into with their real PIN. Body carries the
+// PIN-derived password (derivePassword() client-side) — the raw PIN itself
+// still never leaves the device.
+router.post("/set-pin", authMiddleware, async (req, res) => {
+  const { password } = req.body as { password?: string };
+
+  if (!password) {
+    res.status(400).json({ error: "password is required" });
+    return;
+  }
+
+  try {
+    const { error } = await supabase.auth.admin.updateUserById(req.userId, { password });
+    if (error) {
+      res.status(500).json({ error: `Failed to set PIN: ${error.message}` });
+      return;
+    }
+
+    await supabase.from("profiles").update({ pin_set: true }).eq("user_id", req.userId);
+
+    res.json({ success: true, message: "PIN set" });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to set PIN";
     res.status(500).json({ error: message });
   }
 });
@@ -353,6 +522,57 @@ router.post("/logout", authMiddleware, async (req, res) => {
     res.json({ success: true, message: "Logged out" });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Logout failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// DELETE /auth/account
+// Permanently revokes login access and scrubs PII. Never touches accounts.balance,
+// ledger_entries, transactions, or group_members — those stay intact for audit history
+// (CLAUDE.md: the ledger is immutable). Ban happens first since it's the step that
+// actually revokes access — public.users is our own mirror table, not the Supabase Auth
+// credential record, so scrubbing it alone would not stop a login.
+router.delete("/account", authMiddleware, async (req, res) => {
+  const userId = req.userId;
+
+  try {
+    const { error: banError } = await supabase.auth.admin.updateUserById(userId, {
+      ban_duration: "876000h", // ~100 years — effectively permanent
+    });
+
+    if (banError) {
+      res.status(500).json({ error: `Failed to revoke access: ${banError.message}` });
+      return;
+    }
+
+    const tombstonePhone = `deleted-${userId}`;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { error: rpcError } = await (supabase as any).rpc("delete_user_account", {
+      p_user_id: userId,
+      p_tombstone_phone: tombstonePhone,
+    });
+
+    if (rpcError) {
+      // Access is already revoked (the guarantee that matters most), but PII
+      // scrub failed — this is an audit gap that needs investigation, not a
+      // reason to tell the user deletion failed when they can no longer log in.
+      console.error("[AUDIT FAILURE] Account banned but PII scrub failed — requires investigation:", {
+        userId,
+        error: rpcError.message,
+      });
+    }
+
+    await writeAuditLog({
+      action:     "account_deleted",
+      userId,
+      entityId:   userId,
+      entityType: "user",
+      metadata:   { ip: req.ip ?? null, piiScrubFailed: !!rpcError },
+    });
+
+    res.json({ success: true, message: "Account deleted" });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Account deletion failed";
     res.status(500).json({ error: message });
   }
 });

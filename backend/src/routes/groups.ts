@@ -10,14 +10,21 @@ import { enforceRules } from "../lib/rules";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
 import { groupPayoutLimiter } from "../middleware/rateLimiter";
+import { generateUniqueCode } from "../lib/codes";
 
 const router = Router();
 router.use(authMiddleware);
 
 // ─── helpers ─────────────────────────────────────────────────────────────────
 
-export function generateInviteCode(): string {
-  return Math.random().toString(36).substring(2, 8).toUpperCase();
+// Secure + collision-checked — invite_code is looked up with `.single()` in
+// POST /groups/join, so a duplicate would be a real correctness bug, not just
+// a security nit.
+export async function generateInviteCode(): Promise<string> {
+  return generateUniqueCode(async (code) => {
+    const { data } = await supabase.from("groups").select("id").eq("invite_code", code).maybeSingle();
+    return !!data;
+  });
 }
 
 export function generateGroupAccountNumber(): string {
@@ -79,7 +86,7 @@ router.post("/create", async (req, res) => {
 
     const groupId = uuidv4();
     const poolAccountNumber = generateGroupAccountNumber();
-    const inviteCode = generateInviteCode();
+    const inviteCode = await generateInviteCode();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { error: rpcError } = await (supabase as any).rpc("create_group_with_pool", {
@@ -1003,6 +1010,94 @@ router.post("/:groupId/invite", async (req, res) => {
     res.status(201).json({ success: true, groupId, memberId, message: "Invitation sent" });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to invite member" });
+  }
+});
+
+// ─── POST /groups/:groupId/invite-link/regenerate ────────────────────────────
+// Leader-only. Invalidates the old shareable link — plain overwrite, no
+// separate revocation table needed since /groups/join looks up the current
+// invite_code column directly.
+router.post("/:groupId/invite-link/regenerate", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can regenerate the invite link" });
+      return;
+    }
+
+    const inviteCode = await generateInviteCode();
+
+    const { error } = await supabase.from("groups").update({ invite_code: inviteCode }).eq("id", groupId);
+    if (error) {
+      res.status(500).json({ error: `Failed to regenerate invite link: ${error.message}` });
+      return;
+    }
+
+    res.json({ success: true, inviteCode });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to regenerate invite link" });
+  }
+});
+
+// ─── GET /groups/invite/:code/preview ─────────────────────────────────────────
+// Any authenticated user — this is what a tapped invite link resolves to before
+// joining. Deliberately minimal (not the full GET /:groupId payload, which
+// 403s non-members and exposes financials).
+router.get("/invite/:code/preview", async (req, res) => {
+  const { code } = req.params;
+
+  try {
+    const { data: group, error } = await supabase
+      .from("groups")
+      .select("id, name, status, current_member_count, max_members")
+      .eq("invite_code", code)
+      .single();
+
+    if (error || !group) {
+      res.status(404).json({ error: "Invalid invitation link" });
+      return;
+    }
+    if (group.status !== "forming" && group.status !== "active") {
+      res.status(410).json({ error: "This invitation has expired" });
+      return;
+    }
+
+    const { data: leaderMember } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", group.id)
+      .eq("role", "leader")
+      .eq("status", "active")
+      .maybeSingle();
+
+    let leaderName = "CHiUBA group leader";
+    if (leaderMember) {
+      const { data: leaderProfile } = await supabase
+        .from("profiles")
+        .select("full_name")
+        .eq("user_id", leaderMember.user_id)
+        .maybeSingle();
+      leaderName = leaderProfile?.full_name ?? leaderName;
+    }
+
+    res.json({
+      success: true,
+      groupName: group.name,
+      leaderName,
+      memberCount: group.current_member_count ?? 0,
+      maxMembers: group.max_members,
+      status: group.status,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invitation" });
   }
 });
 

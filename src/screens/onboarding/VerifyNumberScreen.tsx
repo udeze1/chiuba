@@ -18,10 +18,10 @@ const OTP_LENGTH = 6;
 // Dev/mock-mode only: the backend's /auth/request-otp always returns this
 // fixed code (see backend/src/routes/auth.ts). There's no account row yet
 // for a brand-new signup, so /auth/verify-otp can't be called here — it
-// looks the user up by phone, which only exists after /auth/register runs
-// at the end of this flow (CreatePinScreen). This check is replaced by a
-// real server-verified OTP once NODE_ENV=production turns on Supabase's
-// passwordless phone+OTP path.
+// looks the user up by phone, which only exists after /auth/verify-identity
+// runs later in this flow (VerifyIdentityScreen, once BVN/NIN is verified).
+// This check is replaced by a real server-verified OTP once NODE_ENV=production
+// turns on Supabase's passwordless phone+OTP path.
 const MOCK_OTP = "000000";
 
 export function VerifyNumberScreen({

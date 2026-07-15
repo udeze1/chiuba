@@ -1,4 +1,5 @@
-import { View, Text, TouchableOpacity, ScrollView } from "react-native";
+import { useState } from "react";
+import { View, Text, TouchableOpacity, ScrollView, Modal, ActivityIndicator, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation } from "@react-navigation/native";
@@ -6,6 +7,8 @@ import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
+import { apiRequest } from "../lib/apiClient";
+import { clearSession } from "../lib/session";
 
 const PROFILE = {
   name: "Chiuba Okafor",
@@ -74,6 +77,26 @@ export function ProfileScreen() {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { tokens } = useTheme();
+  const [showLogoutModal, setShowLogoutModal] = useState(false);
+  const [loggingOut, setLoggingOut] = useState(false);
+
+  async function handleLogout() {
+    setLoggingOut(true);
+    try {
+      await apiRequest("/auth/logout", { method: "POST" }).catch(() => {
+        // Best-effort — logout must still succeed locally even if this call fails
+        // (offline, expired token, etc). The client dropping its token is what matters.
+      });
+      await clearSession();
+      setShowLogoutModal(false);
+      navigation.reset({ index: 0, routes: [{ name: "Welcome" }] });
+    } catch (err) {
+      console.error("[LOGOUT] Failed to clear local session:", (err as Error).message);
+      Alert.alert("Couldn't log out", "Something went wrong on this device. Please try again.");
+    } finally {
+      setLoggingOut(false);
+    }
+  }
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
@@ -215,6 +238,12 @@ export function ProfileScreen() {
             onPress={() => navigation.navigate("PersonalProfile")}
           />
           <SettingsItem
+            icon="gift-outline"
+            title="Invite Friends"
+            subtitle="Share your referral link"
+            onPress={() => navigation.navigate("Referral")}
+          />
+          <SettingsItem
             icon="shield-outline"
             title="Security"
             subtitle="PIN, password, biometrics"
@@ -271,6 +300,12 @@ export function ProfileScreen() {
             onPress={() => navigation.navigate("HelpSupport")}
           />
           <SettingsItem
+            icon="chatbubble-ellipses-outline"
+            title="Send Feedback"
+            subtitle="Suggestions, ideas, anything else"
+            onPress={() => navigation.navigate("ContactSupport", { topic: "Feedback & Suggestions" })}
+          />
+          <SettingsItem
             icon="document-text-outline"
             title="Terms & Conditions"
           />
@@ -285,13 +320,72 @@ export function ProfileScreen() {
             className="rounded-2xl py-4 items-center"
             activeOpacity={0.7}
             style={{ backgroundColor: `${tokens.error}1A` }}
+            onPress={() => setShowLogoutModal(true)}
           >
             <Text style={[typography.button, { color: tokens.error }]}>
               Log Out
             </Text>
           </TouchableOpacity>
+
+          <TouchableOpacity
+            className="items-center py-3"
+            activeOpacity={0.7}
+            onPress={() => navigation.navigate("DeleteAccount")}
+          >
+            <Text style={[typography.secondaryBody, { color: tokens.error }]}>
+              Delete Account
+            </Text>
+          </TouchableOpacity>
         </View>
       </ScrollView>
+
+      <Modal
+        visible={showLogoutModal}
+        transparent
+        animationType="fade"
+        onRequestClose={() => !loggingOut && setShowLogoutModal(false)}
+      >
+        <View
+          className="flex-1 items-center justify-center px-8"
+          style={{ backgroundColor: "rgba(0,0,0,0.4)" }}
+        >
+          <View
+            className="w-full rounded-3xl p-6"
+            style={{ backgroundColor: tokens.surface }}
+          >
+            <Text style={[typography.cardTitle, { fontSize: 19, color: tokens.textPrimary, marginBottom: 8 }]}>
+              Log out?
+            </Text>
+            <Text style={[typography.body, { color: tokens.textSecondary, marginBottom: 24 }]}>
+              You will need to sign in again to access your account.
+            </Text>
+            <View className="flex-row gap-3">
+              <TouchableOpacity
+                className="flex-1 rounded-2xl py-4 items-center"
+                activeOpacity={0.7}
+                style={{ backgroundColor: tokens.card }}
+                onPress={() => setShowLogoutModal(false)}
+                disabled={loggingOut}
+              >
+                <Text style={[typography.button, { color: tokens.textPrimary }]}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                className="flex-1 rounded-2xl py-4 items-center"
+                activeOpacity={0.7}
+                style={{ backgroundColor: tokens.error }}
+                onPress={handleLogout}
+                disabled={loggingOut}
+              >
+                {loggingOut ? (
+                  <ActivityIndicator color={tokens.onPrimary} />
+                ) : (
+                  <Text style={[typography.button, { color: tokens.onPrimary }]}>Log Out</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </SafeAreaView>
   );
 }

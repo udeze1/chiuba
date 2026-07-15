@@ -11,6 +11,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
+import { usePrivacy } from "../theme/PrivacyProvider";
 import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
 
@@ -536,6 +537,7 @@ export function PersonalProfileScreen({
   navigation,
 }: RootStackScreenProps<"PersonalProfile">) {
   const { tokens } = useTheme();
+  const { hideStats, setHideStats } = usePrivacy();
   const [pinVisible, setPinVisible] = useState(false);
 
   function handleIdentityTap() {
@@ -721,19 +723,32 @@ export function PersonalProfileScreen({
           </View>
 
           {/* Stats row */}
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", marginTop: 16 }}>
+            <TouchableOpacity
+              onPress={() => setHideStats(!hideStats)}
+              activeOpacity={0.7}
+              hitSlop={8}
+              style={{ flexDirection: "row", alignItems: "center" }}
+            >
+              <Ionicons name={hideStats ? "eye-off-outline" : "eye-outline"} size={16} color={tokens.textSecondary} />
+              <Text style={[typography.caption, { color: tokens.textSecondary, marginLeft: 4 }]}>
+                {hideStats ? "Show stats" : "Hide stats"}
+              </Text>
+            </TouchableOpacity>
+          </View>
           <View
             style={{
               flexDirection: "row",
               borderTopWidth: 1,
               borderTopColor: tokens.border,
-              marginTop: 16,
+              marginTop: 6,
               paddingTop: 14,
             }}
           >
             <StatCol icon="calendar-outline" label={"Member since"} value="May 2024" tokens={tokens} />
-            <StatCol icon="shield-checkmark-outline" label="Trust Score" value="85/100" tokens={tokens} />
+            <StatCol icon="shield-checkmark-outline" label="Trust Score" value={hideStats ? "••••" : "85/100"} tokens={tokens} />
             <StatCol icon="people-outline" label="Groups" value="7" tokens={tokens} />
-            <StatCol icon="swap-horizontal-outline" label="Transactions" value="124" last tokens={tokens} />
+            <StatCol icon="swap-horizontal-outline" label="Transactions" value={hideStats ? "••••" : "124"} last tokens={tokens} />
           </View>
 
           {/* Profile completion banner */}

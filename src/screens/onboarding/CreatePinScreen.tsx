@@ -12,7 +12,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-import { derivePassword, syntheticEmail, saveSession, savePinHash } from "../../lib/session";
+import { derivePassword, savePinHash } from "../../lib/session";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
@@ -138,29 +138,17 @@ export function CreatePinScreen({
 
     const pinValue = pin.join("");
     const password = derivePassword(phoneNumber, pinValue);
-    const email = syntheticEmail(phoneNumber);
 
     setSubmitting(true);
     try {
-      await apiRequest("/auth/register", {
+      // The account already exists by this point — created at the identity
+      // verification step (see VerifyIdentityScreen / POST /auth/verify-identity).
+      // This just turns its placeholder password into the real PIN-derived one.
+      await apiRequest("/auth/set-pin", {
         method: "POST",
-        auth: false,
-        body: { phone: phoneNumber, email, password, consents: { policyVersion: "1.0.0" } },
+        body: { password },
       });
 
-      // /auth/register doesn't reliably return a refresh token, so log in
-      // right after to get a full session (access + refresh).
-      const login = await apiRequest<{ token: string; refreshToken: string; userId: string }>(
-        "/auth/login",
-        { method: "POST", auth: false, body: { email, password } }
-      );
-
-      await saveSession({
-        accessToken: login.token,
-        refreshToken: login.refreshToken,
-        userId: login.userId,
-        phone: phoneNumber,
-      });
       await savePinHash(pinValue);
 
       navigation.reset({
@@ -168,7 +156,7 @@ export function CreatePinScreen({
         routes: [{ name: "MainTabs" }],
       });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't create your account. Check your connection and try again.";
+      const message = err instanceof ApiError ? err.message : "Couldn't save your PIN. Check your connection and try again.";
       setError(message);
     } finally {
       setSubmitting(false);

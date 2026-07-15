@@ -729,7 +729,7 @@ router.post("/groups/create-seeded", async (req, res) => {
 
     const groupId = uuidv4();
     const poolAccountNumber = generateGroupAccountNumber();
-    const inviteCode = generateInviteCode();
+    const inviteCode = await generateInviteCode();
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const { error: rpcError } = await (supabase as any).rpc("create_group_with_pool", {

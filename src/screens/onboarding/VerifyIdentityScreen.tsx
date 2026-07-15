@@ -6,12 +6,15 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { saveSession, syntheticEmail } from "../../lib/session";
 
 type Tab = "BVN" | "NIN";
 
@@ -24,14 +27,58 @@ export function VerifyIdentityScreen({
   const [activeTab, setActiveTab] = useState<Tab>("BVN");
   const [bvn, setBvn] = useState("");
   const [nin, setNin] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
 
   const currentValue = activeTab === "BVN" ? bvn : nin;
   const isValid = currentValue.replace(/\D/g, "").length === 11;
 
   function handleInput(text: string) {
     const digits = text.replace(/\D/g, "").slice(0, 11);
+    setError("");
     if (activeTab === "BVN") setBvn(digits);
     else setNin(digits);
+  }
+
+  async function handleContinue() {
+    if (!isValid || submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const data = await apiRequest<{
+        token: string | null;
+        refreshToken: string | null;
+        userId: string;
+      }>("/auth/verify-identity", {
+        method: "POST",
+        auth: false,
+        body: {
+          type: activeTab,
+          value: currentValue,
+          phoneNumber,
+          email: syntheticEmail(phoneNumber),
+        },
+      });
+
+      if (data.token && data.refreshToken) {
+        await saveSession({
+          accessToken: data.token,
+          refreshToken: data.refreshToken,
+          userId: data.userId,
+          phone: phoneNumber,
+        });
+      }
+
+      navigation.navigate("CreatePin", { phoneNumber });
+    } catch (err) {
+      const message =
+        err instanceof ApiError
+          ? err.message
+          : "Couldn't verify your identity. Check your connection and try again.";
+      setError(message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -99,6 +146,10 @@ export function VerifyIdentityScreen({
               maxLength={11}
             />
 
+            {error ? (
+              <Text style={[typography.secondaryBody, { color: tokens.error, marginTop: 10 }]}>{error}</Text>
+            ) : null}
+
             <View className="flex-row items-start rounded-2xl p-5 mt-5" style={{ backgroundColor: tokens.card }}>
               <Ionicons
                 name="call"
@@ -122,6 +173,7 @@ export function VerifyIdentityScreen({
             className="rounded-2xl py-5 items-center"
             style={{
               backgroundColor: isValid ? tokens.primary : tokens.disabled,
+              opacity: submitting ? 0.7 : 1,
               ...(isValid
                 ? {
                     shadowColor: tokens.primary,
@@ -132,18 +184,19 @@ export function VerifyIdentityScreen({
                   }
                 : {}),
             }}
-            onPress={() => {
-              if (isValid) {
-                navigation.navigate("CreatePin", { phoneNumber });
-              }
-            }}
+            onPress={handleContinue}
             activeOpacity={isValid ? 0.8 : 1}
+            disabled={!isValid || submitting}
           >
-            <Text
-              style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
-            >
-              Continue
-            </Text>
+            {submitting ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text
+                style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
+              >
+                Continue
+              </Text>
+            )}
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>

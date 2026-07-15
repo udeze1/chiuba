@@ -19,6 +19,7 @@ import groupRoutes from "./routes/groups";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
 import supportRoutes from "./routes/support";
+import referralRoutes from "./routes/referrals";
 import { processPendingEvents, getPendingEventCount } from "./lib/eventProcessor";
 import {
   runTreasurySnapshot,
@@ -1083,6 +1084,7 @@ app.use("/utilities", utilitiesRoutes);
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);
+app.use("/referrals", referralRoutes);
 
 // ── Layer 19: Global error handler (must be last middleware registered) ────────
 app.use(globalErrorHandler);

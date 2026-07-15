@@ -511,7 +511,7 @@ export function GroupDashboardScreen({
         <View className="px-5 pt-4">
           <BalanceCard
             onAdd={() => navigation.navigate("AddMoneyGroup")}
-            onHistory={() => navigation.navigate("GroupSavingHistory")}
+            onHistory={() => navigation.navigate("MainTabs", { screen: "Activity", params: { initialFilter: "group_savings" } })}
             tokens={tokens}
           />
           <ContributionBanner onAddMoney={() => navigation.navigate("AddMoneyGroup")} tokens={tokens} />

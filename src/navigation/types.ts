@@ -2,9 +2,11 @@ import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { CompositeScreenProps, NavigatorScreenParams } from "@react-navigation/native";
 
+export type StatementFilterKey = "all" | "sent" | "received" | "group_savings" | "bills";
+
 export type TabParamList = {
   Home: undefined;
-  Activity: undefined;
+  Activity: { initialFilter?: StatementFilterKey } | undefined;
   Profile: undefined;
 };
 
@@ -57,7 +59,6 @@ export type RootStackParamList = {
   EmergencyFund: { groupId: string };
   AddMoneyGroup: undefined;
   NotificationInbox: undefined;
-  GroupSavingHistory: undefined;
   Receipt: {
     transactionType: string;
     amount: string;

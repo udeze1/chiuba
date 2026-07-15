@@ -124,6 +124,107 @@ router.get("/ledger", async (req, res) => {
   }
 });
 
+// ─── GET /wallet/statement ────────────────────────────────────────────────────
+// The user-facing financial statement — every ledger movement on their account
+// for a given month, across BOTH daily-utility and group-savings products,
+// since both write through the same account ledger. Reads by account_id (not
+// transactions.initiated_by) because a group payout's initiator is the group
+// leader, not the recipient — account_id is the only correct lens for "what
+// happened to *my* money."
+// Query params: ?month=1-12&year=YYYY (defaults to current month)
+type StatementCategory = "sent" | "received" | "group_savings" | "bills";
+
+router.get("/statement", async (req, res) => {
+  const now = new Date();
+  const month = Math.min(12, Math.max(1, parseInt(req.query.month as string) || now.getMonth() + 1));
+  const year = parseInt(req.query.year as string) || now.getFullYear();
+
+  const rangeStart = new Date(Date.UTC(year, month - 1, 1)).toISOString();
+  const rangeEnd = new Date(Date.UTC(year, month, 1)).toISOString();
+
+  try {
+    const account = await getUserAccount(req.userId);
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+
+    const { data: entries, error: entriesError } = await supabase
+      .from("ledger_entries")
+      .select("id, entry_type, amount, balance_after, description, created_at, transaction_id, metadata")
+      .eq("account_id", account.id)
+      .gte("created_at", rangeStart)
+      .lt("created_at", rangeEnd)
+      .order("created_at", { ascending: false })
+      .limit(500);
+
+    if (entriesError) {
+      res.status(500).json({ error: "Failed to fetch statement" });
+      return;
+    }
+
+    const transactionIds = [...new Set((entries ?? []).map((e) => e.transaction_id))];
+    const { data: transactions } = transactionIds.length
+      ? await supabase
+          .from("transactions")
+          .select("id, transaction_type, reference, metadata")
+          .in("id", transactionIds)
+      : { data: [] as never[] };
+
+    const txById = new Map((transactions ?? []).map((t) => [t.id, t]));
+
+    const formatted = (entries ?? []).map((entry) => {
+      const tx = txById.get(entry.transaction_id);
+      const type = tx?.transaction_type ?? null;
+      const isCredit = entry.entry_type === "credit";
+
+      let category: StatementCategory;
+      if (type === "contribution" || type === "payout") {
+        category = "group_savings";
+      } else if (type === "airtime" || type === "data" || type === "bill") {
+        category = "bills";
+      } else {
+        category = isCredit ? "received" : "sent";
+      }
+
+      // Read-time only fix: the ledger's stored description for a P2P transfer
+      // is written once and shared by both legs ("Transfer to <recipient>"),
+      // which is correct for the sender but wrong for the recipient. Never
+      // rewritten in the ledger itself — just relabeled for display here.
+      let description = entry.description ?? "Transaction";
+      if (type === "transfer" && isCredit) {
+        const senderAccountNumber = (tx?.metadata as Record<string, unknown> | null)?.sender_account_number;
+        description = senderAccountNumber ? `Received from ${senderAccountNumber}` : "Transfer received";
+      }
+
+      return {
+        id: entry.id,
+        entryType: entry.entry_type as "debit" | "credit",
+        category,
+        amount: entry.amount,
+        balanceAfter: entry.balance_after,
+        description,
+        reference: tx?.reference ?? null,
+        transactionId: entry.transaction_id,
+        createdAt: entry.created_at,
+      };
+    });
+
+    const summary = formatted.reduce(
+      (acc, e) => {
+        if (e.entryType === "credit") acc.totalIn += e.amount;
+        else acc.totalOut += e.amount;
+        return acc;
+      },
+      { totalIn: 0, totalOut: 0 }
+    );
+
+    res.json({ success: true, month, year, summary, entries: formatted });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch statement" });
+  }
+});
+
 // ─── POST /wallet/deposit ─────────────────────────────────────────────────────
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }

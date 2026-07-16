@@ -8,6 +8,8 @@ import { emitSignal, RULES } from "../lib/signals";
 import { enforceRules } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
 import { vfd } from "../lib/vfd";
+import { callProviderWithAttempts } from "../lib/transactionAttempts";
+import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 
 const router = Router();
 router.use(authMiddleware);
@@ -45,10 +47,10 @@ async function executeUtilityPayment(params: {
     referenceType: "utility",
   });
 
-  // 2. Call provider
+  // 2. Call provider (attempt-tracked, retried on transient failure)
   let providerResult;
   try {
-    providerResult = await providerCall();
+    providerResult = await callProviderWithAttempts(transactionId, providerCall);
   } catch {
     providerResult = { success: false, providerReference: null as unknown as string, message: "provider_error" };
   }
@@ -56,6 +58,19 @@ async function executeUtilityPayment(params: {
   if (!providerResult.success) {
     const reversalId = uuidv4();
     try {
+      // The ledger entry's transaction_id points at reversalId, not the
+      // original transactionId — it needs its own transactions row or it's
+      // an orphaned ledger entry with no matching transaction (unreconcilable).
+      await supabase.from("transactions").insert({
+        id: reversalId,
+        reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        transaction_type: "reversal",
+        status: "success",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: userId,
+        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
+      });
       await creditAccount({
         accountId,
         transactionId: reversalId,
@@ -96,7 +111,7 @@ async function executeUtilityPayment(params: {
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
 router.post("/airtime", async (req, res) => {
-  const { phone, amount, network } = req.body;
+  const { phone, amount, network, idempotencyKey } = req.body;
 
   if (!phone || !amount || !network) {
     res.status(400).json({ error: "phone, amount, and network are required" });
@@ -112,6 +127,12 @@ router.post("/airtime", async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This purchase was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
@@ -132,20 +153,26 @@ router.post("/airtime", async (req, res) => {
     const reference = `AIR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     const description = `Airtime ₦${amount} → ${phone} (${network.toUpperCase()})`;
 
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "airtime",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: { phone, network: network.toUpperCase(), account_id: account.id },
-    });
-
-    if (txError) {
-      console.error("[utilities/airtime] tx insert error:", txError.message);
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "airtime",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: { phone, network: network.toUpperCase(), account_id: account.id },
+      });
+    } catch (err) {
+      console.error("[utilities/airtime] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This purchase was already processed.", idempotentReplay: true });
       return;
     }
 
@@ -193,7 +220,7 @@ router.post("/airtime", async (req, res) => {
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
 router.post("/data", async (req, res) => {
-  const { phone, planCode, planName, amount, network } = req.body;
+  const { phone, planCode, planName, amount, network, idempotencyKey } = req.body;
 
   if (!phone || !planCode || !amount || !network) {
     res.status(400).json({ error: "phone, planCode, amount, and network are required" });
@@ -209,6 +236,12 @@ router.post("/data", async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This purchase was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
@@ -230,20 +263,26 @@ router.post("/data", async (req, res) => {
     const label = planName ?? planCode;
     const description = `Data ${label} → ${phone} (${network.toUpperCase()})`;
 
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "data",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: { phone, network: network.toUpperCase(), planCode, planName: label, account_id: account.id },
-    });
-
-    if (txError) {
-      console.error("[utilities/data] tx insert error:", txError.message);
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "data",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: { phone, network: network.toUpperCase(), planCode, planName: label, account_id: account.id },
+      });
+    } catch (err) {
+      console.error("[utilities/data] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This purchase was already processed.", idempotentReplay: true });
       return;
     }
 
@@ -254,7 +293,7 @@ router.post("/data", async (req, res) => {
       reference,
       amount,
       description,
-      operationType: "airtime",
+      operationType: "data",
       providerCall: () => vfd.buyData(phone, planCode, network.toUpperCase(), reference),
     });
 
@@ -293,9 +332,9 @@ router.post("/data", async (req, res) => {
 // Body: { billType, customerId, amount, customerName? }
 // billType: "electricity" | "cable_tv" | "water" | "internet"
 router.post("/bill", async (req, res) => {
-  const { billType, customerId, amount, customerName } = req.body;
+  const { billType, customerId, amount, customerName, idempotencyKey } = req.body;
 
-  const validBillTypes = ["electricity", "cable_tv", "water", "internet"];
+  const validBillTypes = ["electricity", "cable_tv", "water", "internet", "betting"];
   if (!billType || !customerId || !amount) {
     res.status(400).json({ error: "billType, customerId, and amount are required" });
     return;
@@ -310,6 +349,12 @@ router.post("/bill", async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This payment was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
@@ -331,20 +376,26 @@ router.post("/bill", async (req, res) => {
     const billLabel = billType.replace("_", " ").replace(/\b\w/g, (l: string) => l.toUpperCase());
     const description = `${billLabel} payment for ${customerName ?? customerId}`;
 
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "bill",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: { billType, customerId, customerName: customerName ?? null, account_id: account.id },
-    });
-
-    if (txError) {
-      console.error("[utilities/bill] tx insert error:", txError.message);
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "bill",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: { billType, customerId, customerName: customerName ?? null, account_id: account.id },
+      });
+    } catch (err) {
+      console.error("[utilities/bill] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This payment was already processed.", idempotentReplay: true });
       return;
     }
 

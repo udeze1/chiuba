@@ -11,6 +11,7 @@ import { triggerLiquidityEvent } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
 import { groupPayoutLimiter } from "../middleware/rateLimiter";
 import { generateUniqueCode } from "../lib/codes";
+import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 
 const router = Router();
 router.use(authMiddleware);
@@ -231,7 +232,7 @@ router.post("/join", async (req, res) => {
 // ─── POST /groups/contribute ──────────────────────────────────────────────────
 // Member contributes to their group's pool. Amount must exactly match contribution_amount.
 router.post("/contribute", async (req, res) => {
-  const { groupId, amount } = req.body;
+  const { groupId, amount, idempotencyKey } = req.body;
 
   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "groupId and valid amount are required" });
@@ -239,6 +240,12 @@ router.post("/contribute", async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This contribution was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const { data: group, error: groupError } = await supabase
       .from("groups")
       .select("id, name, status, contribution_amount, current_cycle, current_member_count")
@@ -294,27 +301,33 @@ router.post("/contribute", async (req, res) => {
     const reference = `CON-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
 
     // 1. Create transaction record
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "contribution",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: {
-        group_id: groupId,
-        group_name: group.name,
-        member_id: member.id,
-        user_account_id: userAccount.id,
-        pool_account_id: poolAccount.id,
-        cycle: group.current_cycle,
-      },
-    });
-
-    if (txError) {
-      console.error("[groups/contribute] tx insert error:", txError.message, txError.details, txError.hint);
-      res.status(500).json({ error: `Failed to create transaction record: ${txError.message}` });
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "contribution",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: {
+          group_id: groupId,
+          group_name: group.name,
+          member_id: member.id,
+          user_account_id: userAccount.id,
+          pool_account_id: poolAccount.id,
+          cycle: group.current_cycle,
+        },
+      });
+    } catch (err) {
+      console.error("[groups/contribute] tx insert error:", (err as Error).message);
+      res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This contribution was already processed.", idempotentReplay: true });
       return;
     }
 
@@ -408,7 +421,7 @@ router.post("/contribute", async (req, res) => {
 // Payout amount = contributionAmount × current_member_count (the pot this cycle).
 // Rate limit: max 1 payout trigger per 10 min per user (spec Layer D)
 router.post("/payout", groupPayoutLimiter, async (req, res) => {
-  const { groupId, recipientUserId } = req.body;
+  const { groupId, recipientUserId, idempotencyKey } = req.body;
 
   if (!groupId || !recipientUserId) {
     res.status(400).json({ error: "groupId and recipientUserId are required" });
@@ -416,6 +429,12 @@ router.post("/payout", groupPayoutLimiter, async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This payout was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const { data: group, error: groupError } = await supabase
       .from("groups")
       .select("id, name, status, contribution_amount, current_member_count, total_payouts_completed")
@@ -489,26 +508,32 @@ router.post("/payout", groupPayoutLimiter, async (req, res) => {
     const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
 
     // 1. Create transaction record
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "payout",
-      status: "pending",
-      total_amount: payoutAmount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: {
-        group_id: groupId,
-        group_name: group.name,
-        recipient_user_id: recipientUserId,
-        recipient_member_id: recipientMember.id,
-        pool_account_id: poolAccount.id,
-        recipient_account_id: recipientAccount.id,
-      },
-    });
-
-    if (txError) {
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "payout",
+        status: "pending",
+        total_amount: payoutAmount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: {
+          group_id: groupId,
+          group_name: group.name,
+          recipient_user_id: recipientUserId,
+          recipient_member_id: recipientMember.id,
+          pool_account_id: poolAccount.id,
+          recipient_account_id: recipientAccount.id,
+        },
+      });
+    } catch {
       res.status(500).json({ error: "Failed to create payout transaction" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This payout was already processed.", idempotentReplay: true });
       return;
     }
 

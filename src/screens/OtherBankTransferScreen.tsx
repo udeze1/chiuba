@@ -211,6 +211,7 @@ export function OtherBankTransferScreen({
     navigation.navigate("TransferReview", {
       type: "other-bank",
       bankName: selectedBank!.name,
+      bankCode: selectedBank!.code,
       accountNumber,
       accountName,
       amount: amount.replace(/,/g, ""),

@@ -20,6 +20,8 @@ import { vfd } from "../lib/vfd";
 import { fetchStatementEntries, getAccountCreatedAt, summarize, type StatementCategory, type StatementStatus } from "../lib/statementData";
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
+import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { callProviderWithAttempts } from "../lib/transactionAttempts";
 
 const router = Router();
 router.use(authMiddleware);
@@ -383,7 +385,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }
 router.post("/deposit", async (req, res) => {
-  const { amount } = req.body;
+  const { amount, idempotencyKey } = req.body;
 
   if (!amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "Valid amount is required" });
@@ -395,6 +397,12 @@ router.post("/deposit", async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This deposit was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
@@ -411,21 +419,28 @@ router.post("/deposit", async (req, res) => {
     const transactionId = uuidv4();
     const reference = `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
 
-    // 1. Create transaction record
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "deposit",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: { account_id: account.id, source: "api" },
-    });
-
-    if (txError) {
-      console.error("[wallet/deposit] tx insert error:", txError.message);
+    // 1. Create transaction record — a concurrent duplicate request that wins
+    // the idempotency_key race lands here as a graceful replay, not a 500.
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "deposit",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: { account_id: account.id, source: "api" },
+      });
+    } catch (err) {
+      console.error("[wallet/deposit] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This deposit was already processed.", idempotentReplay: true });
       return;
     }
 
@@ -433,8 +448,8 @@ router.post("/deposit", async (req, res) => {
     const expectedTime = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // +30 min
     const forecastId = await createSettlementForecast({ source: "vfd", expectedAmount: amount, expectedTime });
 
-    // 3. Verify with payment provider
-    const vfdResult = await vfd.deposit(reference, amount);
+    // 3. Verify with payment provider (attempt-tracked, retried on transient failure)
+    const vfdResult = await callProviderWithAttempts(transactionId, () => vfd.deposit(reference, amount));
 
     if (!vfdResult.success) {
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
@@ -507,7 +522,7 @@ router.post("/deposit", async (req, res) => {
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
 router.post("/transfer", transferLimiter, async (req, res) => {
-  const { recipientAccountNumber, amount, description } = req.body;
+  const { recipientAccountNumber, amount, description, idempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "Recipient account number and valid amount are required" });
@@ -519,6 +534,12 @@ router.post("/transfer", transferLimiter, async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This transfer was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const senderAccount = await getUserAccount(req.userId);
     if (!senderAccount) {
       res.status(404).json({ error: "Your account was not found or is not active" });
@@ -560,26 +581,32 @@ router.post("/transfer", transferLimiter, async (req, res) => {
     const narration = description ?? `Transfer to ${recipientAccountNumber}`;
 
     // 1. Create transaction record
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "transfer",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: {
-        sender_account_id: senderAccount.id,
-        recipient_account_id: recipientAccount.id,
-        sender_account_number: senderAccount.account_number,
-        recipient_account_number: recipientAccountNumber,
-        description: narration,
-      },
-    });
-
-    if (txError) {
-      console.error("[wallet/transfer] tx insert error:", txError.message);
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "transfer",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+        metadata: {
+          sender_account_id: senderAccount.id,
+          recipient_account_id: recipientAccount.id,
+          sender_account_number: senderAccount.account_number,
+          recipient_account_number: recipientAccountNumber,
+          description: narration,
+        },
+      });
+    } catch (err) {
+      console.error("[wallet/transfer] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This transfer was already processed.", idempotentReplay: true });
       return;
     }
 
@@ -646,7 +673,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
 // Withdraw to a Nigerian bank account via VFD
 // Body: { bankCode, bankAccountNumber, amount, description? }
 router.post("/withdraw", async (req, res) => {
-  const { bankCode, bankAccountNumber, amount, description } = req.body;
+  const { bankCode, bankAccountNumber, amount, description, idempotencyKey } = req.body;
 
   if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "Bank code, account number, and valid amount are required" });
@@ -658,6 +685,12 @@ router.post("/withdraw", async (req, res) => {
   }
 
   try {
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This withdrawal was already processed.", idempotentReplay: true });
+      return;
+    }
+
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
@@ -688,26 +721,32 @@ router.post("/withdraw", async (req, res) => {
     const narration = description ?? `Withdrawal to ${nameEnquiry.accountName}`;
 
     // 2. Create transaction record
-    const { error: txError } = await supabase.from("transactions").insert({
-      id: transactionId,
-      reference,
-      transaction_type: "withdrawal",
-      status: "pending",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      metadata: {
-        account_id: account.id,
-        bank_code: bankCode,
-        bank_account_number: bankAccountNumber,
-        beneficiary_name: nameEnquiry.accountName,
-        description: narration,
-      },
-    });
-
-    if (txError) {
-      console.error("[wallet/withdraw] tx insert error:", txError.message);
+    let txInsert;
+    try {
+      txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "withdrawal",
+        status: "pending",
+        total_amount: amount,
+        currency: "NGN",
+        idempotency_key: idempotencyKey ?? null,
+        initiated_by: req.userId,
+        metadata: {
+          account_id: account.id,
+          bank_code: bankCode,
+          bank_account_number: bankAccountNumber,
+          beneficiary_name: nameEnquiry.accountName,
+          description: narration,
+        },
+      });
+    } catch (err) {
+      console.error("[wallet/withdraw] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
+      return;
+    }
+    if (txInsert.isReplay) {
+      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This withdrawal was already processed.", idempotentReplay: true });
       return;
     }
 
@@ -733,10 +772,12 @@ router.post("/withdraw", async (req, res) => {
       return;
     }
 
-    // 5. Execute bank transfer via VFD
+    // 5. Execute bank transfer via VFD (attempt-tracked, retried on transient failure)
     let vfdResult;
     try {
-      vfdResult = await vfd.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration });
+      vfdResult = await callProviderWithAttempts(transactionId, () =>
+        vfd.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
+      );
     } catch {
       vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
     }
@@ -746,6 +787,19 @@ router.post("/withdraw", async (req, res) => {
       if (reserveId) await releaseSettlementReserve(reserveId);
       const reversalId = uuidv4();
       try {
+        // The ledger entry's transaction_id points at reversalId, not the
+        // original transactionId — it needs its own transactions row or it's
+        // an orphaned ledger entry with no matching transaction (unreconcilable).
+        await supabase.from("transactions").insert({
+          id: reversalId,
+          reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+          transaction_type: "reversal",
+          status: "success",
+          total_amount: amount,
+          currency: "NGN",
+          initiated_by: req.userId,
+          metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
+        });
         await creditAccount({
           accountId: account.id,
           transactionId: reversalId,

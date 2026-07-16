@@ -125,3 +125,53 @@ export async function transferBetweenAccounts(
     recipientBalanceAfter: row.recipient_balance_after,
   };
 }
+
+export type LedgerChainEntryResult = {
+  entryId: string;
+  createdAt: string;
+  chainLinkValid: boolean;
+  hashValid: boolean | null; // null = predates the hash-reproducibility fix, not verifiable
+  issue: string | null;
+};
+
+export type LedgerChainVerification = {
+  accountId: string;
+  checkedCount: number;
+  valid: boolean; // false only on an actual chain break or a confirmed hash mismatch — never on "unverifiable"
+  firstBrokenEntryId: string | null;
+  entries: LedgerChainEntryResult[];
+};
+
+// Verifies one account's ledger chain: recomputes entry_hash from stored row
+// content (server-side, in Postgres — see verify_ledger_chain_integrity for
+// why) and checks previous_hash linkage. Mirrors events.ts's
+// verifyChainIntegrity, extended to catch content tampering, not just gaps.
+export async function verifyLedgerChainIntegrity(accountId: string): Promise<LedgerChainVerification> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("verify_ledger_chain_integrity", {
+    p_account_id: accountId,
+  });
+
+  if (error) throw new Error(`Ledger chain verification failed: ${error.message}`);
+
+  const entries: LedgerChainEntryResult[] = (data ?? []).map((row: {
+    entry_id: string; entry_created_at: string; chain_link_valid: boolean;
+    hash_valid: boolean | null; issue: string | null;
+  }) => ({
+    entryId: row.entry_id,
+    createdAt: row.entry_created_at,
+    chainLinkValid: row.chain_link_valid,
+    hashValid: row.hash_valid,
+    issue: row.issue,
+  }));
+
+  const firstBroken = entries.find(e => !e.chainLinkValid || e.hashValid === false);
+
+  return {
+    accountId,
+    checkedCount: entries.length,
+    valid: !firstBroken,
+    firstBrokenEntryId: firstBroken?.entryId ?? null,
+    entries,
+  };
+}

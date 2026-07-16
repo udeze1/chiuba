@@ -356,25 +356,48 @@ async function evaluateForAml(userId: string, detections: FraudEvidence[]): Prom
 }
 
 // ── Risk profile recomputation ────────────────────────────────────────────────
-// Reads full risk_signals history. Recency-weighted. Never overwrites blindly.
+// Reads full risk_signals history (behavior) plus identity_verification and
+// the latest sanctions_checks result (identity) — either dimension can drive
+// risk_state on its own. A sanctions match must be able to restrict a user
+// with a spotless transaction history; this is why identity_risk isn't
+// folded away into a hidden average but combined with max(), not mean().
+// Never overwrites blindly — always recomputed from source data, called
+// after every fraud detection AND after every sanctions screening.
 
-async function recomputeRiskProfile(userId: string): Promise<void> {
+async function computeIdentityRisk(userId: string): Promise<number> {
+  const [{ data: identity }, { data: latestSanctions }] = await Promise.all([
+    supabase.from("identity_verification").select("verification_level").eq("user_id", userId).maybeSingle(),
+    supabase.from("sanctions_checks").select("result").eq("user_id", userId).order("checked_at", { ascending: false }).limit(1).maybeSingle(),
+  ]);
+
+  // A sanctions match dominates identity risk outright — no verification
+  // level should be able to dilute it.
+  if (latestSanctions?.result === "match") return 1.0;
+
+  const level = identity?.verification_level ?? 0;
+  if (level <= 0) return 0.6;   // unverified — highest baseline short of a sanctions hit
+  if (level === 1) return 0.25; // Tier 1 (phone + BVN/NIN) — moderate
+  return 0.1;                   // Tier 2+ — low
+}
+
+export async function recomputeRiskProfile(userId: string): Promise<void> {
   const { decay_30d, decay_90d, decay_old } = FRAUD_CONFIG.risk_profile;
 
-  const { data: signals } = await supabase
-    .from("risk_signals")
-    .select("severity, confidence, created_at")
-    .eq("user_id", userId)
-    .order("created_at", { ascending: false })
-    .limit(FRAUD_CONFIG.risk_profile.signal_lookback);
-
-  if (!signals || signals.length === 0) return;
+  const [{ data: signals }, identityRisk] = await Promise.all([
+    supabase
+      .from("risk_signals")
+      .select("severity, confidence, created_at")
+      .eq("user_id", userId)
+      .order("created_at", { ascending: false })
+      .limit(FRAUD_CONFIG.risk_profile.signal_lookback),
+    computeIdentityRisk(userId),
+  ]);
 
   const now = Date.now();
   let weightedSum = 0;
   let weightTotal = 0;
 
-  for (const signal of signals) {
+  for (const signal of signals ?? []) {
     const ageDays = (now - new Date(signal.created_at ?? now).getTime()) / 86_400_000;
     const decay   = ageDays < 30 ? decay_30d : ageDays < 90 ? decay_90d : decay_old;
     const normalizedSeverity = signal.severity / 4; // 0–1
@@ -385,15 +408,22 @@ async function recomputeRiskProfile(userId: string): Promise<void> {
   }
 
   const behaviorRisk = weightTotal > 0 ? Math.min(1, weightedSum / weightTotal) : 0;
+  const overallRisk  = Math.max(behaviorRisk, identityRisk);
 
+  // Vocabulary matches the table's own documented design (normal/watch/review/
+  // restricted) — a prior version of this function used an unrelated
+  // volatile/recovering/stable/trusted scale that never actually produced
+  // "restricted", silently breaking anything meant to enforce against it.
   const riskState =
-    behaviorRisk >= 0.75 ? "volatile"   :
-    behaviorRisk >= 0.50 ? "recovering" :
-    behaviorRisk >= 0.25 ? "stable"     : "trusted";
+    overallRisk >= 0.75 ? "restricted" :
+    overallRisk >= 0.50 ? "review"     :
+    overallRisk >= 0.25 ? "watch"      : "normal";
 
   const { error } = await supabase.from("risk_profiles").upsert({
     user_id:            userId,
     behavior_risk:      behaviorRisk,
+    identity_risk:      identityRisk,
+    overall_risk:       overallRisk,
     risk_state:         riskState,
     last_calculated_at: new Date().toISOString(),
   }, { onConflict: "user_id" });

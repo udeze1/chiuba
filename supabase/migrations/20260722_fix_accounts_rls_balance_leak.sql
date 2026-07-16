@@ -1,0 +1,26 @@
+-- CRITICAL SECURITY FIX — accounts table SELECT RLS was leaking every user's
+-- balance and account_number to anyone with the public anon key, no login required.
+--
+-- Root cause: two PERMISSIVE SELECT policies on accounts are OR'd together by
+-- Postgres RLS semantics:
+--   "Hide system accounts"   -> qual: owner_type = 'user'
+--   "Users view own accounts" -> qual: owner_type = 'user' AND owner_id = auth.uid()
+-- Because they're OR'd, the effective filter collapses to just
+-- `owner_type = 'user'` — the ownership check in the second policy is
+-- neutralized entirely. Confirmed live: `GET {SUPABASE_URL}/rest/v1/accounts`
+-- with only the anon apikey (zero auth) returned every user's account row.
+--
+-- "Users view own accounts" already correctly implements the intended rule
+-- (a user may see their own user-type account). "Hide system accounts" adds
+-- no legitimate capability on top of it — it was presumably meant to be a
+-- RESTRICTIVE policy (narrowing access) but was created PERMISSIVE (widening
+-- access), which is the opposite of what a "hide" policy should do. The fix
+-- is to drop it; the remaining policy is sufficient and correct on its own.
+--
+-- No known consumer relies on "Hide system accounts": the mobile app and the
+-- ops dashboard both talk exclusively to the backend Express API (which uses
+-- the service_role key and bypasses RLS via the backend_service_role policy),
+-- never to Supabase directly. Dropping this policy has no functional impact
+-- on any real code path.
+
+DROP POLICY IF EXISTS "Hide system accounts" ON public.accounts;

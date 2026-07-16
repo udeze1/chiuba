@@ -12,6 +12,9 @@ import { runGroupBehaviorPipeline } from "./groupBehavior";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
+import { runSanctionsRescreening } from "./sanctionsScreening";
+import { runReconciliation } from "./reconciliation";
+import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -158,6 +161,50 @@ const JOBS: JobDef[] = [
     description: "Delete expired statement files from storage and null the pointer (request row itself is never deleted — it's the audit trail)",
     timeoutMs:   5 * 60 * 1000,
     run:         () => runStatementCleanup(),
+  },
+  {
+    name:        "sanctions_rescreening",
+    schedule:    "0 4 * * *",        // 4am WAT daily — bounded batch (RESCREEN_BATCH_SIZE) per run
+    timezone:    "Africa/Lagos",
+    description: "Compliance: re-screen verified users whose sanctions check is stale/missing — watchlists change after onboarding, a user cleared once isn't necessarily still clear",
+    timeoutMs:   5 * 60 * 1000,
+    run:         async () => {
+      const result = await runSanctionsRescreening();
+      return {
+        success: true,
+        errors: result.matched > 0 ? [`${result.matched} of ${result.screened} re-screened user(s) matched — see aml_cases`] : [],
+      };
+    },
+  },
+  {
+    name:        "reconciliation_run",
+    schedule:    "0 2 * * *",        // 2am WAT daily
+    timezone:    "Africa/Lagos",
+    description: "Full reconciliation pass (ledger balance, transaction state, group pools, provider settlement) — this system existed with zero scheduled or manual trigger anywhere until this job",
+    timeoutMs:   10 * 60 * 1000,
+    run:         async () => {
+      const result = await runReconciliation("full");
+      return {
+        success: result.status === "completed" && result.criticalCount === 0,
+        errors: result.criticalCount > 0 ? [`${result.criticalCount} critical mismatch(es) found — see reconciliation_mismatches`] : [],
+      };
+    },
+  },
+  {
+    name:        "settlement_batch_processing",
+    schedule:    "30 2 * * *",       // 2:30am WAT daily — after reconciliation_run so batch finalization has fresh settlement_states
+    timezone:    "Africa/Lagos",
+    description: "Groups yesterday's externally-settled transactions (deposits/withdrawals) into a settlement_batches row, then finalizes it against reconciliation's per-transaction verdict",
+    timeoutMs:   5 * 60 * 1000,
+    run:         async () => {
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const { newlyBatched } = await createOrUpdateSettlementBatch(yesterday);
+      const { status, unreconciled } = await finalizeSettlementBatch(yesterday);
+      return {
+        success: status !== "failed",
+        errors: status === "failed" ? [`Batch ${yesterday}: ${unreconciled} unreconciled transaction(s) — see reconciliation_mismatches`] : [],
+      };
+    },
   },
 ];
 

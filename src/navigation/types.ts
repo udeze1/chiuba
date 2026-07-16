@@ -28,6 +28,7 @@ export type RootStackParamList = {
   TransferReview: {
     type: "other-bank" | "chiuba";
     bankName?: string;
+    bankCode?: string;
     accountNumber: string;
     accountName: string;
     amount: string;

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -16,6 +17,8 @@ import type { Bookmaker } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { generateIdempotencyKey } from "../../lib/idempotency";
 
 export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
   const { tokens } = useTheme();
@@ -25,26 +28,47 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
   const [customAmount, setCustomAmount] = useState("");
   const [showBookmakerPicker, setShowBookmakerPicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const idempotencyKey = useRef(generateIdempotencyKey());
 
   const amount = selectedAmount || Number(customAmount) || 0;
   const canPay = amount > 0 && accountId;
 
   function openPayment() {
     if (!canPay) return;
+    idempotencyKey.current = generateIdempotencyKey();
     setShowPayModal(true);
   }
 
-  function handlePay() {
-    setShowPayModal(false);
-    navigation.navigate("PaymentSuccess", {
-      serviceName: selectedBookmaker.name,
-      serviceType: "betting",
-      recipientLabel: "Account ID",
-      recipientValue: accountId,
-      amount,
-      cashbackEarned: 0,
-      newBalance: WALLET_BALANCE_BILLS - amount,
-    });
+  async function handlePay() {
+    setSubmitting(true);
+    try {
+      await apiRequest("/utilities/bill", {
+        method: "POST",
+        body: {
+          billType: "betting",
+          customerId: accountId,
+          customerName: selectedBookmaker.name,
+          amount,
+          idempotencyKey: idempotencyKey.current,
+        },
+      });
+      setShowPayModal(false);
+      navigation.navigate("PaymentSuccess", {
+        serviceName: selectedBookmaker.name,
+        serviceType: "betting",
+        recipientLabel: "Account ID",
+        recipientValue: accountId,
+        amount,
+        cashbackEarned: 0,
+        newBalance: WALLET_BALANCE_BILLS - amount,
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this transaction. Check your connection and try again.";
+      Alert.alert("Transaction Failed", message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -231,6 +255,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         visible={showPayModal}
         onClose={() => setShowPayModal(false)}
         onPay={handlePay}
+        submitting={submitting}
         amount={amount}
         cashback={0}
         details={[

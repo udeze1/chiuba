@@ -6,6 +6,7 @@ import { recordConsents, writeAuditLog } from "../lib/compliance";
 import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { getKYCProvider } from "../lib/kyc";
+import { runSanctionsScreening } from "../lib/sanctionsScreening";
 
 const router = Router();
 
@@ -209,6 +210,16 @@ router.post("/verify-identity", async (req, res) => {
 
     await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
 
+    // Sanctions/watchlist screening — must run before any tier is granted,
+    // on the provider-verified legal name (never a user-typed one). A match
+    // does NOT fail the request or reveal anything to the user (never tip
+    // off a screening subject) — it simply withholds the tier grant below
+    // and, via recomputeRiskProfile inside runSanctionsScreening, pushes
+    // risk_state to "restricted", which enforceRules() already blocks all
+    // money-moving actions for. The account and session still proceed
+    // normally from the user's point of view.
+    const screening = await runSanctionsScreening(userId, result.verifiedFullName ?? "");
+
     // Successful BVN/NIN verification is CBN Tier 1 — never downgrades an
     // already-higher tier (e.g. admin-approved Tier 2/3 via POST /admin/kyc/:id/approve).
     const { data: existingKyc } = await supabase
@@ -216,14 +227,30 @@ router.post("/verify-identity", async (req, res) => {
       .select("kyc_tier")
       .eq("user_id", userId)
       .maybeSingle();
-    if (!existingKyc || (existingKyc.kyc_tier ?? 0) < 1) {
-      await supabase.from("kyc_profiles").upsert({
-        user_id:     userId,
-        kyc_tier:    1,
-        kyc_status:  "tier1_verified",
-        submitted_at: new Date().toISOString(),
-        approved_at:  new Date().toISOString(),
-      });
+    if (screening.cleared && (!existingKyc || (existingKyc.kyc_tier ?? 0) < 1)) {
+      // profiles.kyc_tier/kyc_status is a denormalized copy the admin dashboard
+      // reads directly (admin.ts's GET /admin/kyc list and the approve/reject
+      // routes keep both tables in sync) — this self-serve path must too, or
+      // the dashboard shows a stale "unverified" user who is actually Tier 1.
+      await Promise.all([
+        supabase.from("kyc_profiles").upsert({
+          user_id:     userId,
+          kyc_tier:    1,
+          kyc_status:  "tier1_verified",
+          submitted_at: new Date().toISOString(),
+          approved_at:  new Date().toISOString(),
+        }),
+        supabase.from("profiles").update({ kyc_tier: 1, kyc_status: "tier1_verified" }).eq("user_id", userId),
+      ]);
+    } else if (!screening.cleared) {
+      // Held for compliance review — kyc_tier deliberately left untouched
+      // (never silently granted, never silently downgraded). Visible to
+      // compliance via kyc_profiles/profiles; invisible to the user, who
+      // still gets a normal-looking session below.
+      await Promise.all([
+        supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_status: "sanctions_review", submitted_at: new Date().toISOString() }),
+        supabase.from("profiles").update({ kyc_status: "sanctions_review" }).eq("user_id", userId),
+      ]);
     }
 
     let token: string | null = null;

@@ -4759,6 +4759,7 @@ export type Database = {
           initiated_by: string | null
           metadata: Json | null
           reference: string | null
+          settlement_batch_id: string | null
           status: Database["public"]["Enums"]["transaction_status"]
           total_amount: number
           transaction_type: string
@@ -4772,6 +4773,7 @@ export type Database = {
           initiated_by?: string | null
           metadata?: Json | null
           reference?: string | null
+          settlement_batch_id?: string | null
           status?: Database["public"]["Enums"]["transaction_status"]
           total_amount: number
           transaction_type: string
@@ -4785,12 +4787,21 @@ export type Database = {
           initiated_by?: string | null
           metadata?: Json | null
           reference?: string | null
+          settlement_batch_id?: string | null
           status?: Database["public"]["Enums"]["transaction_status"]
           total_amount?: number
           transaction_type?: string
           updated_at?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "transactions_settlement_batch_id_fkey"
+            columns: ["settlement_batch_id"]
+            isOneToOne: false
+            referencedRelation: "settlement_batches"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       treasury_accounts: {
         Row: {

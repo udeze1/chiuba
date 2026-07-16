@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -20,6 +21,8 @@ import type { BillProvider } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { generateIdempotencyKey } from "../../lib/idempotency";
 
 export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
   const { tokens } = useTheme();
@@ -29,6 +32,8 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
   const [customAmount, setCustomAmount] = useState("");
   const [showProviderPicker, setShowProviderPicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const idempotencyKey = useRef(generateIdempotencyKey());
 
   const providers = BILL_PROVIDERS.filter(
     (p) => p.categoryId === selectedCategory.id
@@ -38,20 +43,39 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
 
   function openPayment() {
     if (!canPay) return;
+    idempotencyKey.current = generateIdempotencyKey();
     setShowPayModal(true);
   }
 
-  function handlePay() {
-    setShowPayModal(false);
-    navigation.navigate("PaymentSuccess", {
-      serviceName: `${selectedCategory.name} - ${selectedProvider!.name}`,
-      serviceType: "bills",
-      recipientLabel: "Customer Number",
-      recipientValue: customerNumber,
-      amount,
-      cashbackEarned: 0,
-      newBalance: WALLET_BALANCE_BILLS - amount,
-    });
+  async function handlePay() {
+    setSubmitting(true);
+    try {
+      await apiRequest("/utilities/bill", {
+        method: "POST",
+        body: {
+          billType: selectedCategory.id,
+          customerId: customerNumber,
+          customerName: selectedProvider!.name,
+          amount,
+          idempotencyKey: idempotencyKey.current,
+        },
+      });
+      setShowPayModal(false);
+      navigation.navigate("PaymentSuccess", {
+        serviceName: `${selectedCategory.name} - ${selectedProvider!.name}`,
+        serviceType: "bills",
+        recipientLabel: "Customer Number",
+        recipientValue: customerNumber,
+        amount,
+        cashbackEarned: 0,
+        newBalance: WALLET_BALANCE_BILLS - amount,
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this payment. Check your connection and try again.";
+      Alert.alert("Payment Failed", message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -237,6 +261,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           visible={showPayModal}
           onClose={() => setShowPayModal(false)}
           onPay={handlePay}
+          submitting={submitting}
           amount={amount}
           cashback={0}
           details={[

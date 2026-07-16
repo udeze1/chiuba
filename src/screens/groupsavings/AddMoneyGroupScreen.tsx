@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   View,
   Text,
@@ -8,6 +8,7 @@ import {
   Alert,
   KeyboardAvoidingView,
   Platform,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,6 +16,8 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { WALLET_BALANCE } from "../../data/groupSavingsData";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { generateIdempotencyKey } from "../../lib/idempotency";
 
 const QUICK_AMOUNTS = [1000, 2000, 5000, 10000, 20000, 50000];
 
@@ -30,6 +33,8 @@ export function AddMoneyGroupScreen({
   const { tokens } = useTheme();
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
   const [customAmount, setCustomAmount] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const idempotencyKey = useRef(generateIdempotencyKey());
 
   const isBalanceLow = WALLET_BALANCE < CONTRIBUTION_AMOUNT;
   const resolvedAmount = selectedAmount ?? (customAmount ? parseInt(customAmount.replace(/,/g, ""), 10) : 0);
@@ -45,22 +50,36 @@ export function AddMoneyGroupScreen({
     setSelectedAmount(null);
   };
 
+  async function submitDeposit() {
+    setSubmitting(true);
+    try {
+      await apiRequest("/wallet/deposit", {
+        method: "POST",
+        body: { amount: resolvedAmount, idempotencyKey: idempotencyKey.current },
+      });
+      Alert.alert("Money Added", `₦${resolvedAmount.toLocaleString()} has been added to your wallet.`, [
+        { text: "OK", onPress: () => navigation.goBack() },
+      ]);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this top-up. Check your connection and try again.";
+      Alert.alert("Top-up Failed", message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   const handleAddMoney = () => {
     if (!resolvedAmount || resolvedAmount < 100) {
       Alert.alert("Enter amount", "Please enter a valid amount to add.");
       return;
     }
+    idempotencyKey.current = generateIdempotencyKey();
     Alert.alert(
       "Confirm Top-up",
       `Add ₦${resolvedAmount.toLocaleString()} to your CHiUBA wallet from ${LINKED_BANK}?`,
       [
         { text: "Cancel", style: "cancel" },
-        {
-          text: "Confirm",
-          onPress: () => {
-            navigation.goBack();
-          },
-        },
+        { text: "Confirm", onPress: submitDeposit },
       ]
     );
   };
@@ -287,21 +306,27 @@ export function AddMoneyGroupScreen({
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={handleAddMoney}
+            disabled={submitting}
             style={{
               backgroundColor: resolvedAmount >= 100 ? tokens.primary : tokens.disabled,
               borderRadius: 18,
               paddingVertical: 17,
               alignItems: "center",
               marginBottom: 16,
+              opacity: submitting ? 0.7 : 1,
             }}
           >
-            <Text
-              style={[typography.button, { fontSize: 17, color: resolvedAmount >= 100 ? tokens.onPrimary : tokens.textSecondary }]}
-            >
-              {resolvedAmount >= 100
-                ? `Add ₦${resolvedAmount.toLocaleString()}`
-                : "Add Money"}
-            </Text>
+            {submitting ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text
+                style={[typography.button, { fontSize: 17, color: resolvedAmount >= 100 ? tokens.onPrimary : tokens.textSecondary }]}
+              >
+                {resolvedAmount >= 100
+                  ? `Add ₦${resolvedAmount.toLocaleString()}`
+                  : "Add Money"}
+              </Text>
+            )}
           </TouchableOpacity>
 
           {/* Disclaimer */}

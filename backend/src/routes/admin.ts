@@ -1,12 +1,15 @@
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
-import { creditAccount, transferBetweenAccounts } from "../lib/ledger";
+import { creditAccount, transferBetweenAccounts, verifyLedgerChainIntegrity } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
 import { logAdminAction, hasPermission } from "../lib/security";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
 import { getUserAccount, getGroupPoolAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
+import { recomputeRiskProfile } from "../lib/fraud";
+import { writeAuditLog } from "../lib/compliance";
+import { reverseFee } from "../lib/feeReversal";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -1071,6 +1074,59 @@ router.post("/groups/:groupId/members/:memberId/remove-for-default", async (req,
   }
 });
 
+// ── FEE REVERSAL ────────────────────────────────────────────────────────────────
+// POST /admin/ledger/:ledgerEntryId/reverse-fee — refunds ONLY the fee on a
+// ledger entry, distinct from a full transaction reversal. See feeReversal.ts.
+router.post("/ledger/:ledgerEntryId/reverse-fee", async (req, res) => {
+  const { ledgerEntryId } = req.params;
+  const { reason } = req.body as { reason?: string };
+
+  if (!reason) {
+    res.status(400).json({ error: "reason is required" });
+    return;
+  }
+
+  try {
+    const result = await reverseFee({ ledgerEntryId, reason, actorId: req.userId });
+    res.json({ success: true, ...result, message: `Fee of ₦${result.amountRefunded.toLocaleString()} refunded.` });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Fee reversal failed" });
+  }
+});
+
+// GET /admin/ledger/:accountId/verify-chain — on-demand hash-chain integrity
+// check for one account: recomputes entry_hash from stored content and
+// checks previous_hash linkage. Same check the "hash_chain_integrity"
+// reconciliation run performs across every account — this is the targeted,
+// single-account version for investigating a specific case.
+router.get("/ledger/:accountId/verify-chain", async (req, res) => {
+  try {
+    const result = await verifyLedgerChainIntegrity(req.params.accountId);
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Chain verification failed" });
+  }
+});
+
+// ── SETTLEMENT BATCHES ─────────────────────────────────────────────────────────
+// GET /admin/settlement/batches — finance/ops/banking-partner reconciliation view.
+// Existed with zero code reading or writing it until the Transaction Engine
+// hardening pass — settlement_batch_processing (scheduler.ts) now populates it daily.
+router.get("/settlement/batches", async (req, res) => {
+  const { status } = req.query as Record<string, string | undefined>;
+  try {
+    let query = supabase.from("settlement_batches").select("*").order("batch_date", { ascending: false });
+    if (status) query = query.eq("status", status);
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, count: (data ?? []).length, batches: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch settlement batches" });
+  }
+});
+
 // ── AML CASE MANAGEMENT ───────────────────────────────────────────────────────
 // GET  /admin/aml/cases                   — list AML cases
 // POST /admin/aml/cases/:caseId/assign    — assign to investigator
@@ -1141,7 +1197,7 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
   }
 
   try {
-    const { data: amlCase } = await supabase.from("aml_cases").select("case_status").eq("id", caseId).maybeSingle();
+    const { data: amlCase } = await supabase.from("aml_cases").select("case_status, user_id").eq("id", caseId).maybeSingle();
     if (!amlCase) {
       res.status(404).json({ error: "AML case not found" });
       return;
@@ -1161,9 +1217,54 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
       reason,
     });
 
+    // Without this, a user correctly cleared here stays risk_state='restricted'
+    // forever — recomputeRiskProfile only ever runs from new fraud detections
+    // or sanctions screening, never from a human resolving the case that
+    // caused the restriction in the first place.
+    await recomputeRiskProfile(amlCase.user_id);
+    if (resolution === "cleared") {
+      const { data: profile } = await supabase.from("risk_profiles").select("risk_state").eq("user_id", amlCase.user_id).maybeSingle();
+      if (profile?.risk_state === "restricted") {
+        // The automatic recompute is driven by risk_signals decay, which
+        // doesn't know a human just declared this specific case a false
+        // positive — it would otherwise stay "restricted" from the same
+        // still-recent signals. Downgrade one band (to "review", not all
+        // the way to "normal") rather than silently trusting the automated
+        // score after a compliance override.
+        await supabase.from("risk_profiles").update({ risk_state: "review", last_calculated_at: new Date().toISOString() }).eq("user_id", amlCase.user_id);
+        await writeAuditLog({
+          action: "risk_state_compliance_override",
+          userId: amlCase.user_id,
+          entityId: caseId,
+          entityType: "aml_case",
+          metadata: { from: "restricted", to: "review", reason: "aml_case resolved as cleared", overriddenBy: req.userId },
+        });
+      }
+    }
+
     res.json({ success: true, message: `AML case ${resolution}.` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Resolution failed" });
+  }
+});
+
+// ── COMPLIANCE GOVERNANCE ─────────────────────────────────────────────────────
+// GET /admin/compliance/governance — regulation tracking + data retention
+// policy, read-only. No enforcement action lives behind this endpoint by
+// design (see the 20260719 migration comment) — retention actions require a
+// human compliance decision, never an automated silent delete.
+router.get("/compliance/governance", async (_req, res) => {
+  try {
+    const [{ data: tracking, error: trackingError }, { data: retention, error: retentionError }] = await Promise.all([
+      supabase.from("compliance_tracking").select("*").order("regulation_type"),
+      supabase.from("data_retention_policies").select("*").order("data_type"),
+    ]);
+    if (trackingError) throw trackingError;
+    if (retentionError) throw retentionError;
+
+    res.json({ success: true, complianceTracking: tracking ?? [], dataRetentionPolicies: retention ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch compliance governance data" });
   }
 });
 

@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { writeAuditLog } from "./compliance";
+import { verifyLedgerChainIntegrity } from "./ledger";
 
 // ── Layer 11 — Reconciliation System ─────────────────────────────────────────
 //
@@ -26,7 +27,9 @@ export type RunType =
   | "ledger_balance"
   | "transaction_state"
   | "group_pool"
-  | "provider_settlement";
+  | "provider_settlement"
+  | "unbalanced_transaction"
+  | "hash_chain_integrity";
 
 type Severity = "low" | "medium" | "high" | "critical";
 type FinalState = "reconciled" | "unreconciled" | "dispute";
@@ -81,10 +84,12 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
 
     // Step 2: Run the appropriate checks
     const allChecks: Array<[string, () => Promise<CheckResult>]> = [
-      ["ledger_balance",      () => checkLedgerBalance(runId)],
-      ["transaction_state",   () => checkTransactionStates(runId)],
-      ["group_pool",          () => checkGroupPools(runId)],
-      ["provider_settlement", () => checkProviderSettlement(runId)],
+      ["ledger_balance",        () => checkLedgerBalance(runId)],
+      ["transaction_state",     () => checkTransactionStates(runId)],
+      ["group_pool",            () => checkGroupPools(runId)],
+      ["provider_settlement",   () => checkProviderSettlement(runId)],
+      ["unbalanced_transaction", () => checkUnbalancedTransactions(runId)],
+      ["hash_chain_integrity",  () => checkHashChainIntegrity(runId)],
     ];
 
     const checksToRun = runType === "full"
@@ -414,6 +419,141 @@ async function checkTransactionStates(runId: string): Promise<CheckResult> {
     mismatchCount,
     criticalCount,
   };
+}
+
+// ── Step 2e: Unbalanced transaction check ─────────────────────────────────────
+// Reverse-direction checks against transactions <-> ledger_entries:
+//   - ledger entry without a transaction is now impossible at the DB level
+//     (ledger_entries_transaction_id_fkey) — nothing to check for here anymore.
+//   - transaction without a ledger entry is checkTransactionStates()'s
+//     "success_without_ledger" mismatch, already covered above.
+//   - unbalanced transaction (this check): every successful transaction's
+//     ledger entries must net to exactly the right shape for its type.
+//     Internal double-entry types (transfer/contribution/payout) must have
+//     exactly one debit + one credit of equal amount. Single-sided types
+//     (deposit/withdrawal/airtime/data/bill/reversal/fee/fee_reversal) touch
+//     only the CHiUBA side of an external movement (VFD/bank), so exactly
+//     one entry is correct — not "unbalanced."
+
+const INTERNAL_PAIR_TYPES = new Set(["transfer", "contribution", "payout"]);
+const SINGLE_ENTRY_TYPES  = new Set(["deposit", "withdrawal", "airtime", "data", "bill", "reversal", "fee", "fee_reversal"]);
+
+async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> {
+  const { data: txs, error } = await supabase
+    .from("transactions")
+    .select("id, reference, transaction_type, total_amount, status")
+    .eq("status", "success")
+    .order("created_at", { ascending: false })
+    .limit(500);
+
+  if (error || !txs) {
+    console.error("[RECONCILIATION] checkUnbalancedTransactions: failed to fetch transactions:", error?.message);
+    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  let mismatchCount = 0;
+  let criticalCount = 0;
+
+  for (const tx of txs) {
+    const { data: entries } = await supabase
+      .from("ledger_entries")
+      .select("id, entry_type, amount")
+      .eq("transaction_id", tx.id);
+
+    const rows = entries ?? [];
+    let problem: string | null = null;
+
+    if (INTERNAL_PAIR_TYPES.has(tx.transaction_type ?? "")) {
+      const debits  = rows.filter(r => r.entry_type === "debit");
+      const credits = rows.filter(r => r.entry_type === "credit");
+      if (rows.length !== 2 || debits.length !== 1 || credits.length !== 1) {
+        problem = `expected exactly 1 debit + 1 credit for a ${tx.transaction_type}, found ${debits.length} debit(s) + ${credits.length} credit(s)`;
+      } else if (debits[0].amount !== credits[0].amount) {
+        problem = `debit (₦${debits[0].amount}) and credit (₦${credits[0].amount}) amounts don't match — not balanced`;
+      } else if (debits[0].amount !== tx.total_amount) {
+        problem = `ledger entries move ₦${debits[0].amount} but transaction.total_amount is ₦${tx.total_amount}`;
+      }
+    } else if (SINGLE_ENTRY_TYPES.has(tx.transaction_type ?? "")) {
+      if (rows.length !== 1) {
+        problem = `expected exactly 1 ledger entry for a ${tx.transaction_type}, found ${rows.length}`;
+      } else if (rows[0].amount !== tx.total_amount) {
+        problem = `ledger entry moves ₦${rows[0].amount} but transaction.total_amount is ₦${tx.total_amount}`;
+      }
+    }
+    // Other types (e.g. group-savings types not yet built) are skipped — not this layer's concern.
+
+    if (problem) {
+      await writeItem(runId, {
+        transactionId:       tx.id,
+        ledgerEntryId:       rows[0]?.id ?? null,
+        externalStatementId: null,
+        matchStatus:         "unbalanced",
+        varianceAmount:      tx.total_amount ?? 0,
+        notes:               `${tx.reference} (${tx.transaction_type}): ${problem}`,
+      });
+      await writeMismatch(runId, {
+        transactionId: tx.id,
+        issueType:    "unbalanced_transaction",
+        severity:     "critical",
+        description:  `${tx.transaction_type} ${tx.reference}: ${problem}`,
+      });
+      mismatchCount++;
+      criticalCount++;
+    }
+  }
+
+  return { itemsChecked: txs.length, mismatchCount, criticalCount };
+}
+
+// ── Step 2f: Hash-chain integrity check ────────────────────────────────────────
+// Walks every account's ledger chain via verify_ledger_chain_integrity() —
+// recomputes entry_hash from stored content and checks previous_hash
+// linkage. hash_valid=null (predates the 2026-07-16 hash-reproducibility
+// fix) is NOT a mismatch; only an actual chain break or confirmed hash
+// mismatch is flagged.
+
+async function checkHashChainIntegrity(runId: string): Promise<CheckResult> {
+  const { data: accounts, error } = await supabase
+    .from("accounts")
+    .select("id")
+    .in("id", (await supabase.from("ledger_entries").select("account_id")).data?.map(r => r.account_id) ?? []);
+
+  if (error || !accounts) {
+    console.error("[RECONCILIATION] checkHashChainIntegrity: failed to fetch accounts:", error?.message);
+    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  const uniqueAccountIds = [...new Set(accounts.map(a => a.id))];
+  let itemsChecked  = 0;
+  let mismatchCount = 0;
+  let criticalCount = 0;
+
+  for (const accountId of uniqueAccountIds) {
+    const result = await verifyLedgerChainIntegrity(accountId);
+    itemsChecked += result.checkedCount;
+
+    if (!result.valid) {
+      const brokenEntry = result.entries.find(e => !e.chainLinkValid || e.hashValid === false);
+      await writeItem(runId, {
+        transactionId:       null,
+        ledgerEntryId:       result.firstBrokenEntryId,
+        externalStatementId: null,
+        matchStatus:         "chain_broken",
+        varianceAmount:      0,
+        notes:               `Account ${accountId}: ${brokenEntry?.issue ?? "chain integrity check failed"}`,
+      });
+      await writeMismatch(runId, {
+        transactionId: null,
+        issueType:    "hash_chain_broken",
+        severity:     "critical",
+        description:  `Account ${accountId} ledger chain integrity check failed at entry ${result.firstBrokenEntryId}: ${brokenEntry?.issue ?? "unknown"}`,
+      });
+      mismatchCount++;
+      criticalCount++;
+    }
+  }
+
+  return { itemsChecked, mismatchCount, criticalCount };
 }
 
 // ── Step 2c: Group pool integrity check ───────────────────────────────────────

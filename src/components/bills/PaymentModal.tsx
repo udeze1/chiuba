@@ -6,6 +6,7 @@ import {
   Modal,
   Switch,
   ScrollView,
+  ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { CASHBACK_BALANCE, WALLET_BALANCE_BILLS } from "../../data/billsData";
@@ -24,6 +25,7 @@ interface PaymentModalProps {
   amount: number;
   details: PaymentDetail[];
   cashback: number;
+  submitting?: boolean;
 }
 
 export function PaymentModal({
@@ -33,6 +35,7 @@ export function PaymentModal({
   amount,
   details,
   cashback,
+  submitting = false,
 }: PaymentModalProps) {
   const { tokens } = useTheme();
   const [useCashback, setUseCashback] = useState(true);
@@ -128,12 +131,17 @@ export function PaymentModal({
           <TouchableOpacity
             className="rounded-full py-5 items-center"
             onPress={onPay}
+            disabled={submitting}
             activeOpacity={0.8}
-            style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
+            style={{ backgroundColor: tokens.primary, opacity: submitting ? 0.7 : 1, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
           >
-            <Text style={[typography.sectionTitle, { color: tokens.onPrimary }]}>
-              Pay ₦{amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
-            </Text>
+            {submitting ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text style={[typography.sectionTitle, { color: tokens.onPrimary }]}>
+                Pay ₦{amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+              </Text>
+            )}
           </TouchableOpacity>
         </View>
       </View>

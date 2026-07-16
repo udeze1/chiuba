@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -16,6 +17,8 @@ import { NETWORKS, AIRTIME_AMOUNTS, CASHBACK_PERCENT, WALLET_BALANCE_BILLS } fro
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { generateIdempotencyKey } from "../../lib/idempotency";
 
 export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const { tokens } = useTheme();
@@ -25,6 +28,8 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const [customAmount, setCustomAmount] = useState("");
   const [showNetworkPicker, setShowNetworkPicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const idempotencyKey = useRef(generateIdempotencyKey());
 
   const amount = selectedAmount || Number(customAmount) || 0;
   const cashback = Math.round(amount * (CASHBACK_PERCENT / 100));
@@ -32,20 +37,33 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
   function openPayment() {
     if (!amount || !phoneNumber) return;
+    idempotencyKey.current = generateIdempotencyKey(); // fresh key per distinct purchase attempt
     setShowPayModal(true);
   }
 
-  function handlePay() {
-    setShowPayModal(false);
-    navigation.navigate("PaymentSuccess", {
-      serviceName: `${selectedNetwork.name} Airtime`,
-      serviceType: "airtime",
-      recipientLabel: "Mobile Number",
-      recipientValue: phoneNumber,
-      amount,
-      cashbackEarned: cashback,
-      newBalance: WALLET_BALANCE_BILLS - amount,
-    });
+  async function handlePay() {
+    setSubmitting(true);
+    try {
+      const result = await apiRequest<{ transactionId: string; reference: string }>("/utilities/airtime", {
+        method: "POST",
+        body: { phone: phoneNumber, amount, network: selectedNetwork.name.toUpperCase(), idempotencyKey: idempotencyKey.current },
+      });
+      setShowPayModal(false);
+      navigation.navigate("PaymentSuccess", {
+        serviceName: `${selectedNetwork.name} Airtime`,
+        serviceType: "airtime",
+        recipientLabel: "Mobile Number",
+        recipientValue: phoneNumber,
+        amount,
+        cashbackEarned: cashback,
+        newBalance: WALLET_BALANCE_BILLS - amount,
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this purchase. Check your connection and try again.";
+      Alert.alert("Purchase Failed", message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -259,6 +277,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         visible={showPayModal}
         onClose={() => setShowPayModal(false)}
         onPay={handlePay}
+        submitting={submitting}
         amount={amount}
         cashback={cashback}
         details={[

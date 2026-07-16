@@ -3,7 +3,7 @@ import { supabase } from "./supabase";
 export type OperationType =
   | "deposit" | "withdrawal" | "transfer"
   | "contribution" | "payout"
-  | "airtime" | "bill";
+  | "airtime" | "data" | "bill";
 
 export type ProductType = "daily_utilities" | "group_savings";
 export type FrictionType = "retry" | "manual_review" | "extended_recovery" | "provider_switch" | "reversal";

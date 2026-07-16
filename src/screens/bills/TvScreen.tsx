@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   View,
   Text,
@@ -7,6 +7,7 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -16,6 +17,8 @@ import type { TvProvider, TvPackage } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { generateIdempotencyKey } from "../../lib/idempotency";
 
 export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
   const { tokens } = useTheme();
@@ -25,6 +28,8 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
   const [showProviderPicker, setShowProviderPicker] = useState(false);
   const [showPackagePicker, setShowPackagePicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const idempotencyKey = useRef(generateIdempotencyKey());
 
   const packages = TV_PACKAGES.filter((p) => p.providerId === selectedProvider.id);
   const amount = selectedPackage?.price || 0;
@@ -32,20 +37,39 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
 
   function openPayment() {
     if (!canPay) return;
+    idempotencyKey.current = generateIdempotencyKey();
     setShowPayModal(true);
   }
 
-  function handlePay() {
-    setShowPayModal(false);
-    navigation.navigate("PaymentSuccess", {
-      serviceName: `${selectedProvider.name} - ${selectedPackage!.name}`,
-      serviceType: "tv",
-      recipientLabel: "IUC Number",
-      recipientValue: iucNumber,
-      amount,
-      cashbackEarned: 0,
-      newBalance: WALLET_BALANCE_BILLS - amount,
-    });
+  async function handlePay() {
+    setSubmitting(true);
+    try {
+      await apiRequest("/utilities/bill", {
+        method: "POST",
+        body: {
+          billType: "cable_tv",
+          customerId: iucNumber,
+          customerName: `${selectedProvider.name} - ${selectedPackage!.name}`,
+          amount,
+          idempotencyKey: idempotencyKey.current,
+        },
+      });
+      setShowPayModal(false);
+      navigation.navigate("PaymentSuccess", {
+        serviceName: `${selectedProvider.name} - ${selectedPackage!.name}`,
+        serviceType: "tv",
+        recipientLabel: "IUC Number",
+        recipientValue: iucNumber,
+        amount,
+        cashbackEarned: 0,
+        newBalance: WALLET_BALANCE_BILLS - amount,
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this payment. Check your connection and try again.";
+      Alert.alert("Payment Failed", message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -245,6 +269,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           visible={showPayModal}
           onClose={() => setShowPayModal(false)}
           onPay={handlePay}
+          submitting={submitting}
           amount={amount}
           cashback={0}
           details={[

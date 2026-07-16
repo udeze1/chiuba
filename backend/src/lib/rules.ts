@@ -13,7 +13,25 @@ export const ENFORCEMENT_RULES = {
   TRUST_EARLY_PAYOUT:      "b1c2d3e4-0008-0000-0000-000000000008",
   GROUP_COMPOSITION:       "b1c2d3e4-0009-0000-0000-000000000009",
   CBN_GROUP_JOIN_TIER:     "b1c2d3e4-0010-0000-0000-000000000010",
+  RISK_STATE_RESTRICTED:   "b1c2d3e4-0011-0000-0000-000000000011",
 } as const;
+
+// ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
+// A user in risk_profiles.risk_state = 'restricted' (see fraud.ts's
+// recomputeRiskProfile — driven by behavior_risk and/or identity_risk,
+// including a sanctions match) is blocked from every action that moves
+// money out of or into their control. Deliberately NOT included: reading
+// account/balance/history (those never call enforceRules at all — this list
+// only matters for actions that do) and identity verification / KYC
+// submission (also never routed through enforceRules), so a restricted user
+// can still complete the compliance steps that might clear the restriction.
+// Kept as a plain Set, not hardcoded inline, so a future policy change
+// (e.g. allowing deposits while blocking outflows) is a one-line edit here.
+const RESTRICTED_ACTIONS = new Set<RuleAction>([
+  "deposit", "transfer", "withdraw",
+  "contribution", "payout", "early_payout",
+  "airtime", "bill", "data",
+]);
 
 // ── CBN Tier Limits (regulatory — always enforced) ────────────────────────────
 // Exported so anything showing limits to the user (GET /wallet/account-limits)
@@ -60,6 +78,15 @@ export async function getUserKycTier(userId: string): Promise<number> {
     .eq("user_id", userId)
     .single();
   return data?.kyc_tier ?? 1; // default to most restrictive
+}
+
+async function getUserRiskState(userId: string): Promise<string> {
+  const { data } = await supabase
+    .from("risk_profiles")
+    .select("risk_state")
+    .eq("user_id", userId)
+    .maybeSingle();
+  return data?.risk_state ?? "normal"; // no risk profile yet = nothing to restrict
 }
 
 async function getUserTrustScore(userId: string): Promise<number> {
@@ -110,6 +137,22 @@ export async function enforceRules(
   const { amount = 0, groupId, eventId } = options;
 
   try {
+
+    // ── Rule 0: AML/Fraud risk-state restriction (takes priority over everything else) ─
+    if (RESTRICTED_ACTIONS.has(action)) {
+      const riskState = await getUserRiskState(userId);
+      if (riskState === "restricted") {
+        logBlock(userId, action, ENFORCEMENT_RULES.RISK_STATE_RESTRICTED, "critical", eventId,
+          `risk_state=restricted — action blocked pending compliance review`);
+        return {
+          allowed: false,
+          decision: "escalate_to_admin",
+          reason: "Your account is temporarily restricted from this action pending a review. You can still view your account and complete any verification steps. Contact support if you believe this is a mistake.",
+          ruleId: ENFORCEMENT_RULES.RISK_STATE_RESTRICTED,
+          riskSeverity: "critical",
+        };
+      }
+    }
 
     // ── Rule 1: CBN tier limits (all outgoing money operations) ───────────────
     const isOutflow = ["transfer", "withdraw", "contribution", "airtime", "bill", "data"].includes(action);

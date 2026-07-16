@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useRef } from "react";
 import {
   View,
   Text,
   TextInput,
   TouchableOpacity,
   ScrollView,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,6 +16,8 @@ import type { DataBundle } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { generateIdempotencyKey } from "../../lib/idempotency";
 
 export function DataScreen({ navigation }: RootStackScreenProps<"Data">) {
   const { tokens } = useTheme();
@@ -23,26 +26,48 @@ export function DataScreen({ navigation }: RootStackScreenProps<"Data">) {
   const [showNetworkPicker, setShowNetworkPicker] = useState(false);
   const [selectedBundle, setSelectedBundle] = useState<DataBundle | null>(null);
   const [showPayModal, setShowPayModal] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const idempotencyKey = useRef(generateIdempotencyKey());
 
   function selectBundle(bundle: DataBundle) {
     setSelectedBundle(bundle);
     if (phoneNumber) {
+      idempotencyKey.current = generateIdempotencyKey();
       setShowPayModal(true);
     }
   }
 
-  function handlePay() {
+  async function handlePay() {
     if (!selectedBundle) return;
-    setShowPayModal(false);
-    navigation.navigate("PaymentSuccess", {
-      serviceName: `${selectedNetwork.name} Data (${selectedBundle.size})`,
-      serviceType: "data",
-      recipientLabel: "Mobile Number",
-      recipientValue: phoneNumber,
-      amount: selectedBundle.price,
-      cashbackEarned: selectedBundle.cashback,
-      newBalance: WALLET_BALANCE_BILLS - selectedBundle.price,
-    });
+    setSubmitting(true);
+    try {
+      await apiRequest("/utilities/data", {
+        method: "POST",
+        body: {
+          phone: phoneNumber,
+          planCode: selectedBundle.id,
+          planName: `${selectedBundle.size} (${selectedBundle.validity})`,
+          amount: selectedBundle.price,
+          network: selectedNetwork.name.toUpperCase(),
+          idempotencyKey: idempotencyKey.current,
+        },
+      });
+      setShowPayModal(false);
+      navigation.navigate("PaymentSuccess", {
+        serviceName: `${selectedNetwork.name} Data (${selectedBundle.size})`,
+        serviceType: "data",
+        recipientLabel: "Mobile Number",
+        recipientValue: phoneNumber,
+        amount: selectedBundle.price,
+        cashbackEarned: selectedBundle.cashback,
+        newBalance: WALLET_BALANCE_BILLS - selectedBundle.price,
+      });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this purchase. Check your connection and try again.";
+      Alert.alert("Purchase Failed", message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
   return (
@@ -225,6 +250,7 @@ export function DataScreen({ navigation }: RootStackScreenProps<"Data">) {
           visible={showPayModal}
           onClose={() => setShowPayModal(false)}
           onPay={handlePay}
+          submitting={submitting}
           amount={selectedBundle.price}
           cashback={selectedBundle.cashback}
           details={[

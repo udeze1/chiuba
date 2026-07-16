@@ -4,16 +4,18 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   Modal,
+  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { useState } from "react";
+import { useState, useRef } from "react";
 import * as LocalAuthentication from "expo-local-authentication";
-import { generateReference } from "../data/mockData";
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
+import { apiRequest, ApiError } from "../lib/apiClient";
+import { generateIdempotencyKey } from "../lib/idempotency";
 
 const cardShadow = {
   shadowColor: "#000",
@@ -37,27 +39,55 @@ export function TransferReviewScreen({
   route,
 }: RootStackScreenProps<"TransferReview">) {
   const { tokens } = useTheme();
-  const { type, bankName, accountNumber, accountName, amount, narration } = route.params;
+  const { type, bankName, bankCode, accountNumber, accountName, amount, narration } = route.params;
   const [processing, setProcessing] = useState(false);
   const [pinModalVisible, setPinModalVisible] = useState(false);
   const [modalPin, setModalPin] = useState<string[]>([]);
   const [pinError, setPinError] = useState("");
+  // One key for the lifetime of this screen — reused across retries so a
+  // double-tap or a retry after a network error replays instead of double-moving money.
+  const idempotencyKey = useRef(generateIdempotencyKey()).current;
 
   const formattedAmount =
     "₦" + parseFloat(amount).toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   const fee = type === "chiuba" ? "Free" : "₦10.00";
 
-  function handleConfirm() {
+  async function handleConfirm() {
     setProcessing(true);
-    setTimeout(() => {
-      setProcessing(false);
+    try {
+      const result = type === "chiuba"
+        ? await apiRequest<{ reference: string }>("/wallet/transfer", {
+            method: "POST",
+            body: {
+              recipientAccountNumber: accountNumber,
+              amount: parseFloat(amount),
+              description: narration,
+              idempotencyKey,
+            },
+          })
+        : await apiRequest<{ reference: string }>("/wallet/withdraw", {
+            method: "POST",
+            body: {
+              bankCode,
+              bankAccountNumber: accountNumber,
+              amount: parseFloat(amount),
+              description: narration,
+              idempotencyKey,
+            },
+          });
+
       navigation.replace("TransferSuccess", {
         type,
         accountName,
         amount,
-        reference: generateReference(),
+        reference: result.reference,
       });
-    }, 2000);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't complete the transfer. Check your connection and try again.";
+      Alert.alert("Transfer Failed", message);
+    } finally {
+      setProcessing(false);
+    }
   }
 
   async function handleAuth() {

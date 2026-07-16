@@ -63,6 +63,7 @@ function section(title: string) {
 let testUserId    = "";
 let testAccountId = "";
 let testGroupId   = "";
+let fundTxId      = "";
 let depositEventId = "";
 let contribEventId = "";
 let airtimeEventId = "";
@@ -128,8 +129,23 @@ async function phase1_setup() {
   pass("Fetch account ID", testAccountId);
 
   // 1d. Fund the wallet via ledger credit — creates real ledger_entries for capacity layer
-  const fundTxId = uuidv4();
+  // ledger_entries.transaction_id now carries a real FK to transactions.id
+  // (2026-07-16 hardening pass) — creditAccount() would fail without a
+  // transactions row to point at, same as every real money-movement route.
+  fundTxId = uuidv4();
   try {
+    const { error: fundTxError } = await supabase.from("transactions").insert({
+      id: fundTxId,
+      reference: `TEST-FUND-${fundTxId.slice(0, 8)}`,
+      transaction_type: "deposit",
+      status: "success",
+      total_amount: FUND_AMOUNT,
+      currency: "NGN",
+      initiated_by: testUserId,
+      metadata: { purpose: "integration_test_funding" },
+    });
+    if (fundTxError) throw new Error(fundTxError.message);
+
     const ledger = await creditAccount({
       accountId:     testAccountId,
       transactionId: fundTxId,
@@ -675,8 +691,28 @@ async function cleanup() {
   await supabase.from("capacity_metrics").delete().eq("user_id", testUserId);
   await supabase.from("trust_engine").delete().eq("user_id", testUserId);
   await supabase.from("events").delete().eq("initiated_by", testUserId);
-  await supabase.from("transactions").delete().eq("initiated_by", testUserId);
-  await supabase.from("ledger_entries").delete().eq("account_id", testAccountId);
+  // ledger_entries is NEVER deleted, even for test fixtures — it's immutable
+  // by database trigger (BEFORE UPDATE OR DELETE raises unconditionally,
+  // regardless of role). A prior version of this script deleted both
+  // transactions and ledger_entries here; when the auth-user delete below
+  // then failed (which it does whenever the service role lacks
+  // admin.deleteUser permission, or on any transient error), the account row
+  // survived with its funded balance but no ledger entry left to justify it —
+  // a real, confirmed data-integrity gap found live (10 stray
+  // `test-*@chiuba-integration.test` accounts with balance=50000 and zero
+  // ledger entries, plus stray fake "success" transactions with no ledger
+  // backing at all from the synthetic signal-pipeline inserts below). Those
+  // were corrected during the 2026-07-16 review.
+  //
+  // transactions now has real children in ledger_entries via
+  // ledger_entries_transaction_id_fkey, so fundTxId (which does have a real
+  // ledger entry) is excluded here — deleting it would fail the FK anyway,
+  // and it shouldn't be deleted regardless, per the same immutability
+  // reasoning. The four synthetic "TEST-" transactions from phase 2 never
+  // touch the ledger, so removing them is safe.
+  if (fundTxId) {
+    await supabase.from("transactions").delete().eq("initiated_by", testUserId).neq("id", fundTxId);
+  }
 
   // Delete auth user — cascade handles users/profiles/accounts/kyc
   const { error } = await supabase.auth.admin.deleteUser(testUserId);

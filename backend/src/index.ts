@@ -186,7 +186,7 @@ app.get("/events/pending-count", async (_req, res) => {
 
 app.post("/reconciliation/run", async (req, res) => {
   const { runType = "full" } = req.body as { runType?: RunType };
-  const validTypes: RunType[] = ["full", "ledger_balance", "transaction_state", "group_pool", "provider_settlement"];
+  const validTypes: RunType[] = ["full", "ledger_balance", "transaction_state", "group_pool", "provider_settlement", "unbalanced_transaction", "hash_chain_integrity"];
   if (!validTypes.includes(runType)) {
     res.status(400).json({ error: `runType must be one of: ${validTypes.join(", ")}` });
     return;

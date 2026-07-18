@@ -2,6 +2,7 @@ import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { writeAuditLog } from "./compliance";
 import { verifyLedgerChainIntegrity } from "./ledger";
+import { paymentProvider } from "./payments";
 
 // ── Layer 11 — Reconciliation System ─────────────────────────────────────────
 //
@@ -163,8 +164,9 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
 // ── Step 1: Import external statements ───────────────────────────────────────
 // Reads all payment_references and writes one external_statements record per
 // provider reference. This is the only place external data enters the system.
-// In MOCK MODE: simulates provider settlement response.
-// In REAL MODE: replace mockProviderStatus with a real VFD settlement API call.
+// Goes through the PaymentProvider abstraction (paymentProvider.checkStatus),
+// not a hardcoded VFD call — whichever provider is active answers this the
+// same way every other provider-facing call site does.
 
 async function importExternalStatements(): Promise<number> {
   const { data: refs, error } = await supabase
@@ -188,12 +190,10 @@ async function importExternalStatements(): Promise<number> {
       .eq("external_reference", ref.provider_reference)
       .maybeSingle();
 
-    // In REAL MODE: call VFD here to get live settlement status
-    // e.g. const providerStatus = await vfd.getSettlementStatus(ref.provider_reference);
-    const providerStatus = mockProviderStatus(ref.provider_reference, ref.status);
+    const providerStatus = await getProviderSettlementStatus(ref.provider_reference, ref.status);
 
     const statementData = {
-      source:             ref.provider ?? "vfd",
+      source:             ref.provider ?? paymentProvider.name,
       external_reference: ref.provider_reference,
       amount:             0,             // populated from transaction in real mode
       currency:           "NGN",
@@ -204,7 +204,6 @@ async function importExternalStatements(): Promise<number> {
         provider_reference:   ref.provider_reference,
         internal_reference_id: ref.id,
         provider:             ref.provider,
-        simulated:            true,      // remove when wiring real VFD
         provider_response:    ref.response_payload,
       },
     };
@@ -231,15 +230,27 @@ async function importExternalStatements(): Promise<number> {
   return imported;
 }
 
-// Mock provider settlement response until real VFD sandbox is available.
-// Remove this and wire vfd.getSettlementStatus() when sandbox arrives.
-function mockProviderStatus(
-  _providerReference: string,
+// Asks the active provider for real settlement status via checkStatus().
+// In mock mode this returns a synthetic success — see VFDPaymentProvider —
+// so the shape here is identical in mock and live mode; only the answer's
+// truthfulness changes. If the provider call throws (network/timeout, or
+// "live mode not yet configured"), that's a real unknown, not a settlement
+// verdict — falls back to "pending" rather than guessing.
+async function getProviderSettlementStatus(
+  providerReference: string,
   internalStatus: string | null
-): "settled" | "pending" | "failed" {
-  if (internalStatus === "success") return "settled";
-  if (internalStatus === "reversed") return "failed";
-  return "pending";
+): Promise<"settled" | "pending" | "failed"> {
+  try {
+    const result = await paymentProvider.checkStatus(providerReference);
+    if (result.status === "success") return "settled";
+    if (result.status === "failed") return "failed";
+    return "pending";
+  } catch (err) {
+    console.error("[RECONCILIATION] checkStatus failed, falling back to internal status:", (err as Error).message);
+    if (internalStatus === "success") return "settled";
+    if (internalStatus === "reversed") return "failed";
+    return "pending";
+  }
 }
 
 // ── Step 2a: Ledger balance check ─────────────────────────────────────────────

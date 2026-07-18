@@ -14,6 +14,7 @@ export const ENFORCEMENT_RULES = {
   GROUP_COMPOSITION:       "b1c2d3e4-0009-0000-0000-000000000009",
   CBN_GROUP_JOIN_TIER:     "b1c2d3e4-0010-0000-0000-000000000010",
   RISK_STATE_RESTRICTED:   "b1c2d3e4-0011-0000-0000-000000000011",
+  FREE_RIDER_FLAG:         "b1c2d3e4-0012-0000-0000-000000000012",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -47,6 +48,9 @@ export const CBN_LIMITS: Record<number, { dailyLimit: number; maxBalance: number
 // chiuba_trust_score is 0–1 from trust_engine
 const MIN_SCORE_GROUP_CREATE  = 0.4;  // Trusted and above — deliberately the same bar as early payout
 const MIN_SCORE_EARLY_PAYOUT  = 0.4;  // Trusted and above
+// Proven track record in THIS group, on top of platform-wide trust — a
+// Trusted-band member who just joined a group hasn't earned anything here yet.
+const MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT = 2;
 
 // ── Group composition thresholds ──────────────────────────────────────────────
 const MIN_LOW_RISK_MEMBERS  = 2;   // at least 2 Respected/Elder (score ≥ 0.6)
@@ -142,7 +146,7 @@ export async function enforceRules(
     if (RESTRICTED_ACTIONS.has(action)) {
       const riskState = await getUserRiskState(userId);
       if (riskState === "restricted") {
-        logBlock(userId, action, ENFORCEMENT_RULES.RISK_STATE_RESTRICTED, "critical", eventId,
+        logBlock(userId, action, ENFORCEMENT_RULES.RISK_STATE_RESTRICTED, "critical", eventId, groupId,
           `risk_state=restricted — action blocked pending compliance review`);
         return {
           allowed: false,
@@ -160,11 +164,18 @@ export async function enforceRules(
 
     if ((isOutflow || isDeposit) && amount > 0) {
       const kycTier = await getUserKycTier(userId);
-      const limits = CBN_LIMITS[kycTier] ?? CBN_LIMITS[1];
+      // Pre-KYC users carry kyc_tier=0 (a real, common state — see
+      // getUserKycTier), which isn't one of the three CBN tiers. CBN_LIMITS
+      // already falls back to Tier 1's numbers for any tier it doesn't
+      // recognize; effectiveTier keeps the ruleId and user-facing "Tier N"
+      // wording in sync with whichever limit actually got applied, instead
+      // of quoting the raw (possibly 0, or otherwise unrecognized) DB value.
+      const effectiveTier = CBN_LIMITS[kycTier] ? kycTier : 1;
+      const limits = CBN_LIMITS[effectiveTier];
 
-      const cbNDailyRuleId = kycTier === 1
+      const cbNDailyRuleId = effectiveTier === 1
         ? ENFORCEMENT_RULES.CBN_TIER1_DAILY_LIMIT
-        : kycTier === 2
+        : effectiveTier === 2
         ? ENFORCEMENT_RULES.CBN_TIER2_DAILY_LIMIT
         : ENFORCEMENT_RULES.CBN_TIER3_DAILY_LIMIT;
 
@@ -173,12 +184,12 @@ export async function enforceRules(
         const todaySpend = await getDailyOutflow(userId);
         if (todaySpend + amount > limits.dailyLimit) {
           const remaining = Math.max(0, limits.dailyLimit - todaySpend);
-          logBlock(userId, action, cbNDailyRuleId, "high", eventId,
-            `Tier ${kycTier} daily limit. Spent today: ₦${todaySpend.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${limits.dailyLimit.toLocaleString()}`);
+          logBlock(userId, action, cbNDailyRuleId, "high", eventId, groupId,
+            `Tier ${effectiveTier} daily limit. Spent today: ₦${todaySpend.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${limits.dailyLimit.toLocaleString()}`);
           return {
             allowed: false,
             decision: "block",
-            reason: `Daily limit reached. Your Tier ${kycTier} account allows ₦${limits.dailyLimit.toLocaleString()} per day. You have ₦${remaining.toLocaleString()} remaining today.`,
+            reason: `Daily limit reached. Your Tier ${effectiveTier} account allows ₦${limits.dailyLimit.toLocaleString()} per day. You have ₦${remaining.toLocaleString()} remaining today.`,
             ruleId: cbNDailyRuleId,
             riskSeverity: "high",
           };
@@ -190,15 +201,15 @@ export async function enforceRules(
         const balance = await getUserWalletBalance(userId);
         if (balance + amount > limits.maxBalance) {
           const canAccept = Math.max(0, limits.maxBalance - balance);
-          const balanceRuleId = kycTier === 1
+          const balanceRuleId = effectiveTier === 1
             ? ENFORCEMENT_RULES.CBN_TIER1_BALANCE_LIMIT
             : ENFORCEMENT_RULES.CBN_TIER2_BALANCE_LIMIT;
-          logBlock(userId, action, balanceRuleId, "high", eventId,
-            `Tier ${kycTier} balance limit. Current: ₦${balance.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${limits.maxBalance.toLocaleString()}`);
+          logBlock(userId, action, balanceRuleId, "high", eventId, groupId,
+            `Tier ${effectiveTier} balance limit. Current: ₦${balance.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${limits.maxBalance.toLocaleString()}`);
           return {
             allowed: false,
             decision: "block",
-            reason: `Wallet limit reached. Your Tier ${kycTier} account maximum is ₦${limits.maxBalance.toLocaleString()}. You can receive up to ₦${canAccept.toLocaleString()} more. Upgrade your KYC tier to increase your limit.`,
+            reason: `Wallet limit reached. Your Tier ${effectiveTier} account maximum is ₦${limits.maxBalance.toLocaleString()}. You can receive up to ₦${canAccept.toLocaleString()} more. Upgrade your KYC tier to increase your limit.`,
             ruleId: balanceRuleId,
             riskSeverity: "high",
           };
@@ -210,7 +221,7 @@ export async function enforceRules(
     if (action === "group_create") {
       const trustScore = await getUserTrustScore(userId);
       if (trustScore < MIN_SCORE_GROUP_CREATE) {
-        logBlock(userId, action, ENFORCEMENT_RULES.TRUST_GROUP_CREATE, "medium", eventId,
+        logBlock(userId, action, ENFORCEMENT_RULES.TRUST_GROUP_CREATE, "medium", eventId, groupId,
           `Trust score ${trustScore.toFixed(2)} below minimum ${MIN_SCORE_GROUP_CREATE}`);
         return {
           allowed: false,
@@ -222,11 +233,16 @@ export async function enforceRules(
       }
     }
 
-    // ── Rule 3: Early payout requires Trusted band or above ──────────────────
+    // ── Rule 3: Early payout requires Trusted band + proven contribution
+    // history in this specific group ─────────────────────────────────────────
+    // Trust score alone isn't enough — a Trusted-band member who just joined
+    // this particular group hasn't proven anything here yet. Strengthened
+    // per this session's direction: Trusted+ AND a real track record in the
+    // requesting group, not just platform-wide reputation.
     if (action === "early_payout") {
       const trustScore = await getUserTrustScore(userId);
       if (trustScore < MIN_SCORE_EARLY_PAYOUT) {
-        logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId,
+        logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId, groupId,
           `Trust score ${trustScore.toFixed(2)} below minimum ${MIN_SCORE_EARLY_PAYOUT}`);
         return {
           allowed: false,
@@ -236,6 +252,30 @@ export async function enforceRules(
           riskSeverity: "medium",
         };
       }
+
+      if (groupId) {
+        const { data: member } = await supabase
+          .from("group_members")
+          .select("total_contributions_made, total_contributions_missed")
+          .eq("group_id", groupId)
+          .eq("user_id", userId)
+          .maybeSingle();
+
+        const made   = member?.total_contributions_made   ?? 0;
+        const missed = member?.total_contributions_missed ?? 0;
+
+        if (made < MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT || missed > 0) {
+          logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId, groupId,
+            `Contribution history in this group insufficient: made=${made}, missed=${missed}`);
+          return {
+            allowed: false,
+            decision: "restrict_action",
+            reason: `Early payout in this group requires at least ${MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT} on-time contributions here and zero missed contributions. Keep contributing to unlock this.`,
+            ruleId: ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT,
+            riskSeverity: "medium",
+          };
+        }
+      }
     }
 
     // ── Rule 4: Group join — CBN tier must support the contribution amount ───────
@@ -243,14 +283,15 @@ export async function enforceRules(
     // Only the contribution (money leaving user's wallet) is CBN-regulated at join time.
     if (action === "group_join" && amount > 0) {
       const kycTier = await getUserKycTier(userId);
-      const limits = CBN_LIMITS[kycTier] ?? CBN_LIMITS[1];
+      const effectiveTier = CBN_LIMITS[kycTier] ? kycTier : 1;
+      const limits = CBN_LIMITS[effectiveTier];
       if (amount > limits.dailyLimit) {
-        logBlock(userId, action, ENFORCEMENT_RULES.CBN_GROUP_JOIN_TIER, "high", eventId,
-          `Tier ${kycTier} daily limit ₦${limits.dailyLimit.toLocaleString()} < group contribution ₦${amount.toLocaleString()}`);
+        logBlock(userId, action, ENFORCEMENT_RULES.CBN_GROUP_JOIN_TIER, "high", eventId, groupId,
+          `Tier ${effectiveTier} daily limit ₦${limits.dailyLimit.toLocaleString()} < group contribution ₦${amount.toLocaleString()}`);
         return {
           allowed: false,
           decision: "block",
-          reason: `Your account (Tier ${kycTier}) cannot support this group's contribution of ₦${amount.toLocaleString()} per cycle. Your current daily limit is ₦${limits.dailyLimit.toLocaleString()}. Upgrade your KYC tier to join this group.`,
+          reason: `Your account (Tier ${effectiveTier}) cannot support this group's contribution of ₦${amount.toLocaleString()} per cycle. Your current daily limit is ₦${limits.dailyLimit.toLocaleString()}. Upgrade your KYC tier to join this group.`,
           ruleId: ENFORCEMENT_RULES.CBN_GROUP_JOIN_TIER,
           riskSeverity: "high",
         };
@@ -261,7 +302,7 @@ export async function enforceRules(
     if (action === "group_activate" && groupId) {
       const check = await checkGroupComposition(groupId);
       if (!check.passed) {
-        logBlock(userId, action, ENFORCEMENT_RULES.GROUP_COMPOSITION, "high", eventId, check.reason);
+        logBlock(userId, action, ENFORCEMENT_RULES.GROUP_COMPOSITION, "high", eventId, groupId, check.reason);
         return {
           allowed: false,
           decision: "block",
@@ -352,8 +393,160 @@ async function checkGroupComposition(groupId: string): Promise<{ passed: boolean
   return { passed: true, reason: "Composition check passed." };
 }
 
+// ── Payout order ranking ──────────────────────────────────────────────────────
+// The Rule Engine is the only component authorized to decide payout order —
+// Trust and Group Behavioral Intelligence are information providers, not
+// decision-makers (see CLAUDE.md's guiding principle). Combines three inputs,
+// none newly computed here — all three already exist and already run
+// nightly/continuously elsewhere:
+//   - trust_engine.chiuba_trust_score        (platform-wide trust)
+//   - group_behavior_metrics.group_behavior_score, lifetime window
+//     (commitment, cross-group consistency, social capital — groupBehavior.ts)
+//   - this group's own contribution history  (group_members counters)
+// Weights are fixed and documented, same treatment as groupHealth.ts's
+// composition/performance split (60/40) — tunable here, not user-configurable.
+const PAYOUT_RANK_WEIGHT_TRUST           = 0.40;
+const PAYOUT_RANK_WEIGHT_GROUP_BEHAVIOR  = 0.35;
+const PAYOUT_RANK_WEIGHT_THIS_GROUP_HIST = 0.25;
+
+export type PayoutRankEntry = { userId: string; memberId: string; position: number; compositeScore: number };
+
+export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[]> {
+  const { data: members } = await supabase
+    .from("group_members")
+    .select("id, user_id, total_contributions_made, total_contributions_missed")
+    .eq("group_id", groupId)
+    .eq("status", "active");
+
+  if (!members || members.length === 0) return [];
+
+  const userIds = members.map(m => m.user_id);
+
+  const [trustRes, behaviorRes] = await Promise.all([
+    supabase.from("trust_engine").select("user_id, chiuba_trust_score").in("user_id", userIds),
+    supabase.from("group_behavior_metrics").select("user_id, group_behavior_score").in("user_id", userIds).eq("window_type", "lifetime"),
+  ]);
+
+  const trustMap    = new Map((trustRes.data    ?? []).map(r => [r.user_id, r.chiuba_trust_score    ?? 0]));
+  const behaviorMap = new Map((behaviorRes.data ?? []).map(r => [r.user_id, r.group_behavior_score  ?? 0]));
+
+  const ranked = members.map(m => {
+    const trust    = trustMap.get(m.user_id)    ?? 0;
+    const behavior = behaviorMap.get(m.user_id) ?? 0;
+
+    const totalAttempts = (m.total_contributions_made ?? 0) + (m.total_contributions_missed ?? 0);
+    // Neutral 0.5 for a brand-new member with no history yet in this group —
+    // same "hasn't proven or failed yet" convention groupHealth.ts uses.
+    const thisGroupHistory = totalAttempts > 0
+      ? (m.total_contributions_made ?? 0) / totalAttempts
+      : 0.5;
+
+    const compositeScore =
+      trust           * PAYOUT_RANK_WEIGHT_TRUST +
+      behavior        * PAYOUT_RANK_WEIGHT_GROUP_BEHAVIOR +
+      thisGroupHistory * PAYOUT_RANK_WEIGHT_THIS_GROUP_HIST;
+
+    return { userId: m.user_id, memberId: m.id, compositeScore };
+  });
+
+  ranked.sort((a, b) => b.compositeScore - a.compositeScore);
+
+  return ranked.map((r, idx) => ({ ...r, position: idx + 1 }));
+}
+
+// ── Free-rider enforcement loop ───────────────────────────────────────────────
+// Connects two signals that were already computed nightly and doing nothing
+// with the result — behavioral_signals.free_rider_score (signals.ts's
+// enrichUserSignals) and group_behavior_metrics.payout_seeking_flag
+// (groupBehavior.ts) — to a real, conservative action. Deliberately NOT
+// wired to pause_payout_eligibility: flag + notify the leader only, the same
+// conservative "escalate, don't auto-block" pattern already used for AML
+// risk-state restriction. Rules.ts remains the only place that turns these
+// signals into a decision — the signal producers never act on their own output.
+const FREE_RIDER_SCORE_THRESHOLD = 60; // behavioral_signals.free_rider_score is 0-100
+
+export async function checkAndFlagFreeRiders(): Promise<{ flagged: number; errors: string[] }> {
+  const errors: string[] = [];
+  let flagged = 0;
+
+  const { data: signalRows } = await supabase
+    .from("behavioral_signals")
+    .select("user_id, free_rider_score, created_at")
+    .not("free_rider_score", "is", null)
+    .order("created_at", { ascending: false });
+
+  const latestScoreByUser = new Map<string, number>();
+  for (const row of signalRows ?? []) {
+    if (!latestScoreByUser.has(row.user_id)) latestScoreByUser.set(row.user_id, row.free_rider_score);
+  }
+
+  const { data: flaggedBehaviorRows } = await supabase
+    .from("group_behavior_metrics")
+    .select("user_id")
+    .eq("window_type", "30_day")
+    .eq("payout_seeking_flag", true);
+
+  const candidateUserIds = new Set<string>([
+    ...[...latestScoreByUser.entries()].filter(([, score]) => score >= FREE_RIDER_SCORE_THRESHOLD).map(([userId]) => userId),
+    ...(flaggedBehaviorRows ?? []).map(r => r.user_id),
+  ]);
+
+  for (const userId of candidateUserIds) {
+    try {
+      // Every currently-active group this user belongs to — the signal is
+      // about overall behavior, relevant to every group they're in right now.
+      const { data: memberships } = await supabase
+        .from("group_members")
+        .select("id, group_id")
+        .eq("user_id", userId)
+        .eq("status", "active");
+
+      for (const membership of memberships ?? []) {
+        // Don't re-flag the same user/group pair every night — check for an
+        // existing, still-recent flag first.
+        const { data: existingFlag } = await supabase
+          .from("rule_execution_log")
+          .select("id")
+          .eq("user_id", userId)
+          .eq("group_id", membership.group_id)
+          .eq("decision", "flag_as_free_rider")
+          .order("executed_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (existingFlag) continue;
+
+        await supabase.from("rule_execution_log").insert({
+          rule_id:              ENFORCEMENT_RULES.FREE_RIDER_FLAG,
+          user_id:              userId,
+          group_id:             membership.group_id,
+          decision:             "flag_as_free_rider",
+          risk_severity:        "medium",
+          free_rider_flagged:   true,
+          group_leader_notified: true,
+          execution_note:       `free_rider_score=${latestScoreByUser.get(userId) ?? "n/a"}, payout_seeking_flag=${(flaggedBehaviorRows ?? []).some(r => r.user_id === userId)}`,
+          executed_at:          new Date().toISOString(),
+        });
+
+        flagged++;
+      }
+    } catch (err) {
+      errors.push(`${userId}: ${(err as Error).message}`);
+    }
+  }
+
+  return { flagged, errors };
+}
+
 // ── Block logging ─────────────────────────────────────────────────────────────
 // Fire-and-forget. Logging failure never affects the block decision.
+//
+// enforceRules() runs as a pre-flight gate — before any transaction or event
+// exists — so eventId is almost never available at the point a block
+// happens. rule_execution_log.event_id is nullable specifically for this
+// (see migration 20260729_rule_engine_execution_log_and_seed.sql): a block
+// is logged for what it is, a decision made before any event existed, not
+// forced to pretend one did.
 
 function logBlock(
   userId: string,
@@ -361,17 +554,16 @@ function logBlock(
   ruleId: string,
   severity: "low" | "medium" | "high" | "critical",
   eventId?: string,
+  groupId?: string,
   note?: string,
 ): void {
   console.warn(`[RULES] BLOCKED user=${userId} action=${action} severity=${severity}${note ? ` | ${note}` : ""}`);
 
-  // Only write to DB when we have an event_id (rule_execution_log requires it)
-  if (!eventId) return;
-
   supabase.from("rule_execution_log").insert({
     rule_id:        ruleId,
     user_id:        userId,
-    event_id:       eventId,
+    event_id:       eventId ?? null,
+    group_id:       groupId ?? null,
     decision:       "block",
     risk_severity:  severity,
     execution_note: note ?? null,

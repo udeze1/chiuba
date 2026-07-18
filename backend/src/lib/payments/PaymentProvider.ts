@@ -1,0 +1,98 @@
+// The contract every external payment rail must implement. Nothing outside
+// this directory should know VFD exists — routes, the transaction engine,
+// and reconciliation all depend on this interface, never on a concrete
+// provider. Swapping VFD for a second provider (or adding one alongside it)
+// means writing one new class that implements this and changing one line in
+// index.ts (see below) — no route, no ledger code, no reconciliation logic
+// changes.
+
+export type TransferOutPayload = {
+  amount: number;
+  destinationAccountNumber: string;
+  destinationBankCode: string;
+  narration: string;
+  reference: string;
+};
+
+// success:false is a normal, expected outcome (insufficient float, invalid
+// destination, provider declined) — callers branch on it, not on a thrown
+// error. A thrown error means the call itself failed (network/timeout/5xx),
+// which is what callProviderWithAttempts() retries.
+export type ProviderResult = {
+  success: boolean;
+  reference: string;
+  providerReference: string;
+  status: "success" | "failed" | "pending";
+  message: string;
+};
+
+export type NameEnquiryResult = {
+  success: boolean;
+  accountName: string;
+  accountNumber: string;
+  bankCode: string;
+};
+
+// A provider-agnostic shape for an async notification (bank transfer landed,
+// airtime confirmed, etc.) after parseWebhookEvent() has normalized whatever
+// the provider actually sent. eventType stays provider-defined text (each
+// provider has its own vocabulary) — callers match on it explicitly.
+export type WebhookEvent = {
+  eventType: string;
+  providerReference: string;
+  status: "success" | "failed" | "pending";
+  amount?: number;
+  raw: unknown;
+};
+
+export type VirtualAccountResult = {
+  success: boolean;
+  accountNumber: string;
+  accountName: string;
+  bankName: string;
+  providerReference: string;
+};
+
+export type ProviderBalanceResult = {
+  balance: number;
+  currency: string;
+  asOf: string; // ISO timestamp
+};
+
+export interface PaymentProvider {
+  readonly name: string;
+
+  nameEnquiry(accountNumber: string, bankCode: string): Promise<NameEnquiryResult>;
+  transfer(payload: TransferOutPayload): Promise<ProviderResult>;
+  deposit(reference: string, amount: number): Promise<ProviderResult>;
+  buyAirtime(phone: string, amount: number, network: string, reference: string): Promise<ProviderResult>;
+  buyData(phone: string, planCode: string, network: string, reference: string): Promise<ProviderResult>;
+  payBill(billType: string, customerId: string, amount: number, reference: string): Promise<ProviderResult>;
+  checkStatus(providerReference: string): Promise<ProviderResult>;
+
+  // Assigns a user a dedicated virtual account number to fund their wallet
+  // by bank transfer — the real-mode counterpart to deposit(): a user sends
+  // money to this account, the provider confirms via webhook, never a
+  // synchronous call. Not yet wired into any route (deposit is still
+  // synchronous-only today, per the existing carry-forward on that flow) —
+  // exists on the interface now so VFD and any future provider answer it
+  // identically the moment that flow gets built.
+  createVirtualAccount(userId: string, accountReference: string): Promise<VirtualAccountResult>;
+
+  // CHiUBA's own float/settlement balance held AT the provider — a treasury
+  // reconciliation concern (does our recorded liquidity position match what
+  // the provider actually holds), not a user-facing operation.
+  getProviderBalance(): Promise<ProviderBalanceResult>;
+
+  // Webhook support — required for any provider whose real (non-mock) mode
+  // notifies CHiUBA asynchronously rather than answering synchronously.
+  // verifySignature MUST be checked before parseWebhookEvent is trusted —
+  // an unsigned/invalid webhook must never reach transaction-state logic.
+  verifyWebhookSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean;
+  parseWebhookEvent(rawBody: Buffer): WebhookEvent | null;
+
+  // Lets generic, provider-name-agnostic code (health checks, logs, admin
+  // tooling) report mock-vs-live without reading a provider-specific env
+  // var directly — see index.ts's /health handler.
+  isMockMode(): boolean;
+}

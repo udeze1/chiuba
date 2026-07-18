@@ -20,7 +20,7 @@ export async function removeDefaultingMember(params: {
 
   const { data: group } = await supabase
     .from("groups")
-    .select("id, name, current_member_count")
+    .select("id, name, current_member_count, total_defaults")
     .eq("id", groupId)
     .single();
 
@@ -39,7 +39,12 @@ export async function removeDefaultingMember(params: {
 
   await supabase
     .from("groups")
-    .update({ current_member_count: Math.max((group.current_member_count ?? 1) - 1, 0) })
+    .update({
+      current_member_count: Math.max((group.current_member_count ?? 1) - 1, 0),
+      // Bug fix (found this pass): total_defaults was never incremented
+      // anywhere — groupHealth.ts's defaultRate has always read a real 0.
+      total_defaults: (group.total_defaults ?? 0) + 1,
+    })
     .eq("id", groupId);
 
   const { data: remainingMembers } = await supabase

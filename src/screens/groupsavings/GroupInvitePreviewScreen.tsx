@@ -9,9 +9,9 @@ import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 
 type Preview = {
-  groupName: string;
+  groupName: string; 
   leaderName: string;
-  memberCount: number;
+  memberCount: number; 
   maxMembers: number;
 };
 

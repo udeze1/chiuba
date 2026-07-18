@@ -1,3 +1,17 @@
+// Pinned before any other import — CHiUBA's entire product (contribution due
+// dates, grace periods, reminder timing, "same calendar day" classification
+// in groups.ts/groupCycles.ts) is Enugu/WAT-relative. JS Date's local-time
+// methods (toDateString, setDate, setMonth, etc.) resolve against whatever
+// timezone the host OS/process happens to be in — never guaranteed to be WAT
+// on any given server, container, or developer machine. Confirmed live: Node
+// re-reads process.env.TZ dynamically on every call (not cached at startup),
+// so setting it here, this early, is sufficient to make every Date
+// computation in the app WAT-correct regardless of where it's actually
+// deployed. dotenv's default behavior never overwrites an already-set
+// process.env value, so this can't be silently overridden by a stray TZ line
+// in .env.
+process.env.TZ = "Africa/Lagos";
+
 import "dotenv/config";
 import { validateEnv } from "./lib/env";
 validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
@@ -20,6 +34,8 @@ import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
 import supportRoutes from "./routes/support";
 import referralRoutes from "./routes/referrals";
+import webhookRoutes from "./routes/webhooks";
+import { paymentProvider } from "./lib/payments";
 import { processPendingEvents, getPendingEventCount } from "./lib/eventProcessor";
 import {
   runTreasurySnapshot,
@@ -114,7 +130,14 @@ app.use(compression());   // gzip — critical for mobile on Nigerian networks
 // ── Layer 18: Security ────────────────────────────────────────────────────────
 app.use(helmet());
 app.use(cors());
-app.use(express.json({ limit: "1mb" }));   // body size cap — blast radius control
+// verify stashes the exact raw bytes on req.rawBody — needed by
+// /webhooks/:provider to check a provider's signature against what it
+// actually signed, since the parsed-then-reserialized body can differ
+// byte-for-byte from the original (key order, whitespace, number formatting).
+app.use(express.json({
+  limit: "1mb",   // body size cap — blast radius control
+  verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => { req.rawBody = Buffer.from(buf); },
+}));
 
 // Global rate limiter: 200 req/min per IP
 app.use(generalLimiter);
@@ -143,7 +166,8 @@ app.get("/health", async (_req, res) => {
       status:    "ok",
       service:   "chiuba-backend",
       env:       process.env.NODE_ENV,
-      vfdMode:   process.env.VFD_MOCK_MODE === "true" ? "mock" : "live",
+      paymentProvider: paymentProvider.name,
+      paymentMode:     paymentProvider.isMockMode() ? "mock" : "live",
       db:        { status: "ok", latencyMs: dbMs },
       timestamp: new Date().toISOString(),
     });
@@ -1085,6 +1109,9 @@ app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);
 app.use("/referrals", referralRoutes);
+// Provider webhooks — authenticated by request signature (see webhooks.ts),
+// never by user JWT. The caller is the payment provider, not a CHiUBA user.
+app.use("/webhooks", webhookRoutes);
 
 // ── Layer 19: Global error handler (must be last middleware registered) ────────
 app.use(globalErrorHandler);
@@ -1094,7 +1121,8 @@ const server = app.listen(PORT, () => {
   logger.info("CHiUBA backend started", {
     port:    PORT,
     env:     process.env.NODE_ENV,
-    vfdMode: process.env.VFD_MOCK_MODE === "true" ? "mock" : "live",
+    paymentProvider: paymentProvider.name,
+    paymentMode:     paymentProvider.isMockMode() ? "mock" : "live",
     pid:     process.pid,
   });
 

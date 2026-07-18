@@ -1,345 +1,226 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import {
   View,
   Text,
   TouchableOpacity,
   ScrollView,
-  TextInput,
   Alert,
-  KeyboardAvoidingView,
-  Platform,
   ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
-import { WALLET_BALANCE } from "../../data/groupSavingsData";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { generateIdempotencyKey } from "../../lib/idempotency";
 
-const QUICK_AMOUNTS = [1000, 2000, 5000, 10000, 20000, 50000];
+type MyGroup = {
+  groupId: string;
+  name: string;
+  status: string;
+  contributionAmount: number;
+  frequency: string;
+  currentCycle: number;
+};
 
-const CONTRIBUTION_AMOUNT = 5000;
-const NEXT_DEBIT_DATE = "Mar 31, 2026";
-const NEXT_DEBIT_WEEK = 8;
-const GROUP_NAME = "Ogbete Market Traders";
-const LINKED_BANK = "Zenith Bank  ••••1234";
+type ScheduleEntry = { cycle: number; dueDate: string; status: string };
 
+// This screen pays this cycle's fixed group contribution — it is not a free
+// top-up amount picker. Group contributions must exactly match
+// group.contribution_amount (enforced server-side by /groups/contribute),
+// so unlike a wallet deposit there's nothing for the member to choose here.
 export function AddMoneyGroupScreen({
   navigation,
 }: RootStackScreenProps<"AddMoneyGroup">) {
   const { tokens } = useTheme();
-  const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
-  const [customAmount, setCustomAmount] = useState("");
+  const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [walletBalance, setWalletBalance] = useState(0);
+  const [group, setGroup] = useState<MyGroup | null>(null);
+  const [dueDate, setDueDate] = useState<string | null>(null);
   const idempotencyKey = useRef(generateIdempotencyKey());
 
-  const isBalanceLow = WALLET_BALANCE < CONTRIBUTION_AMOUNT;
-  const resolvedAmount = selectedAmount ?? (customAmount ? parseInt(customAmount.replace(/,/g, ""), 10) : 0);
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const [balanceRes, groupsRes] = await Promise.all([
+        apiRequest<{ balance: number }>("/wallet/balance"),
+        apiRequest<{ groups: MyGroup[] }>("/groups/mine"),
+      ]);
+      setWalletBalance(balanceRes.balance);
+      const activeGroup = groupsRes.groups.find(g => g.status === "active") ?? groupsRes.groups[0] ?? null;
+      setGroup(activeGroup);
 
-  const handleAmountSelect = (amt: number) => {
-    setSelectedAmount(amt);
-    setCustomAmount("");
-  };
+      if (activeGroup) {
+        const scheduleRes = await apiRequest<{ schedule: ScheduleEntry[] }>(`/groups/${activeGroup.groupId}/schedule`);
+        const currentEntry = scheduleRes.schedule.find(s => s.cycle === activeGroup.currentCycle);
+        setDueDate(currentEntry?.dueDate ?? null);
+      }
+    } catch {
+      // Leave group null — the empty state below handles it.
+    } finally {
+      setLoading(false);
+    }
+  }, []);
 
-  const handleCustomChange = (text: string) => {
-    const cleaned = text.replace(/[^0-9]/g, "");
-    setCustomAmount(cleaned);
-    setSelectedAmount(null);
-  };
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
-  async function submitDeposit() {
+  const contributionAmount = group?.contributionAmount ?? 0;
+  const isBalanceLow = walletBalance < contributionAmount;
+
+  async function submitContribution() {
+    if (!group) return;
     setSubmitting(true);
     try {
-      await apiRequest("/wallet/deposit", {
+      await apiRequest("/groups/contribute", {
         method: "POST",
-        body: { amount: resolvedAmount, idempotencyKey: idempotencyKey.current },
+        body: { groupId: group.groupId, amount: contributionAmount, idempotencyKey: idempotencyKey.current },
       });
-      Alert.alert("Money Added", `₦${resolvedAmount.toLocaleString()} has been added to your wallet.`, [
+      Alert.alert("Contribution Successful", `₦${contributionAmount.toLocaleString()} has been added to ${group.name}'s pool.`, [
         { text: "OK", onPress: () => navigation.goBack() },
       ]);
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this top-up. Check your connection and try again.";
-      Alert.alert("Top-up Failed", message);
+      const message = err instanceof ApiError ? err.message : "Couldn't complete this contribution. Check your connection and try again.";
+      Alert.alert("Contribution Failed", message);
     } finally {
       setSubmitting(false);
     }
   }
 
-  const handleAddMoney = () => {
-    if (!resolvedAmount || resolvedAmount < 100) {
-      Alert.alert("Enter amount", "Please enter a valid amount to add.");
+  const handlePay = () => {
+    if (!group) return;
+    if (walletBalance < contributionAmount) {
+      Alert.alert(
+        "Insufficient Balance",
+        `You need ₦${contributionAmount.toLocaleString()} in your wallet to make this contribution. Top up your wallet first.`,
+        [
+          { text: "Cancel", style: "cancel" },
+          { text: "Top Up Wallet", onPress: () => navigation.navigate("MainTabs", { screen: "Home" }) },
+        ]
+      );
       return;
     }
     idempotencyKey.current = generateIdempotencyKey();
     Alert.alert(
-      "Confirm Top-up",
-      `Add ₦${resolvedAmount.toLocaleString()} to your CHiUBA wallet from ${LINKED_BANK}?`,
+      "Confirm Contribution",
+      `Pay your ₦${contributionAmount.toLocaleString()} contribution to ${group.name} for cycle ${group.currentCycle}?`,
       [
         { text: "Cancel", style: "cancel" },
-        { text: "Confirm", onPress: submitDeposit },
+        { text: "Confirm", onPress: submitContribution },
       ]
     );
   };
 
+  if (loading) {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background, alignItems: "center", justifyContent: "center" }}>
+        <ActivityIndicator color={tokens.primary} size="large" />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }}>
-      <KeyboardAvoidingView
-        style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          paddingHorizontal: 20,
+          paddingTop: 8,
+          paddingBottom: 14,
+          backgroundColor: tokens.surface,
+          borderBottomWidth: 1,
+          borderBottomColor: tokens.border,
+        }}
       >
-        {/* Header */}
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            paddingHorizontal: 20,
-            paddingTop: 8,
-            paddingBottom: 14,
-            backgroundColor: tokens.surface,
-            borderBottomWidth: 1,
-            borderBottomColor: tokens.border,
-          }}
-        >
-          <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
-            <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
-          </TouchableOpacity>
-          <Text
-            style={[typography.screenTitle, { flex: 1, textAlign: "center", fontSize: 18, color: tokens.primaryDark, marginRight: 24 }]}
-          >
-            Add Money
-          </Text>
-        </View>
+        <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
+          <Ionicons name="arrow-back" size={24} color={tokens.textPrimary} />
+        </TouchableOpacity>
+        <Text style={[typography.screenTitle, { flex: 1, textAlign: "center", fontSize: 18, color: tokens.primaryDark, marginRight: 24 }]}>
+          Pay Contribution
+        </Text>
+      </View>
 
-        <ScrollView
-          showsVerticalScrollIndicator={false}
-          contentContainerStyle={{ padding: 20, paddingBottom: 48 }}
-          keyboardShouldPersistTaps="handled"
-        >
-          {/* Wallet Balance Card */}
-          <View
-            style={{
-              backgroundColor: tokens.primary,
-              borderRadius: 20,
-              padding: 20,
-              marginBottom: 16,
-            }}
-          >
-            <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.8 }]}>
-              CHiUBA Wallet Balance
+      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
+        {!group ? (
+          <View style={{ alignItems: "center", paddingTop: 60 }}>
+            <Ionicons name="people-outline" size={48} color={tokens.textSecondary} />
+            <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
+              You're not in a group yet
             </Text>
-            <Text style={[typography.display, { fontSize: 36, lineHeight: 40, color: tokens.onPrimary, marginTop: 4 }]}>
-              ₦{WALLET_BALANCE.toLocaleString()}
+            <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 6, textAlign: "center" }]}>
+              Join or create a group savings circle to start contributing.
             </Text>
-            <View style={{ flexDirection: "row", alignItems: "center", marginTop: 10 }}>
-              <View
-                style={{
-                  paddingHorizontal: 10,
-                  paddingVertical: 4,
-                  borderRadius: 20,
-                  backgroundColor: isBalanceLow ? `${tokens.warning}33` : `${tokens.onPrimary}33`,
-                }}
-              >
-                <Text
-                  style={[typography.smallLabel, { fontSize: 12, color: isBalanceLow ? tokens.warning : tokens.onPrimary }]}
-                >
-                  {isBalanceLow ? "⚠ Low balance" : "✓ Sufficient for next debit"}
-                </Text>
+          </View>
+        ) : (
+          <>
+            <View style={{ backgroundColor: tokens.primary, borderRadius: 20, padding: 20, marginBottom: 16 }}>
+              <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.8 }]}>CHiUBA Wallet Balance</Text>
+              <Text style={[typography.display, { fontSize: 36, lineHeight: 40, color: tokens.onPrimary, marginTop: 4 }]}>
+                ₦{walletBalance.toLocaleString()}
+              </Text>
+              <View style={{ flexDirection: "row", alignItems: "center", marginTop: 10 }}>
+                <View style={{ paddingHorizontal: 10, paddingVertical: 4, borderRadius: 20, backgroundColor: isBalanceLow ? `${tokens.warning}33` : `${tokens.onPrimary}33` }}>
+                  <Text style={[typography.smallLabel, { fontSize: 12, color: isBalanceLow ? tokens.warning : tokens.onPrimary }]}>
+                    {isBalanceLow ? "⚠ Insufficient for this contribution" : "✓ Sufficient balance"}
+                  </Text>
+                </View>
               </View>
             </View>
-          </View>
 
-          {/* Auto-debit Reminder */}
-          <View
-            style={{
-              backgroundColor: isBalanceLow ? `${tokens.warning}1A` : tokens.card,
-              borderRadius: 16,
-              padding: 16,
-              marginBottom: 24,
-              borderWidth: 1,
-              borderColor: isBalanceLow ? `${tokens.warning}4D` : tokens.border,
-              flexDirection: "row",
-              alignItems: "flex-start",
-            }}
-          >
-            <Ionicons
-              name="calendar-outline"
-              size={20}
-              color={isBalanceLow ? tokens.warning : tokens.primary}
-              style={{ marginRight: 12, marginTop: 2 }}
-            />
-            <View style={{ flex: 1 }}>
-              <Text
-                style={[typography.cardTitle, { fontSize: 14, color: isBalanceLow ? tokens.textPrimary : tokens.primaryDark }]}
-              >
-                {isBalanceLow
-                  ? `Top up before ${NEXT_DEBIT_DATE}`
-                  : `You're set for Week ${NEXT_DEBIT_WEEK}`}
-              </Text>
-              <Text
-                style={[typography.secondaryBody, { color: isBalanceLow ? tokens.warning : tokens.primary, marginTop: 3 }]}
-              >
-                ₦{CONTRIBUTION_AMOUNT.toLocaleString()} auto-debit · {NEXT_DEBIT_DATE}
-              </Text>
-              <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
-                {GROUP_NAME}
-              </Text>
-            </View>
-          </View>
-
-          {/* Amount Label */}
-          <Text
-            style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 14 }]}
-          >
-            How much do you want to add?
-          </Text>
-
-          {/* Quick Amount Grid */}
-          <View
-            style={{
-              flexDirection: "row",
-              flexWrap: "wrap",
-              gap: 10,
-              marginBottom: 16,
-            }}
-          >
-            {QUICK_AMOUNTS.map((amt) => {
-              const isSelected = selectedAmount === amt;
-              return (
-                <TouchableOpacity
-                  key={amt}
-                  activeOpacity={0.7}
-                  onPress={() => handleAmountSelect(amt)}
-                  style={{
-                    width: "30.5%",
-                    paddingVertical: 14,
-                    borderRadius: 14,
-                    alignItems: "center",
-                    backgroundColor: isSelected ? tokens.card : tokens.surface,
-                    borderWidth: 1.5,
-                    borderColor: isSelected ? tokens.primary : tokens.border,
-                  }}
-                >
-                  <Text
-                    style={[typography.cardTitle, { fontSize: 14, color: isSelected ? tokens.primary : tokens.textPrimary }]}
-                  >
-                    ₦{amt.toLocaleString()}
-                  </Text>
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-
-          {/* Custom Amount */}
-          <View
-            style={{
-              backgroundColor: tokens.surface,
-              borderRadius: 14,
-              borderWidth: 1.5,
-              borderColor: customAmount ? tokens.primary : tokens.border,
-              flexDirection: "row",
-              alignItems: "center",
-              paddingHorizontal: 16,
-              paddingVertical: 14,
-              marginBottom: 24,
-            }}
-          >
-            <Text style={[typography.cardTitle, { color: tokens.textSecondary, marginRight: 6 }]}>
-              ₦
-            </Text>
-            <TextInput
-              placeholder="Enter custom amount"
-              placeholderTextColor={tokens.textSecondary}
-              keyboardType="numeric"
-              value={customAmount ? parseInt(customAmount).toLocaleString() : ""}
-              onChangeText={handleCustomChange}
-              style={[typography.body, { flex: 1, color: tokens.textPrimary }]}
-            />
-          </View>
-
-          {/* From Account */}
-          <Text
-            style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 12 }]}
-          >
-            From
-          </Text>
-          <TouchableOpacity
-            activeOpacity={0.7}
-            style={{
-              backgroundColor: tokens.surface,
-              borderRadius: 16,
-              borderWidth: 1,
-              borderColor: tokens.border,
-              flexDirection: "row",
-              alignItems: "center",
-              padding: 16,
-              marginBottom: 32,
-            }}
-          >
             <View
               style={{
-                width: 42,
-                height: 42,
-                borderRadius: 12,
                 backgroundColor: tokens.card,
-                alignItems: "center",
-                justifyContent: "center",
-                marginRight: 14,
+                borderRadius: 16,
+                padding: 18,
+                marginBottom: 24,
+                borderWidth: 1,
+                borderColor: tokens.border,
               }}
             >
-              <Ionicons name="card-outline" size={20} color={tokens.primary} />
+              <Text style={[typography.caption, { color: tokens.textSecondary }]}>{group.name} — Cycle {group.currentCycle}</Text>
+              <Text style={[typography.display, { fontSize: 32, color: tokens.primaryDark, marginTop: 4 }]}>
+                ₦{contributionAmount.toLocaleString()}
+              </Text>
+              {dueDate && (
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 6 }]}>
+                  Due {new Date(dueDate).toDateString()}
+                </Text>
+              )}
             </View>
-            <View style={{ flex: 1 }}>
-              <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>
-                {LINKED_BANK}
-              </Text>
-              <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
-                Linked bank account
-              </Text>
-            </View>
-            <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
-          </TouchableOpacity>
 
-          {/* Add Money Button */}
-          <TouchableOpacity
-            activeOpacity={0.8}
-            onPress={handleAddMoney}
-            disabled={submitting}
-            style={{
-              backgroundColor: resolvedAmount >= 100 ? tokens.primary : tokens.disabled,
-              borderRadius: 18,
-              paddingVertical: 17,
-              alignItems: "center",
-              marginBottom: 16,
-              opacity: submitting ? 0.7 : 1,
-            }}
-          >
-            {submitting ? (
-              <ActivityIndicator color={tokens.onPrimary} />
-            ) : (
-              <Text
-                style={[typography.button, { fontSize: 17, color: resolvedAmount >= 100 ? tokens.onPrimary : tokens.textSecondary }]}
-              >
-                {resolvedAmount >= 100
-                  ? `Add ₦${resolvedAmount.toLocaleString()}`
-                  : "Add Money"}
-              </Text>
-            )}
-          </TouchableOpacity>
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={handlePay}
+              disabled={submitting}
+              style={{
+                backgroundColor: tokens.primary,
+                borderRadius: 18,
+                paddingVertical: 17,
+                alignItems: "center",
+                marginBottom: 16,
+                opacity: submitting ? 0.7 : 1,
+              }}
+            >
+              {submitting ? (
+                <ActivityIndicator color={tokens.onPrimary} />
+              ) : (
+                <Text style={[typography.button, { fontSize: 17, color: tokens.onPrimary }]}>
+                  Pay ₦{contributionAmount.toLocaleString()}
+                </Text>
+              )}
+            </TouchableOpacity>
 
-          {/* Disclaimer */}
-          <View style={{ alignItems: "center", paddingHorizontal: 8 }}>
             <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, color: tokens.textSecondary }]}>
-              Funds will be credited to your CHiUBA wallet instantly.
+              3% of every contribution funds the group's Emergency Fund, which covers payout
+              shortfalls if another member defaults.
             </Text>
-            <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, marginTop: 2, color: tokens.textSecondary }]}>
-              Your ₦{CONTRIBUTION_AMOUNT.toLocaleString()} contribution will be auto-debited on {NEXT_DEBIT_DATE}. No action needed.
-            </Text>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
+          </>
+        )}
+      </ScrollView>
     </SafeAreaView>
   );
 }

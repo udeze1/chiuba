@@ -7,7 +7,7 @@ import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { enforceRules } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
-import { vfd } from "../lib/vfd";
+import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 
@@ -95,7 +95,7 @@ async function executeUtilityPayment(params: {
     supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
     supabase.from("payment_references").insert({
       transaction_id: transactionId,
-      provider: "vfd",
+      provider: paymentProvider.name,
       provider_reference: providerResult.providerReference,
       status: "success",
       response_payload: { reference, message: providerResult.message },
@@ -184,7 +184,7 @@ router.post("/airtime", async (req, res) => {
       amount,
       description,
       operationType: "airtime",
-      providerCall: () => vfd.buyAirtime(phone, amount, network.toUpperCase(), reference),
+      providerCall: () => paymentProvider.buyAirtime(phone, amount, network.toUpperCase(), reference),
     });
 
     const airtimeEvent = await emitEvent({
@@ -294,7 +294,7 @@ router.post("/data", async (req, res) => {
       amount,
       description,
       operationType: "data",
-      providerCall: () => vfd.buyData(phone, planCode, network.toUpperCase(), reference),
+      providerCall: () => paymentProvider.buyData(phone, planCode, network.toUpperCase(), reference),
     });
 
     const dataEvent = await emitEvent({
@@ -407,7 +407,7 @@ router.post("/bill", async (req, res) => {
       amount,
       description,
       operationType: "bill",
-      providerCall: () => vfd.payBill(billType, customerId, amount, reference),
+      providerCall: () => paymentProvider.payBill(billType, customerId, amount, reference),
     });
 
     const billEvent = await emitEvent({

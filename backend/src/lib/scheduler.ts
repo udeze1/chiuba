@@ -9,6 +9,8 @@ import { runSignalEnrichmentPipeline, runSignalDecayPipeline } from "./signals";
 import { runMetricsPipeline } from "./metrics";
 import { runCapacityPipeline } from "./capacity";
 import { runGroupBehaviorPipeline } from "./groupBehavior";
+import { runMissedContributionDetection, runGroupReminders } from "./groupCycles";
+import { checkAndFlagFreeRiders } from "./rules";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
@@ -107,6 +109,17 @@ const JOBS: JobDef[] = [
     run:         () => runTrustPipeline(),
   },
   {
+    name:        "group_free_rider_check",
+    schedule:    "58 1 * * *",       // 1:58am WAT — after both signal_enrichment (1am) and group_behavior_recompute (1:50am) have fresh data
+    timezone:    "Africa/Lagos",
+    description: "Group Savings: connects free_rider_score/payout_seeking_flag (both already computed nightly) to a real, conservative action — flag + notify group leader, never an automatic payout block",
+    timeoutMs:   5 * 60 * 1000,
+    run:         async () => {
+      const result = await checkAndFlagFreeRiders();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
+  },
+  {
     name:        "signal_enrichment",
     schedule:    "0 1 * * *",        // 1am WAT daily — after analytics (midnight), before FI pipeline (2am)
     timezone:    "Africa/Lagos",
@@ -189,6 +202,22 @@ const JOBS: JobDef[] = [
         errors: result.criticalCount > 0 ? [`${result.criticalCount} critical mismatch(es) found — see reconciliation_mismatches`] : [],
       };
     },
+  },
+  {
+    name:        "group_missed_contribution_detection",
+    schedule:    "0 5 * * *",        // 5am WAT daily — grace periods are day-granular, no need for finer cadence
+    timezone:    "Africa/Lagos",
+    description: "Group Savings: marks contributions still pending past their grace period as missed, resets/increments streak counters, and triggers automatic removal after 2 consecutive misses (docs/GROUP_MANAGEMENT_MODEL.md §2)",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runMissedContributionDetection(),
+  },
+  {
+    name:        "group_reminders",
+    schedule:    "0 8 * * *",        // 8am WAT daily — a sensible local-time hour for a reminder, unlike the small-hours pipeline jobs
+    timezone:    "Africa/Lagos",
+    description: "Group Savings: contribution due-soon / overdue / grace-period reminders (GS-35/36/37) and payout-turn-approaching (GS-27) — pure date-window queries against the schedule, no new detection logic",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runGroupReminders(),
   },
   {
     name:        "settlement_batch_processing",

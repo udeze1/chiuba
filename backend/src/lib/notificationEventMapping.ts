@@ -261,6 +261,20 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "contribution_failed":
       return { userId: event.aggregate_id, canonicalEventId: "GS-09", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.group_name ?? "your group"), date: String(payload.date ?? "") } };
 
+    // ── Group reminders (VERIFIED against groupCycles.ts's runGroupReminders —
+    // one event_type shared across three reminders, differentiated by
+    // payload.reminderType at the emit site) ──
+    case "contribution_due": {
+      const canonicalEventId = payload.reminderType === "overdue_nudge" ? "GS-36"
+        : payload.reminderType === "grace_period" ? "GS-37"
+        : "GS-35";
+      return { userId: event.aggregate_id, canonicalEventId, templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    }
+    case "payout_turn_approaching":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-27", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "group_milestone_earned":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-43", templateVariables: { group_name: String(payload.groupName ?? "your group"), milestone: String(payload.milestoneType ?? "") } };
+
     // ── Group lifecycle ──
     // Fix (2026-07-12, found while wiring the group-management events below):
     // group_created/group_joined are emitted with aggregateType "group" and
@@ -286,6 +300,15 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "GS-32", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
     case "group_dissolved":
       return { userId: event.aggregate_id, canonicalEventId: "GS-16", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+
+    // ── Cycle lifecycle (VERIFIED against groups.ts's payout route — both
+    // fanned out one event per active member at the emit site, same "one
+    // event, one recipient" shape as group_activated/group_frozen, so
+    // aggregate_id here is already the recipient user, not the group) ──
+    case "group_fully_funded":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-29", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "group_cycle_completed":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-30", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
 
     // ── Identity & Trust (INFERRED) ──
     case "kyc_approved":

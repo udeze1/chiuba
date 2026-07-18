@@ -1,4 +1,4 @@
-import { useState, useCallback } from "react";
+import { useState, useCallback, useEffect } from "react";
 import {
   View,
   Text,
@@ -8,59 +8,49 @@ import {
   Modal,
   Linking,
   Alert,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import {
-  ACTION_QUEUE,
-  MEMBER_HISTORY,
-  type ActionQueueMember,
-} from "../../data/leaderDashboardData";
-import { AVAILABLE_GROUPS } from "../../data/groupSavingsData";
+import { apiRequest } from "../../lib/apiClient";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 
-function ActionQueueCard({
-  member,
-  onCall,
-  onViewHistory,
-  tokens,
-}: {
-  member: ActionQueueMember;
-  onCall: (member: ActionQueueMember) => void;
-  onViewHistory: (member: ActionQueueMember) => void;
-  tokens: ThemeTokens;
+type QueueMember = {
+  memberId: string;
+  userId: string;
+  name: string;
+  phoneNumber: string | null;
+  consecutiveMissed: number;
+  daysOverdue: number;
+};
+
+type MemberHistorySummary = {
+  totalContributions: number;
+  missedCount: number;
+  consecutiveOnTime: number;
+  history: { cycle: number; status: string; date: string | null }[];
+};
+
+function initialsOf(name: string): string {
+  return name.split(" ").map(p => p[0]).slice(0, 2).join("").toUpperCase() || "?";
+}
+
+function ActionQueueCard({ member, onCall, onViewHistory, tokens }: {
+  member: QueueMember; onCall: (member: QueueMember) => void; onViewHistory: (member: QueueMember) => void; tokens: ThemeTokens;
 }) {
   return (
-    <View
-      style={{
-        borderRadius: 18,
-        borderWidth: 1,
-        borderColor: `${tokens.warning}4D`,
-        backgroundColor: `${tokens.warning}1A`,
-        padding: 16,
-        marginBottom: 14,
-      }}
-    >
+    <View style={{ borderRadius: 18, borderWidth: 1, borderColor: `${tokens.warning}4D`, backgroundColor: `${tokens.warning}1A`, padding: 16, marginBottom: 14 }}>
       <View className="flex-row items-center flex-1">
-        <View
-          className="h-11 w-11 rounded-full items-center justify-center mr-3"
-          style={{ backgroundColor: `${tokens.warning}33` }}
-        >
-          <Text style={[typography.label, { color: tokens.warning }]}>
-            {member.initials}
-          </Text>
+        <View className="h-11 w-11 rounded-full items-center justify-center mr-3" style={{ backgroundColor: `${tokens.warning}33` }}>
+          <Text style={[typography.label, { color: tokens.warning }]}>{initialsOf(member.name)}</Text>
         </View>
         <View className="flex-1">
-          <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
-            {member.name}
-          </Text>
+          <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{member.name}</Text>
           <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.warning }]}>
-            ₦{member.amountOwed.toLocaleString()} owed · no response{" "}
-            {member.daysOverdue} day{member.daysOverdue !== 1 ? "s" : ""} after
-            the reminder
+            {member.consecutiveMissed} consecutive miss{member.consecutiveMissed !== 1 ? "es" : ""} · {member.daysOverdue} day{member.daysOverdue !== 1 ? "s" : ""} overdue
           </Text>
         </View>
       </View>
@@ -70,36 +60,20 @@ function ActionQueueCard({
           activeOpacity={0.8}
           onPress={() => onCall(member)}
           className="flex-1 flex-row items-center justify-center"
-          style={{
-            backgroundColor: tokens.primary,
-            borderRadius: 12,
-            paddingVertical: 11,
-          }}
+          style={{ backgroundColor: tokens.primary, borderRadius: 12, paddingVertical: 11 }}
         >
           <Ionicons name="call-outline" size={17} color={tokens.onPrimary} />
-          <Text style={[typography.label, { marginLeft: 8, color: tokens.onPrimary }]}>
-            Call Member
-          </Text>
+          <Text style={[typography.label, { marginLeft: 8, color: tokens.onPrimary }]}>Call Member</Text>
         </TouchableOpacity>
 
         <TouchableOpacity
           activeOpacity={0.8}
           onPress={() => onViewHistory(member)}
           className="flex-1 flex-row items-center justify-center"
-          style={{
-            backgroundColor: tokens.surface,
-            borderRadius: 12,
-            paddingVertical: 11,
-            borderWidth: 1,
-            borderColor: tokens.border,
-          }}
+          style={{ backgroundColor: tokens.surface, borderRadius: 12, paddingVertical: 11, borderWidth: 1, borderColor: tokens.border }}
         >
           <Ionicons name="time-outline" size={17} color={tokens.primaryDark} />
-          <Text
-            style={[typography.label, { marginLeft: 8, color: tokens.primaryDark }]}
-          >
-            History
-          </Text>
+          <Text style={[typography.label, { marginLeft: 8, color: tokens.primaryDark }]}>History</Text>
         </TouchableOpacity>
       </View>
     </View>
@@ -108,14 +82,8 @@ function ActionQueueCard({
 
 function EmptyQueueState({ tokens }: { tokens: ThemeTokens }) {
   return (
-    <View
-      className="items-center justify-center"
-      style={{ paddingVertical: 48 }}
-    >
-      <View
-        className="h-16 w-16 rounded-full items-center justify-center mb-4"
-        style={{ backgroundColor: tokens.card }}
-      >
+    <View className="items-center justify-center" style={{ paddingVertical: 48 }}>
+      <View className="h-16 w-16 rounded-full items-center justify-center mb-4" style={{ backgroundColor: tokens.card }}>
         <Ionicons name="checkmark-circle-outline" size={32} color={tokens.primary} />
       </View>
       <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>All caught up</Text>
@@ -126,142 +94,76 @@ function EmptyQueueState({ tokens }: { tokens: ThemeTokens }) {
   );
 }
 
-function statusMeta(status: "paid_on_time" | "paid_late" | "missed", tokens: ThemeTokens) {
+function statusMeta(status: string, tokens: ThemeTokens) {
   switch (status) {
+    case "paid_early":
     case "paid_on_time":
       return { label: "Paid on time", color: tokens.success };
     case "paid_late":
       return { label: "Paid late", color: "#F97316" };
+    case "recovered":
+      return { label: "Recovered", color: tokens.primary };
     case "missed":
       return { label: "Missed", color: tokens.error };
+    default:
+      return { label: "Pending", color: tokens.textSecondary };
   }
 }
 
-function MemberHistoryModal({
-  member,
-  onClose,
-  tokens,
-}: {
-  member: ActionQueueMember | null;
-  onClose: () => void;
-  tokens: ThemeTokens;
+function MemberHistoryModal({ member, summary, loading, onClose, tokens }: {
+  member: QueueMember | null; summary: MemberHistorySummary | null; loading: boolean; onClose: () => void; tokens: ThemeTokens;
 }) {
   if (!member) return null;
-  const summary = MEMBER_HISTORY[member.id];
 
   return (
-    <Modal
-      visible={!!member}
-      animationType="slide"
-      transparent
-      onRequestClose={onClose}
-    >
-      <View
-        style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" }}
-      >
-        <View
-          style={{
-            backgroundColor: tokens.surface,
-            borderTopLeftRadius: 24,
-            borderTopRightRadius: 24,
-            padding: 20,
-            maxHeight: "80%",
-          }}
-        >
+    <Modal visible={!!member} animationType="slide" transparent onRequestClose={onClose}>
+      <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" }}>
+        <View style={{ backgroundColor: tokens.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "80%" }}>
           <View className="flex-row items-center justify-between mb-1">
-            <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>
-              {member.name}
-            </Text>
+            <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>{member.name}</Text>
             <TouchableOpacity onPress={onClose}>
               <Ionicons name="close" size={24} color={tokens.textSecondary} />
             </TouchableOpacity>
           </View>
-          <Text style={[typography.secondaryBody, { marginBottom: 20, color: tokens.textSecondary }]}>
-            Contribution history
-          </Text>
+          <Text style={[typography.secondaryBody, { marginBottom: 20, color: tokens.textSecondary }]}>Contribution history</Text>
 
-          {summary && (
-            <View className="flex-row mb-5" style={{ gap: 10 }}>
-              <View
-                className="flex-1 items-center"
-                style={{
-                  backgroundColor: tokens.card,
-                  borderRadius: 14,
-                  paddingVertical: 12,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                }}
-              >
-                <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
-                  {summary.totalContributions}
-                </Text>
-                <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
-                  Total cycles
-                </Text>
-              </View>
-              <View
-                className="flex-1 items-center"
-                style={{
-                  backgroundColor: tokens.card,
-                  borderRadius: 14,
-                  paddingVertical: 12,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                }}
-              >
-                <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
-                  {summary.missedCount}
-                </Text>
-                <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
-                  Missed
-                </Text>
-              </View>
-              <View
-                className="flex-1 items-center"
-                style={{
-                  backgroundColor: tokens.card,
-                  borderRadius: 14,
-                  paddingVertical: 12,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                }}
-              >
-                <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>
-                  {summary.consecutiveOnTime}
-                </Text>
-                <Text style={[typography.caption, { marginTop: 2, textAlign: "center", color: tokens.textSecondary }]}>
-                  On-time streak
-                </Text>
-              </View>
-            </View>
-          )}
-
-          <ScrollView showsVerticalScrollIndicator={false}>
-            {summary?.history.map((entry) => {
-              const meta = statusMeta(entry.status, tokens);
-              return (
-                <View
-                  key={entry.cycle}
-                  className="flex-row items-center py-3"
-                  style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}
-                >
-                  <View className="flex-1">
-                    <Text style={[typography.body, { color: tokens.textPrimary }]}>
-                      Cycle {entry.cycle}
-                    </Text>
-                    <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
-                      {entry.date}
-                    </Text>
+          {loading ? (
+            <ActivityIndicator color={tokens.primary} />
+          ) : summary ? (
+            <>
+              <View className="flex-row mb-5" style={{ gap: 10 }}>
+                {[
+                  { value: summary.totalContributions, label: "Total cycles" },
+                  { value: summary.missedCount, label: "Missed" },
+                  { value: summary.consecutiveOnTime, label: "On-time streak" },
+                ].map(stat => (
+                  <View key={stat.label} className="flex-1 items-center" style={{ backgroundColor: tokens.card, borderRadius: 14, paddingVertical: 12, borderWidth: 1, borderColor: tokens.border }}>
+                    <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>{stat.value}</Text>
+                    <Text style={[typography.caption, { marginTop: 2, textAlign: "center", color: tokens.textSecondary }]}>{stat.label}</Text>
                   </View>
-                  <Text
-                    style={[typography.label, { color: meta.color }]}
-                  >
-                    {meta.label}
-                  </Text>
-                </View>
-              );
-            })}
-          </ScrollView>
+                ))}
+              </View>
+
+              <ScrollView showsVerticalScrollIndicator={false}>
+                {summary.history.map((entry) => {
+                  const meta = statusMeta(entry.status, tokens);
+                  return (
+                    <View key={entry.cycle} className="flex-row items-center py-3" style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}>
+                      <View className="flex-1">
+                        <Text style={[typography.body, { color: tokens.textPrimary }]}>Cycle {entry.cycle}</Text>
+                        <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
+                          {entry.date ? new Date(entry.date).toDateString() : ""}
+                        </Text>
+                      </View>
+                      <Text style={[typography.label, { color: meta.color }]}>{meta.label}</Text>
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            </>
+          ) : (
+            <Text style={[typography.body, { color: tokens.textSecondary }]}>Couldn't load history for this member.</Text>
+          )}
         </View>
       </View>
     </Modal>
@@ -274,37 +176,75 @@ export function GroupLeaderDashboardScreen({
 }: RootStackScreenProps<"GroupLeaderDashboard">) {
   const { tokens } = useTheme();
   const { groupId } = route.params;
-  const group = AVAILABLE_GROUPS.find((g) => g.id === groupId);
+  const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [historyMember, setHistoryMember] = useState<ActionQueueMember | null>(
-    null
-  );
+  const [groupName, setGroupName] = useState("Your Group");
+  const [queue, setQueue] = useState<QueueMember[]>([]);
+  const [historyMember, setHistoryMember] = useState<QueueMember | null>(null);
+  const [historySummary, setHistorySummary] = useState<MemberHistorySummary | null>(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
 
-  const queue = ACTION_QUEUE[groupId] ?? [];
-  const allCaughtUp = queue.length === 0;
+  const loadData = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ groupName: string; queue: QueueMember[] }>(`/groups/${groupId}/follow-ups`);
+      setGroupName(res.groupName);
+      setQueue(res.queue);
+    } catch {
+      setQueue([]);
+    } finally {
+      setLoading(false);
+      setRefreshing(false);
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
-    setTimeout(() => setRefreshing(false), 1000);
-  }, []);
+    loadData();
+  }, [loadData]);
 
-  const handleCall = (member: ActionQueueMember) => {
+  const allCaughtUp = queue.length === 0;
+
+  const handleCall = (member: QueueMember) => {
+    if (!member.phoneNumber) {
+      Alert.alert("No phone number", "This member hasn't provided a phone number.");
+      return;
+    }
     Linking.openURL(`tel:${member.phoneNumber}`).catch(() => {
       Alert.alert("Unable to place call", "Please dial the number manually.");
     });
   };
 
+  const handleViewHistory = async (member: QueueMember) => {
+    setHistoryMember(member);
+    setHistoryLoading(true);
+    try {
+      const res = await apiRequest<MemberHistorySummary>(`/groups/${groupId}/members/${member.memberId}/history`);
+      setHistorySummary(res);
+    } catch {
+      setHistorySummary(null);
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  if (loading) {
+    return (
+      <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background, alignItems: "center", justifyContent: "center" }}>
+        <ActivityIndicator color={tokens.primary} size="large" />
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
-        <TouchableOpacity
-          onPress={() => navigation.goBack()}
-          className="flex-row items-center"
-        >
+        <TouchableOpacity onPress={() => navigation.goBack()} className="flex-row items-center">
           <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
-          <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>
-            Follow-Ups
-          </Text>
+          <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>Follow-Ups</Text>
         </TouchableOpacity>
       </View>
 
@@ -312,69 +252,31 @@ export function GroupLeaderDashboardScreen({
         className="flex-1"
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 32 }}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={onRefresh}
-            tintColor={tokens.primary}
-            colors={[tokens.primary]}
-          />
-        }
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={tokens.primary} colors={[tokens.primary]} />}
       >
         <View className="px-5 pt-4">
-          <View
-            className="rounded-3xl p-6"
-            style={{ backgroundColor: allCaughtUp ? tokens.primary : tokens.warning }}
-          >
-            <Text
-              style={[typography.label, { color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary, opacity: 0.8 }]}
-            >
-              {group?.name ?? "Your Group"}
+          <View className="rounded-3xl p-6" style={{ backgroundColor: allCaughtUp ? tokens.primary : tokens.warning }}>
+            <Text style={[typography.label, { color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary, opacity: 0.8 }]}>
+              {groupName}
             </Text>
             <Text style={[typography.display, { fontSize: 24, lineHeight: 29, marginTop: 8, color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary }]}>
-              {queue.length === 0
-                ? "Everyone is on track"
-                : `${queue.length} member${queue.length === 1 ? "" : "s"} ${
-                    queue.length === 1 ? "hasn't" : "haven't"
-                  } responded to a reminder`}
+              {queue.length === 0 ? "Everyone is on track" : `${queue.length} member${queue.length === 1 ? "" : "s"} ${queue.length === 1 ? "hasn't" : "haven't"} responded to a reminder`}
             </Text>
-            <Text
-              style={[typography.secondaryBody, { marginTop: 8, color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary, opacity: 0.8 }]}
-            >
-              {queue.length === 0
-                ? "No one needs a follow-up call right now."
-                : "The automated reminder didn't work — a personal call could."}
+            <Text style={[typography.secondaryBody, { marginTop: 8, color: allCaughtUp ? tokens.onPrimary : tokens.textPrimary, opacity: 0.8 }]}>
+              {queue.length === 0 ? "No one needs a follow-up call right now." : "The automated reminder didn't work — a personal call could."}
             </Text>
           </View>
 
           <View className="mt-6">
-            <Text style={[typography.cardTitle, { marginBottom: 16, color: tokens.textPrimary }]}>
-              Who needs my attention right now?
-            </Text>
+            <Text style={[typography.cardTitle, { marginBottom: 16, color: tokens.textPrimary }]}>Who needs my attention right now?</Text>
 
             {queue.length === 0 ? (
-              <View
-                className="rounded-2xl"
-                style={{
-                  backgroundColor: tokens.surface,
-                  shadowColor: "#000",
-                  shadowOpacity: 0.06,
-                  shadowRadius: 12,
-                  shadowOffset: { width: 0, height: 3 },
-                  elevation: 3,
-                }}
-              >
+              <View className="rounded-2xl" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
                 <EmptyQueueState tokens={tokens} />
               </View>
             ) : (
               queue.map((member) => (
-                <ActionQueueCard
-                  key={member.id}
-                  member={member}
-                  onCall={handleCall}
-                  onViewHistory={setHistoryMember}
-                  tokens={tokens}
-                />
+                <ActionQueueCard key={member.memberId} member={member} onCall={handleCall} onViewHistory={handleViewHistory} tokens={tokens} />
               ))
             )}
           </View>
@@ -383,7 +285,9 @@ export function GroupLeaderDashboardScreen({
 
       <MemberHistoryModal
         member={historyMember}
-        onClose={() => setHistoryMember(null)}
+        summary={historySummary}
+        loading={historyLoading}
+        onClose={() => { setHistoryMember(null); setHistorySummary(null); }}
         tokens={tokens}
       />
     </SafeAreaView>

@@ -16,7 +16,7 @@ import {
 } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
 import { transferLimiter, statementLimiter } from "../middleware/rateLimiter";
-import { vfd } from "../lib/vfd";
+import { paymentProvider } from "../lib/payments";
 import { fetchStatementEntries, getAccountCreatedAt, summarize, type StatementCategory, type StatementStatus } from "../lib/statementData";
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
@@ -446,10 +446,10 @@ router.post("/deposit", async (req, res) => {
 
     // 2. Track expected settlement with VFD (deposit is in-transit until VFD confirms)
     const expectedTime = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // +30 min
-    const forecastId = await createSettlementForecast({ source: "vfd", expectedAmount: amount, expectedTime });
+    const forecastId = await createSettlementForecast({ source: paymentProvider.name, expectedAmount: amount, expectedTime });
 
     // 3. Verify with payment provider (attempt-tracked, retried on transient failure)
-    const vfdResult = await callProviderWithAttempts(transactionId, () => vfd.deposit(reference, amount));
+    const vfdResult = await callProviderWithAttempts(transactionId, () => paymentProvider.deposit(reference, amount));
 
     if (!vfdResult.success) {
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
@@ -476,7 +476,7 @@ router.post("/deposit", async (req, res) => {
       supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
       supabase.from("payment_references").insert({
         transaction_id: transactionId,
-        provider: "vfd",
+        provider: paymentProvider.name,
         provider_reference: vfdResult.providerReference,
         status: "success",
         response_payload: { reference: vfdResult.reference, message: vfdResult.message },
@@ -710,7 +710,7 @@ router.post("/withdraw", async (req, res) => {
     }
 
     // 1. Name enquiry — verify destination bank account
-    const nameEnquiry = await vfd.nameEnquiry(bankAccountNumber, bankCode);
+    const nameEnquiry = await paymentProvider.nameEnquiry(bankAccountNumber, bankCode);
     if (!nameEnquiry.success) {
       res.status(400).json({ error: "Could not verify bank account details" });
       return;
@@ -776,7 +776,7 @@ router.post("/withdraw", async (req, res) => {
     let vfdResult;
     try {
       vfdResult = await callProviderWithAttempts(transactionId, () =>
-        vfd.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
+        paymentProvider.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
       );
     } catch {
       vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
@@ -851,7 +851,7 @@ router.post("/withdraw", async (req, res) => {
       supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
       supabase.from("payment_references").insert({
         transaction_id: transactionId,
-        provider: "vfd",
+        provider: paymentProvider.name,
         provider_reference: vfdResult.providerReference,
         status: "success",
         response_payload: { reference: vfdResult.reference, message: vfdResult.message },
@@ -901,7 +901,7 @@ router.post("/verify-account", async (req, res) => {
     return;
   }
   try {
-    const result = await vfd.nameEnquiry(accountNumber, bankCode);
+    const result = await paymentProvider.nameEnquiry(accountNumber, bankCode);
     if (!result.success) {
       res.status(400).json({ error: "Could not resolve account details" });
       return;

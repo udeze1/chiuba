@@ -146,7 +146,7 @@ export function HowItWorksScreen({
 
       <View className="px-5 pb-8">
         <TouchableOpacity
-          className="rounded-full py-5 items-center"
+          className="rounded-full py-5 items-center mb-3"
           style={{
             backgroundColor: tokens.primary,
             shadowColor: tokens.primary,
@@ -160,6 +160,17 @@ export function HowItWorksScreen({
         >
           <Text style={[typography.button, { fontSize: 18, color: tokens.onPrimary }]}>
             Find a Group
+          </Text>
+        </TouchableOpacity>
+
+        <TouchableOpacity
+          className="rounded-full py-5 items-center"
+          style={{ borderWidth: 2, borderColor: tokens.primary }}
+          onPress={() => navigation.navigate("CreateGroup")}
+          activeOpacity={0.8}
+        >
+          <Text style={[typography.button, { fontSize: 18, color: tokens.primary }]}>
+            Create Your Own Group
           </Text>
         </TouchableOpacity>
       </View>

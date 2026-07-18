@@ -21,6 +21,7 @@ const REQUIRED_IN_PRODUCTION: string[] = [
   "VFD_BASE_URL",
   "VFD_CLIENT_ID",
   "VFD_CLIENT_SECRET",
+  "VFD_WEBHOOK_SECRET",
 ];
 
 export function validateEnv(): void {

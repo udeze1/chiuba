@@ -126,6 +126,63 @@ export async function transferBetweenAccounts(
   };
 }
 
+export type SplitTransferParams = {
+  senderAccountId: string;
+  poolAccountId: string;
+  emergencyFundAccountId: string;
+  transactionId: string;
+  totalAmount: number;
+  poolAmount: number;
+  emergencyFundAmount: number;
+  description?: string;
+};
+
+export type SplitTransferResult = {
+  senderBalanceBefore: number;
+  senderBalanceAfter: number;
+  poolBalanceBefore: number;
+  poolBalanceAfter: number;
+  emergencyFundBalanceBefore: number;
+  emergencyFundBalanceAfter: number;
+};
+
+// One debit (member), two credits (pool + emergency fund) — atomic. Same
+// deadlock-safe ordered-locking, single-transaction, hash-chained pattern as
+// process_wallet_transfer, extended to 3 accounts. Used only by group
+// contributions (the 3%-to-emergency-fund skim) — everything else keeps
+// using transferBetweenAccounts unchanged.
+export async function creditAccountsSplit(params: SplitTransferParams): Promise<SplitTransferResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_group_contribution_split", {
+    p_sender_account_id: params.senderAccountId,
+    p_pool_account_id: params.poolAccountId,
+    p_ef_account_id: params.emergencyFundAccountId,
+    p_transaction_id: params.transactionId,
+    p_total_amount: params.totalAmount,
+    p_pool_amount: params.poolAmount,
+    p_ef_amount: params.emergencyFundAmount,
+    p_description: params.description ?? "Group contribution",
+  });
+
+  if (error) {
+    if (error.message?.includes("Insufficient funds")) {
+      throw new Error("Insufficient funds");
+    }
+    throw new Error(`Split contribution failed: ${error.message}`);
+  }
+  if (!data || data.length === 0) throw new Error("Split contribution returned no result");
+
+  const row = data[0];
+  return {
+    senderBalanceBefore: row.sender_balance_before,
+    senderBalanceAfter: row.sender_balance_after,
+    poolBalanceBefore: row.pool_balance_before,
+    poolBalanceAfter: row.pool_balance_after,
+    emergencyFundBalanceBefore: row.ef_balance_before,
+    emergencyFundBalanceAfter: row.ef_balance_after,
+  };
+}
+
 export type LedgerChainEntryResult = {
   entryId: string;
   createdAt: string;

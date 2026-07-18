@@ -19,6 +19,7 @@ import { VerifyNumberScreen } from "../screens/onboarding/VerifyNumberScreen";
 import { VerifyIdentityScreen } from "../screens/onboarding/VerifyIdentityScreen";
 import { CreatePinScreen } from "../screens/onboarding/CreatePinScreen";
 import { SavingPurposeScreen } from "../screens/groupsavings/SavingPurposeScreen";
+import { CreateGroupScreen } from "../screens/groupsavings/CreateGroupScreen";
 import { HowItWorksScreen } from "../screens/groupsavings/HowItWorksScreen";
 import { AvailableGroupsScreen } from "../screens/groupsavings/AvailableGroupsScreen";
 import { GroupDetailsScreen } from "../screens/groupsavings/GroupDetailsScreen";
@@ -226,6 +227,11 @@ export function AppNavigator({
       <Stack.Screen
         name="HowItWorks"
         component={HowItWorksScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="CreateGroup"
+        component={CreateGroupScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

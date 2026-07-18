@@ -1,14 +1,24 @@
-import { useState } from "react";
+import { useState, useCallback } from "react";
 import { View, Text, TouchableOpacity, ScrollView, Modal, ActivityIndicator, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
 import { clearSession } from "../lib/session";
+
+type MyGroup = {
+  groupId: string;
+  name: string;
+  status: string;
+  contributionAmount: number;
+  frequency: string;
+  currentCycle: number;
+  totalCyclesPlanned: number;
+};
 
 const PROFILE = {
   name: "Chiuba Okafor",
@@ -17,29 +27,6 @@ const PROFILE = {
   accountNumber: "8012345678",
   memberSince: "Feb 2026",
 };
-
-const MY_GROUPS = [
-  {
-    id: "1",
-    emoji: "📍",
-    name: "Ogbete Market Traders",
-    type: "Rotational",
-    progress: "Week 3 of 10",
-    nextAmount: "₦5,000",
-    nextDate: "Feb 22",
-    debitAmount: "-₦5,000",
-  },
-  {
-    id: "2",
-    emoji: "🎯",
-    name: "Rent Savers - Enugu",
-    type: "Goal",
-    progress: "52% to ₦200k",
-    nextAmount: "₦8,000",
-    nextDate: "Feb 22",
-    debitAmount: "-₦8,000",
-  },
-];
 
 type SettingsItemProps = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -79,6 +66,27 @@ export function ProfileScreen() {
   const { tokens } = useTheme();
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [myGroups, setMyGroups] = useState<MyGroup[]>([]);
+  const [groupsLoading, setGroupsLoading] = useState(true);
+
+  const loadMyGroups = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ groups: MyGroup[] }>("/groups/mine");
+      setMyGroups(res.groups);
+    } catch {
+      setMyGroups([]);
+    } finally {
+      setGroupsLoading(false);
+    }
+  }, []);
+
+  // Refetch on focus, not just mount — a group joined/created elsewhere
+  // (Find Groups, an invite link) should show up here without a manual pull.
+  useFocusEffect(
+    useCallback(() => {
+      loadMyGroups();
+    }, [loadMyGroups])
+  );
 
   async function handleLogout() {
     setLoggingOut(true);
@@ -183,44 +191,56 @@ export function ProfileScreen() {
               }}
             >
               <Text style={[typography.label, { color: tokens.primaryDark }]}>
-                {MY_GROUPS.length}
+                {myGroups.length}
               </Text>
             </View>
           </View>
 
-          {MY_GROUPS.map((group) => (
+          {groupsLoading ? (
+            <ActivityIndicator color={tokens.primary} style={{ paddingVertical: 12 }} />
+          ) : myGroups.length === 0 ? (
             <TouchableOpacity
-              key={group.id}
-              className="mb-3 rounded-2xl p-4"
+              className="rounded-2xl p-5 items-center"
               activeOpacity={0.7}
-              style={{ borderWidth: 1, borderColor: tokens.border }}
+              style={{ borderWidth: 1, borderColor: tokens.border, borderStyle: "dashed" }}
+              onPress={() => navigation.navigate("SavingPurpose")}
             >
-              <View className="flex-row">
-                <View className="flex-1">
-                  <View className="flex-row items-center mb-1.5">
-                    <Text style={[typography.body, { marginRight: 6 }]}>{group.emoji}</Text>
-                    <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
+              <Ionicons name="people-outline" size={28} color={tokens.textSecondary} />
+              <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 8 }]}>
+                You're not in a group yet
+              </Text>
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2, textAlign: "center" }]}>
+                Join or create a group savings circle to get started
+              </Text>
+            </TouchableOpacity>
+          ) : (
+            myGroups.map((group) => (
+              <TouchableOpacity
+                key={group.groupId}
+                className="mb-3 rounded-2xl p-4"
+                activeOpacity={0.7}
+                style={{ borderWidth: 1, borderColor: tokens.border }}
+                onPress={() => navigation.navigate("GroupDashboard", { groupId: group.groupId })}
+              >
+                <View className="flex-row">
+                  <View className="flex-1">
+                    <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 4 }]}>
                       {group.name}
                     </Text>
+                    <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 2 }]}>
+                      Cycle {group.currentCycle} of {group.totalCyclesPlanned} · {group.status === "forming" ? "Forming" : "Active"}
+                    </Text>
+                    <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
+                      ₦{group.contributionAmount.toLocaleString()} / {group.frequency}
+                    </Text>
                   </View>
-                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 2 }]}>
-                    {group.type} • {group.progress}
-                  </Text>
-                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
-                    Next: {group.nextAmount} on {group.nextDate}
-                  </Text>
+                  <View className="flex-row items-center ml-3">
+                    <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
+                  </View>
                 </View>
-                <View className="flex-row items-center ml-3">
-                  <Text
-                    style={[typography.cardTitle, { color: tokens.error, marginRight: 4 }]}
-                  >
-                    {group.debitAmount}
-                  </Text>
-                  <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
-                </View>
-              </View>
-            </TouchableOpacity>
-          ))}
+              </TouchableOpacity>
+            ))
+          )}
         </View>
 
         <View className="mx-5 my-5">

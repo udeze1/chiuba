@@ -121,6 +121,7 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   "GS-40": { id: "GS-40", name: "Group join request resolved", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Requesting member", preferenceCategory: "group_activity", categoryConfidence: "clean" },
   "GS-41": { id: "GS-41", name: "First contribution made", pillar: "group", classification: "Milestone", isInternal: false, priority: "normal", ritual: "The Nod", recipient: "Contributing member (first-time)", preferenceCategory: "group_contributions", categoryConfidence: "clean" },
   "GS-42": { id: "GS-42", name: "First payout received", pillar: "group", classification: "Milestone", isInternal: false, priority: "high", ritual: "Circle Closes + Thank You", recipient: "Recipient member (first-time)", preferenceCategory: "payouts", categoryConfidence: "clean" },
+  "GS-43": { id: "GS-43", name: "Group Savings milestone/badge earned", pillar: "group", classification: "Milestone", isInternal: false, priority: "low", ritual: "The Nod", recipient: "Account holder", preferenceCategory: "group_activity", categoryConfidence: "clean" },
 
   // ── C · Identity, Trust & Growth (IG) — no category among the 9 fits KYC/trust cleanly; security_alerts used as closest fit ──
   "IG-01": { id: "IG-01", name: "KYC submitted", pillar: "cross", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Instant Receipt", recipient: "Account holder", preferenceCategory: "account_verification", categoryConfidence: "clean" },
@@ -208,10 +209,17 @@ export function isInternalEvent(eventId: string): boolean {
 
 // Sanity check, run at import time in dev/test — catches a typo'd ID or a
 // count drift immediately rather than at first runtime lookup failure.
+//
+// 132, not the original 131: GS-43 (Group Savings milestone/badge earned)
+// was added during the Group Savings production-readiness pass — a real new
+// product feature (non-monetary rewards/badges) that genuinely needs its own
+// canonical event, per CLAUDE.md §17's change policy ("implementing a new
+// product feature that explicitly depends on it" is a valid reason to touch
+// frozen work). Not a redesign of the existing 131.
 const REGISTERED_COUNT = Object.keys(EVENT_REGISTRY).length;
-if (REGISTERED_COUNT !== 131) {
+if (REGISTERED_COUNT !== 132) {
   throw new Error(
-    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 131 (the frozen registry count). ` +
+    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 132 (131 frozen + GS-43). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

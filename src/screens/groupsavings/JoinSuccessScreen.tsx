@@ -29,13 +29,7 @@ export function JoinSuccessScreen({
   route,
 }: RootStackScreenProps<"JoinSuccess">) {
   const { tokens } = useTheme();
-  const {
-    groupId,
-    position,
-    expectedPayout,
-    payoutDate,
-    firstDebit,
-  } = route.params;
+  const { groupId, groupName } = route.params;
 
   const scaleAnim = useRef(new Animated.Value(0)).current;
   const fadeAnim = useRef(new Animated.Value(0)).current;
@@ -55,8 +49,6 @@ export function JoinSuccessScreen({
       }),
     ]).start();
   }, []);
-
-  const groupName = "Ogbete Market Traders";
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
@@ -81,10 +73,7 @@ export function JoinSuccessScreen({
             style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
           >
             <SuccessDetail label="Group" value={groupName} tokens={tokens} />
-            <SuccessDetail label="Your Position" value={`Week ${position}`} tokens={tokens} />
-            <SuccessDetail label="Expected Payout" value={expectedPayout} tokens={tokens} />
-            <SuccessDetail label="Payout Date" value={payoutDate} tokens={tokens} />
-            <SuccessDetail label="First Debit" value={firstDebit} tokens={tokens} />
+            <SuccessDetail label="Payout order" value="Assigned when the group activates" tokens={tokens} />
           </View>
         </Animated.View>
       </View>

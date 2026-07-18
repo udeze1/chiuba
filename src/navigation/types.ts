@@ -41,6 +41,7 @@ export type RootStackParamList = {
     reference: string;
   };
   SavingPurpose: undefined;
+  CreateGroup: undefined;
   HowItWorks: { purpose: "business" | "goal" };
   AvailableGroups: undefined;
   GroupDetails: { groupId: string };
@@ -48,14 +49,10 @@ export type RootStackParamList = {
   GroupInvitePreview: { inviteCode: string };
   ReviewConfirm: {
     groupId: string;
-    payoutSlot: number;
   };
   JoinSuccess: {
     groupId: string;
-    position: number;
-    expectedPayout: string;
-    payoutDate: string;
-    firstDebit: string;
+    groupName: string;
   };
   GroupDashboard: { groupId: string };
   GroupLeaderDashboard: { groupId: string };

@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { evaluateRiskPolicy } from "./riskPolicy";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -15,6 +16,7 @@ export const ENFORCEMENT_RULES = {
   CBN_GROUP_JOIN_TIER:     "b1c2d3e4-0010-0000-0000-000000000010",
   RISK_STATE_RESTRICTED:   "b1c2d3e4-0011-0000-0000-000000000011",
   FREE_RIDER_FLAG:         "b1c2d3e4-0012-0000-0000-000000000012",
+  WITHDRAWAL_MANUAL_REVIEW: "b1c2d3e4-0013-0000-0000-000000000013",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -71,6 +73,11 @@ export type RuleResult = {
   reason: string;
   ruleId: string | null;
   riskSeverity: "low" | "medium" | "high" | "critical";
+  // Distinct from allowed=false (hard block): the action IS allowed to
+  // proceed as far as record-creation, but the caller should hold it
+  // (pending, no external provider call yet) rather than auto-complete it.
+  // Only ever true when allowed=true.
+  requiresManualReview?: boolean;
 };
 
 // ── Data helpers ──────────────────────────────────────────────────────────────
@@ -214,6 +221,46 @@ export async function enforceRules(
             riskSeverity: "high",
           };
         }
+      }
+    }
+
+    // ── Rule 1.5: Withdrawal manual-review hold (policy-driven, MM-08) ────────
+    // Distinct from Rule 0's hard block: allowed stays true (the caller still
+    // creates the transaction record) but requiresManualReview tells the
+    // caller to hold it — pending, no external provider call — instead of
+    // auto-completing it. The threshold and every other dimension this
+    // checks live in risk_policies (backend/src/lib/riskPolicy.ts), not as a
+    // code constant, so ops can retune it without a deploy. Only amount and
+    // risk_state are wired into the policy context today; trust score,
+    // account age, and device risk are real, evaluated RiskPolicyConfig
+    // fields with no live signal here yet — adding them later is new context
+    // fields at this call site, not a new decision path.
+    if (action === "withdraw" && amount > 0) {
+      const riskState = await getUserRiskState(userId);
+      const policyEvaluation = await evaluateRiskPolicy("withdrawal_manual_review", { amount, riskState });
+
+      if (policyEvaluation.requiresReview) {
+        await supabase.from("rule_execution_log").insert({
+          rule_id:        ENFORCEMENT_RULES.WITHDRAWAL_MANUAL_REVIEW,
+          user_id:        userId,
+          event_id:       eventId ?? null,
+          group_id:       groupId ?? null,
+          decision:       "flag",
+          risk_severity:  "high",
+          execution_note: policyEvaluation.reason,
+          executed_at:    new Date().toISOString(),
+        }).then(({ error }) => {
+          if (error) console.error("[RULES] Failed to write execution log:", error.message);
+        });
+
+        return {
+          allowed: true,
+          decision: "flag",
+          reason: "Your withdrawal is being held for a quick review before it's sent. We'll update you shortly.",
+          ruleId: ENFORCEMENT_RULES.WITHDRAWAL_MANUAL_REVIEW,
+          riskSeverity: "high",
+          requiresManualReview: true,
+        };
       }
     }
 

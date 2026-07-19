@@ -1,0 +1,190 @@
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "./supabase";
+import { creditAccount, debitAccount } from "./ledger";
+import { emitEvent } from "./events";
+import { emitSignal, RULES } from "./signals";
+import { recordOutcome } from "./outcomes";
+import { paymentProvider } from "./payments";
+import { callProviderWithAttempts } from "./transactionAttempts";
+import { calculateFee } from "./fees";
+import { triggerLiquidityEvent, lockSettlementReserve, releaseSettlementReserve } from "./treasury";
+import { writeAuditLog } from "./compliance";
+
+// ── Manual-review resolution — Intelligence Layer coverage audit ────────────
+//
+// POST /wallet/withdraw's requiresManualReview branch (rules.ts's risk-policy
+// hold) creates a transaction and stops — pending, no debit, no VFD call —
+// with no code path anywhere that ever resolves it. Found during this audit:
+// that's a real money path with no way to ever reach a completion event, not
+// just an unbuilt admin convenience. These two functions are that missing
+// resolution, mirroring /wallet/withdraw's own debit → VFD → success/failure
+// shape exactly (including the reversal-on-provider-failure pattern) so a
+// released withdrawal is indistinguishable, event- and signal-wise, from one
+// that was never held.
+
+type HeldTransaction = {
+  id: string;
+  status: string;
+  total_amount: number;
+  initiated_by: string;
+  metadata: Record<string, unknown>;
+};
+
+async function getHeldWithdrawal(transactionId: string): Promise<HeldTransaction> {
+  const { data: tx, error } = await supabase
+    .from("transactions")
+    .select("id, status, transaction_type, total_amount, initiated_by, metadata")
+    .eq("id", transactionId)
+    .maybeSingle();
+
+  if (error || !tx) throw new Error("Transaction not found");
+  if (tx.transaction_type !== "withdrawal") throw new Error("Not a withdrawal");
+  if (tx.status !== "pending" || !(tx.metadata as Record<string, unknown>)?.requiresManualReview) {
+    throw new Error("This transaction is not currently held for manual review");
+  }
+  return tx as HeldTransaction;
+}
+
+export async function releaseHeldWithdrawal(transactionId: string, adminId: string): Promise<{ success: boolean; message: string }> {
+  const tx = await getHeldWithdrawal(transactionId);
+  const meta = tx.metadata as { account_id: string; bank_code: string; bank_account_number: string; description?: string | null };
+  const amount = tx.total_amount;
+
+  const { data: account } = await supabase.from("accounts").select("id, balance").eq("id", meta.account_id).maybeSingle();
+  if (!account) throw new Error("Account not found");
+
+  const { feeAmount, ruleId: feeRuleId } = await calculateFee("external_transfer", amount);
+  if (account.balance < amount + feeAmount) {
+    throw new Error(`Insufficient funds — balance ₦${account.balance.toLocaleString()} is below the ₦${(amount + feeAmount).toLocaleString()} required (including fee)`);
+  }
+
+  const nameEnquiry = await paymentProvider.nameEnquiry(meta.bank_account_number, meta.bank_code);
+  if (!nameEnquiry.success) throw new Error("Could not verify bank account details");
+
+  const narration = meta.description ?? `Withdrawal to ${nameEnquiry.accountName}`;
+  const reference = `WDR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  await supabase.from("transactions").update({ reference }).eq("id", transactionId);
+
+  const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
+
+  let ledgerResult;
+  try {
+    ledgerResult = await debitAccount({ accountId: account.id, transactionId, amount, description: narration, referenceType: "withdrawal" });
+  } catch (ledgerErr) {
+    if (reserveId) await releaseSettlementReserve(reserveId);
+    await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+    throw new Error(ledgerErr instanceof Error ? ledgerErr.message : "Ledger error");
+  }
+
+  let vfdResult;
+  try {
+    vfdResult = await callProviderWithAttempts(transactionId, () =>
+      paymentProvider.transfer({ reference, amount, destinationAccountNumber: meta.bank_account_number, destinationBankCode: meta.bank_code, narration })
+    );
+  } catch {
+    vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
+  }
+
+  if (!vfdResult.success) {
+    if (reserveId) await releaseSettlementReserve(reserveId);
+    const reversalId = uuidv4();
+    try {
+      await supabase.from("transactions").insert({
+        id: reversalId,
+        reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        transaction_type: "reversal",
+        status: "success",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: tx.initiated_by,
+        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
+      });
+      await creditAccount({
+        accountId: account.id, transactionId: reversalId, amount,
+        description: `Reversal: ${narration}`, referenceId: transactionId, referenceType: "reversal",
+        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
+      });
+      await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      const reversedEvent = await emitEvent({
+        eventType: "withdrawal_reversed", aggregateId: tx.initiated_by, aggregateType: "user",
+        payload: { transactionId, reversalId, amount, reason: "provider_failure" },
+        amount, transactionId, initiatedBy: "system", source: "admin",
+      });
+      emitSignal({
+        userId: tx.initiated_by, eventId: reversedEvent.id, eventType: "withdrawal_reversed", ruleId: RULES.WITHDRAWAL_REVERSED,
+        signalCore: "recovery", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId,
+      }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
+      await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+      triggerLiquidityEvent({ eventType: "reversal_credit", amount, referenceId: transactionId, referenceType: "transaction" });
+    } catch (reversalErr) {
+      console.error("CRITICAL: released withdrawal debit succeeded but reversal failed", { transactionId, userId: tx.initiated_by, amount, error: reversalErr });
+      await supabase.from("transactions").update({ status: "failed", metadata: { ...meta, requiresManualReview: true, reversalFailed: true } }).eq("id", transactionId);
+    }
+    await writeAuditLog({ action: "withdrawal_manual_review_released", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { outcome: "provider_failed" } });
+    return { success: false, message: "Bank transfer failed after release. Funds have been reversed." };
+  }
+
+  if (reserveId) await releaseSettlementReserve(reserveId);
+  await Promise.all([
+    supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
+    supabase.from("payment_references").insert({
+      transaction_id: transactionId, provider: paymentProvider.name, provider_reference: vfdResult.providerReference,
+      status: "success", response_payload: { reference: vfdResult.reference, message: vfdResult.message },
+    }),
+  ]);
+
+  let feeBalanceAfter = ledgerResult.balanceAfter;
+  if (feeAmount > 0) {
+    const feeTransactionId = uuidv4();
+    try {
+      await supabase.from("transactions").insert({
+        id: feeTransactionId,
+        reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        transaction_type: "fee", status: "success", total_amount: feeAmount, currency: "NGN",
+        initiated_by: tx.initiated_by, metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
+      });
+      const feeLedgerResult = await debitAccount({
+        accountId: account.id, transactionId: feeTransactionId, amount: feeAmount,
+        description: `Transfer fee for ${narration}`, referenceId: transactionId, referenceType: "fee",
+      });
+      feeBalanceAfter = feeLedgerResult.balanceAfter;
+    } catch (feeErr) {
+      console.error("[withdrawalRelease] fee debit failed after successful release", { transactionId, feeAmount, error: feeErr });
+    }
+  }
+
+  const withdrawEvent = await emitEvent({
+    eventType: "withdrawal_completed", aggregateId: tx.initiated_by, aggregateType: "user",
+    payload: { transactionId, amount, feeAmount, bankCode: meta.bank_code, bankAccountNumber: meta.bank_account_number, balanceBefore: ledgerResult.balanceBefore, balanceAfter: feeBalanceAfter, releasedBy: adminId },
+    amount, transactionId, initiatedBy: tx.initiated_by, source: "admin",
+  });
+  await Promise.all([
+    recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "success", amount }),
+    emitSignal({ userId: tx.initiated_by, eventId: withdrawEvent.id, eventType: "withdrawal_completed", ruleId: RULES.WITHDRAWAL_SUCCESS, signalCore: "engagement", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+  ]);
+  triggerLiquidityEvent({ eventType: "withdrawal_processed", amount, referenceId: transactionId, referenceType: "transaction" });
+
+  await writeAuditLog({ action: "withdrawal_manual_review_released", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { outcome: "success", amount, feeAmount } });
+
+  return { success: true, message: "Withdrawal released and completed." };
+}
+
+export async function rejectHeldWithdrawal(transactionId: string, adminId: string, reason: string): Promise<void> {
+  const tx = await getHeldWithdrawal(transactionId);
+
+  // No debit ever happened for a held withdrawal — nothing to reverse, just close it out.
+  await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString(), metadata: { ...(tx.metadata as Record<string, unknown>), rejectedBy: adminId, rejectionReason: reason } }).eq("id", transactionId);
+
+  const failedEvent = await emitEvent({
+    eventType: "transfer_failed", aggregateId: tx.initiated_by, aggregateType: "user",
+    payload: { transactionId, amount: tx.total_amount, type: "withdrawal", reason },
+    amount: tx.total_amount, transactionId, initiatedBy: adminId, source: "admin",
+  });
+  await Promise.all([
+    recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "failed", amount: tx.total_amount, happyPath: false, frictionType: "manual_review", requiresManualReview: false, manualReviewReason: reason }),
+    emitSignal({ userId: tx.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.1, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] withdrawal reject failed:", (err as Error).message)),
+  ]);
+
+  await writeAuditLog({ action: "withdrawal_manual_review_rejected", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { reason } });
+}

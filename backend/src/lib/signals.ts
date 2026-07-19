@@ -13,6 +13,8 @@ export const RULES = {
   BILL_PAYMENT:          "a1b2c3d4-0007-0000-0000-000000000007",
   WITHDRAWAL_REVERSED:   "a1b2c3d4-0008-0000-0000-000000000008",
   DATA_PURCHASE:         "a1b2c3d4-0009-0000-0000-000000000009",
+  DEPOSIT_FAILED:        "a1b2c3d4-0010-0000-0000-000000000010",
+  TRANSFER_FAILED:       "a1b2c3d4-0011-0000-0000-000000000011",
 } as const;
 
 // Maximum same-core signals per user per calendar day before saturation kicks in.

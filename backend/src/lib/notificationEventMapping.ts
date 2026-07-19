@@ -135,14 +135,42 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       }
       return null; // unknown payload.type — don't guess
     }
-    case "transfer_failed": // INFERRED
-      return { userId: event.aggregate_id, canonicalEventId: "MM-05", templateVariables: { balance: fmtAmount(payload.balance as number), shortfall: fmtAmount(payload.shortfall as number) } };
+    // VERIFIED against wallet.ts's /wallet/transfer and /wallet/deposit —
+    // payload.type discriminates deposit-failure (MM-02) from a genuine
+    // wallet-to-wallet transfer failure (MM-05), the same convention
+    // transfer_completed already uses for its own three variants.
+    case "transfer_failed":
+      if (payload.type === "deposit") {
+        return { userId: event.aggregate_id, canonicalEventId: "MM-02", templateVariables: { amount: fmtAmount(event.amount) } };
+      }
+      return {
+        userId: event.aggregate_id,
+        canonicalEventId: "MM-05",
+        templateVariables: {
+          balance:   fmtAmount(payload.balance as number ?? 0),
+          shortfall: fmtAmount(payload.shortfall as number ?? 0),
+        },
+      };
+    case "first_transfer_completed": {
+      const recipientName = payload.recipientAccountNumber
+        ? await getAccountHolderNameByAccountNumber(String(payload.recipientAccountNumber))
+        : "your recipient";
+      return { userId: event.aggregate_id, canonicalEventId: "MM-28", templateVariables: { amount: fmtAmount(event.amount), recipient_name: recipientName } };
+    }
+    case "first_transaction_completed":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-15", templateVariables: { amount: fmtAmount(event.amount) } };
+    case "large_deposit_received":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-16", templateVariables: { amount: fmtAmount(event.amount) } };
+    case "stuck_pending_transaction":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-22", templateVariables: { amount: fmtAmount(event.amount) } };
 
     // ── Withdrawals (VERIFIED event names against events.ts's EventType enum) ──
     case "withdrawal_completed": // INFERRED payload shape
       return { userId: event.aggregate_id, canonicalEventId: "MM-06", templateVariables: { amount: fmtAmount(event.amount) } };
     case "withdrawal_reversed": // INFERRED payload shape
       return { userId: event.aggregate_id, canonicalEventId: "MM-07", templateVariables: { amount: fmtAmount(event.amount) } };
+    case "withdrawal_manual_review_required":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-08", templateVariables: { amount: fmtAmount(event.amount) } };
 
     // ── Utilities (VERIFIED against utilities.ts: payload.utilityType is
     // "airtime" | "data" | "bill", set at each of the three call sites) ──

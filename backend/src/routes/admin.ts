@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { creditAccount, transferBetweenAccounts, verifyLedgerChainIntegrity } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
+import { emitSignal, RULES } from "../lib/signals";
 import { logAdminAction, hasPermission } from "../lib/security";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
@@ -10,6 +11,9 @@ import { getUserAccount, getGroupPoolAccount, generateInviteCode, generateGroupA
 import { recomputeRiskProfile } from "../lib/fraud";
 import { writeAuditLog } from "../lib/compliance";
 import { reverseFee } from "../lib/feeReversal";
+import { listFeeRules, createFeeRule, setFeeRuleActive } from "../lib/fees";
+import { listRiskPolicies, createRiskPolicy, setRiskPolicyActive } from "../lib/riskPolicy";
+import { releaseHeldWithdrawal, rejectHeldWithdrawal } from "../lib/withdrawalRelease";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -525,7 +529,24 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     const reversalTxId = uuidv4();
     const beforeState = { status: tx.status, amount: tx.total_amount };
 
-    // 1. Write compensating credit entry — NEVER delete the original debit
+    // 1. The ledger entry below points transaction_id at reversalTxId, not the
+    // original txId — since ledger_entries_transaction_id_fkey now enforces
+    // this at the DB level, it needs its own transactions row first or the
+    // credit write fails outright (an orphaned ledger entry was never
+    // possible here — this endpoint would simply throw). Same pattern as
+    // wallet.ts's withdrawal reversal and utilities.ts's utility reversal.
+    await supabase.from("transactions").insert({
+      id:               reversalTxId,
+      reference:        `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+      transaction_type: "reversal",
+      status:           "success",
+      total_amount:     tx.total_amount,
+      currency:         "NGN",
+      initiated_by:     req.userId,
+      metadata:         { originalTransactionId: txId, reason, reversedBy: req.userId },
+    });
+
+    // 2. Write compensating credit entry — NEVER delete the original debit
     await creditAccount({
       accountId:     account.id,
       transactionId: reversalTxId,
@@ -536,7 +557,7 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       metadata:      { originalTransactionId: txId, reversedBy: req.userId, reason },
     });
 
-    // 2. Mark original transaction reversed + write reversal record
+    // 3. Mark original transaction reversed + write reversal record
     await Promise.all([
       supabase.from("transactions").update({
         status:     "reversed",
@@ -560,8 +581,12 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       }),
     ]);
 
-    // 3. Emit event
-    await emitEvent({
+    // 4. Emit event + signal — found missing during Intelligence Layer
+    // coverage audit: wallet.ts's own withdrawal-failure reversal already
+    // fed a negative "recovery" signal, but this generic admin reversal
+    // (any transaction type, any reason) never did, meaning an admin-
+    // reversed transaction was invisible to the Trust Engine.
+    const reversedEvent = await emitEvent({
       eventType:    "withdrawal_reversed",
       aggregateId:  tx.initiated_by ?? "unknown",
       aggregateType: "user",
@@ -571,6 +596,21 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       initiatedBy:  req.userId,
       source:       "admin",
     });
+
+    if (tx.initiated_by) {
+      emitSignal({
+        userId:          tx.initiated_by,
+        eventId:         reversedEvent.id,
+        eventType:       "withdrawal_reversed",
+        ruleId:          RULES.WITHDRAWAL_REVERSED,
+        signalCore:      "recovery",
+        rawSignal:       -0.3,
+        signalDirection: "negative",
+        intentClass:     "neutral",
+        productType:     "daily_utilities",
+        transactionId:   txId,
+      }).catch(err => console.error("[SIGNAL] admin reversal withdrawal_reversed failed:", (err as Error).message));
+    }
 
     await logAdminAction({
       actorId:          req.userId,
@@ -1105,6 +1145,203 @@ router.get("/ledger/:accountId/verify-chain", async (req, res) => {
     res.json({ success: true, ...result });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Chain verification failed" });
+  }
+});
+
+// ── FEE RULES ──────────────────────────────────────────────────────────────────
+// GET   /admin/fees            — list all fee rules
+// POST  /admin/fees            — create + activate a new rule (deactivates any
+//                                 existing active rule for the same applies_to)
+// PATCH /admin/fees/:ruleId    — activate/deactivate a rule
+// Configurable fee engine, not hardcoded pricing — see backend/src/lib/fees.ts.
+router.get("/fees", async (_req, res) => {
+  try {
+    const rules = await listFeeRules();
+    res.json({ success: true, count: rules.length, rules });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch fee rules" });
+  }
+});
+
+router.post("/fees", async (req, res) => {
+  const { name, appliesTo, feeType, config } = req.body as {
+    name?: string; appliesTo?: string; feeType?: string; config?: Record<string, unknown>;
+  };
+
+  if (!name || !appliesTo || !feeType || !config) {
+    res.status(400).json({ error: "name, appliesTo, feeType, and config are required" });
+    return;
+  }
+  if (!["flat", "tiered", "percentage"].includes(feeType)) {
+    res.status(400).json({ error: "feeType must be 'flat', 'tiered', or 'percentage'" });
+    return;
+  }
+
+  try {
+    const rule = await createFeeRule({
+      name,
+      appliesTo,
+      feeType: feeType as "flat" | "tiered" | "percentage",
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      config: config as any,
+      createdBy: req.userId,
+    });
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "create_fee_rule",
+      targetEntityType: "fee_rule", targetEntityId: rule.id,
+      afterState: { name, appliesTo, feeType, config, isActive: true },
+    });
+
+    res.status(201).json({ success: true, rule });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create fee rule" });
+  }
+});
+
+router.patch("/fees/:ruleId", async (req, res) => {
+  const { ruleId } = req.params;
+  const { isActive } = req.body as { isActive?: boolean };
+
+  if (typeof isActive !== "boolean") {
+    res.status(400).json({ error: "isActive (boolean) is required" });
+    return;
+  }
+
+  try {
+    await setFeeRuleActive(ruleId, isActive);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: isActive ? "activate_fee_rule" : "deactivate_fee_rule",
+      targetEntityType: "fee_rule", targetEntityId: ruleId,
+      afterState: { isActive },
+    });
+
+    res.json({ success: true, message: `Fee rule ${isActive ? "activated" : "deactivated"}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update fee rule" });
+  }
+});
+
+// ── HELD WITHDRAWALS (MANUAL REVIEW) ──────────────────────────────────────────
+// GET  /admin/withdrawals/manual-review          — list currently-held withdrawals
+// POST /admin/withdrawals/:transactionId/release — approve: completes the
+//      withdrawal exactly as if it had never been held (debit, VFD call,
+//      fee, events/signals) — the resolution that never existed until this
+//      audit found the hold had no way to ever complete.
+// POST /admin/withdrawals/:transactionId/reject  — deny: no debit ever
+//      happened, so nothing to reverse — just closes it out.
+router.get("/withdrawals/manual-review", async (_req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("*")
+      .eq("transaction_type", "withdrawal")
+      .eq("status", "pending")
+      .contains("metadata", { requiresManualReview: true })
+      .order("created_at", { ascending: true });
+    if (error) throw error;
+    res.json({ success: true, count: (data ?? []).length, withdrawals: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch held withdrawals" });
+  }
+});
+
+router.post("/withdrawals/:transactionId/release", async (req, res) => {
+  try {
+    const result = await releaseHeldWithdrawal(req.params.transactionId, req.userId);
+    res.status(result.success ? 200 : 502).json(result);
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Failed to release withdrawal" });
+  }
+});
+
+router.post("/withdrawals/:transactionId/reject", async (req, res) => {
+  const { reason } = req.body as { reason?: string };
+  if (!reason) {
+    res.status(400).json({ error: "reason is required" });
+    return;
+  }
+  try {
+    await rejectHeldWithdrawal(req.params.transactionId, req.userId, reason);
+    res.json({ success: true, message: "Withdrawal rejected." });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Failed to reject withdrawal" });
+  }
+});
+
+// ── RISK POLICIES ────────────────────────────────────────────────────────────
+// GET   /admin/risk-policies         — list all risk policies
+// POST  /admin/risk-policies         — create + activate a new policy (deactivates
+//                                       any existing active policy for the same policyType)
+// PATCH /admin/risk-policies/:policyId — activate/deactivate a policy
+// Configurable risk policy engine — see backend/src/lib/riskPolicy.ts. The
+// Risk/Fraud engine (enforceRules() in rules.ts) reads the active policy at
+// decision time instead of a hardcoded threshold, so ops can retune manual-
+// review triggers without a deploy. config accepts amountThreshold,
+// minTrustScore, minAccountAgeDays, requireOnRiskStates, deviceRiskThreshold
+// — only the fields a given policy sets are evaluated.
+router.get("/risk-policies", async (_req, res) => {
+  try {
+    const policies = await listRiskPolicies();
+    res.json({ success: true, count: policies.length, policies });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch risk policies" });
+  }
+});
+
+router.post("/risk-policies", async (req, res) => {
+  const { name, policyType, config } = req.body as {
+    name?: string; policyType?: string; config?: Record<string, unknown>;
+  };
+
+  if (!name || !policyType || !config) {
+    res.status(400).json({ error: "name, policyType, and config are required" });
+    return;
+  }
+
+  try {
+    const policy = await createRiskPolicy({
+      name,
+      policyType,
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      config: config as any,
+      createdBy: req.userId,
+    });
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "create_risk_policy",
+      targetEntityType: "risk_policy", targetEntityId: policy.id,
+      afterState: { name, policyType, config, isActive: true },
+    });
+
+    res.status(201).json({ success: true, policy });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create risk policy" });
+  }
+});
+
+router.patch("/risk-policies/:policyId", async (req, res) => {
+  const { policyId } = req.params;
+  const { isActive } = req.body as { isActive?: boolean };
+
+  if (typeof isActive !== "boolean") {
+    res.status(400).json({ error: "isActive (boolean) is required" });
+    return;
+  }
+
+  try {
+    await setRiskPolicyActive(policyId, isActive);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: isActive ? "activate_risk_policy" : "deactivate_risk_policy",
+      targetEntityType: "risk_policy", targetEntityId: policyId,
+      afterState: { isActive },
+    });
+
+    res.json({ success: true, message: `Risk policy ${isActive ? "activated" : "deactivated"}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update risk policy" });
   }
 });
 

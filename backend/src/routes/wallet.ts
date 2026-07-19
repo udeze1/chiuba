@@ -22,6 +22,7 @@ import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
+import { calculateFee } from "../lib/fees";
 
 const router = Router();
 router.use(authMiddleware);
@@ -454,7 +455,20 @@ router.post("/deposit", async (req, res) => {
     if (!vfdResult.success) {
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
       if (forecastId) await markForecastFailed(forecastId);
-      await recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal" });
+      const failedEvent = await emitEvent({
+        eventType: "transfer_failed",
+        aggregateId: req.userId,
+        aggregateType: "user",
+        payload: { transactionId, amount, type: "deposit", reason: vfdResult.message ?? "provider_rejected" },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        source: "wallet",
+      });
+      await Promise.all([
+        recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal" }),
+        emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] deposit transfer_failed failed:", (err as Error).message)),
+      ]);
       res.status(502).json({ error: "Payment provider rejected deposit" });
       return;
     }
@@ -518,14 +532,21 @@ router.post("/deposit", async (req, res) => {
 });
 
 // ─── POST /wallet/transfer ────────────────────────────────────────────────────
-// Wallet-to-wallet transfer between CHiUBA users
+// Wallet-to-wallet transfer between CHiUBA users — pure internal ledger
+// movement, never touches VFD (both accounts already sit inside CHiUBA's own
+// custody; only external transfers/withdrawals leave via the PaymentProvider).
+// Recipient is identified by their permanent VFD virtual account number —
+// the single financial identity used for both internal and external
+// transfers. Phone-number lookup is a possible future convenience layer that
+// would resolve to this same account number, not a separate transfer
+// identity — deliberately not built in this pass.
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
 router.post("/transfer", transferLimiter, async (req, res) => {
   const { recipientAccountNumber, amount, description, idempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
-    res.status(400).json({ error: "Recipient account number and valid amount are required" });
+    res.status(400).json({ error: "A recipient account number and a valid amount are required" });
     return;
   }
   if (amount < 1) {
@@ -569,6 +590,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
       res.status(404).json({ error: "Recipient account not found" });
       return;
     }
+    const recipientAccountNumberResolved = recipientAccount.account_number;
 
     // Quick pre-check (row lock inside RPC enforces atomically)
     if (senderAccount.balance < amount) {
@@ -578,7 +600,17 @@ router.post("/transfer", transferLimiter, async (req, res) => {
 
     const transactionId = uuidv4();
     const reference = `TRF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    const narration = description ?? `Transfer to ${recipientAccountNumber}`;
+    const narration = description ?? `Transfer to ${recipientAccountNumberResolved}`;
+
+    // First-transfer detection (MM-28) — checked before this transfer is
+    // recorded, so "is this the first" reflects prior history only.
+    const { count: priorTransferCount } = await supabase
+      .from("transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("initiated_by", req.userId)
+      .eq("transaction_type", "transfer")
+      .eq("status", "success");
+    const isFirstTransfer = (priorTransferCount ?? 0) === 0;
 
     // 1. Create transaction record
     let txInsert;
@@ -596,7 +628,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
           sender_account_id: senderAccount.id,
           recipient_account_id: recipientAccount.id,
           sender_account_number: senderAccount.account_number,
-          recipient_account_number: recipientAccountNumber,
+          recipient_account_number: recipientAccountNumberResolved,
           description: narration,
         },
       });
@@ -611,24 +643,55 @@ router.post("/transfer", transferLimiter, async (req, res) => {
     }
 
     // 2. Atomic debit + credit — one Postgres transaction, no partial state possible
-    const result = await transferBetweenAccounts({
-      senderAccountId: senderAccount.id,
-      recipientAccountId: recipientAccount.id,
-      transactionId,
-      amount,
-      description: narration,
-    });
+    let result;
+    try {
+      result = await transferBetweenAccounts({
+        senderAccountId: senderAccount.id,
+        recipientAccountId: recipientAccount.id,
+        transactionId,
+        amount,
+        description: narration,
+      });
+    } catch (transferErr) {
+      // Real ledger-level failure (not the earlier clean "insufficient
+      // funds" 400 pre-check) — MM-05, previously never emitted anywhere
+      // despite having a real notification-mapping case waiting for it.
+      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      const failMessage = transferErr instanceof Error ? transferErr.message : "Transfer failed";
+      const failedEvent = await emitEvent({
+        eventType: "transfer_failed",
+        aggregateId: req.userId,
+        aggregateType: "user",
+        payload: {
+          transactionId, amount, recipientAccountNumber: recipientAccountNumberResolved, reason: failMessage,
+          // MM-05's template reads balance/shortfall — populated even though
+          // this branch is a genuine ledger failure, not the earlier clean
+          // insufficient-funds 400, so the notification still renders sensibly.
+          balance: senderAccount.balance,
+          shortfall: Math.max(0, amount - senderAccount.balance),
+        },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        source: "wallet",
+      });
+      await Promise.all([
+        recordOutcome({ transactionId, operationType: "transfer", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "retry" }),
+        emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
+      ]);
+      throw transferErr;
+    }
 
     // 3. Mark success
     await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
 
     // 4. Emit events for both parties
-    const [transferEvent] = await Promise.all([
+    const [transferEvent, receivedEvent] = await Promise.all([
       emitEvent({
         eventType: "transfer_completed",
         aggregateId: req.userId,
         aggregateType: "user",
-        payload: { transactionId, type: "sent", amount, recipientAccountNumber, senderBalanceBefore: result.senderBalanceBefore, senderBalanceAfter: result.senderBalanceAfter },
+        payload: { transactionId, type: "sent", amount, recipientAccountNumber: recipientAccountNumberResolved, senderBalanceBefore: result.senderBalanceBefore, senderBalanceAfter: result.senderBalanceAfter },
         amount,
         transactionId,
         initiatedBy: req.userId,
@@ -648,9 +711,27 @@ router.post("/transfer", transferLimiter, async (req, res) => {
       }),
     ]);
 
+    if (isFirstTransfer) {
+      await emitEvent({
+        eventType: "first_transfer_completed",
+        aggregateId: req.userId,
+        aggregateType: "user",
+        payload: { transactionId, amount, recipientAccountNumber: recipientAccountNumberResolved },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        source: "wallet",
+      }).catch(err => console.error("[EVENTS] first_transfer_completed failed:", (err as Error).message));
+    }
+
     await Promise.all([
       recordOutcome({ transactionId, operationType: "transfer", product: "daily_utilities", status: "success", amount }),
       emitSignal({ userId: req.userId, eventId: transferEvent.id, eventType: "transfer_completed", ruleId: RULES.TRANSFER_COMPLETED, signalCore: "engagement", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+      // Found during Intelligence Layer coverage audit: only the sender ever
+      // got a signal — the recipient's own trust/capacity pipeline never
+      // heard about money they received, even though receiving reflects on
+      // their financial identity too (an active social/financial network).
+      emitSignal({ userId: recipientAccount.owner_id, eventId: receivedEvent.id, eventType: "transfer_completed", ruleId: RULES.TRANSFER_COMPLETED, signalCore: "stability", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] recipient transfer_completed failed:", (err as Error).message)),
     ]);
 
     res.status(201).json({
@@ -658,7 +739,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
       transactionId,
       reference,
       amount,
-      recipientAccountNumber,
+      recipientAccountNumber: recipientAccountNumberResolved,
       newBalance: result.senderBalanceAfter,
       message: "Transfer successful",
     });
@@ -704,8 +785,71 @@ router.post("/withdraw", async (req, res) => {
       return;
     }
 
-    if (account.balance < amount) {
-      res.status(400).json({ error: "Insufficient funds" });
+    // Fee engine (Transfers & Payments production build) — external transfers
+    // are the only movement type that can carry a fee; CHiUBA→CHiUBA transfer
+    // never calls this at all. No active fee_rules row means feeAmount is 0,
+    // identical to today's behavior.
+    const { feeAmount, ruleId: feeRuleId } = await calculateFee("external_transfer", amount);
+
+    // MM-08: allowed=true but held for a human look before any money moves —
+    // distinct from the block above. No debit, no VFD call yet; the
+    // transaction sits pending until an admin resolves it via the existing
+    // "flag transaction" admin surface (transaction_admin_audit) — a full
+    // approve-and-resume workflow is a separate, later piece of work, not
+    // built in this pass.
+    if (withdrawRule.requiresManualReview) {
+      const holdTransactionId = uuidv4();
+      const holdReference = `WDR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+      try {
+        await insertIdempotentTransaction({
+          id: holdTransactionId,
+          reference: holdReference,
+          transaction_type: "withdrawal",
+          status: "pending",
+          total_amount: amount,
+          currency: "NGN",
+          idempotency_key: idempotencyKey ?? null,
+          initiated_by: req.userId,
+          metadata: {
+            account_id: account.id,
+            bank_code: bankCode,
+            bank_account_number: bankAccountNumber,
+            description: description ?? null,
+            requiresManualReview: true,
+            manualReviewReason: withdrawRule.reason,
+          },
+        });
+      } catch (err) {
+        console.error("[wallet/withdraw] hold tx insert error:", (err as Error).message);
+        res.status(500).json({ error: "Failed to create transaction record" });
+        return;
+      }
+
+      await emitEvent({
+        eventType: "withdrawal_manual_review_required",
+        aggregateId: req.userId,
+        aggregateType: "user",
+        payload: { transactionId: holdTransactionId, amount, reason: withdrawRule.reason },
+        amount,
+        transactionId: holdTransactionId,
+        initiatedBy: req.userId,
+        source: "wallet",
+      });
+      await recordOutcome({ transactionId: holdTransactionId, operationType: "withdrawal", product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: withdrawRule.reason });
+
+      res.status(202).json({
+        success: true,
+        transactionId: holdTransactionId,
+        reference: holdReference,
+        amount,
+        requiresManualReview: true,
+        message: withdrawRule.reason,
+      });
+      return;
+    }
+
+    if (account.balance < amount + feeAmount) {
+      res.status(400).json({ error: feeAmount > 0 ? `Insufficient funds — this withdrawal has a ₦${feeAmount.toLocaleString()} fee` : "Insufficient funds" });
       return;
     }
 
@@ -858,11 +1002,48 @@ router.post("/withdraw", async (req, res) => {
       }),
     ]);
 
+    // 7. Fee — a separate transaction/ledger entry from the withdrawal itself
+    // (already-provisioned 'fee' transaction type, single-entry shape, same
+    // as deposit/withdrawal — matches checkUnbalancedTransactions's existing
+    // classification with no reconciliation changes needed). Only posted
+    // once the withdrawal itself is confirmed successful — a fee is never
+    // charged for a failed/reversed withdrawal.
+    let feeBalanceAfter = ledgerResult.balanceAfter;
+    if (feeAmount > 0) {
+      const feeTransactionId = uuidv4();
+      try {
+        await supabase.from("transactions").insert({
+          id: feeTransactionId,
+          reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+          transaction_type: "fee",
+          status: "success",
+          total_amount: feeAmount,
+          currency: "NGN",
+          initiated_by: req.userId,
+          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
+        });
+        const feeLedgerResult = await debitAccount({
+          accountId: account.id,
+          transactionId: feeTransactionId,
+          amount: feeAmount,
+          description: `Transfer fee for ${narration}`,
+          referenceId: transactionId,
+          referenceType: "fee",
+        });
+        feeBalanceAfter = feeLedgerResult.balanceAfter;
+      } catch (feeErr) {
+        // The withdrawal itself already succeeded and must not be rolled
+        // back for a fee-collection failure — log clearly for reconciliation
+        // to pick up rather than failing an otherwise-successful withdrawal.
+        console.error("[wallet/withdraw] fee debit failed after successful withdrawal", { transactionId, userId: req.userId, feeAmount, error: feeErr });
+      }
+    }
+
     const withdrawEvent = await emitEvent({
       eventType: "withdrawal_completed",
       aggregateId: req.userId,
       aggregateType: "user",
-      payload: { transactionId, amount, bankCode, bankAccountNumber, balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter },
+      payload: { transactionId, amount, feeAmount, bankCode, bankAccountNumber, balanceBefore: ledgerResult.balanceBefore, balanceAfter: feeBalanceAfter },
       amount,
       transactionId,
       initiatedBy: req.userId,
@@ -881,9 +1062,10 @@ router.post("/withdraw", async (req, res) => {
       transactionId,
       reference,
       amount,
+      feeAmount,
       beneficiaryName: nameEnquiry.accountName,
-      newBalance: ledgerResult.balanceAfter,
-      message: "Withdrawal successful",
+      newBalance: feeBalanceAfter,
+      message: feeAmount > 0 ? `Withdrawal successful — ₦${feeAmount.toLocaleString()} fee applied` : "Withdrawal successful",
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Withdrawal failed";

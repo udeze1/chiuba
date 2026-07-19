@@ -9,6 +9,7 @@ import { ThemeProvider, useTheme } from "./src/theme/ThemeProvider";
 import { PrivacyProvider } from "./src/theme/PrivacyProvider";
 import { AuthProvider, useAuth } from "./src/context/AuthProvider";
 import { typography } from "./src/theme/typography";
+import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
 
 function SplashScreen() {
   const { tokens } = useTheme();
@@ -55,10 +56,12 @@ function NavigationRoot() {
   const initialRouteName = isAuthenticated ? "MainTabs" : pendingPinPhone ? "CreatePin" : "Welcome";
 
   return (
-    <NavigationContainer theme={navigationTheme} linking={linking}>
-      <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingPinPhone ?? undefined} />
-      <StatusBar style={resolvedAppearance === "dark" ? "light" : "dark"} />
-    </NavigationContainer>
+    <DismissKeyboardView>
+      <NavigationContainer theme={navigationTheme} linking={linking}>
+        <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingPinPhone ?? undefined} />
+        <StatusBar style={resolvedAppearance === "dark" ? "light" : "dark"} />
+      </NavigationContainer>
+    </DismissKeyboardView>
   );
 }
 

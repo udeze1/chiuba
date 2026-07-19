@@ -17,8 +17,11 @@ type EventType =
   | "transfer_retry_started"    | "transfer_retry_completed"
   | "transfer_provider_timeout" | "transfer_provider_rejected" | "transfer_provider_switched"
   | "transfer_manual_review_required"
+  | "first_transfer_completed"  | "large_deposit_received" | "first_transaction_completed"
+  | "stuck_pending_transaction"
   // Withdrawals (wallet → external bank account via VFD)
   | "withdrawal_completed" | "withdrawal_reversed" | "withdrawal_initiated"
+  | "withdrawal_manual_review_required"
   // Utilities (airtime, data, bills)
   | "utility_payment_initiated" | "utility_processing_started"
   | "utility_confirmed"         | "utility_failed"          | "utility_reversed"

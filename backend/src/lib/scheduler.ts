@@ -15,7 +15,7 @@ import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
 import { runSanctionsRescreening } from "./sanctionsScreening";
-import { runReconciliation } from "./reconciliation";
+import { runReconciliation, cleanupAbandonedReconciliationRuns } from "./reconciliation";
 import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
@@ -342,6 +342,8 @@ async function cleanupAbandonedRuns(): Promise<void> {
 
   if (error) console.warn("[SCHEDULER] Startup: abandoned run cleanup failed:", error.message);
   else       console.log("[SCHEDULER] Startup: abandoned run cleanup complete.");
+
+  await cleanupAbandonedReconciliationRuns();
 }
 
 // ── Scheduler init ─────────────────────────────────────────────────────────────

@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import { supabase } from "../lib/supabase";
 
 declare global {
@@ -8,12 +8,15 @@ declare global {
     }
   }
 }
+import { v4 as uuidv4 } from "uuid";
 import { getProviderByName } from "../lib/payments";
 import { creditAccount } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
 import { recordOutcome } from "../lib/outcomes";
 import { writeAuditLog } from "../lib/compliance";
+import { enforceRules } from "../lib/rules";
+import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvider";
 
 // ── Provider webhooks — async settlement notifications ─────────────────────
 //
@@ -78,6 +81,16 @@ router.post("/:provider", async (req, res) => {
       .maybeSingle();
 
     if (!paymentRef) {
+      // No pre-existing payment_reference — either a test webhook / stray
+      // delivery, or a genuine unprompted inbound external credit: money
+      // landing on a user's own VFD virtual account number that CHiUBA
+      // never initiated a transaction for (the whole point of a customer
+      // having a real, permanent bank-facing account number). Only the
+      // latter has a destinationAccountNumber the provider actually owns.
+      if (event.status === "success" && event.destinationAccountNumber) {
+        await handleInboundCredit(provider, event, res);
+        return;
+      }
       // Ack anyway — an unmatched reference isn't a client error the
       // provider should retry over, just nothing for us to act on (a test
       // webhook, a reference we never issued, a delivery for another
@@ -89,7 +102,7 @@ router.post("/:provider", async (req, res) => {
 
     const { data: transaction } = await supabase
       .from("transactions")
-      .select("id, status, transaction_type, total_amount, metadata")
+      .select("id, status, transaction_type, total_amount, metadata, initiated_by")
       .eq("id", paymentRef.transaction_id)
       .maybeSingle();
 
@@ -133,6 +146,31 @@ router.post("/:provider", async (req, res) => {
     // Transaction still pending — this webhook is the confirmation.
     if (event.status === "failed") {
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transaction.id);
+
+      // Found during Intelligence Layer coverage audit: this branch updated
+      // the transaction row and stopped — no event, no notification, no
+      // signal. In practice only ever reached by a deposit (the one type
+      // designed to sit pending awaiting webhook confirmation — withdrawal/
+      // utility payment_references rows are only ever written already-
+      // resolved), so this reuses the same transfer_failed/type=deposit
+      // shape /wallet/deposit's own synchronous failure path emits.
+      if (transaction.initiated_by) {
+        const failedEvent = await emitEvent({
+          eventType: "transfer_failed",
+          aggregateId: transaction.initiated_by,
+          aggregateType: "user",
+          payload: { transactionId: transaction.id, amount: transaction.total_amount, type: transaction.transaction_type === "deposit" ? "deposit" : transaction.transaction_type, reason: "provider_webhook_failed" },
+          amount: transaction.total_amount,
+          transactionId: transaction.id,
+          initiatedBy: transaction.initiated_by,
+          source: "webhook",
+        });
+        await Promise.all([
+          recordOutcome({ transactionId: transaction.id, operationType: transaction.transaction_type, product: "daily_utilities", status: "failed", amount: transaction.total_amount, happyPath: false, frictionType: "reversal" }),
+          emitSignal({ userId: transaction.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId: transaction.id }).catch(err => console.error("[SIGNAL] webhook transfer_failed failed:", (err as Error).message)),
+        ]);
+      }
+
       res.status(200).json({ received: true, matched: true, resolved: "failed" });
       return;
     }
@@ -224,5 +262,175 @@ router.post("/:provider", async (req, res) => {
     res.status(200).json({ received: true, error: "processing_failed" });
   }
 });
+
+// ── Unprompted inbound external credit ───────────────────────────────────────
+// Money landing on a user's real, permanent VFD virtual account number from
+// an external bank transfer CHiUBA never initiated a transaction for — the
+// core reason a customer has a real bank-facing account number at all.
+// Distinct from the rest of this file's flow (which only ever updates a
+// pre-existing payment_reference): this creates a brand-new transaction.
+//
+// Compliance ordering follows the same principle used everywhere real money
+// has already moved before a check can run (e.g. reconciliation's disputed-
+// settlement handling): the credit is posted first — funds already left the
+// sender's bank and are already in CHiUBA's custody, so they must be
+// recorded, never silently dropped — and enforceRules() runs after, purely
+// to flag/log via its own rule_execution_log audit trail (Rule 0's
+// risk_state=restricted path, Rule 1's CBN balance ceiling). Neither can
+// reject a credit that already landed; only outbound/future actions are
+// still gated normally.
+async function handleInboundCredit(provider: PaymentProvider, event: WebhookEvent, res: Response): Promise<void> {
+  const destinationAccountNumber = event.destinationAccountNumber!;
+  const amount = event.amount ?? 0;
+
+  if (amount <= 0) {
+    console.warn(`[WEBHOOK] ${provider.name}: inbound credit for ${destinationAccountNumber} has no usable amount — ignoring`);
+    res.status(200).json({ received: true, matched: false });
+    return;
+  }
+
+  const { data: account } = await supabase
+    .from("accounts")
+    .select("id, owner_id, account_status")
+    .eq("account_number", destinationAccountNumber)
+    .eq("provider", provider.name)
+    .eq("account_status", "active")
+    .maybeSingle();
+
+  if (!account || !account.owner_id) {
+    // Not one of ours (or the account isn't active) — nothing to credit.
+    console.warn(`[WEBHOOK] ${provider.name}: inbound credit to unknown/inactive account ${destinationAccountNumber}`);
+    res.status(200).json({ received: true, matched: false });
+    return;
+  }
+
+  const userId = account.owner_id;
+  const transactionId = uuidv4();
+  const reference = `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+  // First-ever-transaction (MM-15) detection, checked before this one is recorded.
+  const { count: priorTransactionCount } = await supabase
+    .from("transactions")
+    .select("id", { count: "exact", head: true })
+    .eq("initiated_by", userId)
+    .eq("status", "success");
+  const isFirstTransaction = (priorTransactionCount ?? 0) === 0;
+
+  // Large/unusual deposit (MM-16): trailing-30-day average inbound deposit
+  // for this account, or a flat ₦500,000 floor for a new account with no
+  // history yet — a tunable default, not a fixed product commitment.
+  const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
+  const { data: recentDeposits } = await supabase
+    .from("transactions")
+    .select("total_amount")
+    .eq("initiated_by", userId)
+    .eq("transaction_type", "deposit")
+    .eq("status", "success")
+    .gte("created_at", thirtyDaysAgo);
+  const avgDeposit = recentDeposits && recentDeposits.length > 0
+    ? recentDeposits.reduce((s, t) => s + (t.total_amount ?? 0), 0) / recentDeposits.length
+    : 0;
+  const isLargeDeposit = amount > 500_000 || (avgDeposit > 0 && amount > avgDeposit * 5);
+
+  try {
+    await supabase.from("transactions").insert({
+      id: transactionId,
+      reference,
+      transaction_type: "deposit",
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: userId,
+      metadata: { account_id: account.id, source: "inbound_webhook", providerReference: event.providerReference },
+    });
+    await supabase.from("payment_references").insert({
+      transaction_id: transactionId,
+      provider: provider.name,
+      provider_reference: event.providerReference,
+      status: "success",
+      response_payload: event.raw as Record<string, unknown>,
+    });
+
+    const ledgerResult = await creditAccount({
+      accountId: account.id,
+      transactionId,
+      amount,
+      description: `Inbound transfer confirmed via ${provider.name} webhook`,
+      referenceType: "deposit",
+    });
+
+    await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
+
+    // Compliance check AFTER the credit — see the function comment above for why.
+    const depositRule = await enforceRules(userId, "deposit", { amount });
+    if (!depositRule.allowed) {
+      console.warn(`[WEBHOOK] ${provider.name}: inbound credit ${transactionId} for user ${userId} flagged by enforceRules (${depositRule.reason}) — credited anyway, flagged for compliance review`);
+      await writeAuditLog({
+        action: "inbound_credit_compliance_flag",
+        userId,
+        entityId: transactionId,
+        entityType: "transaction",
+        metadata: { reason: depositRule.reason, decision: depositRule.decision, amount },
+      });
+    }
+
+    const depositEvent = await emitEvent({
+      eventType: "transfer_completed",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { transactionId, account_id: account.id, amount, type: "deposit", balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter, source: "inbound_webhook" },
+      amount,
+      transactionId,
+      initiatedBy: userId,
+      source: "webhook",
+    });
+
+    await Promise.all([
+      recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
+      emitSignal({ userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+    ]);
+
+    if (isFirstTransaction) {
+      await emitEvent({
+        eventType: "first_transaction_completed",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { transactionId, amount },
+        amount,
+        transactionId,
+        initiatedBy: userId,
+        source: "webhook",
+      }).catch(err => console.error("[EVENTS] first_transaction_completed failed:", (err as Error).message));
+    }
+    if (isLargeDeposit) {
+      await emitEvent({
+        eventType: "large_deposit_received",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { transactionId, amount },
+        amount,
+        transactionId,
+        initiatedBy: userId,
+        source: "webhook",
+      }).catch(err => console.error("[EVENTS] large_deposit_received failed:", (err as Error).message));
+    }
+
+    res.status(200).json({ received: true, matched: true, resolved: "success", credited: true, inbound: true });
+  } catch (err: unknown) {
+    console.error(`[WEBHOOK] ${provider.name}: inbound credit processing error:`, (err as Error).message);
+    await writeAuditLog({
+      action: "inbound_credit_processing_failed",
+      userId,
+      entityId: transactionId,
+      entityType: "transaction",
+      metadata: { error: (err as Error).message, amount, destinationAccountNumber },
+    });
+    // Still ack 200 — same reasoning as the main handler's catch: the event
+    // was received and logged, a 5xx would just make the provider retry a
+    // downstream bug indefinitely. Reconciliation's checkTransactionStates
+    // will catch a transaction left pending here on its next run.
+    res.status(200).json({ received: true, error: "processing_failed" });
+  }
+}
 
 export default router;

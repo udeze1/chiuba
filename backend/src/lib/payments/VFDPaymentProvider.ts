@@ -129,7 +129,17 @@ export class VFDPaymentProvider implements PaymentProvider {
         providerReference: `VFD-VACC-MOCK-${userId.slice(0, 8)}-${accountReference}`,
       };
     }
-    // TODO: real VFD virtual account creation API call when sandbox is ready
+    // TODO: real VFD virtual account creation API call when sandbox is ready.
+    // VFD's documented individual-customer endpoint (/client/individual)
+    // mandates BVN as input — confirmed via their public docs and VPay
+    // (a product independently confirmed to run on VFD MFB's own virtual-
+    // account issuance). Whether an NIN-only-verified user (no BVN) can get
+    // a real VFD virtual account through a different endpoint is NOT
+    // confirmed — their full API docs (vbaas-docs.vfdtech.ng) were
+    // unreachable this session (broken TLS cert chain on their end).
+    // Confirm with VFD directly before wiring live mode for NIN-only users;
+    // until then this call site is called for whichever identity method the
+    // caller verified, and will need a real branch here once that's answered.
     throw new Error("VFD live mode not yet configured");
   }
 
@@ -188,11 +198,21 @@ export class VFDPaymentProvider implements PaymentProvider {
       : rawStatus === "failed" || rawStatus === "declined" ? "failed"
       : "pending";
 
+    // Provider-shape TODO: field name for the credited virtual account
+    // number is a reasonable guess (accountNumber/virtualAccountNumber),
+    // not yet verified against VFD's real webhook payload (sandbox not
+    // received — see the carry-forward note in WHAT_NOT_DONE_YET.md).
+    // Mock mode never exercises this path since VFDPaymentProvider has no
+    // way to synthesize an unprompted inbound webhook — it's tested via a
+    // manually-constructed WebhookEvent in verification, not this parser.
+    const destinationAccountNumber = (payload.accountNumber ?? payload.virtualAccountNumber ?? payload.destinationAccountNumber) as string | undefined;
+
     return {
       eventType: String(payload.eventType ?? payload.type ?? "transaction.update"),
       providerReference,
       status,
       amount: typeof payload.amount === "number" ? payload.amount : undefined,
+      destinationAccountNumber,
       raw: payload,
     };
   }

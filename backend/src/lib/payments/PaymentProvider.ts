@@ -42,6 +42,12 @@ export type WebhookEvent = {
   providerReference: string;
   status: "success" | "failed" | "pending";
   amount?: number;
+  // The virtual account number funds landed on — only present on an
+  // inbound-credit-style webhook (money arriving from an external bank
+  // transfer). Real-mode field name is a provider-shape TODO (see
+  // VFDPaymentProvider.parseWebhookEvent) — verify against VFD's actual
+  // webhook payload once sandbox credentials exist.
+  destinationAccountNumber?: string;
   raw: unknown;
 };
 

@@ -56,6 +56,7 @@ import {
   getSettlementState,
   getUnreconciledTransactions,
   getDisputedTransactions,
+  getOpenMismatches,
   type RunType,
 } from "./lib/reconciliation";
 import { logAdminAction, getAdminActions, hasPermission } from "./lib/security";
@@ -224,6 +225,24 @@ app.post("/reconciliation/run", async (req, res) => {
   }
 });
 
+app.get("/reconciliation/mismatches", async (req, res) => {
+  const { severity, limit } = req.query as Record<string, string | undefined>;
+  const validSeverities = ["low", "medium", "high", "critical"];
+  if (severity && !validSeverities.includes(severity)) {
+    res.status(400).json({ error: `severity must be one of: ${validSeverities.join(", ")}` });
+    return;
+  }
+  try {
+    const mismatches = await getOpenMismatches({
+      severity: severity as "low" | "medium" | "high" | "critical" | undefined,
+      limit: limit ? Math.min(500, parseInt(limit) || 100) : undefined,
+    });
+    res.json({ success: true, count: mismatches.length, mismatches });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch open mismatches" });
+  }
+});
+
 app.get("/reconciliation/runs", async (_req, res) => {
   try {
     const runs = await getRecentRuns(20);
@@ -247,13 +266,12 @@ app.get("/reconciliation/runs/:runId", async (req, res) => {
 });
 
 app.post("/reconciliation/mismatches/:mismatchId/resolve", async (req, res) => {
-  const { resolvedBy } = req.body as { resolvedBy?: string };
-  if (!resolvedBy) {
-    res.status(400).json({ error: "resolvedBy (userId) is required" });
-    return;
-  }
   try {
-    await resolveMismatch(req.params.mismatchId, resolvedBy);
+    // resolvedBy comes from the authenticated admin's own JWT (req.userId,
+    // set by authMiddleware on this route), never from the request body —
+    // a client-supplied actor field would let any admin misattribute a
+    // resolution to someone else in the audit trail.
+    await resolveMismatch(req.params.mismatchId, req.userId);
     res.json({ success: true, message: "Mismatch marked resolved" });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve mismatch" });

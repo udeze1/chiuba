@@ -7,6 +7,7 @@ import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { getKYCProvider } from "../lib/kyc";
 import { runSanctionsScreening } from "../lib/sanctionsScreening";
+import { paymentProvider } from "../lib/payments";
 
 const router = Router();
 
@@ -23,14 +24,28 @@ type CreateAccountResult =
 // Shared by /auth/register and /auth/verify-identity — creates the Supabase
 // auth user + all application records (users, profiles, accounts, kyc, etc.)
 // atomically via the create_user_onboarding RPC, rolling back the auth user
-// if the RPC fails so no orphaned auth record is left behind.
+// if the RPC (or, when verifiedIdentity is passed, virtual account creation)
+// fails so no orphaned auth record is left behind.
+//
+// verifiedIdentity is only passed by /auth/verify-identity, the one real
+// entry point in the app (confirmed by reading the actual frontend —
+// VerifyNumberScreen's own comment: a user "only exists after
+// /auth/verify-identity"; /auth/register is not wired into any onboarding
+// screen). Only then does this function provision a REAL VFD virtual
+// account — no placeholder account numbers for a verified user, per the
+// Transfers & Payments production build. /auth/register's unverified path
+// is left on the old synthetic generateAccountNumber() fallback, unchanged —
+// there is no identity to back a real VFD account at that point, and
+// building one anyway would be exactly the "placeholder account" this
+// design deliberately avoids.
 async function createUserAccount(input: {
   phone: string;
   email?: string | null;
   password: string;
   fullName?: string | null;
+  verifiedIdentity?: { type: "BVN" | "NIN"; providerReference: string } | null;
 }): Promise<CreateAccountResult> {
-  const { phone, email, password, fullName } = input;
+  const { phone, email, password, fullName, verifiedIdentity } = input;
 
   const { data: authData, error: authError } = await supabase.auth.admin.createUser({
     phone,
@@ -45,7 +60,28 @@ async function createUserAccount(input: {
   }
 
   const userId = authData.user.id;
-  const accountNumber = generateAccountNumber();
+
+  let accountNumber: string;
+  let provider: string | null = null;
+  let providerReference: string | null = null;
+
+  if (verifiedIdentity) {
+    try {
+      const virtualAccount = await paymentProvider.createVirtualAccount(userId, `${verifiedIdentity.type}-${verifiedIdentity.providerReference}`);
+      if (!virtualAccount.success) throw new Error("Virtual account creation was not successful");
+      accountNumber = virtualAccount.accountNumber;
+      provider = paymentProvider.name;
+      providerReference = virtualAccount.providerReference;
+    } catch (vaError) {
+      // No real account to hand back — delete the auth user, same as an
+      // RPC failure below. Never leave an auth user with nothing behind it.
+      await supabase.auth.admin.deleteUser(userId);
+      return { success: false, statusCode: 502, error: `Could not provision your account number: ${(vaError as Error).message}` };
+    }
+  } else {
+    accountNumber = generateAccountNumber();
+  }
+
   const referralCode = `CHB-${await generateUniqueCode(async (code) => {
     const { data } = await supabase.from("profiles").select("user_id").eq("referral_code", `CHB-${code}`).maybeSingle();
     return !!data;
@@ -59,6 +95,8 @@ async function createUserAccount(input: {
     p_full_name: fullName ?? null,
     p_account_number: accountNumber,
     p_referral_code: referralCode,
+    p_provider: provider,
+    p_provider_reference: providerReference,
   });
 
   if (rpcError) {
@@ -178,6 +216,7 @@ router.post("/verify-identity", async (req, res) => {
       email,
       password: placeholderPassword,
       fullName: result.verifiedFullName,
+      verifiedIdentity: { type, providerReference: result.providerReference },
     });
     if (!accountResult.success) {
       res.status(accountResult.statusCode).json({ error: accountResult.error });

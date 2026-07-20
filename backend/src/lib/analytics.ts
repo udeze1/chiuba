@@ -26,6 +26,26 @@ import { supabase } from "./supabase";
 
 const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
 
+// ── WAT-aware date bucketing ───────────────────────────────────────────────────
+// Africa/Lagos (WAT, UTC+1, no DST) is the canonical business timezone — every
+// scheduler job in scheduler.ts is registered in it. Found live during this
+// review: every "today" default in this file used raw UTC calendar dates
+// instead. A job firing at WAT midnight (= 23:00 UTC the previous day) would
+// stamp metrics with yesterday's UTC date and query a UTC day-window shifted
+// an hour from the real WAT day — silently excluding each WAT day's first
+// hour of transactions from every daily metric. Fixed once, used everywhere.
+
+function watDateBucket(daysOffset = 0): string {
+  const watMs = Date.now() + 60 * 60 * 1000 + daysOffset * 24 * 60 * 60 * 1000;
+  return new Date(watMs).toISOString().slice(0, 10);
+}
+
+function watDayRange(dateBucket: string): { dayStart: string; dayEnd: string } {
+  const start = new Date(`${dateBucket}T00:00:00.000Z`).getTime() - 60 * 60 * 1000;
+  const end   = new Date(`${dateBucket}T23:59:59.999Z`).getTime() - 60 * 60 * 1000;
+  return { dayStart: new Date(start).toISOString(), dayEnd: new Date(end).toISOString() };
+}
+
 // ── Analytics event ingest ────────────────────────────────────────────────────
 // Deduplicated by event_hash (org + layer + type + entity + hour window).
 
@@ -109,9 +129,8 @@ async function linkEventToMetric(params: {
 // Computes success/failure rates and four-trade volumes.
 
 export async function computeFinancialMetrics(date?: string): Promise<void> {
-  const dateBucket = date ?? new Date().toISOString().slice(0, 10);
-  const dayStart   = `${dateBucket}T00:00:00.000Z`;
-  const dayEnd     = `${dateBucket}T23:59:59.999Z`;
+  const dateBucket = date ?? watDateBucket();
+  const { dayStart, dayEnd } = watDayRange(dateBucket);
 
   const { data: txs } = await supabase
     .from("transactions")
@@ -133,6 +152,12 @@ export async function computeFinancialMetrics(date?: string): Promise<void> {
   const savingsContributions = roscaContributions;
   const utilityVolume        = sum(successRows, "airtime") + sum(successRows, "data") + sum(successRows, "bill");
   const transferVolume       = sum(successRows, "transfer");
+  // Real revenue = fee transactions (the fee engine shipped in the Transfers
+  // & Payments pass — withdrawal fees post as their own `fee`-type
+  // transaction). Found hardcoded to 0 here despite fees being live money;
+  // fee-reversal is a separate `fee_reversal` type and correctly excluded
+  // (a reversed fee isn't revenue).
+  const revenue               = sum(successRows, "fee");
   const transactionVolume    = successRows.reduce((s, t) => s + (t.total_amount ?? 0), 0);
   const transactionCount     = successRows.length;
   const failedCount          = failedRows.length;
@@ -153,7 +178,7 @@ export async function computeFinancialMetrics(date?: string): Promise<void> {
       savings_contributions: savingsContributions,
       transaction_count:     transactionCount,
       transaction_volume:    transactionVolume,
-      revenue:               0,
+      revenue,
       failed_count:          failedCount,
       reversed_count:        reversedCount,
       success_rate:          successRate,
@@ -324,9 +349,34 @@ export async function checkLedgerInvariants(): Promise<void> {
     status: orphanCount === 0 ? "ok" : "violated",
   });
 
-  // Write all results
+  // Write all results — the only metric-computing function in this file that
+  // didn't participate in event/metric lineage, found during this review.
+  // One event for the run, linked to each of the 4 invariant rows it wrote.
+  const analyticsEventId = await emitAnalyticsEvent({
+    eventType:   "ledger_invariants_checked",
+    sourceLayer: "layer_15",
+    entityType:  "org",
+    entityId:    ORG_ID,
+    metadata:    { violation_count: results.filter(r => r.status === "violated").length, warning_count: results.filter(r => r.status === "warning").length },
+  });
+
   for (const result of results) {
-    await supabase.from("ledger_invariants").insert({ org_id: ORG_ID, ...result });
+    const { data: row, error } = await supabase
+      .from("ledger_invariants")
+      .insert({ org_id: ORG_ID, ...result })
+      .select("id")
+      .single();
+    if (!error && row) {
+      await linkEventToMetric({
+        analyticsEventId,
+        metricId:           row.id,
+        metricTable:        "ledger_invariants",
+        domainType:         "platform",
+        entityId:           ORG_ID,
+        entityType:         "org",
+        transformationType: "integrity_check",
+      });
+    }
   }
 
   const violations = results.filter(r => r.status === "violated");
@@ -344,7 +394,7 @@ export async function checkLedgerInvariants(): Promise<void> {
 
 export async function getFraudTrends(days = 30) {
   const since      = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-  const todayStart = new Date().toISOString().slice(0, 10) + "T00:00:00.000Z";
+  const todayStart = watDayRange(watDateBucket()).dayStart;
 
   const [allFlags, todayFlags] = await Promise.all([
     supabase.from("fraud_flags").select("flag_type, severity, status, user_id").gte("created_at", since),
@@ -503,9 +553,8 @@ export async function getGroupFourTrades(groupId: string, date?: string): Promis
   utilities:     { count: number; total: number };
   transfers:     { count: number; total: number };
 }> {
-  const dateBucket = date ?? new Date().toISOString().slice(0, 10);
-  const dayStart   = `${dateBucket}T00:00:00.000Z`;
-  const dayEnd     = `${dateBucket}T23:59:59.999Z`;
+  const dateBucket = date ?? watDateBucket();
+  const { dayStart, dayEnd } = watDayRange(dateBucket);
 
   const [memberRows, groupTxs] = await Promise.all([
     supabase.from("group_members").select("user_id").eq("group_id", groupId).eq("status", "active"),
@@ -552,7 +601,7 @@ export async function getGroupFourTrades(groupId: string, date?: string): Promis
 // ── Community metrics (per group) ─────────────────────────────────────────────
 
 export async function computeCommunityMetrics(groupId?: string, date?: string): Promise<void> {
-  const dateBucket = date ?? new Date().toISOString().slice(0, 10);
+  const dateBucket = date ?? watDateBucket();
 
   const groupQuery = supabase
     .from("groups")
@@ -621,7 +670,7 @@ export async function generateCommunityIntelligence(): Promise<void> {
     .from("community_metrics")
     .select("*")
     .eq("org_id", ORG_ID)
-    .eq("date_bucket", new Date().toISOString().slice(0, 10));
+    .eq("date_bucket", watDateBucket());
 
   if (!metrics || metrics.length === 0) return;
 
@@ -647,9 +696,8 @@ export async function generateCommunityIntelligence(): Promise<void> {
 // Churn is defined as: active users with zero successful transactions in the last 30 days.
 
 export async function computeUserMetrics(date?: string): Promise<void> {
-  const dateBucket  = date ?? new Date().toISOString().slice(0, 10);
-  const dayStart    = `${dateBucket}T00:00:00.000Z`;
-  const dayEnd      = `${dateBucket}T23:59:59.999Z`;
+  const dateBucket  = date ?? watDateBucket();
+  const { dayStart, dayEnd } = watDayRange(dateBucket);
   const churnSince  = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
   const [newUsersRes, activeUsersRes, allActiveRes, onboardingRes, recentTxRes] = await Promise.all([
@@ -736,8 +784,8 @@ export async function generateUserIntelligence(): Promise<void> {
 // ── Trust metrics ──────────────────────────────────────────────────────────────
 
 export async function computeTrustMetrics(date?: string): Promise<void> {
-  const dateBucket = date ?? new Date().toISOString().slice(0, 10);
-  const yesterday  = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  const dateBucket = date ?? watDateBucket();
+  const yesterday  = watDateBucket(-1);
 
   const { data: snapshots } = await supabase
     .from("financial_identity_snapshots")
@@ -781,28 +829,37 @@ export async function computeTrustMetrics(date?: string): Promise<void> {
 // ── Trust intelligence ─────────────────────────────────────────────────────────
 
 export async function generateTrustIntelligence(): Promise<void> {
-  const dateBucket = new Date().toISOString().slice(0, 10);
+  const dateBucket = watDateBucket();
 
   const { data: metrics } = await supabase
     .from("trust_metrics").select("trust_score, trust_change, user_id").eq("org_id", ORG_ID).eq("date_bucket", dateBucket);
 
   if (!metrics || metrics.length === 0) return;
 
+  // trust_metrics.trust_score/trust_change are copied from
+  // financial_identity_snapshots.trust_score, which financialIdentity.ts
+  // stores as chiuba_trust_score * 100 (a 0-100 scale) — NOT the 0-1 scale
+  // trust_engine itself uses internally. Found live during this review:
+  // these thresholds were written for a 0-1 scale (matching trust.ts's own
+  // 0.20/0.40/0.60/0.80 band cutoffs), so highRisk almost never fired (a
+  // real score of 1.46/100 never beats "< 0.3") while declining/improving
+  // fired on nearly any nonzero day-over-day change (0.05 out of 100 is
+  // noise-level). Fixed to match the actual stored scale.
   const avgScore  = metrics.reduce((s, m) => s + (m.trust_score ?? 0), 0) / metrics.length;
-  const declining = metrics.filter(m => (m.trust_change ?? 0) < -0.05);
-  const improving = metrics.filter(m => (m.trust_change ?? 0) > 0.05);
-  const highRisk  = metrics.filter(m => (m.trust_score ?? 0) < 0.3);
+  const declining = metrics.filter(m => (m.trust_change ?? 0) < -5);
+  const improving = metrics.filter(m => (m.trust_change ?? 0) > 5);
+  const highRisk  = metrics.filter(m => (m.trust_score ?? 0) < 30);
 
   const insights: Array<{ driver_type: string; insight: string; confidence_score: number }> = [];
 
   if (highRisk.length > 0)
-    insights.push({ driver_type: "high_risk_users", insight: `${highRisk.length} user(s) have trust score below 0.3. Consider access restrictions.`, confidence_score: 0.92 });
+    insights.push({ driver_type: "high_risk_users", insight: `${highRisk.length} user(s) have trust score below 30/100. Consider access restrictions.`, confidence_score: 0.92 });
   if (declining.length > metrics.length * 0.2)
     insights.push({ driver_type: "trust_erosion", insight: `${declining.length} users (${Math.round(declining.length / metrics.length * 100)}%) saw trust decline today.`, confidence_score: 0.88 });
   if (improving.length > metrics.length * 0.3)
     insights.push({ driver_type: "trust_growth", insight: `${improving.length} users improved trust score today. Positive platform signal.`, confidence_score: 0.85 });
 
-  insights.push({ driver_type: "platform_trust_summary", insight: `Platform average trust: ${avgScore.toFixed(3)} across ${metrics.length} users.`, confidence_score: 0.9 });
+  insights.push({ driver_type: "platform_trust_summary", insight: `Platform average trust: ${avgScore.toFixed(1)}/100 across ${metrics.length} users.`, confidence_score: 0.9 });
 
   for (const item of insights) {
     await supabase.from("trust_intelligence").insert({ org_id: ORG_ID, driver_type: item.driver_type, insight: item.insight, confidence_score: item.confidence_score, region: "Enugu" });
@@ -855,7 +912,7 @@ export async function getPlatformKPIs(days = 30) {
 }
 
 export async function getGroupKPIs(groupId: string) {
-  const dateBucket = new Date().toISOString().slice(0, 10);
+  const dateBucket = watDateBucket();
 
   const [groupRes, metricsRes, trades, healthKPIs] = await Promise.all([
     supabase.from("groups")

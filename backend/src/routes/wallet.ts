@@ -447,7 +447,7 @@ router.post("/deposit", async (req, res) => {
 
     // 2. Track expected settlement with VFD (deposit is in-transit until VFD confirms)
     const expectedTime = new Date(Date.now() + 30 * 60 * 1000).toISOString(); // +30 min
-    const forecastId = await createSettlementForecast({ source: paymentProvider.name, expectedAmount: amount, expectedTime });
+    const forecastId = await createSettlementForecast({ source: paymentProvider.name, expectedAmount: amount, expectedTime, transactionId });
 
     // 3. Verify with payment provider (attempt-tracked, retried on transient failure)
     const vfdResult = await callProviderWithAttempts(transactionId, () => paymentProvider.deposit(reference, amount));
@@ -909,7 +909,7 @@ router.post("/withdraw", async (req, res) => {
         referenceType: "withdrawal",
       });
     } catch (ledgerErr) {
-      if (reserveId) await releaseSettlementReserve(reserveId);
+      if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
       const msg = ledgerErr instanceof Error ? ledgerErr.message : "Ledger error";
       res.status(400).json({ error: msg });
@@ -928,7 +928,7 @@ router.post("/withdraw", async (req, res) => {
 
     if (!vfdResult.success) {
       // VFD failed — write a reversal credit entry (never delete the debit), release the reserve
-      if (reserveId) await releaseSettlementReserve(reserveId);
+      if (reserveId) await releaseSettlementReserve(reserveId, "provider_transfer_failed");
       const reversalId = uuidv4();
       try {
         // The ledger entry's transaction_id points at reversalId, not the
@@ -979,7 +979,14 @@ router.post("/withdraw", async (req, res) => {
           transactionId,
         }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
         await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
-        triggerLiquidityEvent({ eventType: "reversal_credit", amount, referenceId: transactionId, referenceType: "transaction" });
+        // No triggerLiquidityEvent here: withdrawal_processed (the float
+        // debit) only ever fires on VFD success, below — a failed attempt
+        // never debited float in the first place, so firing reversal_credit
+        // here would be a phantom credit with no matching debit, silently
+        // inflating the float treasury account on every failed withdrawal.
+        // Found live during this pass; reversal_credit is reserved for a
+        // genuine reversal of a previously-*completed* debit (see admin.ts's
+        // generic transaction reversal).
       } catch (reversalErr) {
         console.error("CRITICAL: withdrawal debit succeeded but reversal failed", { transactionId, userId: req.userId, amount, error: reversalErr });
         await supabase.from("transactions").update({ status: "failed", metadata: { requiresManualReview: true } }).eq("id", transactionId);
@@ -990,7 +997,7 @@ router.post("/withdraw", async (req, res) => {
     }
 
     // 6. VFD succeeded — release the reserve (funds left the platform), record and mark complete
-    if (reserveId) await releaseSettlementReserve(reserveId);
+    if (reserveId) await releaseSettlementReserve(reserveId, "withdrawal_completed");
     await Promise.all([
       supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
       supabase.from("payment_references").insert({

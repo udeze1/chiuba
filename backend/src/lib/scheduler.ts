@@ -17,6 +17,8 @@ import { runStatementGeneration, runStatementCleanup } from "./statementGenerato
 import { runSanctionsRescreening } from "./sanctionsScreening";
 import { runReconciliation, cleanupAbandonedReconciliationRuns } from "./reconciliation";
 import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
+import { runProductAnalytics } from "./productAnalytics";
+import { runExperimentAnalytics } from "./experiments";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -51,6 +53,22 @@ const JOBS: JobDef[] = [
     description: "Full analytics pipeline: financial, user, community, trust metrics + intelligence",
     timeoutMs:   15 * 60 * 1000,    // 15 minutes max
     run:         () => runDailyAnalytics(),
+  },
+  {
+    name:        "product_analytics",
+    schedule:    "5 0 * * *",        // 00:05 WAT — just after daily_analytics
+    timezone:    "Africa/Lagos",
+    description: "Product Analytics: screen/feature daily rollup + funnel step completion",
+    timeoutMs:   10 * 60 * 1000,
+    run:         () => runProductAnalytics(),
+  },
+  {
+    name:        "experiment_analytics",
+    schedule:    "10 0 * * *",       // 00:10 WAT
+    timezone:    "Africa/Lagos",
+    description: "Experiment Analytics: daily per-variant conversion rollup for running experiments (no-op until a real experiment exists)",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runExperimentAnalytics(),
   },
   {
     name:        "ledger_invariants",

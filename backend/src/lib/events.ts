@@ -47,6 +47,9 @@ type EventType =
   | "account_created" | "tier_upgraded" | "tier_downgraded"
   | "kyc_submitted"   | "kyc_approved"  | "kyc_rejected"
   | "account_frozen"  | "account_unfrozen" | "fraud_flag_resolved"
+  // Admin decisions that change compliance/risk/dispute standing (Layer 16)
+  | "aml_case_resolved" | "dispute_resolved"
+  | "risk_flag_created" | "risk_flag_resolved"
   // Support
   | "support_ticket_created" | "support_ticket_replied"
   | "support_ticket_status_updated" | "support_ticket_resolved"

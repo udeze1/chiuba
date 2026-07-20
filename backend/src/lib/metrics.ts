@@ -345,6 +345,26 @@ async function computeAndUpsert(
 
   const idempotencyKey = `${userId}:${productContext}:${windowType}:none:${wEnd.toISOString().slice(0, 10)}`;
 
+  // ── Audit & explainability ─────────────────────────────────────────────────
+  // decayed_behavior_score derives its weight from each signal's age *relative
+  // to nowMs*, not from behavioral_signals.signal_weight — so it does not
+  // depend on the weekly decay job's mutation of that column. Capturing the
+  // exact per-signal inputs here still matters: it's what lets a future audit
+  // fully explain this row from one query, without re-deriving the weight
+  // formula from ageDays by hand.
+  const inputsSnapshot = {
+    signals: signals.map(s => ({
+      adjusted_signal:  s.adjusted_signal,
+      signal_direction: s.signal_direction,
+      signal_core:      s.signal_core,
+      created_at:       s.created_at,
+    })),
+    signals_processed: total,
+    window_start:       wStart.toISOString(),
+    window_end:          nowIso,
+    computed_at:          nowIso,
+  };
+
   const row = {
     user_id:         userId,
     product_context: productContext,
@@ -413,6 +433,9 @@ async function computeAndUpsert(
     last_signal_at:  signals[0]?.created_at ?? null,
     idempotency_key: idempotencyKey,
     updated_at:      nowIso,
+
+    // Audit & explainability
+    inputs_snapshot: inputsSnapshot,
   };
 
   if (existing?.id) {

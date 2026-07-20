@@ -14,6 +14,7 @@ import { reverseFee } from "../lib/feeReversal";
 import { listFeeRules, createFeeRule, setFeeRuleActive } from "../lib/fees";
 import { listRiskPolicies, createRiskPolicy, setRiskPolicyActive } from "../lib/riskPolicy";
 import { releaseHeldWithdrawal, rejectHeldWithdrawal } from "../lib/withdrawalRelease";
+import { triggerLiquidityEvent } from "../lib/treasury";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -33,6 +34,37 @@ import { releaseHeldWithdrawal, rejectHeldWithdrawal } from "../lib/withdrawalRe
 //   transaction_reversals   — reversal records
 //
 // Every mutating operation calls logAdminAction() so the audit trail is complete.
+//
+// Permission taxonomy (checked via hasPermission(req.adminRole, key) — a role
+// with permissions["*"] or permissions["all"] bypasses every check). Found
+// live during the Layer 16 review: only 3 of ~40 routes (seed_group,
+// dissolve_group, remove_member) had any permission gate at all — every
+// other mutation, including role/grant/revoke themselves, was reachable by
+// any active admin regardless of role. Every mutating route below is now
+// gated by one of:
+//   manage_admins       — create roles, grant/revoke admin access (the most
+//                          sensitive key: controls who has power at all)
+//   freeze_user          — freeze/unfreeze a user account
+//   review_kyc            — approve/reject KYC
+//   flag_transactions     — mark a transaction for review (low risk)
+//   reverse_transactions  — reverse a transaction or a fee (moves real money —
+//                          deliberately separate from flag_transactions)
+//   freeze_group          — freeze/unfreeze a group
+//   dissolve_group        — dissolve an active group with real pooled funds
+//   seed_group            — admin-created group (trust-gate bypass)
+//   remove_member         — manually remove a defaulting member
+//   manage_fees           — create/activate fee rules
+//   manage_risk_policies  — create/activate risk policies
+//   release_withdrawal    — release/reject a manual-review-held withdrawal
+//   manage_aml_cases      — assign/resolve AML cases
+//   resolve_fraud         — resolve a fraud flag
+//   manage_disputes       — open/assign/resolve/close a dispute case
+//   manage_risk_flags     — create/resolve a manual risk flag
+// Read-only (GET) routes are deliberately left ungated beyond requireAdmin —
+// broad visibility across roles is normal (a support_admin should be able to
+// see a user's KYC status even if they can't approve it); it's mutation that
+// needs tight gating. See docs/RECOMMENDATIONS.md for the seeded role→
+// permission starter mapping and why it's a starting point, not a fixed policy.
 
 const router = Router();
 const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
@@ -108,6 +140,11 @@ router.get("/users/:userId", async (req, res) => {
 });
 
 router.post("/users/:userId/freeze", async (req, res) => {
+  if (!hasPermission(req.adminRole, "freeze_user")) {
+    res.status(403).json({ error: "Missing permission: freeze_user" });
+    return;
+  }
+
   const { userId } = req.params;
   const { reason } = req.body as { reason?: string };
 
@@ -161,7 +198,7 @@ router.post("/users/:userId/freeze", async (req, res) => {
       reason,
     });
 
-    await emitEvent({
+    const frozenEvent = await emitEvent({
       eventType: "account_frozen",
       aggregateId: userId,
       aggregateType: "user",
@@ -170,6 +207,16 @@ router.post("/users/:userId/freeze", async (req, res) => {
       source: "admin",
     });
 
+    // Found missing during the Layer 16 review: freeze/unfreeze emitted a
+    // notification event and an audit row but never a signal — a real,
+    // significant event about this user was invisible to Trust/Behavioral
+    // Intelligence. intentClass is "neutral" (an admin decision, not a
+    // reflection of the user's own behavior).
+    emitSignal({
+      userId, eventId: frozenEvent.id, eventType: "account_frozen", ruleId: RULES.ADMIN_ACCOUNT_FROZEN,
+      signalCore: "stability", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
+    }).catch(err => console.error("[SIGNAL] account_frozen failed:", (err as Error).message));
+
     res.json({ success: true, message: `Account frozen for user ${userId}` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Freeze failed" });
@@ -177,6 +224,11 @@ router.post("/users/:userId/freeze", async (req, res) => {
 });
 
 router.post("/users/:userId/unfreeze", async (req, res) => {
+  if (!hasPermission(req.adminRole, "freeze_user")) {
+    res.status(403).json({ error: "Missing permission: freeze_user" });
+    return;
+  }
+
   const { userId } = req.params;
   const { reason } = req.body as { reason?: string };
 
@@ -219,7 +271,7 @@ router.post("/users/:userId/unfreeze", async (req, res) => {
       reason,
     });
 
-    await emitEvent({
+    const unfrozenEvent = await emitEvent({
       eventType: "account_unfrozen",
       aggregateId: userId,
       aggregateType: "user",
@@ -227,6 +279,11 @@ router.post("/users/:userId/unfreeze", async (req, res) => {
       initiatedBy: req.userId,
       source: "admin",
     });
+
+    emitSignal({
+      userId, eventId: unfrozenEvent.id, eventType: "account_unfrozen", ruleId: RULES.ADMIN_ACCOUNT_UNFROZEN,
+      signalCore: "stability", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
+    }).catch(err => console.error("[SIGNAL] account_unfrozen failed:", (err as Error).message));
 
     res.json({ success: true, message: `Account unfrozen for user ${userId}` });
   } catch (err: unknown) {
@@ -255,6 +312,11 @@ router.get("/kyc/pending", async (_req, res) => {
 });
 
 router.post("/kyc/:kycUserId/approve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_kyc")) {
+    res.status(403).json({ error: "Missing permission: review_kyc" });
+    return;
+  }
+
   const { kycUserId } = req.params;
   const { newTier, notes } = req.body as { newTier: number; notes?: string };
 
@@ -306,6 +368,43 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
       reason:           notes,
     });
 
+    // IG-02 / IG-05 — tracked in docs/WHAT_NOT_DONE_YET.md since 2026-07-13 as
+    // a real, working endpoint that simply never called emitEvent(). Fixed
+    // as part of this review's KYC module audit. Tier comparison follows the
+    // same "only fire on the actual crossing" pattern already used for
+    // GS-14/IG-08 — no event if the tier didn't actually change (e.g. an
+    // admin re-approving the same tier after updating notes).
+    const approvedEvent = await emitEvent({
+      eventType: "kyc_approved",
+      aggregateId: kycUserId,
+      aggregateType: "user",
+      payload: { newTier },
+      initiatedBy: req.userId,
+      source: "admin",
+    });
+    // KYC completion is a real, positive fact about the user — feeding it
+    // into behavioral_signals makes it observable to Metrics/Trust/Financial
+    // Identity even though trust.ts's own formula doesn't read kyc_tier
+    // directly (a deliberate separation elsewhere in this codebase — Trust
+    // and Compliance are independent inputs to the Rule Engine, not merged
+    // into each other). "Invisible" and "not a scoring input" are different
+    // things; this closes the former without touching the latter.
+    emitSignal({
+      userId: kycUserId, eventId: approvedEvent.id, eventType: "kyc_approved", ruleId: RULES.ADMIN_KYC_APPROVED,
+      signalCore: "engagement", rawSignal: 0.15, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities",
+    }).catch(err => console.error("[SIGNAL] kyc_approved failed:", (err as Error).message));
+
+    if (newTier !== existing.kyc_tier) {
+      await emitEvent({
+        eventType: newTier > (existing.kyc_tier ?? 0) ? "tier_upgraded" : "tier_downgraded",
+        aggregateId: kycUserId,
+        aggregateType: "user",
+        payload: { previousTier: existing.kyc_tier, newTier },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+    }
+
     res.json({ success: true, message: `KYC approved. User upgraded to Tier ${newTier}.` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "KYC approval failed" });
@@ -313,6 +412,11 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
 });
 
 router.post("/kyc/:kycUserId/reject", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_kyc")) {
+    res.status(403).json({ error: "Missing permission: review_kyc" });
+    return;
+  }
+
   const { kycUserId } = req.params;
   const { reason } = req.body as { reason: string };
 
@@ -364,7 +468,7 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
     // shipping a copy stub). logAdminAction() above is the compliance audit
     // trail; this is the separate events-table write eventProcessor.ts
     // consumes for user-facing notifications.
-    await emitEvent({
+    const rejectedEvent = await emitEvent({
       eventType: "kyc_rejected",
       aggregateId: kycUserId,
       aggregateType: "user",
@@ -372,6 +476,12 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
       initiatedBy: req.userId,
       source: "admin",
     });
+    // intentClass "neutral", not "bad_intent" — a rejection is often a
+    // document-quality issue, not evidence the user acted in bad faith.
+    emitSignal({
+      userId: kycUserId, eventId: rejectedEvent.id, eventType: "kyc_rejected", ruleId: RULES.ADMIN_KYC_REJECTED,
+      signalCore: "engagement", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
+    }).catch(err => console.error("[SIGNAL] kyc_rejected failed:", (err as Error).message));
 
     res.json({ success: true, message: "KYC rejected." });
   } catch (err: unknown) {
@@ -443,6 +553,11 @@ router.get("/transactions/:txId", async (req, res) => {
 });
 
 router.post("/transactions/:txId/flag", async (req, res) => {
+  if (!hasPermission(req.adminRole, "flag_transactions")) {
+    res.status(403).json({ error: "Missing permission: flag_transactions" });
+    return;
+  }
+
   const { txId } = req.params;
   const { reason, riskScore } = req.body as { reason?: string; riskScore?: number };
 
@@ -480,6 +595,11 @@ router.post("/transactions/:txId/flag", async (req, res) => {
 });
 
 router.post("/transactions/:txId/reverse", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) {
+    res.status(403).json({ error: "Missing permission: reverse_transactions" });
+    return;
+  }
+
   const { txId } = req.params;
   const { reason } = req.body as { reason: string };
 
@@ -556,6 +676,18 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       referenceType: "reversal",
       metadata:      { originalTransactionId: txId, reversedBy: req.userId, reason },
     });
+
+    // Found missing during the Treasury & Liquidity review: this generic
+    // reversal never touched the treasury float account at all, unlike
+    // wallet.ts's own withdrawal-failure path. reversal_credit is only
+    // correct here for transaction types that actually debited float when
+    // they originally succeeded (withdrawal/airtime/data/bill — real
+    // external outflows); reversing a transfer/contribution/payout/fee never
+    // touched float in the first place, so crediting it here would be a
+    // phantom credit with no matching debit.
+    if (["withdrawal", "airtime", "data", "bill"].includes(tx.transaction_type)) {
+      triggerLiquidityEvent({ eventType: "reversal_credit", amount: tx.total_amount, referenceId: txId, referenceType: "transaction" });
+    }
 
     // 3. Mark original transaction reversed + write reversal record
     await Promise.all([
@@ -816,6 +948,11 @@ router.post("/groups/create-seeded", async (req, res) => {
 });
 
 router.post("/groups/:groupId/freeze", async (req, res) => {
+  if (!hasPermission(req.adminRole, "freeze_group")) {
+    res.status(403).json({ error: "Missing permission: freeze_group" });
+    return;
+  }
+
   const { groupId } = req.params;
   const { reason } = req.body as { reason: string };
 
@@ -868,7 +1005,7 @@ router.post("/groups/:groupId/freeze", async (req, res) => {
       .eq("status", "active");
 
     for (const member of activeMembers ?? []) {
-      await emitEvent({
+      const frozenEvent = await emitEvent({
         eventType: "group_frozen",
         aggregateId: member.user_id,
         aggregateType: "user",
@@ -876,6 +1013,10 @@ router.post("/groups/:groupId/freeze", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
+      emitSignal({
+        userId: member.user_id, eventId: frozenEvent.id, eventType: "group_frozen", ruleId: RULES.ADMIN_GROUP_FROZEN,
+        signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "group_savings", groupId,
+      }).catch(err => console.error("[SIGNAL] group_frozen failed:", (err as Error).message));
     }
 
     res.json({ success: true, message: `Group ${groupId} frozen.` });
@@ -885,6 +1026,11 @@ router.post("/groups/:groupId/freeze", async (req, res) => {
 });
 
 router.post("/groups/:groupId/unfreeze", async (req, res) => {
+  if (!hasPermission(req.adminRole, "freeze_group")) {
+    res.status(403).json({ error: "Missing permission: freeze_group" });
+    return;
+  }
+
   const { groupId } = req.params;
   const { reason } = req.body as { reason?: string };
 
@@ -928,7 +1074,7 @@ router.post("/groups/:groupId/unfreeze", async (req, res) => {
       .eq("status", "active");
 
     for (const member of activeMembers ?? []) {
-      await emitEvent({
+      const unfrozenEvent = await emitEvent({
         eventType: "group_unfrozen",
         aggregateId: member.user_id,
         aggregateType: "user",
@@ -936,6 +1082,10 @@ router.post("/groups/:groupId/unfreeze", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
+      emitSignal({
+        userId: member.user_id, eventId: unfrozenEvent.id, eventType: "group_unfrozen", ruleId: RULES.ADMIN_GROUP_UNFROZEN,
+        signalCore: "stability", rawSignal: 0.1, signalDirection: "positive", intentClass: "neutral", productType: "group_savings", groupId,
+      }).catch(err => console.error("[SIGNAL] group_unfrozen failed:", (err as Error).message));
     }
 
     res.json({ success: true, message: `Group ${groupId} unfrozen.` });
@@ -1034,7 +1184,7 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
     });
 
     for (const member of activeMembers ?? []) {
-      await emitEvent({
+      const dissolvedEvent = await emitEvent({
         eventType: "group_dissolved",
         aggregateId: member.user_id,
         aggregateType: "user",
@@ -1042,6 +1192,10 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
+      emitSignal({
+        userId: member.user_id, eventId: dissolvedEvent.id, eventType: "group_dissolved", ruleId: RULES.ADMIN_GROUP_DISSOLVED,
+        signalCore: "stability", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "group_savings", groupId,
+      }).catch(err => console.error("[SIGNAL] group_dissolved failed:", (err as Error).message));
     }
 
     const failedRefunds = refunds.filter(r => r.status === "failed");
@@ -1118,6 +1272,11 @@ router.post("/groups/:groupId/members/:memberId/remove-for-default", async (req,
 // POST /admin/ledger/:ledgerEntryId/reverse-fee — refunds ONLY the fee on a
 // ledger entry, distinct from a full transaction reversal. See feeReversal.ts.
 router.post("/ledger/:ledgerEntryId/reverse-fee", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) {
+    res.status(403).json({ error: "Missing permission: reverse_transactions" });
+    return;
+  }
+
   const { ledgerEntryId } = req.params;
   const { reason } = req.body as { reason?: string };
 
@@ -1164,6 +1323,11 @@ router.get("/fees", async (_req, res) => {
 });
 
 router.post("/fees", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_fees")) {
+    res.status(403).json({ error: "Missing permission: manage_fees" });
+    return;
+  }
+
   const { name, appliesTo, feeType, config } = req.body as {
     name?: string; appliesTo?: string; feeType?: string; config?: Record<string, unknown>;
   };
@@ -1200,6 +1364,11 @@ router.post("/fees", async (req, res) => {
 });
 
 router.patch("/fees/:ruleId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_fees")) {
+    res.status(403).json({ error: "Missing permission: manage_fees" });
+    return;
+  }
+
   const { ruleId } = req.params;
   const { isActive } = req.body as { isActive?: boolean };
 
@@ -1248,6 +1417,11 @@ router.get("/withdrawals/manual-review", async (_req, res) => {
 });
 
 router.post("/withdrawals/:transactionId/release", async (req, res) => {
+  if (!hasPermission(req.adminRole, "release_withdrawal")) {
+    res.status(403).json({ error: "Missing permission: release_withdrawal" });
+    return;
+  }
+
   try {
     const result = await releaseHeldWithdrawal(req.params.transactionId, req.userId);
     res.status(result.success ? 200 : 502).json(result);
@@ -1257,6 +1431,11 @@ router.post("/withdrawals/:transactionId/release", async (req, res) => {
 });
 
 router.post("/withdrawals/:transactionId/reject", async (req, res) => {
+  if (!hasPermission(req.adminRole, "release_withdrawal")) {
+    res.status(403).json({ error: "Missing permission: release_withdrawal" });
+    return;
+  }
+
   const { reason } = req.body as { reason?: string };
   if (!reason) {
     res.status(400).json({ error: "reason is required" });
@@ -1291,6 +1470,11 @@ router.get("/risk-policies", async (_req, res) => {
 });
 
 router.post("/risk-policies", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_risk_policies")) {
+    res.status(403).json({ error: "Missing permission: manage_risk_policies" });
+    return;
+  }
+
   const { name, policyType, config } = req.body as {
     name?: string; policyType?: string; config?: Record<string, unknown>;
   };
@@ -1322,6 +1506,11 @@ router.post("/risk-policies", async (req, res) => {
 });
 
 router.patch("/risk-policies/:policyId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_risk_policies")) {
+    res.status(403).json({ error: "Missing permission: manage_risk_policies" });
+    return;
+  }
+
   const { policyId } = req.params;
   const { isActive } = req.body as { isActive?: boolean };
 
@@ -1391,6 +1580,11 @@ router.get("/aml/cases", async (req, res) => {
 });
 
 router.post("/aml/cases/:caseId/assign", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_aml_cases")) {
+    res.status(403).json({ error: "Missing permission: manage_aml_cases" });
+    return;
+  }
+
   const { caseId } = req.params;
   const { assignTo } = req.body as { assignTo: string };
 
@@ -1425,6 +1619,11 @@ router.post("/aml/cases/:caseId/assign", async (req, res) => {
 });
 
 router.post("/aml/cases/:caseId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_aml_cases")) {
+    res.status(403).json({ error: "Missing permission: manage_aml_cases" });
+    return;
+  }
+
   const { caseId } = req.params;
   const { resolution, reason } = req.body as { resolution: "cleared" | "escalated" | "closed"; reason: string };
 
@@ -1460,6 +1659,29 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
     // caused the restriction in the first place.
     await recomputeRiskProfile(amlCase.user_id);
     if (resolution === "cleared") {
+      // Only "cleared" gets a signal — a real, unambiguous positive fact.
+      // "escalated"/"closed" don't establish anything proven about the user
+      // either way, so no signal for those (see docs/RECOMMENDATIONS.md).
+      //
+      // emitSignal() unconditionally no-ops when eventId is falsy (guards
+      // against an orphaned signal with no event to link to via
+      // behavioral_signals' real FK) — found live during this review: this
+      // call was passing eventId: null with no emitEvent() call anywhere to
+      // produce a real one, so the signal was silently never actually
+      // recorded, ever, despite looking correctly wired.
+      const clearedEvent = await emitEvent({
+        eventType: "aml_case_resolved",
+        aggregateId: amlCase.user_id,
+        aggregateType: "user",
+        payload: { caseId, resolution },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+      emitSignal({
+        userId: amlCase.user_id, eventId: clearedEvent.id, eventType: "aml_case_resolved", ruleId: RULES.ADMIN_AML_CASE_CLEARED,
+        signalCore: "recovery", rawSignal: 0.2, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
+      }).catch(err => console.error("[SIGNAL] aml_case_resolved failed:", (err as Error).message));
+
       const { data: profile } = await supabase.from("risk_profiles").select("risk_state").eq("user_id", amlCase.user_id).maybeSingle();
       if (profile?.risk_state === "restricted") {
         // The automatic recompute is driven by risk_signals decay, which
@@ -1532,6 +1754,11 @@ router.get("/fraud/flags", async (req, res) => {
 });
 
 router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "resolve_fraud")) {
+    res.status(403).json({ error: "Missing permission: resolve_fraud" });
+    return;
+  }
+
   const { flagId } = req.params;
   const { reason } = req.body as { reason: string };
 
@@ -1557,7 +1784,7 @@ router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
       reason,
     });
 
-    await emitEvent({
+    const resolvedEvent = await emitEvent({
       eventType: "fraud_flag_resolved",
       aggregateId: flag.user_id,
       aggregateType: "user",
@@ -1566,7 +1793,390 @@ router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
       source: "admin",
     });
 
+    // Recovery signal — this endpoint previously called recomputeRiskProfile
+    // nowhere unlike resolve_aml_case's equivalent (found during this
+    // review), but the underlying decay-driven recompute wouldn't reflect a
+    // human resolution anyway (same reasoning as AML's own compliance-
+    // override note above) — a signal is the correct fix here, not a forced
+    // risk_profiles write with no clear semantics for "resolved" across
+    // fraud_flags' multiple-open-flags-per-user shape. See RECOMMENDATIONS.md.
+    emitSignal({
+      userId: flag.user_id, eventId: resolvedEvent.id, eventType: "fraud_flag_resolved", ruleId: RULES.ADMIN_FRAUD_FLAG_RESOLVED,
+      signalCore: "recovery", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
+    }).catch(err => console.error("[SIGNAL] fraud_flag_resolved failed:", (err as Error).message));
+
     res.json({ success: true, message: "Fraud flag resolved." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Resolve failed" });
+  }
+});
+
+// ── DISPUTES ───────────────────────────────────────────────────────────────────
+// GET  /admin/disputes                    — list + filter disputes
+// POST /admin/disputes                    — open a dispute case (OPEN)
+// POST /admin/disputes/:disputeId/assign  — assign to an investigator (ASSIGN)
+// POST /admin/disputes/:disputeId/resolve — record a resolution (RESOLVE)
+// POST /admin/disputes/:disputeId/close   — close a resolved case (CLOSE)
+//
+// disputes/dispute_actions existed live with zero code anywhere referencing
+// them, found during the Layer 16 review. An internal case tracker for a
+// complaint received through any channel (in person, phone, a support
+// ticket) that needs its own investigation trail distinct from the money
+// itself — the existing chargeback_cases (support.ts) already handles the
+// narrower "money in dispute" case; this is the broader, general-purpose
+// version tied to a user/transaction/group. Deliberately admin-only, not a
+// second user-facing complaint-filing flow competing with support.ts's real
+// ticket system — see docs/RECOMMENDATIONS.md if a user-facing "file a
+// dispute" flow is wanted later, that's a product decision, not this fix.
+// Mirrors the aml_cases assign/resolve pattern already proven in this file.
+
+router.get("/disputes", async (req, res) => {
+  const { status, priority } = req.query as Record<string, string | undefined>;
+  try {
+    let query = supabase
+      .from("disputes")
+      .select("*")
+      .eq("org_id", ORG_ID)
+      .order("created_at", { ascending: true });
+
+    if (status)   query = query.eq("status", status);
+    if (priority) query = query.eq("priority", priority);
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, count: (data ?? []).length, disputes: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch disputes" });
+  }
+});
+
+router.get("/disputes/:disputeId", async (req, res) => {
+  try {
+    const [disputeRes, actionsRes] = await Promise.all([
+      supabase.from("disputes").select("*").eq("id", req.params.disputeId).maybeSingle(),
+      supabase.from("dispute_actions").select("*").eq("dispute_id", req.params.disputeId).order("created_at", { ascending: true }),
+    ]);
+    if (!disputeRes.data) {
+      res.status(404).json({ error: "Dispute not found" });
+      return;
+    }
+    res.json({ success: true, dispute: disputeRes.data, actions: actionsRes.data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch dispute" });
+  }
+});
+
+router.post("/disputes", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_disputes")) {
+    res.status(403).json({ error: "Missing permission: manage_disputes" });
+    return;
+  }
+
+  const { userId, transactionId, groupId, description, priority } = req.body as {
+    userId?: string; transactionId?: string; groupId?: string; description?: string; priority?: string;
+  };
+
+  if (!userId || !description) {
+    res.status(400).json({ error: "userId and description are required" });
+    return;
+  }
+
+  try {
+    const { data: dispute, error } = await supabase
+      .from("disputes")
+      .insert({
+        org_id: ORG_ID, user_id: userId, transaction_id: transactionId ?? null,
+        group_id: groupId ?? null, status: "open", priority: priority ?? "medium", description,
+      })
+      .select("id")
+      .single();
+    if (error) throw error;
+
+    await supabase.from("dispute_actions").insert({
+      org_id: ORG_ID, dispute_id: dispute.id, action_type: "OPEN", actor_id: req.userId, notes: description,
+    });
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "open_dispute",
+      targetEntityType: "dispute", targetEntityId: dispute.id,
+      afterState: { status: "open", userId, transactionId, groupId },
+      reason: description,
+    });
+
+    res.status(201).json({ success: true, disputeId: dispute.id });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to open dispute" });
+  }
+});
+
+router.post("/disputes/:disputeId/assign", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_disputes")) {
+    res.status(403).json({ error: "Missing permission: manage_disputes" });
+    return;
+  }
+
+  const { disputeId } = req.params;
+  const { assignTo } = req.body as { assignTo?: string };
+  if (!assignTo) {
+    res.status(400).json({ error: "assignTo (userId) is required" });
+    return;
+  }
+
+  try {
+    const { data: dispute } = await supabase.from("disputes").select("status").eq("id", disputeId).maybeSingle();
+    if (!dispute) {
+      res.status(404).json({ error: "Dispute not found" });
+      return;
+    }
+
+    await Promise.all([
+      supabase.from("disputes").update({ status: "assigned", assigned_to: assignTo, updated_at: new Date().toISOString() }).eq("id", disputeId),
+      supabase.from("dispute_actions").insert({ org_id: ORG_ID, dispute_id: disputeId, action_type: "ASSIGN", actor_id: req.userId, notes: `Assigned to ${assignTo}` }),
+    ]);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "assign_dispute",
+      targetEntityType: "dispute", targetEntityId: disputeId,
+      beforeState: { status: dispute.status }, afterState: { status: "assigned", assigned_to: assignTo },
+    });
+
+    res.json({ success: true, message: `Dispute assigned to ${assignTo}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to assign dispute" });
+  }
+});
+
+router.post("/disputes/:disputeId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_disputes")) {
+    res.status(403).json({ error: "Missing permission: manage_disputes" });
+    return;
+  }
+
+  const { disputeId } = req.params;
+  const { resolution } = req.body as { resolution?: string };
+  if (!resolution) {
+    res.status(400).json({ error: "resolution is required" });
+    return;
+  }
+
+  try {
+    const { data: dispute } = await supabase.from("disputes").select("status").eq("id", disputeId).maybeSingle();
+    if (!dispute) {
+      res.status(404).json({ error: "Dispute not found" });
+      return;
+    }
+
+    await Promise.all([
+      supabase.from("disputes").update({ status: "resolved", resolution, updated_at: new Date().toISOString() }).eq("id", disputeId),
+      supabase.from("dispute_actions").insert({ org_id: ORG_ID, dispute_id: disputeId, action_type: "RESOLVE", actor_id: req.userId, notes: resolution }),
+    ]);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "resolve_dispute",
+      targetEntityType: "dispute", targetEntityId: disputeId,
+      beforeState: { status: dispute.status }, afterState: { status: "resolved", resolution },
+      reason: resolution,
+    });
+
+    const { data: fullDispute } = await supabase.from("disputes").select("user_id").eq("id", disputeId).maybeSingle();
+    if (fullDispute?.user_id) {
+      const resolvedEvent = await emitEvent({
+        eventType: "dispute_resolved",
+        aggregateId: fullDispute.user_id,
+        aggregateType: "user",
+        payload: { disputeId, resolution },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+      emitSignal({
+        userId: fullDispute.user_id, eventId: resolvedEvent.id, eventType: "dispute_resolved", ruleId: RULES.ADMIN_DISPUTE_RESOLVED,
+        signalCore: "recovery", rawSignal: 0.1, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
+      }).catch(err => console.error("[SIGNAL] dispute_resolved failed:", (err as Error).message));
+    }
+
+    res.json({ success: true, message: "Dispute resolved." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve dispute" });
+  }
+});
+
+router.post("/disputes/:disputeId/close", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_disputes")) {
+    res.status(403).json({ error: "Missing permission: manage_disputes" });
+    return;
+  }
+
+  const { disputeId } = req.params;
+  try {
+    const { data: dispute } = await supabase.from("disputes").select("status").eq("id", disputeId).maybeSingle();
+    if (!dispute) {
+      res.status(404).json({ error: "Dispute not found" });
+      return;
+    }
+    if (dispute.status !== "resolved") {
+      res.status(400).json({ error: "Only a resolved dispute can be closed" });
+      return;
+    }
+
+    await Promise.all([
+      supabase.from("disputes").update({ status: "closed", updated_at: new Date().toISOString() }).eq("id", disputeId),
+      supabase.from("dispute_actions").insert({ org_id: ORG_ID, dispute_id: disputeId, action_type: "CLOSE", actor_id: req.userId, notes: null }),
+    ]);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "close_dispute",
+      targetEntityType: "dispute", targetEntityId: disputeId,
+      beforeState: { status: "resolved" }, afterState: { status: "closed" },
+    });
+
+    res.json({ success: true, message: "Dispute closed." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to close dispute" });
+  }
+});
+
+// ── RISK FLAGS (manual, admin-initiated) ──────────────────────────────────────
+// GET  /admin/risk-flags                — list + filter manual risk flags
+// POST /admin/risk-flags                — flag any entity (user/transaction/group)
+// POST /admin/risk-flags/:flagId/resolve — resolve a flag
+//
+// risk_flags existed live with zero code anywhere referencing it, found
+// during the Layer 16 review. Deliberately distinct from the automated
+// fraud_flags pipeline (Layer 7, frozen — fraud.ts's own detection rules
+// write there): this is the "an ops person noticed something and wants to
+// flag it for review" capability, for entity types fraud_flags doesn't cover
+// (a whole transaction or group, not just a user).
+
+router.get("/risk-flags", async (req, res) => {
+  const { entityType, status } = req.query as Record<string, string | undefined>;
+  try {
+    let query = supabase
+      .from("risk_flags")
+      .select("*")
+      .eq("org_id", ORG_ID)
+      .order("created_at", { ascending: false });
+
+    if (entityType) query = query.eq("entity_type", entityType);
+    if (status)      query = query.eq("status", status);
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, count: (data ?? []).length, flags: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch risk flags" });
+  }
+});
+
+router.post("/risk-flags", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_risk_flags")) {
+    res.status(403).json({ error: "Missing permission: manage_risk_flags" });
+    return;
+  }
+
+  const { entityType, entityId, riskType, riskScore, notes } = req.body as {
+    entityType?: string; entityId?: string; riskType?: string; riskScore?: number; notes?: string;
+  };
+
+  if (!entityType || !entityId || !riskType) {
+    res.status(400).json({ error: "entityType, entityId, and riskType are required" });
+    return;
+  }
+  if (!["user", "transaction", "group"].includes(entityType)) {
+    res.status(400).json({ error: "entityType must be user, transaction, or group" });
+    return;
+  }
+
+  try {
+    const { data: flag, error } = await supabase
+      .from("risk_flags")
+      .insert({
+        org_id: ORG_ID, entity_type: entityType, entity_id: entityId, risk_type: riskType,
+        risk_score: riskScore ?? null, status: "open",
+        metadata: { flagged_by: req.userId, notes: notes ?? null },
+      })
+      .select("id")
+      .single();
+    if (error) throw error;
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "create_risk_flag",
+      targetEntityType: entityType, targetEntityId: entityId,
+      afterState: { risk_type: riskType, risk_score: riskScore, status: "open" },
+      reason: notes,
+    });
+
+    // Only entityType='user' maps directly to a signal subject. transaction/
+    // group flags would need an extra lookup (initiated_by, or every member)
+    // to find an affected user — deliberately not built this pass, see
+    // docs/RECOMMENDATIONS.md.
+    if (entityType === "user") {
+      const flaggedEvent = await emitEvent({
+        eventType: "risk_flag_created",
+        aggregateId: entityId,
+        aggregateType: "user",
+        payload: { riskType, riskScore },
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+      emitSignal({
+        userId: entityId, eventId: flaggedEvent.id, eventType: "risk_flag_created", ruleId: RULES.ADMIN_RISK_FLAG_CREATED,
+        signalCore: "stability", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
+      }).catch(err => console.error("[SIGNAL] risk_flag_created failed:", (err as Error).message));
+    }
+
+    res.status(201).json({ success: true, flagId: flag.id });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create risk flag" });
+  }
+});
+
+router.post("/risk-flags/:flagId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_risk_flags")) {
+    res.status(403).json({ error: "Missing permission: manage_risk_flags" });
+    return;
+  }
+
+  const { flagId } = req.params;
+  const { reason } = req.body as { reason?: string };
+  if (!reason) {
+    res.status(400).json({ error: "reason is required" });
+    return;
+  }
+
+  try {
+    const { data: flag } = await supabase.from("risk_flags").select("entity_type, entity_id, status").eq("id", flagId).maybeSingle();
+    if (!flag) {
+      res.status(404).json({ error: "Risk flag not found" });
+      return;
+    }
+
+    await supabase.from("risk_flags").update({ status: "resolved" }).eq("id", flagId);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "resolve_risk_flag",
+      targetEntityType: flag.entity_type, targetEntityId: flag.entity_id,
+      beforeState: { status: flag.status }, afterState: { status: "resolved" },
+      reason,
+    });
+
+    if (flag.entity_type === "user") {
+      const resolvedEvent = await emitEvent({
+        eventType: "risk_flag_resolved",
+        aggregateId: flag.entity_id,
+        aggregateType: "user",
+        payload: {},
+        initiatedBy: req.userId,
+        source: "admin",
+      });
+      emitSignal({
+        userId: flag.entity_id, eventId: resolvedEvent.id, eventType: "risk_flag_resolved", ruleId: RULES.ADMIN_RISK_FLAG_RESOLVED,
+        signalCore: "recovery", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
+      }).catch(err => console.error("[SIGNAL] risk_flag_resolved failed:", (err as Error).message));
+    }
+
+    res.json({ success: true, message: "Risk flag resolved." });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Resolve failed" });
   }
@@ -1594,6 +2204,18 @@ router.get("/roles", async (_req, res) => {
 });
 
 router.post("/roles", async (req, res) => {
+  // Found live during the Layer 16 review: this endpoint (and /grant, /revoke
+  // below) had no permission gate at all — any active admin, regardless of
+  // their own role, could create a role with { "*": true } and grant it to
+  // themselves. A real privilege-escalation path. Only one role
+  // ("Superadmin", { "*": true }) exists in this DB today so nothing has
+  // exploited it yet, but the schema's own 4-role design makes this a live
+  // hole the moment a lower-tier role is actually assigned to someone.
+  if (!hasPermission(req.adminRole, "manage_admins")) {
+    res.status(403).json({ error: "Missing permission: manage_admins" });
+    return;
+  }
+
   const { name, permissions } = req.body as { name: string; permissions: Record<string, boolean> };
   if (!name) {
     res.status(400).json({ error: "Role name is required" });
@@ -1622,6 +2244,11 @@ router.post("/roles", async (req, res) => {
 });
 
 router.post("/grant", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_admins")) {
+    res.status(403).json({ error: "Missing permission: manage_admins" });
+    return;
+  }
+
   const { userId, roleId } = req.body as { userId: string; roleId: string };
   if (!userId || !roleId) {
     res.status(400).json({ error: "userId and roleId are required" });
@@ -1650,6 +2277,11 @@ router.post("/grant", async (req, res) => {
 });
 
 router.post("/revoke/:adminUserId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_admins")) {
+    res.status(403).json({ error: "Missing permission: manage_admins" });
+    return;
+  }
+
   const { adminUserId } = req.params;
   const { reason } = req.body as { reason?: string };
 
@@ -1657,6 +2289,14 @@ router.post("/revoke/:adminUserId", async (req, res) => {
     const { data: adminUser } = await supabase.from("admin_users").select("user_id, is_active").eq("id", adminUserId).maybeSingle();
     if (!adminUser) {
       res.status(404).json({ error: "Admin user not found" });
+      return;
+    }
+    // Self-revocation guard: without this, an admin who fat-fingers their own
+    // adminUserId (or a compromised session) can lock themselves out with no
+    // recovery path other than direct DB access. Someone else with
+    // manage_admins must revoke you.
+    if (adminUser.user_id === req.userId) {
+      res.status(400).json({ error: "Cannot revoke your own admin access — ask another admin with manage_admins permission." });
       return;
     }
 

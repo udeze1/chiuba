@@ -10,6 +10,7 @@ import { authMiddleware } from "../middleware/auth";
 import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { triggerLiquidityEvent } from "../lib/treasury";
 
 const router = Router();
 router.use(authMiddleware);
@@ -103,6 +104,12 @@ async function executeUtilityPayment(params: {
   ]);
 
   await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "success", amount });
+
+  // Real external outflow — CHiUBA pays the provider for airtime/data/bills,
+  // same accounting effect as a withdrawal. Found missing entirely during
+  // the Treasury & Liquidity review: airtime/data/bill had zero treasury
+  // integration despite being real money leaving the business via VFD.
+  triggerLiquidityEvent({ eventType: "utility_payment_processed", amount, referenceId: transactionId, referenceType: "transaction" });
 
   return ledgerResult;
 }

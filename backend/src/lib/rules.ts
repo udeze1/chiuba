@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { evaluateRiskPolicy } from "./riskPolicy";
+import { logPrediction } from "./predictions";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -574,6 +575,19 @@ export async function checkAndFlagFreeRiders(): Promise<{ flagged: number; error
           execution_note:       `free_rider_score=${latestScoreByUser.get(userId) ?? "n/a"}, payout_seeking_flag=${(flaggedBehaviorRows ?? []).some(r => r.user_id === userId)}`,
           executed_at:          new Date().toISOString(),
         });
+
+        // Prediction Intelligence — this flag IS a prediction ("this member
+        // will likely default or be removed from this group"). Resolved by
+        // groupMembership.ts's removeDefaultingMember() if it comes true;
+        // deliberately left unresolved otherwise (see predictions.ts header
+        // comment — "not removed" isn't unambiguously "wrong").
+        logPrediction({
+          predictionType:   "free_rider_risk",
+          entityType:       "user",
+          entityId:         userId,
+          predictedValue:   "will_default_or_be_removed",
+          confidenceScore:  latestScoreByUser.get(userId) ?? undefined,
+        }).catch(err => console.error("[PREDICTIONS] free_rider_risk log failed:", (err as Error).message));
 
         flagged++;
       }

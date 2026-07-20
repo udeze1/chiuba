@@ -1,5 +1,7 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { emitSignal, RULES } from "./signals";
+import { resolveLatestPredictionForEntity } from "./predictions";
 
 // System-driven removal — see docs/GROUP_MANAGEMENT_MODEL.md §2. The leader
 // never removes a member directly; this runs after 2 consecutive missed
@@ -27,7 +29,7 @@ export async function removeDefaultingMember(params: {
   if (!group) return;
 
   const removedAt = new Date().toISOString();
-  await supabase
+  const { data: removedMember } = await supabase
     .from("group_members")
     .update({
       status: "removed",
@@ -35,7 +37,42 @@ export async function removeDefaultingMember(params: {
       removed_by: null, // system-driven, not a person — see docs/GROUP_MANAGEMENT_MODEL.md §2
       removal_reason: reason,
     })
-    .eq("id", memberId);
+    .eq("id", memberId)
+    .select("user_id")
+    .single();
+
+  // Prediction Intelligence — if rules.ts's free-rider flag predicted this
+  // exact outcome for this member, resolve it as confirmed accurate. Only
+  // the "removed" direction is auto-resolved; see predictions.ts.
+  if (removedMember?.user_id) {
+    resolveLatestPredictionForEntity(
+      "free_rider_risk", "user", removedMember.user_id,
+      "removed_for_defaulting", true
+    ).catch(err => console.error("[PREDICTIONS] free_rider_risk resolve failed:", (err as Error).message));
+
+    // Real group-standing change, previously invisible to Behavioral
+    // Intelligence beyond its prediction-resolution side effect above —
+    // found during the Layer 16 review's admin-action signal audit.
+    //
+    // emitSignal() unconditionally no-ops when eventId is falsy (guards
+    // against an orphaned signal with no event to link to via
+    // behavioral_signals' real FK) — the existing emitEvent("member_removed")
+    // loop below only ever notified remainingMembers, never the removed
+    // member themselves, so there was no real event id to pass here. Emits
+    // one for the removed member specifically, distinct from — not a
+    // duplicate of — the remainingMembers fan-out below.
+    const removalEvent = await emitEvent({
+      eventType: "member_removed",
+      aggregateId: removedMember.user_id,
+      aggregateType: "user",
+      payload: { groupId, groupName: group.name, reason, isRemovedMember: true },
+      source: "groups",
+    });
+    emitSignal({
+      userId: removedMember.user_id, eventId: removalEvent.id, eventType: "member_removed", ruleId: RULES.MEMBER_REMOVED_FOR_DEFAULT,
+      signalCore: "reliability", rawSignal: -0.35, signalDirection: "negative", intentClass: "bad_intent", productType: "group_savings", groupId,
+    }).catch(err => console.error("[SIGNAL] member_removed failed:", (err as Error).message));
+  }
 
   await supabase
     .from("groups")

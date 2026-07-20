@@ -1,0 +1,143 @@
+# Architectural Recommendations
+
+**Purpose.** This file tracks architectural improvements surfaced during backend
+architecture reviews that are **not bugs** and **not carry-forwards**. They're
+ideas that would improve scalability, resilience, maintainability, or future
+capability — genuinely optional, never required for MVP, and never a blocker
+for shipping.
+
+**How this differs from `docs/WHAT_NOT_DONE_YET.md`:**
+- `WHAT_NOT_DONE_YET.md` = something is genuinely missing or externally
+  blocked (a feature that must exist eventually, or work that can't proceed
+  without a dependency — VFD sandbox access, a product decision, etc.).
+- `RECOMMENDATIONS.md` (this file) = the system already works correctly
+  without it. Nothing here should ever be treated as required.
+
+**Rule:** recommendations are **never implemented automatically**. They wait
+here until the user explicitly approves one, at which point it moves out of
+this file and into the relevant `CLAUDE.md` frozen-baseline entry as real,
+completed work.
+
+**Entry format:** each recommendation records what it is, its priority
+(Low/Medium/High), the rationale, the expected benefit, and any dependencies
+that would need to be satisfied before it could be built.
+
+---
+
+## Open Recommendations
+
+### 🟢 HIGHEST PRIORITY — SYSTEM INTEGRATION & INTELLIGENCE VERIFICATION SUITE (POST-BACKEND FREEZE)
+
+- **Ref:** R-008 (kept for stable cross-reference — relocated to the top of this file and retitled per explicit user instruction, 2026-07-20, during the Intelligence History & Reproducibility Hardening pass. Content below is unchanged from its original write-up, plus one addition noted at the end.)
+- **Source:** User-directed, 2026-07-20 (recorded ahead of the backend architecture review series completing)
+- **Priority:** Highest in this file — not scheduled by convenience; explicitly the next engineering milestone.
+- **Timing / trigger — execute immediately after all backend layers have been reviewed and the backend architecture is frozen; required before Beta launch; do NOT implement during any session before that point.** Every prior review in this series has been a single-layer pass (verify one module against its own schema, fix what's broken, confirm its own producers/consumers are correct in isolation). This is different in kind, not degree — it can only be done meaningfully once the full set of layers is frozen and stable, since it exists to verify the *seams between* layers, not any one layer's own internals. Starting it earlier would mean re-doing it every time a later layer review changes an interface.
+- **Rationale:** Every review so far has verified a layer against its own schema and found real, live bugs purely by tracing one specific cross-layer relationship by hand — and each time, the bug was exactly the class of thing this suite would catch automatically and continuously instead of one manual trace at a time:
+  - **Scale mismatches** — `trust_metrics.trust_score` silently carried a 0–100 value into thresholds written for 0–1 (Analytics review), found only because a specific insight was manually traced end to end.
+  - **Silent failures at a producer→consumer boundary** — `financial_metrics`/`user_metrics`/`community_metrics`/`trust_metrics`/`liquidity_metrics`/`settlement_states` all failed their own writes silently (missing `UNIQUE` constraint under an `upsert`'s `onConflict`), three separate times across three separate reviews (see R-005), each one caught only by manually querying row counts and noticing zero.
+  - **Orphaned outputs with no consumer path** — `settlement_forecasts` rows created by the synchronous deposit flow had no `transaction_id` to correlate against, so the async webhook-confirmation path could never resolve them (Treasury review).
+  - **Broken lineage** — `checkLedgerInvariants()` was the one metric-computing function that never participated in `event_metric_lineage` (Analytics review).
+  - **Misclassified event direction** — `payout_disbursed` debited a treasury account for money that never actually left the business, once `totalFloat`'s own accounting was corrected (Treasury review).
+
+  Every one of these was found by a human manually picking one thread and pulling it. The actual claim in the user's prompt — "every module may work correctly in isolation, but production correctness depends on every module reading, transforming, and passing data to the next module exactly as designed" — is not hypothetical; it is a description of what has actually happened in every review conducted so far, just never caught by any repeatable process until now.
+- **Scope (as specified):** Full end-to-end tracing of every important business flow, across every listed subsystem — Events, Behavioral Signals, Time-Based Memory/Metrics, Financial Capacity, Group Behavior Intelligence, Trust Engine, Financial Identity, Analytics & Intelligence, Rule Engine, Wallet & Ledger, Treasury & Liquidity, Reconciliation, Transfers & Payments, Notifications, and every downstream consumer.
+- **What "verify" means (as specified):** for every producer → consumer relationship — input exists; output is produced; output reaches every required consumer; schemas match; IDs match; data types match; units match (kobo/naira, percentages, timestamps); scale matches (e.g. 0–1 vs 0–100); business meaning matches; ordering is correct; timing is correct; no silent failures; no orphan outputs; no unread outputs; no duplicated computation; no broken lineage; no broken event propagation; no contract mismatches; no invariant violations; **historical reproducibility** — for any intelligence score, that its stored `inputs_snapshot`/history trail (`*_history` tables, `rule_definitions` versioning — see CLAUDE.md, Intelligence History & Reproducibility Hardening, 2026-07-20) is actually sufficient to reconstruct the score exactly, not merely present.
+- **Traceability example (as specified):** for a real user action, prove the full chain — User Action → Event → Behavioral Signal → Metrics → Financial Capacity → Group Behavior Intelligence → Trust Engine → Financial Identity → Analytics → Decision/Recommendation/Dashboard — with nothing disappearing, duplicating, stalling, or changing meaning at any hop.
+- **Expected benefit / deliverable:** Not a one-time audit — a **permanent, re-runnable System Integration & Intelligence Verification Suite**, executed after every major backend change, that automatically detects: interface contract mismatches, scale mismatches, schema drift, broken consumers, missing lineage, missing event propagation, silent failures, broken sequential flow, and integration regressions. This becomes the production verification layer that guarantees the backend keeps behaving as one coherent system rather than a set of individually-correct modules — the thing every single-layer review in this series has been checking for manually, made repeatable.
+- **Dependencies:** All backend architecture layers reviewed and frozen; Maintenance Mode complete. **Explicitly not to be implemented now** — recorded here only, per instruction, as the next milestone once those are done.
+
+---
+
+### R-001 — Cross-check treasury float against VFD's real account balance
+
+- **Source:** Treasury & Liquidity Engine review, 2026-07-20
+- **Priority:** Medium
+- **Rationale:** Every liquidity figure `treasury.ts` produces today (`total_float`, `available_liquidity`, etc.) is derived entirely from CHiUBA's own database. Nothing independently verifies that CHiUBA's own ledger view agrees with what VFD actually holds — the same class of check Reconciliation already performs per-transaction, just never extended to the aggregate treasury position.
+- **Expected benefit:** Would catch a real-world scenario reconciliation can't: CHiUBA's DB says users are owed ₦X in total, but VFD's actual account balance is materially different (settlement lag, a provider-side error, or fraud). Currently invisible until it surfaces as individual transaction-level mismatches.
+- **Dependencies:** Needs a `PaymentProvider.getAccountBalance()`-style method added to the provider interface (mock-mode-first, same pattern as every other VFD call site), and real VFD sandbox access to validate the real-mode implementation.
+
+### R-002 — Align `treasury_accounts.account_type` naming to the documented schema
+
+- **Source:** Treasury & Liquidity Engine review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** The canonical schema names the operational cash position `operational`; the live system has called the same account `float` since before this review (predates the current schema being written down). Purely cosmetic — nothing external depends on the string value.
+- **Expected benefit:** Removes a naming inconsistency between documentation and implementation, reducing confusion for anyone reading the schema fresh.
+- **Dependencies:** None. Trivial to do whenever this table is already being touched for another reason — not worth a standalone migration on its own.
+
+### R-003 — Provision `partner_float` account type ahead of a second banking partner
+
+- **Source:** Treasury & Liquidity Engine review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** The schema's `account_type` enum includes `partner_float` for multi-banking-partner support; today CHiUBA only integrates VFD, so nothing exercises this value. `treasury_accounts.provider`/`provider_account_reference` (added 2026-07-20) are the only prep that's actually useful ahead of time — building out `partner_float` logic now would be speculative.
+- **Expected benefit:** Ready-made position tracking the day a second provider is actually onboarded.
+- **Dependencies:** A second banking/payment partner being commercially and technically integrated. Do not build ahead of that decision.
+
+### R-004 — Reserve release + liquidity accounting for the rare webhook crash-recovery path
+
+- **Source:** Treasury & Liquidity Engine review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** `webhooks.ts`'s crash-recovery branch (a still-pending withdrawal/utility transaction that receives a late success webhook after the synchronous handler crashed or timed out) doesn't release its settlement reserve or fire a liquidity event. Self-healing today via the reserve's own 2-hour expiry, so it's not a correctness bug — just incomplete accounting in a low-probability edge case.
+- **Expected benefit:** Fully accurate treasury accounting even in crash-recovery scenarios, and one less "why did this reserve linger for 2 hours" question during an incident review.
+- **Dependencies:** None technically, but this branch's surrounding ledger-reconciliation logic belongs to Transfers & Payments' frozen webhook code — touching it means touching that frozen baseline, so it should be scoped and approved as its own small task, not folded silently into an unrelated pass.
+
+### R-005 — Systemic guard against the missing-UNIQUE-constraint-on-upsert bug class
+
+- **Source:** Analytics & Intelligence Layer review, 2026-07-20
+- **Priority:** High
+- **Rationale:** The same bug — a `.upsert(..., { onConflict: "col1,col2" })` call targeting columns that only have a plain index, not a real `UNIQUE` constraint, silently failing with `42P10` on every call — has now been found and fixed **three separate times** in three different layers: `settlement_states` (Wallet & Ledger pass), `liquidity_metrics` (Treasury pass), and `financial_metrics`/`user_metrics`/`community_metrics`/`trust_metrics` all at once (this pass — the largest occurrence, since it left the entire business-KPI and insight-generation side of Analytics completely non-functional since inception with nothing surfacing the failure). Each time, the failure was silent: caught, logged to console, and swallowed — nothing alerted that a core pipeline had never once succeeded.
+- **Expected benefit:** A recurring bug class this consistent is a process gap, not three unrelated bugs. A lightweight guard — e.g. a startup or scheduled check that verifies every table an upsert targets actually has a `UNIQUE`/exclusion constraint matching that upsert's `onConflict` columns, or simply promoting these specific catch blocks from `console.error` to something that surfaces in `system_state_metrics`/an alert — would have caught all three occurrences on day one instead of after weeks of silent data loss.
+- **Dependencies:** None. Could be built as a small standalone audit script (introspect `pg_constraint` for every known upsert call site) or, more robustly, a query against `information_schema` run at scheduler startup alongside the existing abandoned-run cleanup.
+
+### R-006 — Wire a real consumer for the analytics_events real-time channel
+
+- **Source:** Analytics & Intelligence Layer review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** `analytics_events` has a `pg_notify('analytics_events_channel', ...)` trigger firing on every insert (in the original schema), but no backend code anywhere subscribes to it (confirmed via a full-codebase search). Not dead code to remove — clearly provisioned for a future real-time feed — just currently inert.
+- **Expected benefit:** A live-updating ops dashboard feed (new events appearing without a page refresh/poll) instead of the current pull-based KPI queries.
+- **Dependencies:** A decision that a real-time ops dashboard view is worth building, plus a WebSocket or SSE bridge from Postgres `LISTEN` to the ops-dashboard frontend.
+
+### R-007 — Expand Prediction Intelligence to more existing predictive signals
+
+- **Source:** Analytics & Intelligence Layer review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** This pass wired one real, concrete prediction (the free-rider flag) end-to-end deliberately, to validate the `predictions` table pattern before expanding it. Other genuinely predictive signals already exist and could be logged the same way — `capacity_metrics.capacity_trend`, behavioral churn-risk scoring — but weren't wired this pass, to keep the first real example clean and verifiable rather than wiring several at once untested.
+- **Expected benefit:** A fuller picture of model accuracy across the platform's various risk/behavior signals, not just free-rider detection.
+- **Dependencies:** None technically — same `logPrediction()`/`resolveLatestPredictionForEntity()` pattern applies directly. Worth doing once the free-rider wiring has some real resolved predictions to validate the pattern is producing sensible accuracy numbers.
+
+### R-009 — Refine the seeded admin role→permission mapping
+
+- **Source:** Admin & Operations Dashboard (Layer 16) review, 2026-07-20
+- **Priority:** Medium
+- **Rationale:** Only one role ("Superadmin", `{"*":true}`) existed live before this review — every other admin action was reachable by any active admin regardless of role, a real privilege-escalation gap (fixed this pass, see CLAUDE.md). The 3 other named roles (`support_admin`, `compliance_officer`, `risk_officer`) were seeded with a reasonable starter permission set so the role hierarchy the schema clearly intends has real data to test against, not an invented final policy — nobody but the product/ops owner can say what a real support agent vs. a real compliance officer should actually be allowed to do at CHiUBA specifically.
+- **Expected benefit:** A permission mapping that reflects the actual team structure and risk tolerance, not a reasonable guess. Easy to adjust — `POST /admin/roles` (now correctly gated behind `manage_admins`) already supports editing permission sets without a deploy.
+- **Dependencies:** Product/ops input on the real team structure once real admin hires exist. No engineering blocker.
+
+### R-010 — Extend risk-flag and dispute signals to transaction/group entity types
+
+- **Source:** Admin & Operations Dashboard (Layer 16) review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** The new `risk_flags` module's signal wiring only fires for `entity_type='user'` — a flag on a `transaction` or `group` has no single unambiguous user to attribute a behavioral signal to without an extra lookup (transaction → `initiated_by`, group → every active member). Deliberately not built this pass to keep the first real wiring clean and verifiable.
+- **Expected benefit:** Full behavioral-signal coverage for all 3 entity types the schema supports, not just the simplest one.
+- **Dependencies:** None technically. A group-level flag would also need a decision on whether to fan out to every member (like `group_frozen` does) or just the leader — a small product call, not a blocker.
+
+### R-011 — User-facing "file a dispute" flow
+
+- **Source:** Admin & Operations Dashboard (Layer 16) review, 2026-07-20
+- **Priority:** Medium
+- **Rationale:** The `disputes`/`dispute_actions` module built this pass is deliberately admin-only (an internal case tracker an ops person opens after a complaint arrives through any channel), not a second user-facing complaint system competing with `support.ts`'s real ticket system or `chargeback_cases`' financial-dispute flow. Whether users should ever be able to open a dispute directly from the app (as opposed to going through support) is a product decision about the support workflow, not an engineering gap.
+- **Expected benefit:** A more structured self-service path for users with a specific transaction/group dispute, if the product wants one, distinct from general support tickets.
+- **Dependencies:** A product decision on whether this duplicates or should replace part of the existing support-ticket flow — needs to be resolved deliberately, not organically, to avoid the exact "two systems doing the same thing" risk this review was asked to guard against.
+
+### R-012 — A softer "paused" group state, distinct from "frozen"
+
+- **Source:** Admin & Operations Dashboard (Layer 16) review, 2026-07-20
+- **Priority:** Low
+- **Rationale:** The schema's `group_admin_state.status` comment names `active | paused | frozen | completed`, but only `active`/`frozen`/`dissolved`/`completed` are ever actually set — "paused" has no code path. `freeze_group` currently serves as the only "stop group activity" mechanism, which may conflate two different real scenarios: a serious compliance/fraud hold (freeze) vs. a routine, no-fault pause (e.g. the leader is unavailable for a cycle, ops wants to hold contributions briefly without implying wrongdoing).
+- **Expected benefit:** Clearer signaling to members (a paused group's `group_paused` notification could read very differently from `group_frozen`'s) and a less alarming default for routine operational holds.
+- **Dependencies:** A product decision on whether the freeze/pause distinction is actually needed, or whether "freeze" already covers every real scenario ops has encountered. Don't build a second status for a distinction nobody asked for.
+
+---
+
+## Implemented Recommendations
+
+*(none yet — entries move here, with the date and what changed, once approved and built)*

@@ -16,6 +16,7 @@ import { emitSignal, RULES } from "../lib/signals";
 import { recordOutcome } from "../lib/outcomes";
 import { writeAuditLog } from "../lib/compliance";
 import { enforceRules } from "../lib/rules";
+import { triggerLiquidityEvent, fulfillSettlementForecastByTransaction, markForecastFailedByTransaction } from "../lib/treasury";
 import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvider";
 
 // ── Provider webhooks — async settlement notifications ─────────────────────
@@ -146,6 +147,9 @@ router.post("/:provider", async (req, res) => {
     // Transaction still pending — this webhook is the confirmation.
     if (event.status === "failed") {
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transaction.id);
+      if (transaction.transaction_type === "deposit") {
+        await markForecastFailedByTransaction(transaction.id);
+      }
 
       // Found during Intelligence Layer coverage audit: this branch updated
       // the transaction row and stopped — no event, no notification, no
@@ -230,6 +234,8 @@ router.post("/:provider", async (req, res) => {
     });
 
     await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transaction.id);
+    await fulfillSettlementForecastByTransaction(transaction.id);
+    triggerLiquidityEvent({ eventType: "deposit_received", amount: transaction.total_amount, referenceId: transaction.id, referenceType: "transaction" });
 
     const { data: account } = await supabase.from("accounts").select("owner_id").eq("id", accountId).maybeSingle();
     const userId = account?.owner_id;
@@ -360,6 +366,9 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
     });
 
     await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
+    // Unprompted credit — no prior forecast exists to fulfill (CHiUBA never
+    // initiated this deposit), just record the real external inflow.
+    triggerLiquidityEvent({ eventType: "deposit_received", amount, referenceId: transactionId, referenceType: "transaction" });
 
     // Compliance check AFTER the credit — see the function comment above for why.
     const depositRule = await enforceRules(userId, "deposit", { amount });

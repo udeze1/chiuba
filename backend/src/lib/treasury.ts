@@ -39,6 +39,7 @@ export async function ensureTreasuryAccounts(): Promise<void> {
         balance:      0,
         currency:     "NGN",
         status:       "active",
+        provider:     "vfd",
         metadata:     { description: `CHiUBA internal ${accountType} account`, org_id: ORG_ID },
       });
       if (error) console.error(`[TREASURY] Failed to create ${accountType} account:`, error.message);
@@ -52,6 +53,7 @@ export async function ensureTreasuryAccounts(): Promise<void> {
 export type LiquidityEventType =
   | "deposit_received"
   | "withdrawal_processed"
+  | "utility_payment_processed"
   | "payout_disbursed"
   | "reversal_credit"
   | "reserve_funded"
@@ -59,6 +61,31 @@ export type LiquidityEventType =
   | "settlement_received"
   | "settlement_sent"
   | "reconciliation_adjust";
+
+// Real external cash movement — credits/debits the target treasury_accounts row.
+// deposit_received/withdrawal_processed/utility_payment_processed/reversal_credit
+// move the "float" account; reserve_funded/reserve_released move "reserve";
+// settlement_received/settlement_sent move "settlement" (see accountType below).
+const CREDIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
+  "deposit_received", "reversal_credit", "reserve_funded", "settlement_received",
+]);
+const DEBIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
+  "withdrawal_processed", "utility_payment_processed", "reserve_released", "settlement_sent",
+]);
+// Recorded for audit/observability only — no external cash actually moved, so
+// treasury_accounts.balance is left untouched.
+//
+// payout_disbursed: a group payout is a pool-account → member-wallet
+// reallocation, both already inside the accounts CHiUBA custodies — nothing
+// left the business. Debiting float for it (as the code did before this
+// pass) double-counted the outflow once totalFloat was fixed to include
+// group_pool/group_emergency_fund balances (see computePosition()).
+//
+// reconciliation_adjust: sign is inherently ambiguous (a manual correction
+// can go either direction) and this function's signature has no separate
+// direction parameter — treating it as neutral avoids guessing a default
+// that could be wrong half the time. Not currently called anywhere.
+const NEUTRAL_EVENTS: ReadonlySet<LiquidityEventType> = new Set(["payout_disbursed", "reconciliation_adjust"]);
 
 export async function recordLiquidityEvent(params: {
   eventType:      LiquidityEventType;
@@ -100,8 +127,11 @@ export async function recordLiquidityEvent(params: {
     return;
   }
 
-  const isCredit = ["deposit_received", "reversal_credit", "reserve_released", "settlement_received"]
-    .includes(eventType);
+  if (NEUTRAL_EVENTS.has(eventType)) return; // recorded above for audit; no real cash moved
+
+  const isCredit = CREDIT_EVENTS.has(eventType);
+  const isDebit  = DEBIT_EVENTS.has(eventType);
+  if (!isCredit && !isDebit) return; // unclassified — shouldn't happen, but never guess a direction
 
   await supabase
     .from("treasury_accounts")
@@ -146,10 +176,10 @@ export async function lockSettlementReserve(params: {
   return data.id;
 }
 
-export async function releaseSettlementReserve(reserveId: string): Promise<void> {
+export async function releaseSettlementReserve(reserveId: string, releaseReason: string): Promise<void> {
   const { error } = await supabase
     .from("settlement_reserves")
-    .update({ locked: false })
+    .update({ locked: false, released_at: new Date().toISOString(), release_reason: releaseReason })
     .eq("id", reserveId);
 
   if (error) console.error("[TREASURY] releaseSettlementReserve failed:", error.message);
@@ -179,6 +209,7 @@ export async function createSettlementForecast(params: {
   source:          string;  // "vfd", "bank_transfer"
   expectedAmount:  number;
   expectedTime:    string;  // ISO — when VFD expects to settle
+  transactionId?:  string;  // the deposit transaction this forecast belongs to
 }): Promise<string | null> {
   const { data, error } = await supabase
     .from("settlement_forecasts")
@@ -188,6 +219,7 @@ export async function createSettlementForecast(params: {
       currency:        "NGN",
       expected_time:   params.expectedTime,
       status:          "pending",
+      transaction_id:  params.transactionId ?? null,
     })
     .select("id")
     .single();
@@ -229,6 +261,33 @@ export async function markForecastFailed(forecastId: string): Promise<void> {
   if (error) console.error("[TREASURY] markForecastFailed failed:", error.message);
 }
 
+// ── By-transaction forecast resolution ─────────────────────────────────────────
+// wallet.ts's synchronous /wallet/deposit flow holds the forecast id in a local
+// variable and resolves it inline. webhooks.ts's async confirmation path (a
+// deposit left pending by a crash/timeout, later resolved by a provider
+// webhook) has no such variable — it only has the transaction id. Found live:
+// without this, those forecasts stayed status='pending' forever, permanently
+// invisible to generateIntelligence()'s settlement_delay driver.
+export async function fulfillSettlementForecastByTransaction(transactionId: string): Promise<void> {
+  const { error } = await supabase
+    .from("settlement_forecasts")
+    .update({ status: "received", actual_received_time: new Date().toISOString() })
+    .eq("transaction_id", transactionId)
+    .eq("status", "pending");
+
+  if (error) console.error("[TREASURY] fulfillSettlementForecastByTransaction failed:", error.message);
+}
+
+export async function markForecastFailedByTransaction(transactionId: string): Promise<void> {
+  const { error } = await supabase
+    .from("settlement_forecasts")
+    .update({ status: "failed" })
+    .eq("transaction_id", transactionId)
+    .eq("status", "pending");
+
+  if (error) console.error("[TREASURY] markForecastFailedByTransaction failed:", error.message);
+}
+
 // Returns total amount in pending settlement forecasts (expected but not yet received).
 async function getPendingForecastsTotal(): Promise<number> {
   const { data } = await supabase
@@ -251,24 +310,31 @@ async function getDelayedForecasts(): Promise<{ expected_amount: number | null; 
 // ── Position computation (pure — no writes) ────────────────────────────────────
 
 type TreasuryPosition = {
-  totalFloat:       number;
-  lockedReserves:   number;
-  availableFunds:   number;
-  pendingInflows:   number;  // pending deposits + pending settlement forecasts
-  pendingOutflows:  number;  // pending withdrawals + pending payouts
-  liquidityRatio:   number;
-  healthStatus:     "healthy" | "moderate" | "stressed" | "critical";
+  totalFloat:         number;
+  lockedReserves:     number;
+  availableFunds:     number;  // totalFloat − lockedReserves — feeds liquidityRatio (unchanged formula)
+  availableLiquidity: number;  // totalFloat − lockedReserves − pendingOutflows — the stricter, "truly free" figure
+  pendingInflows:     number;  // pending deposits + pending settlement forecasts
+  pendingOutflows:    number;  // pending withdrawals + pending payouts
+  liquidityRatio:     number;
+  healthStatus:       "healthy" | "moderate" | "stressed" | "critical";
 };
 
 async function computePosition(): Promise<TreasuryPosition> {
   const [
-    userAccounts,
+    custodiedAccounts,
     lockedReservesTotal,
     pendingForecastsTotal,
     pendingDepositTxs,
     pendingOutflowTxs,
   ] = await Promise.all([
-    supabase.from("accounts").select("balance").eq("account_status", "active").eq("owner_type", "user"),
+    // total_float = every naira CHiUBA currently owes someone: user wallets,
+    // group pools, group emergency funds, and suspense. Previously filtered
+    // to owner_type='user' only, which silently excluded all group_pool and
+    // group_emergency_fund accounts (owner_type='group') from the liquidity
+    // picture entirely — found live: 19 pool + 19 emergency-fund accounts
+    // invisible to every health snapshot since Group Savings shipped.
+    supabase.from("accounts").select("balance").eq("account_status", "active"),
     getLockedReservesTotal(),
     getPendingForecastsTotal(),
     supabase.from("transactions").select("total_amount").eq("status", "pending").eq("transaction_type", "deposit"),
@@ -276,7 +342,7 @@ async function computePosition(): Promise<TreasuryPosition> {
       .in("transaction_type", ["withdrawal", "payout", "airtime", "data", "bill"]),
   ]);
 
-  const totalFloat      = (userAccounts.data ?? []).reduce((s, a) => s + (a.balance ?? 0), 0);
+  const totalFloat      = (custodiedAccounts.data ?? []).reduce((s, a) => s + (a.balance ?? 0), 0);
   const availableFunds  = Math.max(0, totalFloat - lockedReservesTotal);
 
   const txPendingInflows   = (pendingDepositTxs.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
@@ -288,12 +354,25 @@ async function computePosition(): Promise<TreasuryPosition> {
       ? Math.round((availableFunds / pendingOutflows) * 100) / 100
       : 99.0;
 
-  const healthStatus: TreasuryPosition["healthStatus"] =
+  let healthStatus: TreasuryPosition["healthStatus"] =
     liquidityRatio >= STRESS.healthy  ? "healthy"  :
     liquidityRatio >= STRESS.moderate ? "moderate" :
     liquidityRatio >= STRESS.stressed ? "stressed" : "critical";
 
-  return { totalFloat, lockedReserves: lockedReservesTotal, availableFunds, pendingInflows, pendingOutflows, liquidityRatio, healthStatus };
+  // available_liquidity = availableFunds − pendingOutflows: what's truly free
+  // right now, after both locked reserves AND everything already queued to
+  // leave. Derived purely from numbers already computed above — no new
+  // balance fetch, nothing else is the source of truth for it. Kept
+  // unfloored here so a real shortfall (pending outflows exceeding what's
+  // available before reserves) can force healthStatus to "critical" even in
+  // the rare case liquidityRatio's own math wouldn't have caught it —
+  // reported/persisted value below is floored at 0, matching the existing
+  // availableFunds display convention.
+  const rawAvailableLiquidity = availableFunds - pendingOutflows;
+  if (rawAvailableLiquidity < 0) healthStatus = "critical";
+  const availableLiquidity = Math.max(0, rawAvailableLiquidity);
+
+  return { totalFloat, lockedReserves: lockedReservesTotal, availableFunds, availableLiquidity, pendingInflows, pendingOutflows, liquidityRatio, healthStatus };
 }
 
 // ── Snapshot — writes to health_snapshots + treasury_snapshots ────────────────
@@ -303,12 +382,13 @@ export async function snapshotTreasury(): Promise<TreasuryPosition> {
 
   await Promise.all([
     supabase.from("liquidity_health_snapshots").insert({
-      total_float:      pos.totalFloat,
-      total_reserves:   pos.lockedReserves,
-      pending_inflows:  pos.pendingInflows,
-      pending_outflows: pos.pendingOutflows,
-      liquidity_ratio:  pos.liquidityRatio,
-      status:           pos.healthStatus,
+      total_float:         pos.totalFloat,
+      total_reserves:      pos.lockedReserves,
+      pending_inflows:     pos.pendingInflows,
+      pending_outflows:    pos.pendingOutflows,
+      liquidity_ratio:     pos.liquidityRatio,
+      status:              pos.healthStatus,
+      available_liquidity: pos.availableLiquidity,
     }),
     supabase.from("treasury_snapshots").insert({
       org_id:              ORG_ID,
@@ -316,6 +396,7 @@ export async function snapshotTreasury(): Promise<TreasuryPosition> {
       reserved_funds:      pos.lockedReserves,
       pending_withdrawals: pos.pendingOutflows,
       liquidity_ratio:     pos.liquidityRatio,
+      available_liquidity: pos.availableLiquidity,
     }),
   ]);
 
@@ -344,6 +425,7 @@ async function computeDailyMetrics(pos: TreasuryPosition): Promise<void> {
     pending_withdrawals: pos.pendingOutflows,
     liquidity_ratio:     pos.liquidityRatio,
     stress_level:        stressLevel,
+    available_liquidity: pos.availableLiquidity,
   }, { onConflict: "org_id,date_bucket" });
 
   if (error) console.error("[TREASURY] liquidity_metrics upsert failed:", error.message);
@@ -394,10 +476,15 @@ async function generateIntelligence(pos: TreasuryPosition): Promise<void> {
   }
 
   if (pos.healthStatus === "stressed" || pos.healthStatus === "critical") {
+    const shortfall = pos.availableFunds - pos.pendingOutflows < 0;
     insights.push({
       driver_type:      "liquidity_warning",
       insight:          `Ratio ${pos.liquidityRatio.toFixed(2)} — ${pos.healthStatus.toUpperCase()}. ` +
-                        `Available: ₦${pos.availableFunds.toLocaleString()}. Consider pausing non-critical outflows.`,
+                        `Available: ₦${pos.availableFunds.toLocaleString()}, Available Liquidity (after pending outflows): ₦${pos.availableLiquidity.toLocaleString()}. ` +
+                        (shortfall
+                          ? `Pending outflows exceed available funds — a real shortfall, not just a low ratio. `
+                          : ``) +
+                        `Consider pausing non-critical outflows.`,
       confidence_score: 0.95,
     });
   }
@@ -445,11 +532,12 @@ export async function runTreasurySnapshot(): Promise<TreasuryPosition> {
       org_id:          ORG_ID,
       liquidity_ratio: pos.liquidityRatio,
       health_status:   pos.healthStatus,
-      total_float:     pos.totalFloat,
-      available_funds: pos.availableFunds,
-      locked_reserves: pos.lockedReserves,
-      pending_inflows: pos.pendingInflows,
-      pending_outflows: pos.pendingOutflows,
+      total_float:         pos.totalFloat,
+      available_funds:     pos.availableFunds,
+      available_liquidity: pos.availableLiquidity,
+      locked_reserves:     pos.lockedReserves,
+      pending_inflows:     pos.pendingInflows,
+      pending_outflows:    pos.pendingOutflows,
     },
   });
 

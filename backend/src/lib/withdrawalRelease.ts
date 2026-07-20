@@ -72,7 +72,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
   try {
     ledgerResult = await debitAccount({ accountId: account.id, transactionId, amount, description: narration, referenceType: "withdrawal" });
   } catch (ledgerErr) {
-    if (reserveId) await releaseSettlementReserve(reserveId);
+    if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
     await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
     throw new Error(ledgerErr instanceof Error ? ledgerErr.message : "Ledger error");
   }
@@ -87,7 +87,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
   }
 
   if (!vfdResult.success) {
-    if (reserveId) await releaseSettlementReserve(reserveId);
+    if (reserveId) await releaseSettlementReserve(reserveId, "provider_transfer_failed");
     const reversalId = uuidv4();
     try {
       await supabase.from("transactions").insert({
@@ -116,7 +116,10 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
         signalCore: "recovery", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId,
       }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
       await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
-      triggerLiquidityEvent({ eventType: "reversal_credit", amount, referenceId: transactionId, referenceType: "transaction" });
+      // No triggerLiquidityEvent here — same reasoning as /wallet/withdraw's
+      // own failure branch: withdrawal_processed never fired for this
+      // attempt (it only fires on success, below), so there's no prior float
+      // debit to reverse. See that route's comment for the full explanation.
     } catch (reversalErr) {
       console.error("CRITICAL: released withdrawal debit succeeded but reversal failed", { transactionId, userId: tx.initiated_by, amount, error: reversalErr });
       await supabase.from("transactions").update({ status: "failed", metadata: { ...meta, requiresManualReview: true, reversalFailed: true } }).eq("id", transactionId);
@@ -125,7 +128,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
     return { success: false, message: "Bank transfer failed after release. Funds have been reversed." };
   }
 
-  if (reserveId) await releaseSettlementReserve(reserveId);
+  if (reserveId) await releaseSettlementReserve(reserveId, "withdrawal_completed");
   await Promise.all([
     supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
     supabase.from("payment_references").insert({

@@ -119,6 +119,28 @@ import {
   getLedgerInvariants,
   getLatestInvariantStatus,
 } from "./lib/analytics";
+import {
+  runProductAnalytics,
+  getProductMetrics,
+  getFunnelMetrics,
+  getUserJourney,
+  createFunnel,
+  listFunnels,
+  setFunnelActive,
+} from "./lib/productAnalytics";
+import {
+  createExperiment,
+  listExperiments,
+  setExperimentStatus,
+  getExperimentResults,
+  runExperimentAnalytics,
+} from "./lib/experiments";
+import {
+  getPredictionAccuracy,
+  getUnresolvedPredictions,
+  getPredictionsForEntity,
+} from "./lib/predictions";
+import productAnalyticsRoutes from "./routes/productAnalytics";
 
 const app = express();
 const PORT = process.env.PORT ?? 3000;
@@ -613,6 +635,170 @@ app.get("/analytics/invariants/status", async (_req, res) => {
     res.json({ success: true, allOk, invariants: status });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invariant status" });
+  }
+});
+
+// ── Product Analytics (Layer 15 extension, admin only) ────────────────────────
+// GET  /analytics/product/metrics             — daily screen/feature usage
+// GET  /analytics/product/funnels             — list funnel definitions
+// POST /analytics/product/funnels             — create a funnel
+// PATCH /analytics/product/funnels/:id/active — enable/disable a funnel
+// GET  /analytics/product/funnels/:id/metrics — daily per-step results
+// GET  /analytics/product/journey/:userId     — one user's chronological product events
+// POST /analytics/product/run                 — manual trigger (also runs daily via scheduler)
+
+app.get("/analytics/product/metrics", async (req, res) => {
+  try {
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json({ success: true, metrics: await getProductMetrics(days) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch product metrics" });
+  }
+});
+
+app.get("/analytics/product/funnels", async (_req, res) => {
+  try {
+    res.json({ success: true, funnels: await listFunnels() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch funnels" });
+  }
+});
+
+app.post("/analytics/product/funnels", async (req, res) => {
+  const { name, description, steps } = req.body;
+  if (!name || !Array.isArray(steps) || steps.length === 0) {
+    res.status(400).json({ error: "name and a non-empty steps array are required" });
+    return;
+  }
+  try {
+    const funnelId = await createFunnel(name, description ?? null, steps);
+    res.status(201).json({ success: true, funnelId });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create funnel" });
+  }
+});
+
+app.patch("/analytics/product/funnels/:funnelId/active", async (req, res) => {
+  const { isActive } = req.body;
+  if (typeof isActive !== "boolean") {
+    res.status(400).json({ error: "isActive (boolean) is required" });
+    return;
+  }
+  try {
+    await setFunnelActive(req.params.funnelId, isActive);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update funnel" });
+  }
+});
+
+app.get("/analytics/product/funnels/:funnelId/metrics", async (req, res) => {
+  try {
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json({ success: true, metrics: await getFunnelMetrics(req.params.funnelId, days) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch funnel metrics" });
+  }
+});
+
+app.get("/analytics/product/journey/:userId", async (req, res) => {
+  try {
+    const limit = req.query.limit ? Number(req.query.limit) : 100;
+    res.json({ success: true, journey: await getUserJourney(req.params.userId, limit) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch user journey" });
+  }
+});
+
+app.post("/analytics/product/run", async (req, res) => {
+  try {
+    const result = await runProductAnalytics(req.body?.date);
+    res.json({ success: result.success, errors: result.errors });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Product analytics run failed" });
+  }
+});
+
+// ── Experiment Analytics (Layer 15 extension, admin only) ─────────────────────
+// Dormant infrastructure — no real experiment exists yet. See RECOMMENDATIONS.md.
+// GET  /analytics/experiments                    — list experiment registry
+// POST /analytics/experiments                    — create an experiment (starts in "draft")
+// PATCH /analytics/experiments/:id/status         — draft → running → completed → archived
+// GET  /analytics/experiments/:id/results         — daily per-variant conversion results
+
+app.get("/analytics/experiments", async (_req, res) => {
+  try {
+    res.json({ success: true, experiments: await listExperiments() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch experiments" });
+  }
+});
+
+app.post("/analytics/experiments", async (req, res) => {
+  const { name, description, variants, conversionEventType } = req.body;
+  if (!name || !Array.isArray(variants) || variants.length === 0 || !conversionEventType) {
+    res.status(400).json({ error: "name, a non-empty variants array, and conversionEventType are required" });
+    return;
+  }
+  try {
+    const experimentId = await createExperiment({ name, description, variants, conversionEventType });
+    res.status(201).json({ success: true, experimentId });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Failed to create experiment" });
+  }
+});
+
+app.patch("/analytics/experiments/:experimentId/status", async (req, res) => {
+  const { status } = req.body;
+  if (!["draft", "running", "completed", "archived"].includes(status)) {
+    res.status(400).json({ error: "status must be draft, running, completed, or archived" });
+    return;
+  }
+  try {
+    await setExperimentStatus(req.params.experimentId, status);
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update experiment status" });
+  }
+});
+
+app.get("/analytics/experiments/:experimentId/results", async (req, res) => {
+  try {
+    const days = req.query.days ? Number(req.query.days) : 30;
+    res.json({ success: true, results: await getExperimentResults(req.params.experimentId, days) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch experiment results" });
+  }
+});
+
+// ── Prediction Intelligence (Layer 15 extension, admin only) ──────────────────
+// GET /analytics/predictions/accuracy/:predictionType — accuracy trend over time
+// GET /analytics/predictions/unresolved               — open predictions awaiting an outcome
+// GET /analytics/predictions/entity/:entityType/:entityId — prediction history for one entity
+
+app.get("/analytics/predictions/accuracy/:predictionType", async (req, res) => {
+  try {
+    const days = req.query.days ? Number(req.query.days) : 90;
+    res.json({ success: true, accuracy: await getPredictionAccuracy(req.params.predictionType, days) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch prediction accuracy" });
+  }
+});
+
+app.get("/analytics/predictions/unresolved", async (req, res) => {
+  try {
+    const predictionType = req.query.predictionType as string | undefined;
+    res.json({ success: true, predictions: await getUnresolvedPredictions(predictionType) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch unresolved predictions" });
+  }
+});
+
+app.get("/analytics/predictions/entity/:entityType/:entityId", async (req, res) => {
+  try {
+    res.json({ success: true, predictions: await getPredictionsForEntity(req.params.entityType, req.params.entityId) });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch entity predictions" });
   }
 });
 
@@ -1123,6 +1309,7 @@ app.use("/auth", authRoutes);
 app.use("/wallet", walletRoutes);
 app.use("/groups", groupRoutes);
 app.use("/utilities", utilitiesRoutes);
+app.use("/product-analytics", productAnalyticsRoutes);
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);

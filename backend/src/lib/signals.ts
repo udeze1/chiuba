@@ -15,6 +15,31 @@ export const RULES = {
   DATA_PURCHASE:         "a1b2c3d4-0009-0000-0000-000000000009",
   DEPOSIT_FAILED:        "a1b2c3d4-0010-0000-0000-000000000010",
   TRANSFER_FAILED:       "a1b2c3d4-0011-0000-0000-000000000011",
+  // Layer 16 review — admin freeze/unfreeze/dissolve previously emitted an
+  // event (notifications) and an admin_actions row (audit) but never a
+  // signal, leaving these real events invisible to Trust/Behavioral
+  // Intelligence. See migration 20260806_admin_action_rule_definitions.sql.
+  ADMIN_ACCOUNT_FROZEN:   "a1b2c3d4-0012-0000-0000-000000000012",
+  ADMIN_ACCOUNT_UNFROZEN: "a1b2c3d4-0013-0000-0000-000000000013",
+  ADMIN_GROUP_FROZEN:     "a1b2c3d4-0014-0000-0000-000000000014",
+  ADMIN_GROUP_UNFROZEN:   "a1b2c3d4-0015-0000-0000-000000000015",
+  ADMIN_GROUP_DISSOLVED:  "a1b2c3d4-0016-0000-0000-000000000016",
+  // Extends the same fix to every other admin decision that changes a
+  // user's financial identity, risk, compliance, or dispute standing — not
+  // just freeze/unfreeze/dissolve. See migration
+  // 20260807b_admin_signal_rule_definitions.sql.
+  ADMIN_KYC_APPROVED:       "a1b2c3d4-0017-0000-0000-000000000017",
+  ADMIN_KYC_REJECTED:       "a1b2c3d4-0018-0000-0000-000000000018",
+  ADMIN_AML_CASE_CLEARED:   "a1b2c3d4-0019-0000-0000-000000000019",
+  ADMIN_FRAUD_FLAG_RESOLVED: "a1b2c3d4-0020-0000-0000-000000000020",
+  ADMIN_DISPUTE_RESOLVED:   "a1b2c3d4-0021-0000-0000-000000000021",
+  ADMIN_RISK_FLAG_CREATED:  "a1b2c3d4-0022-0000-0000-000000000022",
+  ADMIN_RISK_FLAG_RESOLVED: "a1b2c3d4-0023-0000-0000-000000000023",
+  // Group standing change, not admin-decision-specific — covers both the
+  // manual admin trigger and the future automated detection job (both call
+  // groupMembership.ts's removeDefaultingMember()). See migration
+  // 20260807c_member_removed_rule_definition.sql.
+  MEMBER_REMOVED_FOR_DEFAULT: "a1b2c3d4-0024-0000-0000-000000000024",
 } as const;
 
 // Maximum same-core signals per user per calendar day before saturation kicks in.

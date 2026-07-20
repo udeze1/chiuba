@@ -253,6 +253,31 @@ async function computeWindowCapacity(
 
   const idempotencyKey = `${userId}:${windowType}:${wEnd.toISOString().slice(0, 10)}`;
 
+  // ── Audit & explainability ─────────────────────────────────────────────────
+  // Unlike behavioral_metrics, this doesn't need a per-entry array to be
+  // reproducible — ledger_entries are hash-chained and trigger-protected
+  // against UPDATE/DELETE (frozen Wallet & Ledger hardening), so re-querying
+  // this exact window will always return the same entries. This snapshot
+  // exists so a historical row can be explained from one query, without
+  // re-running the aggregation code.
+  const inputsSnapshot = {
+    total_inflow: totalInflow,
+    total_outflow: totalOutflow,
+    net_cashflow: netCashflow,
+    cashflow_ratio: cashflowRatio,
+    inflow_mean: inflowMean,
+    inflow_std: inflowStd,
+    outflow_mean: outflowMean,
+    outflow_std: outflowStd,
+    peak_inflow: peakInflow,
+    peak_outflow: peakOutflow,
+    credit_count: credits.length,
+    debit_count: debits.length,
+    window_start: wStart.toISOString(),
+    window_end: wEnd.toISOString(),
+    computed_at: wEnd.toISOString(),
+  };
+
   const row = {
     user_id: userId,
     window_type: windowType,
@@ -299,6 +324,7 @@ async function computeWindowCapacity(
     last_transaction_at: inWindow[0]?.created_at ?? null,
     idempotency_key: idempotencyKey,
     updated_at: wEnd.toISOString(),
+    inputs_snapshot: inputsSnapshot,
   };
 
   const { data: existing } = await supabase

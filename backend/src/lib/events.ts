@@ -53,6 +53,8 @@ type EventType =
   // Support
   | "support_ticket_created" | "support_ticket_replied"
   | "support_ticket_status_updated" | "support_ticket_resolved"
+  | "support_ticket_assigned" | "support_ticket_escalated"
+  | "support_ticket_reopened" | "support_ticket_sla_breached"
   // Fees & emergency fund
   | "fee_deducted" | "fee_reversed"
   | "emergency_fund_requested" | "emergency_fund_approved"  | "emergency_fund_rejected"

@@ -33,6 +33,7 @@ import groupRoutes from "./routes/groups";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
 import supportRoutes from "./routes/support";
+import notificationRoutes from "./routes/notifications";
 import referralRoutes from "./routes/referrals";
 import webhookRoutes from "./routes/webhooks";
 import { paymentProvider } from "./lib/payments";
@@ -1313,6 +1314,7 @@ app.use("/product-analytics", productAnalyticsRoutes);
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);
+app.use("/notifications", authMiddleware, notificationRoutes);
 app.use("/referrals", referralRoutes);
 // Provider webhooks — authenticated by request signature (see webhooks.ts),
 // never by user JWT. The caller is the payment provider, not a CHiUBA user.

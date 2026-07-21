@@ -168,6 +168,13 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "withdrawal_completed": // INFERRED payload shape
       return { userId: event.aggregate_id, canonicalEventId: "MM-06", templateVariables: { amount: fmtAmount(event.amount) } };
     case "withdrawal_reversed": // INFERRED payload shape
+      // Also covers admin-initiated reversals (admin.ts reuses this same
+      // event_type for any transaction type) — deliberate, already decided:
+      // WHAT_NOT_DONE_YET.md's MM-19 row explicitly marks this "Not
+      // applicable," reasoning that MM-07's generic copy already covers an
+      // admin reversal well enough and a separate MM-19 path isn't worth the
+      // added complexity. Considered "fixing" this during the Notification
+      // Inbox pass before finding that prior decision — reverted, not a bug.
       return { userId: event.aggregate_id, canonicalEventId: "MM-07", templateVariables: { amount: fmtAmount(event.amount) } };
     case "withdrawal_manual_review_required":
       return { userId: event.aggregate_id, canonicalEventId: "MM-08", templateVariables: { amount: fmtAmount(event.amount) } };

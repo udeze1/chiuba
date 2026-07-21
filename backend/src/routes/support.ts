@@ -1,14 +1,15 @@
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
-import { logAdminAction } from "../lib/security";
+import { logAdminAction, hasPermission } from "../lib/security";
 import { emitEvent } from "../lib/events";
+import { emitSignal, RULES } from "../lib/signals";
 import {
   isValidTransition, getValidNextStatuses,
   scorePriority, routeToTeam,
   computeTicketSLA, getSLADashboard,
   checkFraudAutoEscalation, getAgentWorkload,
-  validateAttachmentOwnership,
+  validateAttachmentOwnership, signAttachmentUrls,
 } from "../lib/supportIntelligence";
 
 // ── Layer 17 — Customer Support System ────────────────────────────────────────
@@ -181,7 +182,7 @@ router.post("/tickets", async (req, res) => {
       eventType: "support_ticket_created",
       aggregateId: req.userId!,
       aggregateType: "user",
-      payload: { ticketRef },
+      payload: { ticketRef, ticketId: ticket.id },
       initiatedBy: req.userId,
       source: "support",
     });
@@ -262,11 +263,16 @@ router.get("/tickets/:ticketId", async (req, res) => {
       computeTicketSLA({ ticketId, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at! }),
     ]);
 
+    // ticket-attachments is a private bucket — file_url stores a storage
+    // path, never a resolvable URL. Exchange for a fresh 15-minute signed URL
+    // on every read rather than returning the stored path as-is.
+    const attachments = await signAttachmentUrls(attachmentsRes.data ?? []);
+
     res.json({
       success:     true,
       ticket:      { ...ticket, ref: `#${generateTicketRef(ticket.id, ticket.created_at!)}`, displayStatus: formatDisplayStatus(ticket.status) },
       messages:    messagesRes.data ?? [],
-      attachments: attachmentsRes.data ?? [],
+      attachments,
       chargeback:  chargebackRes.data ?? null,
       sla,
     });
@@ -324,6 +330,17 @@ router.post("/tickets/:ticketId/messages", async (req, res) => {
         status:     "open",
         updated_at: new Date().toISOString(),
       }).eq("id", ticketId);
+
+      // SC-03 (Internal — notifies the assigned agent, never the ticket
+      // owner; the reply itself is what the user experiences).
+      await emitEvent({
+        eventType: "support_ticket_reopened",
+        aggregateId: req.userId!,
+        aggregateType: "user",
+        payload: { ticketId },
+        initiatedBy: req.userId,
+        source: "support",
+      });
     } else {
       await supabase.from("support_tickets").update({ updated_at: new Date().toISOString() }).eq("id", ticketId);
     }
@@ -523,12 +540,13 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
     const t = ticketRes.data;
     // A. Compute SLA for admin view
     const sla = await computeTicketSLA({ ticketId, priority: t.priority, status: t.status, createdAt: t.created_at! });
+    const attachments = await signAttachmentUrls(attachmentsRes.data ?? []);
 
     res.json({
       success:           true,
       ticket:            { ...t, ref: `#${generateTicketRef(t.id, t.created_at!)}`, displayStatus: formatDisplayStatus(t.status) },
       messages:          messagesRes.data ?? [],
-      attachments:       attachmentsRes.data ?? [],
+      attachments,
       escalations:       escalationsRes.data ?? [],
       chargeback:        chargebackRes.data ?? null,
       assignmentHistory: assignmentHistoryRes.data ?? [],  // C.
@@ -541,6 +559,10 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
 
 // PATCH /support/admin/tickets/:ticketId/status — move ticket through lifecycle
 router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_support")) {
+    res.status(403).json({ error: "Missing permission: manage_support" });
+    return;
+  }
   const { ticketId } = req.params;
   const { status, note } = req.body as { status: string; note?: string };
 
@@ -596,7 +618,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
       eventType: status === "resolved" ? "support_ticket_resolved" : "support_ticket_status_updated",
       aggregateId: ticket.user_id,
       aggregateType: "user",
-      payload: { ticketRef, status },
+      payload: { ticketRef, status, ticketId },
       initiatedBy: req.userId,
       source: "support",
     });
@@ -619,6 +641,10 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
 
 // PATCH /support/admin/tickets/:ticketId/assign — assign to a support agent
 router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_support")) {
+    res.status(403).json({ error: "Missing permission: manage_support" });
+    return;
+  }
   const { ticketId } = req.params;
   const { agentId } = req.body as { agentId: string };
 
@@ -628,11 +654,32 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
   }
 
   try {
+    const { data: ticket } = await supabase
+      .from("support_tickets")
+      .select("user_id")
+      .eq("id", ticketId)
+      .maybeSingle();
+
+    if (!ticket) {
+      res.status(404).json({ error: "Ticket not found" });
+      return;
+    }
+
     await supabase.from("support_tickets").update({
       assigned_to: agentId,
       status:      "in_progress",
       updated_at:  new Date().toISOString(),
     }).eq("id", ticketId);
+
+    // SC-06 (Internal — notifies the assigned agent, never the ticket owner).
+    await emitEvent({
+      eventType: "support_ticket_assigned",
+      aggregateId: ticket.user_id,
+      aggregateType: "user",
+      payload: { ticketId, agentId },
+      initiatedBy: req.userId,
+      source: "support",
+    });
 
     await logAdminAction({
       actorId: req.userId, actionType: "assign_ticket",
@@ -648,6 +695,10 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
 
 // POST /support/admin/tickets/:ticketId/messages — agent reply
 router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_support")) {
+    res.status(403).json({ error: "Missing permission: manage_support" });
+    return;
+  }
   const { ticketId } = req.params;
   const { message } = req.body as { message: string };
 
@@ -696,7 +747,7 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
       eventType: "support_ticket_replied",
       aggregateId: ticket.user_id,
       aggregateType: "user",
-      payload: { ticketRef: generateTicketRef(ticket.id, ticket.created_at!) },
+      payload: { ticketRef: generateTicketRef(ticket.id, ticket.created_at!), ticketId: ticket.id },
       initiatedBy: req.userId,
       source: "support",
     });
@@ -709,6 +760,10 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
 
 // POST /support/admin/tickets/:ticketId/escalate — escalate to a specialist team
 router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_support")) {
+    res.status(403).json({ error: "Missing permission: manage_support" });
+    return;
+  }
   const { ticketId } = req.params;
   const { reason, fromTeam, toTeam } = req.body as {
     reason: string; fromTeam?: string; toTeam?: string;
@@ -722,7 +777,7 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
   try {
     const { data: ticket } = await supabase
       .from("support_tickets")
-      .select("id, status, ticket_type")
+      .select("id, status, ticket_type, user_id")
       .eq("id", ticketId)
       .maybeSingle();
 
@@ -751,6 +806,18 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
       priority:   "high",
       updated_at: new Date().toISOString(),
     }).eq("id", ticketId);
+
+    // SC-07 (Internal — notifies the receiving specialist team, never the
+    // ticket owner; a generic escalation is an operational routing decision,
+    // not evidence about the user, so it correctly emits no behavioral signal).
+    await emitEvent({
+      eventType: "support_ticket_escalated",
+      aggregateId: ticket.user_id,
+      aggregateType: "user",
+      payload: { ticketId, fromTeam: fromTeam ?? "support", toTeam: toTeam ?? "escalations", reason },
+      initiatedBy: req.userId,
+      source: "support",
+    });
 
     await logAdminAction({
       actorId: req.userId, actionType: "escalate_ticket",
@@ -788,6 +855,10 @@ router.get("/admin/chargebacks", async (req, res) => {
 
 // POST /support/admin/chargebacks — manually open a chargeback for any transaction
 router.post("/admin/chargebacks", async (req, res) => {
+  if (!hasPermission(req.adminRole, "resolve_chargebacks")) {
+    res.status(403).json({ error: "Missing permission: resolve_chargebacks" });
+    return;
+  }
   const { transactionId, ticketId, notes } = req.body as {
     transactionId: string; ticketId?: string; notes?: string;
   };
@@ -867,6 +938,10 @@ router.post("/admin/chargebacks", async (req, res) => {
 
 // PATCH /support/admin/chargebacks/:caseId/resolve — close a chargeback case
 router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "resolve_chargebacks")) {
+    res.status(403).json({ error: "Missing permission: resolve_chargebacks" });
+    return;
+  }
   const { caseId } = req.params;
   const { resolution, notes } = req.body as { resolution: "refunded" | "denied" | "closed"; notes: string };
 
@@ -903,12 +978,18 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
       resolved_by:      req.userId,
     }).eq("id", caseId);
 
-    // If ticket is linked, also resolve the ticket
+    // If ticket is linked, also resolve the ticket. Previously this cascaded
+    // via a raw update() that bypassed PATCH /admin/tickets/:id/status
+    // entirely — no emitEvent() ever fired, so the ticket owner never got
+    // their "ticket resolved" notification (SC-05) even though their ticket
+    // really was resolved. Fixed to emit the same event that route emits.
     if (chargeback.ticket_id) {
-      await supabase.from("support_tickets").update({
-        status:     "resolved",
-        updated_at: new Date().toISOString(),
-      }).eq("id", chargeback.ticket_id);
+      const { data: resolvedTicket } = await supabase
+        .from("support_tickets")
+        .update({ status: "resolved", updated_at: new Date().toISOString() })
+        .eq("id", chargeback.ticket_id)
+        .select("id, user_id, created_at")
+        .single();
 
       await supabase.from("ticket_messages").insert({
         org_id:      ORG_ID,
@@ -917,6 +998,36 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
         sender_type: "agent",
         message:     `Chargeback case resolved: ${resolution}. ${notes}`,
       });
+
+      if (resolvedTicket) {
+        const resolvedEvent = await emitEvent({
+          eventType: "support_ticket_resolved",
+          aggregateId: resolvedTicket.user_id,
+          aggregateType: "user",
+          payload: { ticketRef: generateTicketRef(resolvedTicket.id, resolvedTicket.created_at!), status: "resolved", ticketId: resolvedTicket.id },
+          initiatedBy: req.userId,
+          source: "support",
+        });
+
+        // Only "denied" is a real signal about the user's own behavior — see
+        // RULES.CHARGEBACK_DENIED comment in signals.ts. "refunded" confirms
+        // the platform/provider was at fault, not the user; "closed" is
+        // ambiguous/withdrawn. Neither emits a signal.
+        if (resolution === "denied") {
+          emitSignal({
+            userId: resolvedTicket.user_id,
+            eventId: resolvedEvent.id,
+            eventType: "support_ticket_resolved",
+            ruleId: RULES.CHARGEBACK_DENIED,
+            signalCore: "reliability",
+            rawSignal: -0.3,
+            signalDirection: "negative",
+            intentClass: "neutral",
+            productType: "daily_utilities",
+            transactionId: chargeback.transaction_id,
+          }).catch(err => console.error("[SIGNAL] chargeback_denied failed:", (err as Error).message));
+        }
+      }
     }
 
     await logAdminAction({

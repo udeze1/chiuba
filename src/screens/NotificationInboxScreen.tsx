@@ -1,11 +1,13 @@
-import { useState } from "react";
-import { View, Text, TouchableOpacity, ScrollView } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator, NativeSyntheticEvent, NativeScrollEvent } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useFocusEffect } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
+import { apiRequest, ApiError } from "../lib/apiClient";
 
 type NotifType =
   | "auto-debit"
@@ -18,97 +20,116 @@ type NotifType =
   | "transfer-received"
   | "system";
 
+type DeepLink =
+  | { screen: "GroupDashboard"; params: { groupId: string } }
+  | { screen: "EmergencyFund"; params: { groupId: string } }
+  | { screen: "TicketDetail"; params: { ticketId: string } }
+  | { screen: "Activity"; params: { initialFilter?: string } }
+  | { screen: "BvnNin" }
+  | null;
+
 type Notification = {
   id: string;
   type: NotifType;
   title: string;
   body: string;
   time: string;
+  createdAt: string;
   read: boolean;
+  deepLink: DeepLink;
 };
 
-const NOTIFICATIONS: Notification[] = [
-  {
-    id: "n1",
-    type: "low-balance",
-    title: "Top up soon",
-    body: "Your next debit is Mar 31. Add ₦5,000 before then to avoid a missed contribution.",
-    time: "2 mins ago",
-    read: false,
-  },
-  {
-    id: "n-tr1",
-    type: "transfer-received",
-    title: "₦50,000 received",
-    body: "John Chidi sent you money. It's in your CHiUBA wallet now.",
-    time: "1 hour ago",
-    read: false,
-  },
-  {
-    id: "n-tr2",
-    type: "transfer-sent",
-    title: "₦25,000 sent",
-    body: "Your transfer to Ada Nwosu (Zenith Bank) was successful.",
-    time: "Today, 08:45 AM",
-    read: false,
-  },
-  {
-    id: "n2",
-    type: "auto-debit",
-    title: "₦5,000 contributed",
-    body: "Your Week 4 contribution went through. Ogbete Market Traders.",
-    time: "3 days ago",
-    read: false,
-  },
-  {
-    id: "n3",
-    type: "emergency",
-    title: "Payout protected",
-    body: "Ada missed her slot but the Emergency Fund stepped in. Chidi got paid on time.",
-    time: "3 days ago",
-    read: true,
-  },
-  {
-    id: "n4",
-    type: "payout",
-    title: "₦50,000 is yours",
-    body: "Your turn arrived. The money is in your CHiUBA wallet.",
-    time: "1 week ago",
-    read: true,
-  },
-  {
-    id: "n5",
-    type: "bonus",
-    title: "Bonus distributed",
-    body: "₦900 landed in your wallet. Your Cycle 3 loyalty reward from the Emergency Fund.",
-    time: "2 weeks ago",
-    read: true,
-  },
-  {
-    id: "n6",
-    type: "group",
-    title: "Your group is full",
-    body: "Ogbete Market Traders now has 10 members. The cycle begins Feb 15.",
-    time: "3 weeks ago",
-    read: true,
-  },
-  {
-    id: "n7",
-    type: "auto-debit",
-    title: "₦5,000 contributed",
-    body: "Your Week 3 contribution went through. Ogbete Market Traders.",
-    time: "4 weeks ago",
-    read: true,
-  },
-  {
-    id: "n8",
-    type: "system",
-    title: "Welcome to CHiUBA",
-    body: "You joined your first group. Every contribution builds something real.",
-    time: "1 month ago",
-    read: true,
-  },
-];
+type ApiNotification = {
+  id: string;
+  canonicalEventId: string;
+  category: string;
+  priority: string | null;
+  title: string;
+  body: string;
+  read: boolean;
+  readAt: string | null;
+  createdAt: string;
+  deepLink: DeepLink;
+};
+
+type NotificationsResponse = {
+  notifications: ApiNotification[];
+  total: number;
+  unreadCount: number;
+  page: number;
+  limit: number;
+};
+
+// ── Canonical event ID / category → display type ────────────────────────────
+// The 9 visual types below were hand-designed for specific real scenarios —
+// this maps the ~130 real canonical event IDs onto them rather than inventing
+// new icons, per "do not redesign, reuse the correct icon for each type."
+const ID_TYPE_OVERRIDES: Record<string, NotifType> = {
+  "MM-01": "transfer-received", "MM-03": "transfer-sent", "MM-04": "transfer-received", "MM-06": "transfer-sent",
+  "GS-19": "emergency", "GS-20": "emergency", "GS-21": "emergency", "GS-22": "emergency", "GS-23": "emergency", "GS-24": "emergency",
+  "RL-05": "emergency", "RL-06": "emergency",
+  "RW-01": "bonus", "RW-02": "bonus", "RW-03": "bonus", "RW-04": "bonus", "RW-05": "bonus", "RW-06": "bonus", "RW-07": "bonus",
+};
+
+const CATEGORY_TYPE_FALLBACK: Record<string, NotifType> = {
+  group_contributions:  "auto-debit",
+  payouts:               "payout",
+  group_activity:         "group",
+  low_balance:            "low-balance",
+  transaction_alerts:     "system",
+  security_alerts:        "low-balance", // reuses the warning visual — no dedicated alert icon exists in this set
+  monthly_statements:     "system",
+  receipts:               "system",
+  promotions:             "bonus",
+  account_verification:   "system",
+  support_updates:        "system",
+};
+
+function inferNotifType(canonicalEventId: string, category: string | null): NotifType {
+  return ID_TYPE_OVERRIDES[canonicalEventId] ?? CATEGORY_TYPE_FALLBACK[category ?? ""] ?? "system";
+}
+
+// ── Relative time, matching this screen's existing free-text style exactly ──
+function formatRelativeTime(iso: string): string {
+  const date = new Date(iso);
+  const now = new Date();
+  const diffMs = now.getTime() - date.getTime();
+  const diffMin = Math.floor(diffMs / 60000);
+
+  if (diffMin < 1) return "Just now";
+  if (diffMin < 60) return `${diffMin} min${diffMin === 1 ? "" : "s"} ago`;
+
+  const isToday = date.toDateString() === now.toDateString();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
+  const isYesterday = date.toDateString() === yesterday.toDateString();
+  const timeLabel = date.toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit" });
+
+  if (isToday) return `Today, ${timeLabel}`;
+  if (isYesterday) return `Yesterday, ${timeLabel}`;
+
+  const diffDays = Math.floor(diffMs / 86400000);
+  if (diffDays < 7) return `${diffDays} day${diffDays === 1 ? "" : "s"} ago`;
+
+  const diffWeeks = Math.floor(diffDays / 7);
+  if (diffWeeks < 5) return `${diffWeeks} week${diffWeeks === 1 ? "" : "s"} ago`;
+
+  const diffMonths = Math.floor(diffDays / 30);
+  return `${diffMonths} month${diffMonths === 1 ? "" : "s"} ago`;
+}
+
+function mapApiToNotification(n: ApiNotification): Notification {
+  return {
+    id: n.id,
+    type: inferNotifType(n.canonicalEventId, n.category),
+    title: n.title,
+    body: n.body,
+    time: formatRelativeTime(n.createdAt),
+    createdAt: n.createdAt,
+    read: n.read,
+    deepLink: n.deepLink,
+  };
+}
 
 // Category colors are a fixed legend; types that already reused the app's own
 // brand green (auto-debit, emergency, transfer-received, system) tie to the
@@ -139,14 +160,27 @@ function typeConfig(type: NotifType, tokens: ThemeTokens): {
   }
 }
 
-const TODAY_IDS = ["n1", "n-tr1", "n-tr2"];
-const YESTERDAY_IDS = ["n2", "n3"];
-const EARLIER_IDS = ["n4", "n5", "n6", "n7", "n8"];
+function groupByDate(notifications: Notification[]): Record<string, Notification[]> {
+  const now = new Date();
+  const yesterday = new Date(now);
+  yesterday.setDate(now.getDate() - 1);
 
-function NotifCard({ notif, tokens }: { notif: Notification; tokens: ThemeTokens }) {
+  const groups: Record<string, Notification[]> = { Today: [], Yesterday: [], Earlier: [] };
+  for (const n of notifications) {
+    const d = new Date(n.createdAt);
+    if (d.toDateString() === now.toDateString()) groups.Today.push(n);
+    else if (d.toDateString() === yesterday.toDateString()) groups.Yesterday.push(n);
+    else groups.Earlier.push(n);
+  }
+  return groups;
+}
+
+function NotifCard({ notif, tokens, onPress }: { notif: Notification; tokens: ThemeTokens; onPress: () => void }) {
   const cfg = typeConfig(notif.type, tokens);
   return (
-    <View
+    <TouchableOpacity
+      activeOpacity={notif.deepLink ? 0.7 : 1}
+      onPress={onPress}
       style={{
         flexDirection: "row",
         paddingVertical: 16,
@@ -197,7 +231,7 @@ function NotifCard({ notif, tokens }: { notif: Notification; tokens: ThemeTokens
         </View>
         <Text style={[typography.secondaryBody, { lineHeight: 19, color: tokens.textSecondary }]}>{notif.body}</Text>
       </View>
-    </View>
+    </TouchableOpacity>
   );
 }
 
@@ -211,22 +245,102 @@ function SectionLabel({ label, tokens }: { label: string; tokens: ThemeTokens })
   );
 }
 
+const POLL_INTERVAL_MS = 25000;
+
 export function NotificationInboxScreen({
   navigation,
 }: RootStackScreenProps<"NotificationInbox">) {
   const { tokens } = useTheme();
-  const [notifications, setNotifications] = useState(NOTIFICATIONS);
+  const [notifications, setNotifications] = useState<Notification[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const loadingMoreRef = useRef(false);
+
+  const load = useCallback(async (targetPage: number, append: boolean) => {
+    if (!append) { setLoading(true); setError(null); }
+    try {
+      const res = await apiRequest<NotificationsResponse>(`/notifications?page=${targetPage}&limit=20`);
+      const mapped = res.notifications.map(mapApiToNotification);
+      setNotifications(prev => (append ? [...prev, ...mapped] : mapped));
+      setHasMore(targetPage * res.limit < res.total);
+      setPage(targetPage);
+    } catch (err) {
+      if (!append) setError(err instanceof ApiError ? err.message : "Couldn't load notifications. Check your connection.");
+    } finally {
+      setLoading(false);
+      setLoadingMore(false);
+      loadingMoreRef.current = false;
+    }
+  }, []);
+
+  // Refetch on focus (a reply/transfer/payout elsewhere should show up
+  // without a manual pull — same pattern as MyTicketsScreen/TicketDetailScreen)
+  // plus a light poll while the screen stays open. No websocket/Realtime lane
+  // exists in this app (confirmed: no @supabase/supabase-js dependency, and
+  // Realtime isn't even enabled on these tables at the database level) — this
+  // is the same "cron/poll over a persistent connection" tradeoff
+  // notificationQueue.ts itself already makes for dispatch, just on the read
+  // side instead.
+  useFocusEffect(
+    useCallback(() => {
+      load(1, false);
+      const interval = setInterval(() => load(1, false), POLL_INTERVAL_MS);
+      return () => clearInterval(interval);
+    }, [load])
+  );
 
   const unreadCount = notifications.filter((n) => !n.read).length;
 
-  const markAllRead = () =>
+  const markAllRead = async () => {
     setNotifications((prev) => prev.map((n) => ({ ...n, read: true })));
-
-  const grouped = {
-    Today: notifications.filter((n) => TODAY_IDS.includes(n.id)),
-    Yesterday: notifications.filter((n) => YESTERDAY_IDS.includes(n.id)),
-    Earlier: notifications.filter((n) => EARLIER_IDS.includes(n.id)),
+    try {
+      await apiRequest("/notifications/read-all", { method: "POST" });
+    } catch {
+      // Local state already reflects the intent; a background sync failure
+      // here will correct itself on the next focus/poll refetch.
+    }
   };
+
+  const handleNotifPress = async (notif: Notification) => {
+    if (!notif.read) {
+      setNotifications((prev) => prev.map((n) => (n.id === notif.id ? { ...n, read: true } : n)));
+      apiRequest(`/notifications/${notif.id}/read`, { method: "POST" }).catch(() => {});
+    }
+    if (!notif.deepLink) return;
+    switch (notif.deepLink.screen) {
+      case "GroupDashboard":
+        navigation.navigate("GroupDashboard", notif.deepLink.params);
+        break;
+      case "EmergencyFund":
+        navigation.navigate("EmergencyFund", notif.deepLink.params);
+        break;
+      case "TicketDetail":
+        navigation.navigate("TicketDetail", notif.deepLink.params);
+        break;
+      case "Activity":
+        navigation.navigate("MainTabs", { screen: "Activity", params: undefined });
+        break;
+      case "BvnNin":
+        navigation.navigate("BvnNin");
+        break;
+    }
+  };
+
+  const handleScroll = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
+    if (loadingMoreRef.current || !hasMore || loading) return;
+    const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
+    const distanceFromBottom = contentSize.height - contentOffset.y - layoutMeasurement.height;
+    if (distanceFromBottom < 200) {
+      loadingMoreRef.current = true;
+      setLoadingMore(true);
+      load(page + 1, true);
+    }
+  };
+
+  const grouped = useMemo(() => groupByDate(notifications), [notifications]);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.surface }}>
@@ -264,44 +378,75 @@ export function NotificationInboxScreen({
         )}
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} style={{ backgroundColor: tokens.surface }}>
-        {Object.entries(grouped).map(([label, items]) =>
-          items.length > 0 ? (
-            <View key={label}>
-              <SectionLabel label={label} tokens={tokens} />
-              {items.map((n) => (
-                <NotifCard key={n.id} notif={n} tokens={tokens} />
-              ))}
-            </View>
-          ) : null
-        )}
+      {loading ? (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+          <ActivityIndicator color={tokens.primary} />
+        </View>
+      ) : error ? (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", paddingHorizontal: 32 }}>
+          <Ionicons name="cloud-offline-outline" size={40} color={tokens.disabled} />
+          <Text style={[typography.cardTitle, { marginTop: 16, color: tokens.textSecondary, textAlign: "center" }]}>
+            {error}
+          </Text>
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => load(1, false)}
+            style={{ marginTop: 16, paddingHorizontal: 20, paddingVertical: 10, borderRadius: 999, backgroundColor: tokens.primary }}
+          >
+            <Text style={[typography.button, { color: tokens.onPrimary }]}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          style={{ backgroundColor: tokens.surface }}
+          onScroll={handleScroll}
+          scrollEventThrottle={200}
+        >
+          {Object.entries(grouped).map(([label, items]) =>
+            items.length > 0 ? (
+              <View key={label}>
+                <SectionLabel label={label} tokens={tokens} />
+                {items.map((n) => (
+                  <NotifCard key={n.id} notif={n} tokens={tokens} onPress={() => handleNotifPress(n)} />
+                ))}
+              </View>
+            ) : null
+          )}
 
-        {notifications.length === 0 && (
-          <View style={{ alignItems: "center", paddingTop: 80, paddingHorizontal: 40 }}>
-            <View
-              style={{
-                width: 72,
-                height: 72,
-                borderRadius: 36,
-                backgroundColor: tokens.card,
-                alignItems: "center",
-                justifyContent: "center",
-                marginBottom: 20,
-              }}
-            >
-              <Ionicons name="notifications-outline" size={32} color={tokens.primary} />
+          {notifications.length === 0 && (
+            <View style={{ alignItems: "center", paddingTop: 80, paddingHorizontal: 40 }}>
+              <View
+                style={{
+                  width: 72,
+                  height: 72,
+                  borderRadius: 36,
+                  backgroundColor: tokens.card,
+                  alignItems: "center",
+                  justifyContent: "center",
+                  marginBottom: 20,
+                }}
+              >
+                <Ionicons name="notifications-outline" size={32} color={tokens.primary} />
+              </View>
+              <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.textPrimary, marginBottom: 8 }]}>
+                You're all caught up
+              </Text>
+              <Text style={[typography.body, { textAlign: "center", lineHeight: 22, color: tokens.textSecondary }]}>
+                When something happens in your group or wallet, it shows up here.
+              </Text>
             </View>
-            <Text style={[typography.screenTitle, { fontSize: 18, color: tokens.textPrimary, marginBottom: 8 }]}>
-              You're all caught up
-            </Text>
-            <Text style={[typography.body, { textAlign: "center", lineHeight: 22, color: tokens.textSecondary }]}>
-              When something happens in your group or wallet, it shows up here.
-            </Text>
-          </View>
-        )}
+          )}
 
-        <View style={{ height: 40 }} />
-      </ScrollView>
+          {loadingMore && (
+            <View style={{ paddingVertical: 20, alignItems: "center" }}>
+              <ActivityIndicator color={tokens.primary} size="small" />
+            </View>
+          )}
+
+          <View style={{ height: 40 }} />
+        </ScrollView>
+      )}
     </SafeAreaView>
   );
 }

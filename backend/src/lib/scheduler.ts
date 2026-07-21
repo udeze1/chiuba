@@ -19,6 +19,8 @@ import { runReconciliation, cleanupAbandonedReconciliationRuns } from "./reconci
 import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
 import { runProductAnalytics } from "./productAnalytics";
 import { runExperimentAnalytics } from "./experiments";
+import { runSLABreachDetection } from "./supportIntelligence";
+import { processPendingEvents } from "./eventProcessor";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -162,6 +164,19 @@ const JOBS: JobDef[] = [
     run:         () => runFinancialIdentityPipeline(),
   },
   {
+    name:        "event_processing",
+    schedule:    "* * * * *",        // every minute — must run ahead of notification_dispatch below so a
+                                      // freshly-generated notification has a queued delivery row to pick up
+                                      // in the same or next tick, not a full extra minute later
+    timezone:    "Africa/Lagos",
+    description: "Advances pending events to processed and fans out to notifications via notificationEventMapping.ts. Found live during the Layer 17 support-workflow verification: processPendingEvents() (eventProcessor.ts) existed, fully built and idempotent, but was only ever reachable via the manual POST /events/process admin endpoint — nothing scheduled it, so no event of any type had ever automatically become a notification. 189 events were sitting pending (some processed count existed only from ad-hoc manual/dev calls) before this job was added.",
+    timeoutMs:   45 * 1000,
+    run:         async () => {
+      const result = await processPendingEvents(200);
+      return { success: result.failed === 0, errors: result.failed > 0 ? [`${result.failed} event(s) failed to process`] : [] };
+    },
+  },
+  {
     name:        "notification_dispatch",
     schedule:    "* * * * *",        // every minute — Section 3's cron lane; see notificationQueue.ts for why this
                                       // substitutes for a persistent Realtime lane in this pass (near-instant
@@ -252,6 +267,14 @@ const JOBS: JobDef[] = [
         errors: status === "failed" ? [`Batch ${yesterday}: ${unreconciled} unreconciled transaction(s) — see reconciliation_mismatches`] : [],
       };
     },
+  },
+  {
+    name:        "support_sla_breach_detection",
+    schedule:    "*/15 * * * *",     // every 15 minutes — SLA breaches need timely detection, unlike the once-daily batch jobs
+    timezone:    "Africa/Lagos",
+    description: "Layer 17: scans open/in_progress tickets for a newly-breached SLA and emits support_ticket_sla_breached (SC-08, Internal — ops/support-lead visibility only). Previously only computed on-demand via GET /support/admin/sla, never proactively detected.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runSLABreachDetection(),
   },
 ];
 

@@ -12,10 +12,21 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import * as DocumentPicker from "expo-document-picker";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+
+const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
+const ALLOWED_MIME_TYPES = ["image/png", "image/jpeg", "image/jpg", "application/pdf"];
+
+type PickedAttachment = {
+  uri: string;
+  name: string;
+  mimeType: string;
+  size: number;
+};
 
 const TOPICS = [
   "Transactions & Payments",
@@ -90,6 +101,54 @@ export function ContactSupportScreen({
   const [description, setDescription] = useState("");
   const [transactionId, setTransactionId] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const [attachment, setAttachment] = useState<PickedAttachment | null>(null);
+
+  const handlePickAttachment = async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      type: ALLOWED_MIME_TYPES,
+      copyToCacheDirectory: true,
+    });
+    if (result.canceled || !result.assets?.[0]) return;
+
+    const file = result.assets[0];
+    const mimeType = file.mimeType ?? "";
+    if (!ALLOWED_MIME_TYPES.includes(mimeType)) {
+      Alert.alert("Unsupported file", "Please choose a PNG, JPG, or PDF file.");
+      return;
+    }
+    if ((file.size ?? 0) > MAX_ATTACHMENT_BYTES) {
+      Alert.alert("File too large", "Attachments must be 5MB or smaller.");
+      return;
+    }
+
+    setAttachment({ uri: file.uri, name: file.name, mimeType, size: file.size ?? 0 });
+  };
+
+  // Ticket creation always succeeds or fails as its own step — an attachment
+  // upload failure afterward must never look like the whole submission
+  // failed, since the ticket genuinely was created. Errors here surface as a
+  // softer, separate warning instead of blocking the success flow.
+  const uploadAttachment = async (ticketId: string) => {
+    if (!attachment) return;
+
+    const { uploadUrl, path } = await apiRequest<{ uploadUrl: string; path: string }>(
+      `/support/upload-url?contentType=${encodeURIComponent(attachment.mimeType)}`
+    );
+
+    const fileResponse = await fetch(attachment.uri);
+    const blob = await fileResponse.blob();
+    const putResult = await fetch(uploadUrl, {
+      method: "PUT",
+      headers: { "Content-Type": attachment.mimeType },
+      body: blob,
+    });
+    if (!putResult.ok) throw new Error("Upload failed");
+
+    await apiRequest(`/support/tickets/${ticketId}/attachments`, {
+      method: "POST",
+      body: { fileUrl: path, fileType: attachment.mimeType },
+    });
+  };
 
   const handleTopicSelect = (topic: string) => {
     setSelectedTopic(topic);
@@ -104,7 +163,7 @@ export function ContactSupportScreen({
     }
     setSubmitting(true);
     try {
-      await apiRequest("/support/tickets", {
+      const created = await apiRequest<{ ticketId: string }>("/support/tickets", {
         method: "POST",
         body: {
           topic: selectedTopic,
@@ -113,9 +172,19 @@ export function ContactSupportScreen({
           transactionId: transactionId.trim() || undefined,
         },
       });
+
+      let attachmentWarning = "";
+      if (attachment) {
+        try {
+          await uploadAttachment(created.ticketId);
+        } catch {
+          attachmentWarning = " Your ticket was submitted, but the attachment couldn't be uploaded — you can add it later from the ticket.";
+        }
+      }
+
       Alert.alert(
         "Ticket Submitted",
-        "We typically respond within 2-24 hours. You can track your ticket in My Tickets.",
+        `We typically respond within 2-24 hours. You can track your ticket in My Tickets.${attachmentWarning}`,
         [{ text: "OK", onPress: () => navigation.navigate("MyTickets") }]
       );
     } catch (err) {
@@ -305,23 +374,43 @@ export function ContactSupportScreen({
               (optional)
             </Text>
           </Text>
-          <TouchableOpacity
-            activeOpacity={0.7}
-            className="items-center justify-center py-8 rounded-2xl mb-5"
-            style={{
-              borderWidth: 1.5,
-              borderColor: tokens.border,
-              borderStyle: "dashed",
-            }}
-          >
-            <Ionicons name="cloud-upload-outline" size={32} color={tokens.textSecondary} />
-            <Text style={[typography.cardTitle, { fontSize: 15, marginTop: 12, color: tokens.textPrimary }]}>
-              Upload screenshot or receipt
-            </Text>
-            <Text style={[typography.secondaryBody, { marginTop: 4, color: tokens.textSecondary }]}>
-              PNG, JPG or PDF (Max 5MB)
-            </Text>
-          </TouchableOpacity>
+          {attachment ? (
+            <View
+              className="flex-row items-center px-4 py-4 rounded-2xl mb-5"
+              style={{ borderWidth: 1.5, borderColor: tokens.primary, backgroundColor: tokens.card }}
+            >
+              <Ionicons
+                name={attachment.mimeType === "application/pdf" ? "document-text-outline" : "image-outline"}
+                size={24}
+                color={tokens.primary}
+              />
+              <Text style={[typography.body, { flex: 1, marginLeft: 12, color: tokens.textPrimary }]} numberOfLines={1}>
+                {attachment.name}
+              </Text>
+              <TouchableOpacity activeOpacity={0.7} onPress={() => setAttachment(null)} hitSlop={8}>
+                <Ionicons name="close-circle" size={22} color={tokens.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          ) : (
+            <TouchableOpacity
+              activeOpacity={0.7}
+              onPress={handlePickAttachment}
+              className="items-center justify-center py-8 rounded-2xl mb-5"
+              style={{
+                borderWidth: 1.5,
+                borderColor: tokens.border,
+                borderStyle: "dashed",
+              }}
+            >
+              <Ionicons name="cloud-upload-outline" size={32} color={tokens.textSecondary} />
+              <Text style={[typography.cardTitle, { fontSize: 15, marginTop: 12, color: tokens.textPrimary }]}>
+                Upload screenshot or receipt
+              </Text>
+              <Text style={[typography.secondaryBody, { marginTop: 4, color: tokens.textSecondary }]}>
+                PNG, JPG or PDF (Max 5MB)
+              </Text>
+            </TouchableOpacity>
+          )}
 
           {/* Transaction ID */}
           <Text style={[typography.cardTitle, { marginBottom: 12, color: tokens.textPrimary }]}>

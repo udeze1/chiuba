@@ -109,6 +109,7 @@ export type RootStackParamList = {
   HelpSupport: undefined;
   ContactSupport: { topic?: string };
   MyTickets: undefined;
+  TicketDetail: { ticketId: string };
   ThemeSettings: undefined;
   AppearanceSettings: undefined;
   PaymentSuccess: {

@@ -1,7 +1,8 @@
+import { useCallback, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { useNavigation } from "@react-navigation/native";
+import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
 import { BalanceCard } from "../components/BalanceCard";
@@ -12,10 +13,20 @@ import { RECENT_TRANSACTIONS } from "../data/mockData";
 import { PENDING_INVITES } from "../data/groupManagementData";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
+import { apiRequest } from "../lib/apiClient";
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { tokens } = useTheme();
+  const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
+
+  useFocusEffect(
+    useCallback(() => {
+      apiRequest<{ unreadCount: number }>("/notifications/unread-count")
+        .then((res) => setHasUnreadNotifications(res.unreadCount > 0))
+        .catch(() => {}); // badge silently stays as-is on a transient failure — not worth an error UI for a dot
+    }, [])
+  );
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }} edges={["top"]}>
       <View className="px-6 pt-2 pb-4">
@@ -52,7 +63,9 @@ export function HomeScreen() {
               style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
             >
               <Ionicons name="notifications-outline" size={20} color={tokens.textSecondary} />
-              <View className="absolute top-2 right-2 h-2 w-2 rounded-full" style={{ backgroundColor: tokens.error }} />
+              {hasUnreadNotifications && (
+                <View className="absolute top-2 right-2 h-2 w-2 rounded-full" style={{ backgroundColor: tokens.error }} />
+              )}
             </TouchableOpacity>
           </View>
         </View>

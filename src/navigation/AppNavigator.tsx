@@ -59,6 +59,7 @@ import { NotificationsScreen } from "../screens/account/NotificationsScreen";
 import { HelpSupportScreen } from "../screens/support/HelpSupportScreen";
 import { ContactSupportScreen } from "../screens/support/ContactSupportScreen";
 import { MyTicketsScreen } from "../screens/support/MyTicketsScreen";
+import { TicketDetailScreen } from "../screens/support/TicketDetailScreen";
 import { ThemeScreen } from "../screens/account/ThemeScreen";
 import { AppearanceScreen } from "../screens/account/AppearanceScreen";
 
@@ -422,6 +423,11 @@ export function AppNavigator({
       <Stack.Screen
         name="MyTickets"
         component={MyTicketsScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="TicketDetail"
+        component={TicketDetailScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

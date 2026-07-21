@@ -1,17 +1,20 @@
-import { useState } from "react";
+import { useCallback, useState } from "react";
 import {
   View,
   Text,
   TouchableOpacity,
   ScrollView,
   FlatList,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { useFocusEffect } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
 
 type TicketStatus = "Open" | "In Progress" | "Resolved" | "Closed";
 
@@ -23,41 +26,6 @@ type Ticket = {
   updatedAgo: string;
   status: TicketStatus;
 };
-
-const MOCK_TICKETS: Ticket[] = [
-  {
-    id: "1",
-    ref: "#TK-2024-001234",
-    title: "Money not received",
-    date: "15 Jun 2026 at 18:10",
-    updatedAgo: "Updated 9d ago",
-    status: "Open",
-  },
-  {
-    id: "2",
-    ref: "#TK-2024-001233",
-    title: "Failed transaction",
-    date: "14 Jun 2026 at 18:10",
-    updatedAgo: "Updated 10d ago",
-    status: "In Progress",
-  },
-  {
-    id: "3",
-    ref: "#TK-2024-001232",
-    title: "Refund not received",
-    date: "12 Jun 2026 at 20:10",
-    updatedAgo: "Updated 11d ago",
-    status: "Resolved",
-  },
-  {
-    id: "4",
-    ref: "#TK-2024-001231",
-    title: "Account verification",
-    date: "9 Jun 2026 at 20:10",
-    updatedAgo: "Updated 14d ago",
-    status: "Closed",
-  },
-];
 
 // Status colors: "Open" reuses the brand accent (it's the primary/active
 // state), "Resolved" ties to the semantic success token — both react to
@@ -81,11 +49,12 @@ function statusConfig(status: TicketStatus, tokens: ThemeTokens): {
 
 const FILTERS: Array<"All" | TicketStatus> = ["All", "Open", "In Progress", "Resolved", "Closed"];
 
-function TicketCard({ ticket, tokens }: { ticket: Ticket; tokens: ThemeTokens }) {
+function TicketCard({ ticket, tokens, onPress }: { ticket: Ticket; tokens: ThemeTokens; onPress: () => void }) {
   const config = statusConfig(ticket.status, tokens);
   return (
     <TouchableOpacity
       activeOpacity={0.7}
+      onPress={onPress}
       className="flex-row items-center px-4 py-4 mb-3 rounded-2xl"
       style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
     >
@@ -126,14 +95,41 @@ function TicketCard({ ticket, tokens }: { ticket: Ticket; tokens: ThemeTokens })
   );
 }
 
+type TicketsResponse = {
+  tickets: Array<{
+    id: string; ref: string; title: string; date: string; updatedAgo: string; status: TicketStatus;
+  }>;
+};
+
 export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets">) {
   const { tokens } = useTheme();
   const [activeFilter, setActiveFilter] = useState<"All" | TicketStatus>("All");
+  const [tickets, setTickets] = useState<Ticket[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  const filtered =
-    activeFilter === "All"
-      ? MOCK_TICKETS
-      : MOCK_TICKETS.filter((t) => t.status === activeFilter);
+  const loadTickets = useCallback(async (status: "All" | TicketStatus) => {
+    setLoading(true);
+    setError(null);
+    try {
+      const query = status === "All" ? "" : `?status=${encodeURIComponent(status)}`;
+      const res = await apiRequest<TicketsResponse>(`/support/tickets${query}`);
+      setTickets(res.tickets as Ticket[]);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : "Couldn't load tickets. Check your connection.");
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  // Refetch every time the screen gains focus — a reply or new ticket
+  // elsewhere in the app should be reflected without a manual pull.
+  useFocusEffect(
+    useCallback(() => {
+      loadTickets(activeFilter);
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [activeFilter])
+  );
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
@@ -151,9 +147,7 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
             My Tickets
           </Text>
         </View>
-        <TouchableOpacity activeOpacity={0.7} hitSlop={8}>
-          <Ionicons name="funnel-outline" size={22} color={tokens.textPrimary} />
-        </TouchableOpacity>
+        <View style={{ width: 24 }} />
       </View>
 
       {/* Filter Tabs */}
@@ -195,24 +189,51 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
       </View>
 
       {/* Ticket List */}
-      <FlatList
-        data={filtered}
-        keyExtractor={(item) => item.id}
-        renderItem={({ item }) => <TicketCard ticket={item} tokens={tokens} />}
-        contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40, paddingTop: 8 }}
-        showsVerticalScrollIndicator={false}
-        ListEmptyComponent={
-          <View className="items-center justify-center py-16">
-            <Ionicons name="albums-outline" size={48} color={tokens.disabled} />
-            <Text style={[typography.cardTitle, { marginTop: 16, color: tokens.textSecondary }]}>
-              No tickets found
-            </Text>
-            <Text style={[typography.secondaryBody, { fontSize: 14, marginTop: 4, color: tokens.textSecondary }]}>
-              You have no {activeFilter !== "All" ? activeFilter.toLowerCase() : ""} tickets
-            </Text>
-          </View>
-        }
-      />
+      {loading ? (
+        <View className="items-center justify-center py-16">
+          <ActivityIndicator color={tokens.primary} />
+        </View>
+      ) : error ? (
+        <View className="items-center justify-center py-16 px-8">
+          <Ionicons name="cloud-offline-outline" size={40} color={tokens.disabled} />
+          <Text style={[typography.cardTitle, { marginTop: 16, color: tokens.textSecondary, textAlign: "center" }]}>
+            {error}
+          </Text>
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => loadTickets(activeFilter)}
+            className="mt-4 px-5 py-2.5 rounded-full"
+            style={{ backgroundColor: tokens.primary }}
+          >
+            <Text style={[typography.button, { color: tokens.onPrimary }]}>Retry</Text>
+          </TouchableOpacity>
+        </View>
+      ) : (
+        <FlatList
+          data={tickets}
+          keyExtractor={(item) => item.id}
+          renderItem={({ item }) => (
+            <TicketCard
+              ticket={item}
+              tokens={tokens}
+              onPress={() => navigation.navigate("TicketDetail", { ticketId: item.id })}
+            />
+          )}
+          contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40, paddingTop: 8 }}
+          showsVerticalScrollIndicator={false}
+          ListEmptyComponent={
+            <View className="items-center justify-center py-16">
+              <Ionicons name="albums-outline" size={48} color={tokens.disabled} />
+              <Text style={[typography.cardTitle, { marginTop: 16, color: tokens.textSecondary }]}>
+                No tickets found
+              </Text>
+              <Text style={[typography.secondaryBody, { fontSize: 14, marginTop: 4, color: tokens.textSecondary }]}>
+                You have no {activeFilter !== "All" ? activeFilter.toLowerCase() : ""} tickets
+              </Text>
+            </View>
+          }
+        />
+      )}
     </SafeAreaView>
   );
 }

@@ -136,8 +136,50 @@ that would need to be satisfied before it could be built.
 - **Expected benefit:** Clearer signaling to members (a paused group's `group_paused` notification could read very differently from `group_frozen`'s) and a less alarming default for routine operational holds.
 - **Dependencies:** A product decision on whether the freeze/pause distinction is actually needed, or whether "freeze" already covers every real scenario ops has encountered. Don't build a second status for a distinction nobody asked for.
 
+### R-013 — Batch the SLA engine's per-ticket queries
+
+- **Source:** Customer Support System (Layer 17) review, 2026-07-21
+- **Priority:** Medium
+- **Rationale:** `computeTicketSLA()` runs 1-2 queries per ticket (first-agent-message lookup, resolution-time lookup), and both `getSLADashboard()` and this pass's new `runSLABreachDetection()` call it in a loop over every open ticket — an N+1 pattern that predates this review but is now exercised twice as often (an on-demand admin dashboard load, plus a new 15-minute scheduler job). Not broken — correct results, just more round-trips than necessary — but worth flagging since the query volume scales with open-ticket count and now runs on a timer.
+- **Expected benefit:** One batched query for "first agent message per ticket ID" (a single `ticket_messages` query grouped client-side) instead of N, cutting the SLA engine's DB round-trips roughly in half at any given open-ticket volume.
+- **Dependencies:** None technically — a self-contained refactor of `computeTicketSLA`/`getSLADashboard`'s internals in `supportIntelligence.ts`. Deferred this pass to avoid touching more of the SLA engine's tested logic than the actual gaps required.
+
+### R-014 — Paginate `GET /support/admin/chargebacks`
+
+- **Source:** Customer Support System (Layer 17) review, 2026-07-21
+- **Priority:** Low
+- **Rationale:** Unlike `GET /support/admin/tickets` (paginated) and `GET /support/tickets` (paginated), the admin chargebacks list returns every matching row unbounded. Harmless at today's real data volume (confirmed low row count live), but the same convention every other admin list route already follows.
+- **Expected benefit:** Consistent, bounded response sizes as chargeback volume grows.
+- **Dependencies:** None — a small, mechanical addition (`page`/`limit`/`range()`, same pattern as the tickets routes) whenever this route is next touched for another reason.
+
+### R-015 — Field-level encryption for ticket messages/descriptions
+
+- **Source:** Customer Support System (Layer 17) review, 2026-07-21
+- **Priority:** Low
+- **Rationale:** `support_tickets.description` and `ticket_messages.message` are stored as plain text, unlike Download Statement's PDF/CSV blobs (encrypted at rest in Storage). Ticket content can reference real financial details (amounts, transaction context) or personal information a user includes when describing an issue.
+- **Expected benefit:** Defense-in-depth for support content at the same standard as statements, in case of a database-level compromise (RLS/access-control already correctly restrict normal read paths — see this pass's hardening).
+- **Dependencies:** A real design decision (field-level encryption changes how admin search/filtering over ticket content can work, if that's ever needed) — not a mechanical add-on like the two above. Given the given Layer 17 schema itself specifies plain `text` columns, this is a genuine scope question for the product owner, not an implied gap.
+
+### R-016 — Real FAQ / knowledge-base content
+
+- **Source:** Customer Support System (Layer 17) review, 2026-07-21
+- **Priority:** Low
+- **Rationale:** `HelpSupportScreen`'s "FAQs" row was already decorative before this pass (no backend, no content) and stays that way — this pass fixed "Call Us" (real `tel:` link) and rewired the "Start Live Chat" button honestly to the real ticket flow (no live-chat/websocket infrastructure exists anywhere in this codebase, and inventing one wasn't implied by the given Layer 17 schema), but a real FAQ needs actual authored content and a place to store it, neither of which exist yet.
+- **Expected benefit:** Deflects simple, common questions before they become tickets — the entire point of a "quick help" section.
+- **Dependencies:** Content authorship (someone has to write real FAQ answers) plus a decision on where it lives (a simple static list shipped in the app vs. a real CMS-backed table) — a product scope question, not an engineering one.
+
+### R-018 — Expose category filtering as UI on the Notification Inbox
+
+- **Source:** Notification Inbox production wiring, 2026-07-21
+- **Priority:** Low
+- **Rationale:** `GET /notifications` supports `category`/`unreadOnly` query params server-side (same filtering `MyTicketsScreen`'s status tabs use), but the inbox screen itself was told to keep its exact current UI/UX unchanged — no filter chrome was added. The capability exists and is unused.
+- **Expected benefit:** Lets a user narrow a long notification history (e.g. "just group activity" or "just unread") the same way `MyTicketsScreen` already lets them filter by status — a small, consistent addition if the product wants it.
+- **Dependencies:** A product decision on whether this screen should gain new UI at all, given it was explicitly frozen visually this pass. Purely additive to the backend if approved — no route changes needed.
+
 ---
 
 ## Implemented Recommendations
 
-*(none yet — entries move here, with the date and what changed, once approved and built)*
+### R-017 — Wire `NotificationInboxScreen` to real backend data — Done 2026-07-21
+
+Originally recorded during the Layer 17 final verification pass the same day. Built the same day: `GET /notifications` (paginated, server-resolved deep links), `POST /notifications/:id/read`, `POST /notifications/read-all`, `GET /notifications/unread-count`, a `notifications.read_at` column, and `NotificationInboxScreen` rewired to real data with its exact UI preserved. See CLAUDE.md's Notification Inbox entry for full detail and live verification.

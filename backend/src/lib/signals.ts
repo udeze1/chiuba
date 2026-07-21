@@ -40,6 +40,12 @@ export const RULES = {
   // groupMembership.ts's removeDefaultingMember()). See migration
   // 20260807c_member_removed_rule_definition.sql.
   MEMBER_REMOVED_FOR_DEFAULT: "a1b2c3d4-0024-0000-0000-000000000024",
+  // Layer 17 review — a denied chargeback is the one support-flow outcome
+  // that says something real about the user (their claim was found
+  // unfounded). "refunded" confirms the platform/provider was at fault, not
+  // the user's behavior — correctly emits no signal, no rule needed for it.
+  // See migration 20260721_layer17_support_production_hardening.sql.
+  CHARGEBACK_DENIED: "a1b2c3d4-0025-0000-0000-000000000025",
 } as const;
 
 // Maximum same-core signals per user per calendar day before saturation kicks in.

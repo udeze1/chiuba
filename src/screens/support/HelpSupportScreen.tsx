@@ -1,9 +1,11 @@
+import { useMemo, useState } from "react";
 import {
   View,
   Text,
   TouchableOpacity,
   ScrollView,
   TextInput,
+  Linking,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -11,6 +13,25 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
+
+const SUPPORT_PHONE = "+2349012345678";
+
+type Topic = {
+  key: string;
+  icon: keyof typeof Ionicons.glyphMap;
+  iconBg: string;
+  iconColor: string;
+  title: string;
+  subtitle: string;
+};
+
+const TOPICS: Topic[] = [
+  { key: "Transactions & Payments", icon: "card-outline", iconBg: "#EDE9FE", iconColor: "#7C3AED", title: "Transactions & Payments", subtitle: "Failed payments, transfers, refunds" },
+  { key: "Account & Profile", icon: "person-outline", iconBg: "#EAF9EF", iconColor: "#07B33B", title: "Account & Profile", subtitle: "Verify account, update profile, login" },
+  { key: "Wallet & Balance", icon: "wallet-outline", iconBg: "#FFF7ED", iconColor: "#EA580C", title: "Wallet & Balance", subtitle: "Top up, balance issues, limits" },
+  { key: "Savings & Groups", icon: "people-outline", iconBg: "#EDE9FE", iconColor: "#7C3AED", title: "Savings & Groups", subtitle: "Group savings, contributions, payouts" },
+  { key: "KYC & Verification", icon: "shield-checkmark-outline", iconBg: "#EFF6FF", iconColor: "#2563EB", title: "KYC & Verification", subtitle: "Verification, documents, approvals" },
+];
 
 type TopicCardProps = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -54,6 +75,16 @@ function TopicCard({ icon, iconBg, iconColor, title, subtitle, onPress, tokens }
 
 export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupport">) {
   const { tokens } = useTheme();
+  const [search, setSearch] = useState("");
+
+  const filteredTopics = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (!q) return TOPICS;
+    return TOPICS.filter(
+      (t) => t.title.toLowerCase().includes(q) || t.subtitle.toLowerCase().includes(q)
+    );
+  }, [search]);
+
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       <ScrollView
@@ -100,6 +131,8 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
             <TextInput
               placeholder="Search for help"
               placeholderTextColor={tokens.textSecondary}
+              value={search}
+              onChangeText={setSearch}
               className="flex-1 ml-3"
               style={[typography.body, { color: tokens.textPrimary }]}
             />
@@ -112,51 +145,24 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
             POPULAR TOPICS
           </Text>
 
-          <TopicCard
-            icon="card-outline"
-            iconBg="#EDE9FE"
-            iconColor="#7C3AED"
-            title="Transactions & Payments"
-            subtitle="Failed payments, transfers, refunds"
-            onPress={() => navigation.navigate("ContactSupport", { topic: "Transactions & Payments" })}
-            tokens={tokens}
-          />
-          <TopicCard
-            icon="person-outline"
-            iconBg={tokens.card}
-            iconColor={tokens.primary}
-            title="Account & Profile"
-            subtitle="Verify account, update profile, login"
-            onPress={() => navigation.navigate("ContactSupport", { topic: "Account & Profile" })}
-            tokens={tokens}
-          />
-          <TopicCard
-            icon="wallet-outline"
-            iconBg="#FFF7ED"
-            iconColor="#EA580C"
-            title="Wallet & Balance"
-            subtitle="Top up, balance issues, limits"
-            onPress={() => navigation.navigate("ContactSupport", { topic: "Wallet & Balance" })}
-            tokens={tokens}
-          />
-          <TopicCard
-            icon="people-outline"
-            iconBg="#EDE9FE"
-            iconColor="#7C3AED"
-            title="Savings & Groups"
-            subtitle="Group savings, contributions, payouts"
-            onPress={() => navigation.navigate("ContactSupport", { topic: "Savings & Groups" })}
-            tokens={tokens}
-          />
-          <TopicCard
-            icon="shield-checkmark-outline"
-            iconBg="#EFF6FF"
-            iconColor="#2563EB"
-            title="KYC & Verification"
-            subtitle="Verification, documents, approvals"
-            onPress={() => navigation.navigate("ContactSupport", { topic: "KYC & Verification" })}
-            tokens={tokens}
-          />
+          {filteredTopics.length === 0 ? (
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, paddingVertical: 8 }]}>
+              No topics match "{search}" — try Create Ticket below to describe it directly.
+            </Text>
+          ) : (
+            filteredTopics.map((topic) => (
+              <TopicCard
+                key={topic.key}
+                icon={topic.icon}
+                iconBg={topic.iconBg}
+                iconColor={topic.iconColor}
+                title={topic.title}
+                subtitle={topic.subtitle}
+                onPress={() => navigation.navigate("ContactSupport", { topic: topic.key })}
+                tokens={tokens}
+              />
+            ))
+          )}
         </View>
 
         {/* Can't find what you need */}
@@ -170,10 +176,10 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
                 Can't find what you need?
               </Text>
               <Text style={[typography.secondaryBody, { fontSize: 14, marginTop: 4, color: tokens.textPrimary }]}>
-                Chat with our support agent
+                Message our support team
               </Text>
               <Text style={[typography.cardTitle, { fontSize: 14, marginTop: 2, color: tokens.primary }]}>
-                Available 24/7
+                Typically responds within 2-24 hours
               </Text>
             </View>
             <View
@@ -185,11 +191,12 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
           </View>
           <TouchableOpacity
             activeOpacity={0.8}
+            onPress={() => navigation.navigate("ContactSupport", {})}
             className="flex-row items-center justify-center mt-4 py-4 rounded-full"
             style={{ backgroundColor: tokens.primary }}
           >
             <Ionicons name="chatbubble-outline" size={18} color={tokens.onPrimary} />
-            <Text style={[typography.button, { marginLeft: 8, color: tokens.onPrimary }]}>Start Live Chat</Text>
+            <Text style={[typography.button, { marginLeft: 8, color: tokens.onPrimary }]}>Message Support</Text>
           </TouchableOpacity>
         </View>
 
@@ -249,6 +256,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
 
           <TouchableOpacity
             activeOpacity={0.7}
+            onPress={() => Linking.openURL(`tel:${SUPPORT_PHONE}`)}
             className="flex-row items-center px-4 py-4 mb-3 rounded-2xl"
             style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
           >

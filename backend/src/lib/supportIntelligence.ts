@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { emitEvent } from "./events";
 
 // ── Layer 17 — Support Intelligence ────────────────────────────────────────────
 //
@@ -180,6 +181,65 @@ export async function getSLADashboard(): Promise<{
   return { totalOpen: (openTickets ?? []).length, within_sla, at_risk, breached, breachedTickets };
 }
 
+// ── SLA BREACH DETECTION (scheduled) ──────────────────────────────────────────
+//
+// SC-08 (Internal — ops/support-lead visibility, never a user notification;
+// the Decision Engine hard-rejects generating user-facing copy for an
+// Internal event). Previously SLA breach was only ever computed on-demand
+// (GET /support/admin/sla) — nothing proactively detected a breach as it
+// happened. Runs on the scheduler; idempotent via an existence check against
+// `events` so a ticket already flagged doesn't re-fire every run.
+
+export async function runSLABreachDetection(): Promise<{
+  success: boolean; checked: number; newlyBreached: number; errors: string[];
+}> {
+  const errors: string[] = [];
+  let newlyBreached = 0;
+
+  const { data: openTickets } = await supabase
+    .from("support_tickets")
+    .select("id, user_id, priority, status, created_at")
+    .eq("org_id", ORG_ID)
+    .in("status", ["open", "in_progress"]);
+
+  for (const ticket of openTickets ?? []) {
+    try {
+      const sla = await computeTicketSLA({
+        ticketId: ticket.id, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at!,
+      });
+      if (sla.slaStatus !== "breached") continue;
+
+      const { data: existing } = await supabase
+        .from("events")
+        .select("id")
+        .eq("event_type", "support_ticket_sla_breached")
+        .eq("aggregate_id", ticket.user_id)
+        .contains("payload", { ticketId: ticket.id })
+        .maybeSingle();
+
+      if (existing) continue; // already flagged, don't re-alert every run
+
+      await emitEvent({
+        eventType: "support_ticket_sla_breached",
+        aggregateId: ticket.user_id,
+        aggregateType: "user",
+        payload: {
+          ticketId: ticket.id,
+          priority: sla.priority,
+          firstResponseBreached: sla.firstResponseBreached,
+          resolutionBreached: sla.resolutionBreached,
+        },
+        source: "support_sla_scheduler",
+      });
+      newlyBreached++;
+    } catch (err) {
+      errors.push(`${ticket.id}: ${(err as Error).message}`);
+    }
+  }
+
+  return { success: errors.length === 0, checked: (openTickets ?? []).length, newlyBreached, errors };
+}
+
 // ── PRIORITY SCORING ──────────────────────────────────────────────────────────
 //
 // Auto-assigns ticket priority at creation time based on:
@@ -247,21 +307,41 @@ export function routeToTeam(ticketType: string): string {
 
 // ── E. ATTACHMENT OWNERSHIP VALIDATION ──────────────────────────────────────
 //
-// Validates that the uploaded file URL belongs to the requesting user.
-// Supabase Storage URLs contain the uploader's path: tickets/{userId}/{filename}
-// This prevents a user submitting another user's file URL.
+// Validates that an uploaded storage path belongs to the requesting user.
+// ticket-attachments is a private bucket (Layer 17 hardening pass) — clients
+// only ever handle the storage PATH (tickets/{userId}/{filename}, the same
+// shape returned by GET /support/upload-url), never a resolvable URL, so
+// this parses a plain path string rather than attempting new URL(). Prevents
+// a user submitting another user's storage path.
 
-export function validateAttachmentOwnership(fileUrl: string, userId: string): boolean {
-  try {
-    const url      = new URL(fileUrl);
-    const pathParts = url.pathname.split("/");
-    const ticketsIdx = pathParts.indexOf("tickets");
-    if (ticketsIdx === -1) return false;
-    const ownerIdInPath = pathParts[ticketsIdx + 1];
-    return ownerIdInPath === userId;
-  } catch {
-    return false;
-  }
+export function validateAttachmentOwnership(storagePath: string, userId: string): boolean {
+  const pathParts = storagePath.split("/").filter(Boolean);
+  const ticketsIdx = pathParts.indexOf("tickets");
+  if (ticketsIdx === -1) return false;
+  const ownerIdInPath = pathParts[ticketsIdx + 1];
+  return ownerIdInPath === userId;
+}
+
+// ── ATTACHMENT SIGNED READ URLS ───────────────────────────────────────────────
+//
+// ticket_attachments.file_url stores the storage PATH, not a resolvable URL
+// (private bucket — a raw path is never directly downloadable). Every read
+// path (ticket detail, admin ticket detail) must exchange it for a fresh,
+// short-lived signed URL server-side rather than returning the stored value
+// as-is — same "server mediates access, client never gets a raw storage
+// reference" principle already used for Download Statement.
+
+export async function signAttachmentUrls<T extends { file_url: string }>(
+  attachments: T[],
+): Promise<(T & { signedUrl: string | null })[]> {
+  return Promise.all(
+    attachments.map(async (a) => {
+      const { data, error } = await supabase.storage
+        .from("ticket-attachments")
+        .createSignedUrl(a.file_url, 900); // 15 minutes
+      return { ...a, signedUrl: error ? null : data.signedUrl };
+    })
+  );
 }
 
 // ── FRAUD AUTO-ESCALATION ─────────────────────────────────────────────────────

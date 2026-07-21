@@ -10,6 +10,13 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
     label: "Groups",
     items: [{ to: "/groups", label: "Group Health Monitor", icon: "👥" }],
   },
+  {
+    label: "Support",
+    items: [
+      { to: "/support/tickets", label: "Tickets", icon: "🎫" },
+      { to: "/support/chargebacks", label: "Chargebacks", icon: "💳" },
+    ],
+  },
 ];
 
 export function Layout() {

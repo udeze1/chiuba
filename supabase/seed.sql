@@ -1,0 +1,11 @@
+-- CHiUBA has no synthetic fixture/seed data by design — every table that
+-- needs baseline rows to function (rule_definitions, fee_rules seed values,
+-- risk_policies, admin roles, etc.) is seeded through its own idempotent
+-- migration in supabase/migrations/ instead, so the same seed data applies
+-- identically whether you're standing up a fresh local stack (`supabase
+-- start` / `supabase db reset`) or pushing to the hosted project.
+--
+-- This file exists only because supabase/config.toml's [db.seed] block
+-- expects one to be present at this path — leaving it empty and undocumented
+-- would silently no-op with no explanation. If real local-only test fixtures
+-- are ever needed (distinct from real migration-seeded rows), add them here.

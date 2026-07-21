@@ -44,6 +44,22 @@ export function validateEnv(): void {
     process.exit(1);
   }
 
+  // Layer 18 security review — real gap found: this function already refuses
+  // to boot production without VFD_WEBHOOK_SECRET set, but never checked that
+  // mock mode is actually OFF. VFD_MOCK_MODE defaults to "true", and its only
+  // existing check warns about the opposite direction (mock mode off outside
+  // production) — nothing stopped a production deploy from silently running
+  // with mock mode still on, which short-circuits webhook signature
+  // verification to always return true (VFDPaymentProvider.ts) for every
+  // inbound webhook. Same "crash loudly, don't half-boot" philosophy as the
+  // missing-required-vars check above.
+  if (process.env.NODE_ENV === "production" && process.env.VFD_MOCK_MODE !== "false") {
+    console.error("\n[ENV] ❌ VFD_MOCK_MODE must be explicitly \"false\" in production.");
+    console.error("       Mock mode short-circuits webhook signature verification to always pass.");
+    console.error("       Set VFD_MOCK_MODE=false and restart.\n");
+    process.exit(1);
+  }
+
   // Apply defaults for optional vars not set
   for (const [key, defaultValue] of Object.entries(OPTIONAL_WITH_DEFAULTS)) {
     if (!process.env[key]) process.env[key] = defaultValue;

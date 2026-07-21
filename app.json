@@ -26,6 +26,18 @@
       "expo-font",
       "expo-secure-store",
       "@react-native-community/datetimepicker"
-    ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "99379c6d-101c-4f30-87d8-24e0de2c5ac5"
+      }
+    },
+    "owner": "papilojr_001",
+    "runtimeVersion": {
+      "policy": "sdkVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/99379c6d-101c-4f30-87d8-24e0de2c5ac5"
+    }
   }
 }

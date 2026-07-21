@@ -176,6 +176,40 @@ that would need to be satisfied before it could be built.
 - **Expected benefit:** Lets a user narrow a long notification history (e.g. "just group activity" or "just unread") the same way `MyTicketsScreen` already lets them filter by status — a small, consistent addition if the product wants it.
 - **Dependencies:** A product decision on whether this screen should gain new UI at all, given it was explicitly frozen visually this pass. Purely additive to the backend if approved — no route changes needed.
 
+### R-019 — Session/token revocation ("log out of all devices")
+
+- **Source:** Security Architecture Verification (Layer 18), 2026-07-21
+- **Priority:** Medium
+- **Rationale:** `POST /auth/logout` is a server-side no-op today (the code comment says so explicitly) — no `supabase.auth.signOut({ scope: 'global' })` call, no token blocklist, no concurrent-session limit anywhere. A stolen access token remains valid until natural JWT expiry; a stolen refresh token remains usable indefinitely until superseded. The only way to forcibly kill an active session today is the account-ban path (`supabase.auth.admin.updateUserById(userId, { ban_duration: ... })`), which is irreversible account termination, not a "sign me out everywhere" feature a user could self-serve after e.g. losing a phone.
+- **Expected benefit:** Closes a real gap in the spec's own "stolen token" failure mode — today's only mitigation for a stolen token is that it eventually expires, not that anyone can revoke it early.
+- **Dependencies:** A real design decision — Supabase's own `signOut({ scope: 'global' })` may be sufficient (revokes all refresh tokens for that user at the GoTrue level) without needing a custom blocklist table; worth checking whether that alone satisfies this before building anything bespoke.
+
+### R-020 — Restrict CORS to known origins
+
+- **Source:** Security Architecture Verification (Layer 18), 2026-07-21
+- **Priority:** Low
+- **Rationale:** `app.use(cors())` (`backend/src/index.ts`) uses default options — no origin allowlist, meaning any website's JavaScript can make a cross-origin request to this API. Materially lower risk than for a cookie-based session app (this API is Bearer-token-only; a browser doesn't automatically attach an `Authorization` header cross-origin the way it attaches cookies), but still not a hardened default, and the spec calls for edge-level traffic control generally.
+- **Expected benefit:** Removes a class of browser-based cross-origin probing entirely, at effectively zero cost once the real allowed origins are known.
+- **Dependencies:** The real production domain(s) — at minimum the deployed `ops-dashboard` URL — which isn't available from the codebase alone. Trivial to add once known: `cors({ origin: [...] })`.
+
+### R-021 — Secrets rotation mechanism / KMS integration
+
+- **Source:** Security Architecture Verification (Layer 18), 2026-07-21
+- **Priority:** Low (matches the spec's own phasing — it names external KMS as future-scale, not baseline)
+- **Rationale:** Every secret (Supabase service role key, VFD credentials, webhook secret) is a static, validated-at-startup env var — real, gitignored, never exposed to the frontend, but with no rotation mechanism of any kind. Rotating any of these today is a fully manual, out-of-band operation (edit `.env`, restart).
+- **Expected benefit:** Reduces the blast radius of a leaked credential and satisfies a real compliance expectation ("rotation required every cycle") this app doesn't currently meet.
+- **Dependencies:** A decision on whether to adopt Supabase Vault (baseline, low effort) or an external KMS (more infrastructure, appropriate only once this app has more than one deployment environment to manage) — genuinely a later-stage concern, not something to build ahead of the need.
+
+---
+
+### R-022 — Sweep raw `console.*` calls onto the structured logger
+
+- **Source:** Infrastructure & DevOps Architecture discovery, 2026-07-21
+- **Priority:** Low (cosmetic/consistency, not a bug — every one of these still reaches stdout, just unstructured)
+- **Rationale:** `backend/src/lib/logger.ts` exists and is used correctly in `index.ts` and the middleware layer, but 156 raw `console.error`/`console.log` calls remain across 35 files in `backend/src/lib/` and `backend/src/routes/` (e.g. `admin.ts` ×14, `reconciliation.ts` ×15, `treasury.ts` ×14), bypassing structured JSON output entirely. Found while documenting logging/observability reality for `docs/INFRASTRUCTURE_ARCHITECTURE.md` §7 — explicitly not fixed in that same pass, since a 35-file sweep needs per-call-site judgment about log level (info/warn/error), not a mechanical find-replace.
+- **Expected benefit:** Once any real log aggregator is pointed at stdout (Datadog/Loki/CloudWatch, per `logger.ts`'s own aspirational comment), these 156 calls would still show up as unparseable plain text instead of structured, filterable JSON.
+- **Dependencies:** None — could be done any time; sequencing it after a real hosting/log-aggregator decision (§9.1 of the infra doc) means it only needs doing once, against a known real consumer, rather than guessing at desired log shape twice.
+
 ---
 
 ## Implemented Recommendations

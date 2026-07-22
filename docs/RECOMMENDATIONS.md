@@ -270,6 +270,24 @@ that would need to be satisfied before it could be built.
 
 ---
 
+### R-030 — Scheduled-job behavior during MAINTENANCE/DEGRADED/EMERGENCY
+
+- **Source:** Layer 21 (Maintenance Mode System) review, 2026-07-22
+- **Priority:** Low
+- **Rationale:** `blockDuringMaintenance` (this pass) only gates real user-initiated money-movement routes (deposit/withdraw/transfer, contribute/payout, airtime/data/bill). None of the 24 scheduled jobs (`scheduler.ts`) check `isMaintenanceMode()` — they keep running unconditionally regardless of platform state. This is very likely correct for most of them (reconciliation, ledger-invariant checks, and analytics arguably matter *more* during an incident, not less), but wasn't a deliberate per-job decision — nobody has actually decided this, it's just how it already behaved before this pass touched the layer at all.
+- **Expected benefit:** A considered per-job policy (e.g., pause `group_missed_contribution_detection`'s automatic member-removal action during an EMERGENCY, but keep `reconciliation_run` and `system_intelligence` running) would be more deliberate than the current implicit "everything always runs" default.
+- **Dependencies:** A real product/ops decision on which of the 24 jobs, if any, should actually change behavior per state — guessing at a blanket policy (e.g., "pause everything during EMERGENCY") risks disabling exactly the observability jobs an incident needs most.
+
+### R-031 — Dedicated mobile-app maintenance-mode UI
+
+- **Source:** Layer 21 review, 2026-07-22
+- **Priority:** Low
+- **Rationale:** Confirmed the existing baseline UX is already reasonable, not broken: `blockDuringMaintenance`'s 503 (`{ error: "This operation is temporarily unavailable.", code: "SYSTEM_UNAVAILABLE", ... }`) surfaces through the mobile app's existing `ApiError` handling exactly like any other API error — a real, readable message on whatever screen the user was on, not a crash or generic failure. A purpose-built banner or full-screen takeover (matching `GET /maintenance/check`'s already-existing lightweight status payload) would be a nicer experience during a real incident but isn't required — the platform already fails clearly, just not distinctively.
+- **Expected benefit:** A dedicated "we're temporarily down for maintenance" screen reads as more intentional/trustworthy than a generic inline error banner during a real incident.
+- **Dependencies:** None technically — genuinely just not built yet, deliberately out of scope for a backend-focused Layer 21 pass; would need `GET /maintenance/check` to become a public (non-admin-gated) route or a new lightweight public equivalent, since it's currently behind `requireAdmin` like every other `/maintenance/*` route.
+
+---
+
 ## Implemented Recommendations
 
 ### R-017 — Wire `NotificationInboxScreen` to real backend data — Done 2026-07-21

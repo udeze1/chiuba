@@ -7,21 +7,35 @@ import { supabase } from "./supabase";
 //   state_events   — events emitted during transitions (announced, drain, go-live)
 //   state_history  — immutable audit trail of every state change
 //
-// Valid states: active | maintenance | degraded | emergency
+// Valid states: NORMAL | MAINTENANCE | DEGRADED | EMERGENCY
 // Transition rules:
-//   active      → maintenance, degraded, emergency
-//   maintenance → active, emergency
-//   degraded    → active, maintenance, emergency
-//   emergency   → maintenance, active
+//   NORMAL      → MAINTENANCE, DEGRADED, EMERGENCY
+//   MAINTENANCE → NORMAL, EMERGENCY
+//   DEGRADED    → NORMAL, MAINTENANCE, EMERGENCY
+//   EMERGENCY   → MAINTENANCE, NORMAL
+//
+// Real, live bug found during the Layer 21 production-readiness review: this
+// module previously used lowercase "active"/"maintenance"/"degraded"/
+// "emergency" throughout, but system_state's real CHECK constraint
+// (system_state_current_state_check) has only ever accepted uppercase
+// 'NORMAL'/'DEGRADED'/'MAINTENANCE'/'EMERGENCY' — a completely different
+// value set, not just different casing ("active" vs "NORMAL"). Confirmed
+// live before this fix: system_state held exactly one row (the original
+// 2026-06-20 seed, 'NORMAL', never updated since — created_at == updated_at,
+// changed_by is null) and state_history/state_events both had ZERO rows,
+// ever. transitionState() — the only writer — had been failing every single
+// call since this module was built; the error was never surfaced anywhere a
+// human would see it because nothing had ever actually invoked a transition
+// through a path that logged the failure loudly.
 
-export const VALID_STATES = ["active", "maintenance", "degraded", "emergency"] as const;
+export const VALID_STATES = ["NORMAL", "MAINTENANCE", "DEGRADED", "EMERGENCY"] as const;
 export type SystemState = typeof VALID_STATES[number];
 
 const VALID_TRANSITIONS: Record<SystemState, SystemState[]> = {
-  active:      ["maintenance", "degraded", "emergency"],
-  maintenance: ["active", "emergency"],
-  degraded:    ["active", "maintenance", "emergency"],
-  emergency:   ["maintenance", "active"],
+  NORMAL:      ["MAINTENANCE", "DEGRADED", "EMERGENCY"],
+  MAINTENANCE: ["NORMAL", "EMERGENCY"],
+  DEGRADED:    ["NORMAL", "MAINTENANCE", "EMERGENCY"],
+  EMERGENCY:   ["MAINTENANCE", "NORMAL"],
 };
 
 export function isValidTransition(from: SystemState, to: SystemState): boolean {
@@ -60,7 +74,7 @@ export async function transitionState(params: {
   metadata?: Record<string, unknown>;
 }): Promise<{ from: string; to: string }> {
   const current = await getCurrentState();
-  const fromState = (current?.current_state ?? "active") as SystemState;
+  const fromState = (current?.current_state ?? "NORMAL") as SystemState;
 
   if (fromState === params.to) {
     throw new Error(`System is already in "${params.to}" state`);
@@ -178,11 +192,12 @@ export async function getStateEvents(params?: {
 
 // ── isMaintenanceMode ─────────────────────────────────────────────────────────
 // Lightweight check used by middleware to block financial operations
-// when the system is not in "active" state.
+// when the system is not in "NORMAL" state. Wired into the real
+// money-movement routes this pass — see middleware/maintenanceGate.ts.
 
 export async function isMaintenanceMode(): Promise<boolean> {
   const state = await getCurrentState();
-  return state?.current_state !== "active";
+  return state?.current_state !== "NORMAL";
 }
 
 // ── getSystemStatus ───────────────────────────────────────────────────────────
@@ -201,7 +216,7 @@ export async function getSystemStatus(): Promise<{
   ]);
 
   return {
-    state:        current?.current_state ?? "active",
+    state:        current?.current_state ?? "NORMAL",
     reason:       current?.reason       ?? null,
     changedBy:    current?.changed_by   ?? null,
     since:        current?.updated_at   ?? current?.created_at ?? null,

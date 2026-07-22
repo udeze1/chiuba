@@ -68,6 +68,16 @@ import { recordOutcome, type OperationType } from "../lib/outcomes";
 //                          routes in index.ts — found ungated during the
 //                          Layer 20 review, same class of hole this taxonomy
 //                          was built to close in Layer 16)
+//   manage_system_state   — Layer 21: declare a platform-wide state
+//                          transition (NORMAL/MAINTENANCE/DEGRADED/
+//                          EMERGENCY) or emit a manual state event — the
+//                          /maintenance/transition and /maintenance/events
+//                          mutating routes in index.ts. Deliberately NOT
+//                          seeded onto any role — only Superadmin's "*" can
+//                          use it today (see CLAUDE.md's Layer 21 entry) —
+//                          the most consequential single action in the
+//                          admin surface, since it gates every real
+//                          money-movement route platform-wide.
 // Read-only (GET) routes are deliberately left ungated beyond requireAdmin —
 // broad visibility across roles is normal (a support_admin should be able to
 // see a user's KYC status even if they can't approve it); it's mutation that

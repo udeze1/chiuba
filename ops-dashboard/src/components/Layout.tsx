@@ -22,6 +22,7 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
     items: [
       { to: "/system/health", label: "System Health", icon: "🩺" },
       { to: "/system/operational-outcomes", label: "Operational Outcomes", icon: "🧾" },
+      { to: "/system/maintenance", label: "Maintenance Mode", icon: "🚧" },
     ],
   },
 ];

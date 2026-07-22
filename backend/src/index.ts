@@ -1125,7 +1125,7 @@ app.get("/maintenance/state", async (_req, res) => {
     const state = await getCurrentState();
     res.json({
       success:       true,
-      current_state: state?.current_state ?? "active",
+      current_state: state?.current_state ?? "NORMAL",
       reason:        state?.reason        ?? null,
       changed_by:    state?.changed_by    ?? null,
       since:         state?.updated_at    ?? state?.created_at ?? null,
@@ -1138,6 +1138,15 @@ app.get("/maintenance/state", async (_req, res) => {
 // POST /maintenance/transition — change system state
 // Body: { to, reason?, metadata? }
 app.post("/maintenance/transition", async (req, res) => {
+  // The single most consequential action in the admin surface — declaring a
+  // platform-wide MAINTENANCE/DEGRADED/EMERGENCY state affects every real
+  // money-movement route (see middleware/maintenanceGate.ts). Deliberately
+  // not seeded onto any non-superadmin role by default — see the migration
+  // comment for manage_system_state.
+  if (!hasPermission(req.adminRole, "manage_system_state")) {
+    res.status(403).json({ error: "Missing permission: manage_system_state" });
+    return;
+  }
   const { to, reason, metadata } = req.body as {
     to:        string;
     reason?:   string;
@@ -1204,6 +1213,10 @@ app.get("/maintenance/events", async (req, res) => {
 
 // POST /maintenance/events — emit a manual state event (announcements, notes)
 app.post("/maintenance/events", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system_state")) {
+    res.status(403).json({ error: "Missing permission: manage_system_state" });
+    return;
+  }
   const { event_type, from_state, to_state, message, metadata } = req.body as {
     event_type:   string;
     from_state?:  string;
@@ -1241,7 +1254,7 @@ app.get("/maintenance/check", async (_req, res) => {
     res.json({
       success:       true,
       inMaintenance,
-      current_state: state?.current_state ?? "active",
+      current_state: state?.current_state ?? "NORMAL",
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check maintenance status" });

@@ -11,6 +11,7 @@ import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { triggerLiquidityEvent } from "../lib/treasury";
+import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 
 const router = Router();
 router.use(authMiddleware);
@@ -127,7 +128,7 @@ async function executeUtilityPayment(params: {
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
-router.post("/airtime", async (req, res) => {
+router.post("/airtime", blockDuringMaintenance, async (req, res) => {
   const { phone, amount, network, idempotencyKey } = req.body;
 
   if (!phone || !amount || !network) {
@@ -236,7 +237,7 @@ router.post("/airtime", async (req, res) => {
 
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
-router.post("/data", async (req, res) => {
+router.post("/data", blockDuringMaintenance, async (req, res) => {
   const { phone, planCode, planName, amount, network, idempotencyKey } = req.body;
 
   if (!phone || !planCode || !amount || !network) {
@@ -348,7 +349,7 @@ router.post("/data", async (req, res) => {
 // ─── POST /utilities/bill ─────────────────────────────────────────────────────
 // Body: { billType, customerId, amount, customerName? }
 // billType: "electricity" | "cable_tv" | "water" | "internet"
-router.post("/bill", async (req, res) => {
+router.post("/bill", blockDuringMaintenance, async (req, res) => {
   const { billType, customerId, amount, customerName, idempotencyKey } = req.body;
 
   const validBillTypes = ["electricity", "cable_tv", "water", "internet", "betting"];

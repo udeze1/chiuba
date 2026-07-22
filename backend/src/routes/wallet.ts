@@ -24,6 +24,7 @@ import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempo
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
+import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 
 const router = Router();
 router.use(authMiddleware);
@@ -386,7 +387,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
 // ─── POST /wallet/deposit ─────────────────────────────────────────────────────
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }
-router.post("/deposit", async (req, res) => {
+router.post("/deposit", blockDuringMaintenance, async (req, res) => {
   const { amount, idempotencyKey } = req.body;
 
   if (!amount || typeof amount !== "number" || amount <= 0) {
@@ -543,7 +544,7 @@ router.post("/deposit", async (req, res) => {
 // identity — deliberately not built in this pass.
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
-router.post("/transfer", transferLimiter, async (req, res) => {
+router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, res) => {
   const { recipientAccountNumber, amount, description, idempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -754,7 +755,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
 // ─── POST /wallet/withdraw ────────────────────────────────────────────────────
 // Withdraw to a Nigerian bank account via VFD
 // Body: { bankCode, bankAccountNumber, amount, description? }
-router.post("/withdraw", async (req, res) => {
+router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
   const { bankCode, bankAccountNumber, amount, description, idempotencyKey } = req.body;
 
   if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {

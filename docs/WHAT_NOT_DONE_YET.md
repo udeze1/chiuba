@@ -164,7 +164,7 @@ None of these 11 have been fixed yet — this is a documentation correction only
 
 ## Reliability & Trust (RT) — 2 events
 
-- [x] Not applicable — **RT-01** — Platform status changed — `maintenanceMode.ts` exists as a full, real state machine (active/maintenance/degraded/emergency) — it's deliberately built to never notify users directly. This is an intentional design choice, not a gap. Not counted in the totals below.
+- [x] Not applicable — **RT-01** — Platform status changed — `maintenanceMode.ts` exists as a state machine (NORMAL/MAINTENANCE/DEGRADED/EMERGENCY) — it's deliberately built to never notify users directly. This is an intentional design choice, not a gap; the "no user notification" call stands. **Correction, 2026-07-22 (Layer 21 production-readiness review):** this entry's earlier claim that the state machine was "full" and "real" was wrong — `transitionState()` had been silently failing on every single call since the module was written (it used lowercase `"active"`/`"maintenance"`/etc., but the live `system_state` CHECK constraint only ever accepted uppercase `'NORMAL'`/`'MAINTENANCE'`/etc. — a different value set entirely, not just casing). `system_state` held only its original 2026-06-20 seed row and `state_history`/`state_events` had zero rows, ever, until that pass fixed the value mismatch and live-verified a real transition end-to-end. Not counted in the totals below.
 - [ ] Not started — **RT-02** — Proactive incident/outage notice — Same underlying system as RT-01, same deliberate exclusion. — **Type 1**
 
 ## Relationship & Lifecycle (RL) — 10 events

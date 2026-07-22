@@ -13,6 +13,7 @@ import { groupPayoutLimiter } from "../middleware/rateLimiter";
 import { generateUniqueCode } from "../lib/codes";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { generateCycleSchedule, openCycle, awardMilestone } from "../lib/groupCycles";
+import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 
 const router = Router();
 router.use(authMiddleware);
@@ -255,7 +256,7 @@ router.post("/join", async (req, res) => {
 
 // ─── POST /groups/contribute ──────────────────────────────────────────────────
 // Member contributes to their group's pool. Amount must exactly match contribution_amount.
-router.post("/contribute", async (req, res) => {
+router.post("/contribute", blockDuringMaintenance, async (req, res) => {
   const { groupId, amount, idempotencyKey } = req.body;
 
   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
@@ -558,7 +559,7 @@ router.post("/contribute", async (req, res) => {
 // Only the group leader can trigger payouts.
 // Payout amount = contributionAmount × current_member_count (the pot this cycle).
 // Rate limit: max 1 payout trigger per 10 min per user (spec Layer D)
-router.post("/payout", groupPayoutLimiter, async (req, res) => {
+router.post("/payout", groupPayoutLimiter, blockDuringMaintenance, async (req, res) => {
   const { groupId, recipientUserId, idempotencyKey } = req.body;
 
   if (!groupId || !recipientUserId) {

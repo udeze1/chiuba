@@ -212,6 +212,64 @@ that would need to be satisfied before it could be built.
 
 ---
 
+### R-023 — `ingestSystemEvent()` for abandoned scheduler runs
+
+- **Source:** Layer 20 (System Intelligence & Control) review, 2026-07-21
+- **Priority:** Low
+- **Rationale:** `scheduler.ts`'s `cleanupAbandonedRuns()` (startup-only, marks any `scheduler_runs` row stuck `running` >30 min as `failed`) now has a sibling — `executeJob()`'s two normal failure paths were wired to `ingestSystemEvent()` this pass — but the abandoned-run path itself wasn't, since it fires once at process startup, not per-job, and startup is already the noisiest, least-representative moment for a fresh system-health read. In this dev environment specifically, abandoned runs are overwhelmingly the known nodemon-zombie-process artifact (documented elsewhere in this file and in memory), not a genuine production infrastructure failure.
+- **Expected benefit:** A real production deployment (with a process supervisor, per `docs/INFRASTRUCTURE_ARCHITECTURE.md` §9.5) would still want visibility if a job is ever found abandoned, since that's evidence of an ungraceful shutdown.
+- **Dependencies:** None — small, safe addition whenever wanted; deferred here only to avoid conflating a real production signal with this repo's known dev-only zombie-process noise.
+
+### R-024 — System Health page: metrics trend chart
+
+- **Source:** Layer 20 review, 2026-07-21
+- **Priority:** Low
+- **Rationale:** `GET /system/metrics/history` (up to 48 historical snapshots) exists and is correctly admin-gated but has no UI consumer — the new `ops-dashboard` System Health page (built this pass) only shows the current snapshot's `StatTile`s, matching `OverviewPage`'s existing health-strip convention rather than introducing a new charting pattern this codebase doesn't otherwise use.
+- **Expected benefit:** A trend line (health score over the last 48 hourly snapshots) would surface a slow degradation that a single current reading can't — e.g. `reconciliation_score` drifting down over several days rather than dropping suddenly.
+- **Dependencies:** None technically, but this repo has no existing charting library convention to match (`OverviewPage`'s tx-volume/user-growth "charts" are worth checking before picking one) — a small research step before implementation, not a blocker.
+
+### R-025 — Automated external alerting on critical system events
+
+- **Source:** Layer 20 review, 2026-07-21
+- **Priority:** Medium
+- **Rationale:** `system_events_aggregated` now genuinely receives automatic critical/high-severity events from 6 source layers (this pass), and `system_risk_clusters` already did — but both are pull-only: an admin has to open the new System Health page (or the existing Overview health strip) to see them. Nothing pages anyone. `globalErrorHandler` has the identical gap for unhandled application errors (documented in `docs/INFRASTRUCTURE_ARCHITECTURE.md` §7) — this is the same missing capability surfacing in a second place.
+- **Expected benefit:** A critical ledger invariant violation or a reconciliation crisis at 3am currently waits for someone to check the dashboard, rather than paging on-call.
+- **Dependencies:** Genuinely blocked on a provider decision (Slack webhook vs. PagerDuty vs. email — same class of external-integration choice already deferred for monitoring/APM in the infra doc), not an engineering gap — do not build against a guessed provider.
+
+---
+
+### R-026 — Feed operational_outcomes' friction/recovery taxonomy into Trust/Behavioral Intelligence
+
+- **Source:** Operational Intelligence review, 2026-07-22
+- **Priority:** Medium
+- **Rationale:** Answering this review's central architectural question — `operational_outcomes` is correctly a separate **operational subsystem** (a system-of-record/audit-trail for how a financial operation actually resolved), analogous to Ledger/Transactions/Events, not a member of the Intelligence Layer's own computational modules (Trust Engine, Behavioral Signals, Capacity, System Intelligence). It should *feed* those layers as a data source, the same way Ledger/Transactions/Fraud/Events already do — not be merged into them. Today it doesn't feed any of them at all: `emitSignal()` is called independently, in parallel, at the same 19 call sites `recordOutcome()` is, each computing its own fixed signal regardless of *how* an operation resolved. `operational_outcomes`' richer fields — `friction_type` (retry/manual_review/extended_recovery/provider_switch/reversal), `recovery_type` (self_recovered/admin_assisted/system_reversed/emergency_fund/peer_assisted/written_off), `socially_resolved` — capture nuance no `emitSignal()` call currently reflects (e.g. a payout that succeeded only via an Emergency Fund top-up, wired this pass, currently just looks like every other successful payout to the signals pipeline).
+- **Expected benefit:** A user whose failures are consistently `self_recovered` is a meaningfully different trust signal than one who's consistently `admin_assisted` or `written_off` — Behavioral Intelligence currently can't see that distinction at all.
+- **Dependencies:** A real product/architecture decision on how much weight each friction/recovery type should carry in existing scoring formulas — this is a new scoring dimension, not a "wire an existing gap" fix like this pass's other changes, and guessing at weights would be fabricating intelligence, not extending it.
+
+### R-027 — Restructure `executeUtilityPayment()` to thread a real eventId through its success-path `recordOutcome()` call
+
+- **Source:** Operational Intelligence review, 2026-07-22
+- **Priority:** Low
+- **Rationale:** `utilities.ts`'s shared `executeUtilityPayment()` (airtime/data/bill) calls `recordOutcome()` on its success path *before* the caller emits its own success event (`airtimeEvent`/`dataEvent`/`billEvent` are emitted by the 3 callers *after* this function returns) — so no real `eventId` exists yet at that point, unlike every other call site in this pass. Left as `eventId: undefined` (documented inline) rather than restructured, since fixing it means moving `recordOutcome()` out of the shared function and into all 3 callers (or passing a callback), a real shape change to a shared, working function for one field.
+- **Expected benefit:** Idempotency protection (`uq_outcomes_event_attempt`) would cover airtime/data/bill successes the same way it now covers every other operation type.
+- **Dependencies:** None — bounded, mechanical once someone decides it's worth the restructure; the failure-path calls in the same function have no event to reference regardless (see R-028).
+
+### R-028 — Emit a real event for airtime/data/bill payment failures (MM-27)
+
+- **Source:** Operational Intelligence review, 2026-07-22 (confirms an already-tracked gap, not a new finding)
+- **Priority:** Already tracked — cross-referenced here for anyone reading this file's Operational Intelligence entries in isolation.
+- **Rationale:** `executeUtilityPayment()`'s failure/reversal path never calls `emitEvent()` at all — only `recordOutcome()`. This is the same gap already recorded as MM-27 in the notification-mapping tracker; not duplicated as a new item, just noted here since R-027 above depends on it existing first.
+
+### R-029 — Build the Group Savings social-resolution workflow (`socially_resolved`, `social_resolution_type`)
+
+- **Source:** Operational Intelligence review, 2026-07-22
+- **Priority:** Low (no product spec exists yet)
+- **Rationale:** `social_resolution_enum` (`leader_waived`, `peer_covered`, `emergency_fund`, `group_vote`) and `socially_resolved` are real, live, hardened columns with zero real callers — no UI or backend workflow exists for a group leader to waive a missed contribution, for peers to cover one, or for a group to vote on a resolution. `recovery_type: 'emergency_fund'` is now wired (this pass, the payout Emergency-Fund-top-up enrichment) but the other 3 recovery/social paths have no product design yet.
+- **Expected benefit:** Completes the operational-resolution picture for Group Savings friction beyond the Emergency Fund's own automatic cover.
+- **Dependencies:** A real product decision on the actual workflow (who can waive, what a "group vote" means procedurally) — not an engineering gap, genuinely nothing to build against yet.
+
+---
+
 ## Implemented Recommendations
 
 ### R-017 — Wire `NotificationInboxScreen` to real backend data — Done 2026-07-21

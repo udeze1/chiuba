@@ -15,6 +15,8 @@ import { listFeeRules, createFeeRule, setFeeRuleActive } from "../lib/fees";
 import { listRiskPolicies, createRiskPolicy, setRiskPolicyActive } from "../lib/riskPolicy";
 import { releaseHeldWithdrawal, rejectHeldWithdrawal } from "../lib/withdrawalRelease";
 import { triggerLiquidityEvent } from "../lib/treasury";
+import { ingestSystemEvent } from "../lib/systemIntelligence";
+import { recordOutcome, type OperationType } from "../lib/outcomes";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -60,6 +62,12 @@ import { triggerLiquidityEvent } from "../lib/treasury";
 //   resolve_fraud         — resolve a fraud flag
 //   manage_disputes       — open/assign/resolve/close a dispute case
 //   manage_risk_flags     — create/resolve a manual risk flag
+//   manage_system         — Layer 20: ingest/update system events, trigger a
+//                          risk-cluster detection scan or metrics recompute,
+//                          resolve a risk cluster (the /system/* mutating
+//                          routes in index.ts — found ungated during the
+//                          Layer 20 review, same class of hole this taxonomy
+//                          was built to close in Layer 16)
 // Read-only (GET) routes are deliberately left ungated beyond requireAdmin —
 // broad visibility across roles is normal (a support_admin should be able to
 // see a user's KYC status even if they can't approve it); it's mutation that
@@ -68,6 +76,13 @@ import { triggerLiquidityEvent } from "../lib/treasury";
 
 const router = Router();
 const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
+
+// recordOutcome()'s OperationType is narrower than the real transaction_type
+// enum (fee/reversal/reward/interest/refund/emergency_fund_disbursement/
+// utility_payment have no Operational Intelligence shape) — only these are
+// ever passed to it from the generic admin reversal route below.
+const OPERATION_TYPES_FOR_OUTCOMES = new Set(["deposit", "withdrawal", "transfer", "contribution", "payout", "airtime", "data", "bill"]);
+const GROUP_SAVINGS_OPERATION_TYPES = new Set(["contribution", "payout"]);
 
 // ── USER MANAGEMENT ───────────────────────────────────────────────────────────
 // GET  /admin/users                    — search + paginate users
@@ -742,6 +757,28 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
         productType:     "daily_utilities",
         transactionId:   txId,
       }).catch(err => console.error("[SIGNAL] admin reversal withdrawal_reversed failed:", (err as Error).message));
+    }
+
+    // Found during the Operational Intelligence review: this generic
+    // reversal (any transaction type, any reason) never called
+    // recordOutcome() at all, unlike every type-specific reversal path
+    // (wallet.ts, utilities.ts, withdrawalRelease.ts) — an admin-reversed
+    // transaction was invisible to operational_outcomes. Only recorded for
+    // types recordOutcome's own OperationType union actually covers (a
+    // reversed fee/reward/refund/etc. isn't a modeled operation type here).
+    if (OPERATION_TYPES_FOR_OUTCOMES.has(tx.transaction_type)) {
+      recordOutcome({
+        transactionId:  txId,
+        eventId:        reversedEvent.id,
+        operationType:  tx.transaction_type as OperationType,
+        product:        GROUP_SAVINGS_OPERATION_TYPES.has(tx.transaction_type) ? "group_savings" : "daily_utilities",
+        status:         "reversed",
+        amount:         tx.total_amount,
+        happyPath:      false,
+        frictionType:   "reversal",
+        resolvedBy:     req.userId,
+        metadata:       { reason, adminReversal: true },
+      });
     }
 
     await logAdminAction({
@@ -1449,6 +1486,42 @@ router.post("/withdrawals/:transactionId/reject", async (req, res) => {
   }
 });
 
+// ── OPERATIONAL OUTCOMES ───────────────────────────────────────────────────
+// GET /admin/operational-outcomes — filterable read of the operational
+// resolution record (Operational Intelligence review, 2026-07-22). Read-only
+// GET, deliberately ungated beyond requireAdmin per this file's own
+// established policy — mutating this table isn't exposed here at all
+// (recordOutcome() is a backend-internal call, never admin-editable; the
+// existing withdrawal manual-review release/reject routes above are the real
+// resolution actions for the one operation type that actually reaches
+// pending_review today).
+router.get("/operational-outcomes", async (req, res) => {
+  const { status, operation_type, product, suspense_flagged, page: rawPage, limit: rawLimit } =
+    req.query as Record<string, string | undefined>;
+  const page  = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit = Math.min(100, parseInt(rawLimit ?? "50") || 50);
+  const offset = (page - 1) * limit;
+
+  try {
+    let query = supabase
+      .from("operational_outcomes")
+      .select("*", { count: "exact" })
+      .order("created_at", { ascending: false })
+      .range(offset, offset + limit - 1);
+
+    if (status) query = query.eq("status", status);
+    if (operation_type) query = query.eq("operation_type", operation_type);
+    if (product) query = query.eq("product", product);
+    if (suspense_flagged !== undefined) query = query.eq("suspense_flagged", suspense_flagged === "true");
+
+    const { data, error, count } = await query;
+    if (error) throw error;
+    res.json({ success: true, count: count ?? 0, outcomes: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch operational outcomes" });
+  }
+});
+
 // ── RISK POLICIES ────────────────────────────────────────────────────────────
 // GET   /admin/risk-policies         — list all risk policies
 // POST  /admin/risk-policies         — create + activate a new policy (deactivates
@@ -1644,6 +1717,18 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
       updated_at:  new Date().toISOString(),
       metadata:    { resolution_reason: reason, resolved_by: req.userId, resolved_at: new Date().toISOString() },
     }).eq("id", caseId);
+
+    if (resolution === "escalated") {
+      ingestSystemEvent({
+        event_type:   "aml_case_escalated",
+        source_layer: 7,
+        source_table: "aml_cases",
+        entity_type:  "user",
+        entity_id:    amlCase.user_id,
+        severity:     "high",
+        metadata:     { caseId, reason },
+      }).catch(err => console.error("[SYSTEM_INTELLIGENCE] aml_case_escalated failed:", (err as Error).message));
+    }
 
     await logAdminAction({
       actorId: req.userId, actionType: "resolve_aml_case",

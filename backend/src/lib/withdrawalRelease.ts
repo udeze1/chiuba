@@ -106,16 +106,19 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
         metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
       });
       await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      // No initiatedBy — see wallet.ts's own withdrawal-reversal comment: the
+      // literal string "system" always failed against events.initiated_by's
+      // real uuid type, silently, since before this pass.
       const reversedEvent = await emitEvent({
         eventType: "withdrawal_reversed", aggregateId: tx.initiated_by, aggregateType: "user",
         payload: { transactionId, reversalId, amount, reason: "provider_failure" },
-        amount, transactionId, initiatedBy: "system", source: "admin",
+        amount, transactionId, source: "admin",
       });
       emitSignal({
         userId: tx.initiated_by, eventId: reversedEvent.id, eventType: "withdrawal_reversed", ruleId: RULES.WITHDRAWAL_REVERSED,
         signalCore: "recovery", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId,
       }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
-      await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+      await recordOutcome({ transactionId, eventId: reversedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal", resolvedBy: adminId });
       // No triggerLiquidityEvent here — same reasoning as /wallet/withdraw's
       // own failure branch: withdrawal_processed never fired for this
       // attempt (it only fires on success, below), so there's no prior float
@@ -163,7 +166,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
     amount, transactionId, initiatedBy: tx.initiated_by, source: "admin",
   });
   await Promise.all([
-    recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "success", amount }),
+    recordOutcome({ transactionId, eventId: withdrawEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "success", amount, resolvedBy: adminId }),
     emitSignal({ userId: tx.initiated_by, eventId: withdrawEvent.id, eventType: "withdrawal_completed", ruleId: RULES.WITHDRAWAL_SUCCESS, signalCore: "engagement", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
   ]);
   triggerLiquidityEvent({ eventType: "withdrawal_processed", amount, referenceId: transactionId, referenceType: "transaction" });
@@ -185,7 +188,7 @@ export async function rejectHeldWithdrawal(transactionId: string, adminId: strin
     amount: tx.total_amount, transactionId, initiatedBy: adminId, source: "admin",
   });
   await Promise.all([
-    recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "failed", amount: tx.total_amount, happyPath: false, frictionType: "manual_review", requiresManualReview: false, manualReviewReason: reason }),
+    recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "failed", amount: tx.total_amount, happyPath: false, frictionType: "manual_review", requiresManualReview: false, manualReviewReason: reason, resolvedBy: adminId, failureReason: "manual_review_rejected" }),
     emitSignal({ userId: tx.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.1, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] withdrawal reject failed:", (err as Error).message)),
   ]);
 

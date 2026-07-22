@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { getSanctionsProvider } from "./sanctions";
 import { writeAuditLog, generateStr } from "./compliance";
 import { recomputeRiskProfile } from "./fraud";
+import { ingestSystemEvent } from "./systemIntelligence";
 
 export type SanctionsScreeningOutcome = {
   cleared: boolean;      // false means: do not proceed with the action that triggered this (e.g. KYC tier grant)
@@ -94,6 +95,16 @@ async function escalateSanctionsMatch(userId: string, result: { matches: { listN
     console.error("[SANCTIONS] Failed to open aml_cases for match:", { userId, error: error?.message });
     return;
   }
+
+  ingestSystemEvent({
+    event_type:   "sanctions_match_flagged",
+    source_layer: 7,
+    source_table: "aml_cases",
+    entity_type:  "user",
+    entity_id:    userId,
+    severity:     "critical",
+    metadata:     { amlCaseId: amlCase.id, matchCount: result.matches.length, providerReference: result.providerReference },
+  }).catch(err => console.error("[SYSTEM_INTELLIGENCE] sanctions_match_flagged failed:", (err as Error).message));
 
   // Sanctions matches are inherently CRITICAL tier — same auto-STR threshold
   // fraud.ts uses for severity >= 4 behavioral escalations.

@@ -1,5 +1,16 @@
 import { supabase } from "./supabase";
 import { generateStr } from "./compliance";
+import { ingestSystemEvent } from "./systemIntelligence";
+
+// Fraud detection's own severity scale is numeric (1=low..4=critical, see
+// FraudEvidence below) — Layer 20's system_events_aggregated uses the
+// low/medium/high/critical text enum every other layer's events use.
+function mapFraudSeverity(n: number): "low" | "medium" | "high" | "critical" {
+  if (n >= 4) return "critical";
+  if (n >= 3) return "high";
+  if (n >= 2) return "medium";
+  return "low";
+}
 
 // ── Configuration ─────────────────────────────────────────────────────────────
 // All thresholds live here. Compliance can tune without touching detection logic.
@@ -296,6 +307,18 @@ async function recordDetection(userId: string, det: FraudEvidence): Promise<void
   if (rsResult.error) console.error("[FRAUD] risk_signals failed:", rsResult.error.message);
 
   console.warn(`[FRAUD] Detected: user=${userId} pattern=${det.pattern} sev=${det.severity} conf=${det.confidence}%`);
+
+  if (!ffResult.error) {
+    ingestSystemEvent({
+      event_type:   "fraud_flag_created",
+      source_layer: 7,
+      source_table: "fraud_flags",
+      entity_type:  "user",
+      entity_id:    userId,
+      severity:     mapFraudSeverity(det.severity),
+      metadata:     { pattern: det.pattern, confidence: det.confidence },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] fraud_flag_created failed:", (err as Error).message));
+  }
 }
 
 // ── AML evaluation ────────────────────────────────────────────────────────────
@@ -331,6 +354,16 @@ async function evaluateForAml(userId: string, detections: FraudEvidence[]): Prom
   }
 
   console.error(`[FRAUD] AML CASE OPENED: user=${userId} patterns=${patterns} priority=${highestSeverity} confidence=${maxConfidence}%`);
+
+  ingestSystemEvent({
+    event_type:   "aml_case_opened",
+    source_layer: 7,
+    source_table: "aml_cases",
+    entity_type:  "user",
+    entity_id:    userId,
+    severity:     mapFraudSeverity(highestSeverity),
+    metadata:     { patterns, priority: highestSeverity, confidence: maxConfidence },
+  }).catch(err => console.error("[SYSTEM_INTELLIGENCE] aml_case_opened failed:", (err as Error).message));
 
   // Auto-generate STR for CRITICAL cases (priority 4) — compliance team reviews before CBN submission
   if (highestSeverity >= 4) {

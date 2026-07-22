@@ -17,6 +17,13 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
       { to: "/support/chargebacks", label: "Chargebacks", icon: "💳" },
     ],
   },
+  {
+    label: "System",
+    items: [
+      { to: "/system/health", label: "System Health", icon: "🩺" },
+      { to: "/system/operational-outcomes", label: "Operational Outcomes", icon: "🧾" },
+    ],
+  },
 ];
 
 export function Layout() {

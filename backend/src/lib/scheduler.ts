@@ -21,6 +21,7 @@ import { runProductAnalytics } from "./productAnalytics";
 import { runExperimentAnalytics } from "./experiments";
 import { runSLABreachDetection } from "./supportIntelligence";
 import { processPendingEvents } from "./eventProcessor";
+import { ingestSystemEvent } from "./systemIntelligence";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -353,6 +354,16 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
     const durationMs = Date.now() - startMs;
     console.log(`[SCHEDULER] ${job.name} — ${result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
     if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — partial errors:`, result.errors);
+    if (!result.success) {
+      ingestSystemEvent({
+        event_type:   "scheduled_job_failed",
+        source_layer: 19,
+        source_table: "scheduler_runs",
+        entity_type:  "scheduler_job",
+        severity:     "high",
+        metadata:     { jobName: job.name, errors: result.errors, durationMs },
+      }).catch(err => console.error("[SYSTEM_INTELLIGENCE] scheduled_job_failed failed:", (err as Error).message));
+    }
     await releaseLock(runId, result, durationMs);
     return { skipped: false, result, durationMs };
   } catch (err) {
@@ -360,6 +371,14 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
     result = { success: false, errors: [msg] };
     const durationMs = Date.now() - startMs;
     console.error(`[SCHEDULER] ${job.name} — unhandled error:`, msg);
+    ingestSystemEvent({
+      event_type:   "scheduled_job_failed",
+      source_layer: 19,
+      source_table: "scheduler_runs",
+      entity_type:  "scheduler_job",
+      severity:     "high",
+      metadata:     { jobName: job.name, errors: [msg], durationMs },
+    }).catch(e => console.error("[SYSTEM_INTELLIGENCE] scheduled_job_failed failed:", (e as Error).message));
     await releaseLock(runId, result, durationMs);
     return { skipped: false, result, durationMs };
   }

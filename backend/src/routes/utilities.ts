@@ -82,6 +82,10 @@ async function executeUtilityPayment(params: {
         metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
       });
       await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      // No eventId: airtime/data/bill failures don't emit an event at all
+      // yet (tracked separately — MM-27, utilities failure notifications —
+      // deliberately not built here; this shared function has no event to
+      // reference either way, on top of that).
       await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
     } catch (reversalErr) {
       console.error("CRITICAL: utility debit succeeded but reversal failed", { transactionId, userId, amount, error: reversalErr });
@@ -103,6 +107,12 @@ async function executeUtilityPayment(params: {
     }),
   ]);
 
+  // No eventId here either — the caller (airtime/data/bill route) emits its
+  // own success event AFTER this shared function returns, so it doesn't
+  // exist yet at this point. Restructuring so the caller records the outcome
+  // post-event would thread eventId through cleanly, but changes this
+  // function's contract across all 3 callers for one field — left as a
+  // recommendation (docs/RECOMMENDATIONS.md), not done here.
   await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "success", amount });
 
   // Real external outflow — CHiUBA pays the provider for airtime/data/bills,

@@ -511,7 +511,7 @@ router.post("/contribute", async (req, res) => {
     const consistencyRate = parseFloat(Math.min(1, totalPaidNow / Math.max(1, currentCycle)).toFixed(4));
 
     await Promise.all([
-      recordOutcome({ transactionId, operationType: "contribution", product: "group_savings", status: "success", amount }),
+      recordOutcome({ transactionId, eventId: contribEvent.id, operationType: "contribution", product: "group_savings", status: "success", amount }),
       emitSignal({
         userId:    req.userId,
         eventId:   contribEvent.id,
@@ -881,7 +881,19 @@ router.post("/payout", groupPayoutLimiter, async (req, res) => {
     });
 
     await Promise.all([
-      recordOutcome({ transactionId, operationType: "payout", product: "group_savings", status: "success", amount: payoutAmount }),
+      // A payout the Emergency Fund had to top up still succeeded, but not
+      // via the pool's own full balance — real friction (a defaulting
+      // member's shortfall) that the schema's recovery_type/friction_type
+      // enums exist specifically to capture, per Operational Intelligence's
+      // own extended-columns spec.
+      recordOutcome({
+        transactionId, eventId: payoutEvent.id, operationType: "payout", product: "group_savings",
+        status: "success", amount: payoutAmount,
+        happyPath: emergencyFundToppedUp === 0,
+        frictionType: emergencyFundToppedUp > 0 ? "extended_recovery" : undefined,
+        recoveryType: emergencyFundToppedUp > 0 ? "emergency_fund" : undefined,
+        metadata: emergencyFundToppedUp > 0 ? { emergencyFundToppedUp } : undefined,
+      }),
       emitSignal({
         userId: req.userId,
         eventId: payoutEvent.id,

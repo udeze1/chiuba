@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { mapEventToNotification } from "./notificationEventMapping";
 import { generateNotification } from "./notificationDecisionEngine";
+import { ingestSystemEvent } from "./systemIntelligence";
 
 // Processes pending events in batches — advances them from pending → processed.
 // Called from the admin endpoint or a scheduled job.
@@ -56,6 +57,13 @@ export async function processPendingEvents(limit = 100): Promise<{
 
   if (updateError) {
     console.error("[EVENT_PROCESSOR] Batch update failed:", updateError.message);
+    ingestSystemEvent({
+      event_type:   "event_processing_batch_failed",
+      source_layer: 14,
+      source_table: "events",
+      severity:     "high",
+      metadata:     { error: updateError.message, batchSize: pending.length },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] event_processing_batch_failed failed:", (err as Error).message));
     return { processed: 0, failed: pending.length, skipped: 0, notificationsGenerated: 0, notificationsSuppressed: 0 };
   }
 

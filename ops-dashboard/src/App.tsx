@@ -9,6 +9,8 @@ import { GroupDetailPage } from "./pages/GroupDetailPage";
 import { TicketsListPage } from "./pages/TicketsListPage";
 import { TicketDetailPage } from "./pages/TicketDetailPage";
 import { ChargebacksListPage } from "./pages/ChargebacksListPage";
+import { SystemHealthPage } from "./pages/SystemHealthPage";
+import { OperationalOutcomesPage } from "./pages/OperationalOutcomesPage";
 
 export default function App() {
   return (
@@ -29,6 +31,8 @@ export default function App() {
             <Route path="/support/tickets" element={<TicketsListPage />} />
             <Route path="/support/tickets/:ticketId" element={<TicketDetailPage />} />
             <Route path="/support/chargebacks" element={<ChargebacksListPage />} />
+            <Route path="/system/health" element={<SystemHealthPage />} />
+            <Route path="/system/operational-outcomes" element={<OperationalOutcomesPage />} />
           </Route>
         </Routes>
       </AuthProvider>

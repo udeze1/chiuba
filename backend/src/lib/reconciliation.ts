@@ -4,6 +4,7 @@ import { writeAuditLog } from "./compliance";
 import { verifyLedgerChainIntegrity } from "./ledger";
 import { paymentProvider } from "./payments";
 import { emitEvent } from "./events";
+import { ingestSystemEvent } from "./systemIntelligence";
 
 // ── Layer 11 — Reconciliation System ─────────────────────────────────────────
 //
@@ -187,6 +188,15 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
     console.error(
       `[RECONCILIATION] CRITICAL: ${criticalCount} critical mismatch(es) in run ${runId} — immediate investigation required`
     );
+    ingestSystemEvent({
+      event_type:   "reconciliation_critical_mismatches",
+      source_layer: 11,
+      source_table: "reconciliation_runs",
+      entity_type:  "reconciliation_run",
+      entity_id:    runId,
+      severity:     "critical",
+      metadata:     { runType, criticalCount, mismatchCount },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] reconciliation_critical_mismatches failed:", (err as Error).message));
   }
 
   return {
@@ -424,6 +434,10 @@ async function checkTransactionStates(runId: string): Promise<CheckResult> {
     // daily run.
     const alreadyNotified = (tx.metadata as { stuckNotifiedAt?: string } | null)?.stuckNotifiedAt;
     if (!alreadyNotified && tx.initiated_by) {
+      // No initiatedBy — MM-22 has never actually fired: "system" always
+      // failed against events.initiated_by's real uuid type, silently
+      // swallowed by this very .catch(). Found live while verifying
+      // Operational Intelligence's eventId threading elsewhere in this pass.
       await emitEvent({
         eventType: "stuck_pending_transaction",
         aggregateId: tx.initiated_by,
@@ -431,7 +445,6 @@ async function checkTransactionStates(runId: string): Promise<CheckResult> {
         payload: { transactionId: tx.id, amount: tx.total_amount, transactionType: tx.transaction_type, ageMinutes },
         amount: tx.total_amount ?? 0,
         transactionId: tx.id,
-        initiatedBy: "system",
         source: "reconciliation",
       }).catch(err => console.error("[RECONCILIATION] stuck_pending_transaction event failed:", (err as Error).message));
 

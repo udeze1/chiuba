@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import { supabase } from "./supabase";
+import { ingestSystemEvent } from "./systemIntelligence";
 
 // ── Layer 15 — Analytics & Intelligence Layer ─────────────────────────────────
 //
@@ -383,6 +384,18 @@ export async function checkLedgerInvariants(): Promise<void> {
   const warnings   = results.filter(r => r.status === "warning");
   if (violations.length > 0) {
     console.error("[LEDGER INVARIANTS] VIOLATED:", violations.map(v => `${v.invariant_type} deviation=${v.deviation}`).join(", "));
+    // Layer 20 — a violated financial invariant is exactly the kind of
+    // cross-layer signal system_events_aggregated exists for; one event per
+    // violated invariant so an ops view can see which one, not just a count.
+    for (const v of violations) {
+      ingestSystemEvent({
+        event_type:   "ledger_invariant_violated",
+        source_layer: 4,
+        source_table: "ledger_invariants",
+        severity:     "critical",
+        metadata:     { invariant_type: v.invariant_type, deviation: v.deviation },
+      }).catch(err => console.error("[SYSTEM_INTELLIGENCE] ledger_invariant_violated failed:", (err as Error).message));
+    }
   }
   if (warnings.length > 0) {
     console.warn("[LEDGER INVARIANTS] WARNING:", warnings.map(v => `${v.invariant_type} deviation=${v.deviation}`).join(", "));

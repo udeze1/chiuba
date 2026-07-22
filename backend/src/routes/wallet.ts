@@ -23,6 +23,7 @@ import { writeAuditLog } from "../lib/compliance";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { calculateFee } from "../lib/fees";
+import { ingestSystemEvent } from "../lib/systemIntelligence";
 
 const router = Router();
 router.use(authMiddleware);
@@ -466,7 +467,7 @@ router.post("/deposit", async (req, res) => {
         source: "wallet",
       });
       await Promise.all([
-        recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal" }),
+        recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal", failureReason: "mfb_rejected" }),
         emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] deposit transfer_failed failed:", (err as Error).message)),
       ]);
       res.status(502).json({ error: "Payment provider rejected deposit" });
@@ -510,7 +511,7 @@ router.post("/deposit", async (req, res) => {
     });
 
     await Promise.all([
-      recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
+      recordOutcome({ transactionId, eventId: depositEvent.id, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
       emitSignal({ userId: req.userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
     ]);
 
@@ -676,7 +677,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
         source: "wallet",
       });
       await Promise.all([
-        recordOutcome({ transactionId, operationType: "transfer", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "retry" }),
+        recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "transfer", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "retry", failureReason: "system_error" }),
         emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
       ]);
       throw transferErr;
@@ -725,7 +726,7 @@ router.post("/transfer", transferLimiter, async (req, res) => {
     }
 
     await Promise.all([
-      recordOutcome({ transactionId, operationType: "transfer", product: "daily_utilities", status: "success", amount }),
+      recordOutcome({ transactionId, eventId: transferEvent.id, operationType: "transfer", product: "daily_utilities", status: "success", amount }),
       emitSignal({ userId: req.userId, eventId: transferEvent.id, eventType: "transfer_completed", ruleId: RULES.TRANSFER_COMPLETED, signalCore: "engagement", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
       // Found during Intelligence Layer coverage audit: only the sender ever
       // got a signal — the recipient's own trust/capacity pipeline never
@@ -825,7 +826,7 @@ router.post("/withdraw", async (req, res) => {
         return;
       }
 
-      await emitEvent({
+      const reviewEvent = await emitEvent({
         eventType: "withdrawal_manual_review_required",
         aggregateId: req.userId,
         aggregateType: "user",
@@ -835,7 +836,16 @@ router.post("/withdraw", async (req, res) => {
         initiatedBy: req.userId,
         source: "wallet",
       });
-      await recordOutcome({ transactionId: holdTransactionId, operationType: "withdrawal", product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: withdrawRule.reason });
+      await recordOutcome({ transactionId: holdTransactionId, eventId: reviewEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: withdrawRule.reason });
+      ingestSystemEvent({
+        event_type:   "withdrawal_manual_review_required",
+        source_layer: 5,
+        source_table: "transactions",
+        entity_type:  "transaction",
+        entity_id:    holdTransactionId,
+        severity:     "medium",
+        metadata:     { amount, reason: withdrawRule.reason, userId: req.userId },
+      }).catch(err => console.error("[SYSTEM_INTELLIGENCE] withdrawal_manual_review_required failed:", (err as Error).message));
 
       res.status(202).json({
         success: true,
@@ -961,7 +971,14 @@ router.post("/withdraw", async (req, res) => {
           payload: { transactionId, reversalId, amount, reason: "provider_failure" },
           amount,
           transactionId,
-          initiatedBy: "system",
+          // No initiatedBy — this is a genuinely system-initiated reversal
+          // (VFD declined, no human in the loop). Found live while verifying
+          // Operational Intelligence's eventId threading: initiatedBy was the
+          // literal string "system", but events.initiated_by is a real uuid
+          // column — every insert here was silently failing (caught by
+          // emitEvent's own error handling, returning { id: null, ... }),
+          // meaning this event, its recordOutcome() row, AND its emitSignal()
+          // call (which no-ops on a falsy eventId) had never actually fired.
           source: "wallet",
         });
         // Negative signal — VFD failure is recorded as a behavioral event so the pipeline
@@ -978,7 +995,7 @@ router.post("/withdraw", async (req, res) => {
           productType:     "daily_utilities",
           transactionId,
         }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
-        await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+        await recordOutcome({ transactionId, eventId: reversedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
         // No triggerLiquidityEvent here: withdrawal_processed (the float
         // debit) only ever fires on VFD success, below — a failed attempt
         // never debited float in the first place, so firing reversal_credit
@@ -990,6 +1007,8 @@ router.post("/withdraw", async (req, res) => {
       } catch (reversalErr) {
         console.error("CRITICAL: withdrawal debit succeeded but reversal failed", { transactionId, userId: req.userId, amount, error: reversalErr });
         await supabase.from("transactions").update({ status: "failed", metadata: { requiresManualReview: true } }).eq("id", transactionId);
+        // No event exists for this branch — the reversal itself failed, so
+        // withdrawal_reversed was never emitted above; eventId stays null.
         await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" });
       }
       res.status(502).json({ error: "Bank transfer failed. Your funds have been reversed." });
@@ -1058,7 +1077,7 @@ router.post("/withdraw", async (req, res) => {
     });
 
     await Promise.all([
-      recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "success", amount }),
+      recordOutcome({ transactionId, eventId: withdrawEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "success", amount }),
       emitSignal({ userId: req.userId, eventId: withdrawEvent.id, eventType: "withdrawal_completed", ruleId: RULES.WITHDRAWAL_SUCCESS, signalCore: "engagement", rawSignal: 0.2, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
     ]);
 

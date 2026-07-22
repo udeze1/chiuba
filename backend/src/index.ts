@@ -933,7 +933,11 @@ app.get("/system/metrics/history", async (req, res) => {
   }
 });
 
-app.post("/system/metrics/compute", async (_req, res) => {
+app.post("/system/metrics/compute", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) {
+    res.status(403).json({ error: "Missing permission: manage_system" });
+    return;
+  }
   try {
     const metrics = await computeSystemMetrics();
     res.json({ success: true, metrics });
@@ -965,6 +969,10 @@ app.get("/system/events", async (req, res) => {
 });
 
 app.post("/system/events", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) {
+    res.status(403).json({ error: "Missing permission: manage_system" });
+    return;
+  }
   const { event_type, source_layer, source_table, entity_type, entity_id, severity, metadata } =
     req.body as {
       event_type:    string;
@@ -990,8 +998,16 @@ app.post("/system/events", async (req, res) => {
 });
 
 app.patch("/system/events/:id/status", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) {
+    res.status(403).json({ error: "Missing permission: manage_system" });
+    return;
+  }
   const { status } = req.body as { status?: string };
-  const allowed = ["open", "acknowledged", "resolved"];
+  // Must match system_events_aggregated_status_check exactly — verified live
+  // against the real DB constraint (open/investigating/resolved). "acknowledged"
+  // was never a valid value here; it passed this route's old allow-list but
+  // was always rejected by the DB with a raw 23514 surfaced as a confusing 500.
+  const allowed = ["open", "investigating", "resolved"];
   if (!status || !allowed.includes(status)) {
     res.status(400).json({ error: `status must be one of: ${allowed.join(", ")}` });
     return;
@@ -1039,7 +1055,11 @@ app.get("/system/risk-clusters/:id", async (req, res) => {
   }
 });
 
-app.post("/system/risk-clusters/detect", async (_req, res) => {
+app.post("/system/risk-clusters/detect", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) {
+    res.status(403).json({ error: "Missing permission: manage_system" });
+    return;
+  }
   try {
     const detected = await detectRiskClusters();
     res.json({ success: true, clustersDetected: detected });
@@ -1049,6 +1069,10 @@ app.post("/system/risk-clusters/detect", async (_req, res) => {
 });
 
 app.patch("/system/risk-clusters/:id/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) {
+    res.status(403).json({ error: "Missing permission: manage_system" });
+    return;
+  }
   const { note } = req.body as { note?: string };
   if (!req.userId) {
     res.status(401).json({ error: "Unauthorized" });
@@ -1065,7 +1089,11 @@ app.patch("/system/risk-clusters/:id/resolve", async (req, res) => {
 // Full intelligence pipeline
 // POST /system/intelligence/run — compute metrics + run detection in one call
 
-app.post("/system/intelligence/run", async (_req, res) => {
+app.post("/system/intelligence/run", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) {
+    res.status(403).json({ error: "Missing permission: manage_system" });
+    return;
+  }
   try {
     const result = await runSystemIntelligence();
     res.json(result);

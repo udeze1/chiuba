@@ -19,6 +19,7 @@ import { supabase } from "./supabase";
 import { PRIORITY_TIER_DEFAULTS, type NotificationChannel, type NotificationPriority } from "./notificationTypes";
 import { notificationProviders } from "./notificationProviders";
 import { buildChannelPlan, isChannelEnabled, PREFERENCE_GATED_CHANNELS } from "./notificationDecisionEngine";
+import { ingestSystemEvent } from "./systemIntelligence";
 
 type QueuedDelivery = {
   id:               string;
@@ -393,6 +394,16 @@ async function deadLetterNotification(notificationId: string, reason: string): P
   if (error) {
     console.error(`[NOTIFICATION_QUEUE] Failed to record dead-letter for ${notificationId}:`, error.message);
   }
+
+  ingestSystemEvent({
+    event_type:   "notification_dead_lettered",
+    source_layer: 14,
+    source_table: "notification_dead_letter",
+    entity_type:  "notification",
+    entity_id:    notificationId,
+    severity:     "high",
+    metadata:     { reason },
+  }).catch(err => console.error("[SYSTEM_INTELLIGENCE] notification_dead_lettered failed:", (err as Error).message));
 }
 
 // Non-critical terminal state: every delivery attempt is exhausted (expired

@@ -1,0 +1,23 @@
+-- Operational Intelligence review, 2026-07-22.
+--
+-- Real, live bug found while writing this pass's own verification script:
+-- operational_outcomes' failure_reason_required_if_failed CHECK constraint
+-- (CHECK (status != 'failed' OR failure_reason IS NOT NULL)) is real and
+-- enforced, but backend/src/lib/outcomes.ts's recordOutcome() never set
+-- failure_reason at any of its status='failed' call sites — confirmed live:
+-- 53 real rows, 51 'success' + 2 'pending_review', ZERO 'failed' or
+-- 'reversed', despite multiple real deposit/transfer/withdrawal failure
+-- paths existing and firing in this codebase's history. Every one of those
+-- inserts has been silently rejected by this CHECK and swallowed by
+-- recordOutcome()'s own never-throw contract since the column was added.
+--
+-- Fixed in application code (recordOutcome() now requires/defaults
+-- failureReason whenever status='failed') plus one schema gap: none of the
+-- original 9 failure_reason values honestly describe "an admin rejected a
+-- held withdrawal after manual review" (withdrawalRelease.ts's
+-- rejectHeldWithdrawal) — a real, already-built code path, not a
+-- hypothetical. Adding a 10th value rather than force-fitting an inaccurate
+-- existing one, same reasoning as adding 'data' to operation_type_enum
+-- (migration 20260810).
+
+ALTER TYPE failure_reason ADD VALUE IF NOT EXISTS 'manual_review_rejected';

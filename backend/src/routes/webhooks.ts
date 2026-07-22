@@ -18,6 +18,7 @@ import { writeAuditLog } from "../lib/compliance";
 import { enforceRules } from "../lib/rules";
 import { triggerLiquidityEvent, fulfillSettlementForecastByTransaction, markForecastFailedByTransaction } from "../lib/treasury";
 import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvider";
+import { ingestSystemEvent } from "../lib/systemIntelligence";
 
 // ── Provider webhooks — async settlement notifications ─────────────────────
 //
@@ -57,6 +58,14 @@ router.post("/:provider", async (req, res) => {
   const signatureHeader = req.headers["x-webhook-signature"] as string | undefined;
   if (!provider.verifyWebhookSignature(rawBody, signatureHeader)) {
     console.error(`[WEBHOOK] ${provider.name}: signature verification failed`);
+    ingestSystemEvent({
+      event_type:   "webhook_signature_verification_failed",
+      source_layer: 19,
+      source_table: "payment_references",
+      entity_type:  "webhook",
+      severity:     "high",
+      metadata:     { provider: provider.name, hadSignatureHeader: !!signatureHeader },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] webhook_signature_verification_failed failed:", (err as Error).message));
     res.status(401).json({ error: "Invalid signature" });
     return;
   }
@@ -170,7 +179,7 @@ router.post("/:provider", async (req, res) => {
           source: "webhook",
         });
         await Promise.all([
-          recordOutcome({ transactionId: transaction.id, operationType: transaction.transaction_type, product: "daily_utilities", status: "failed", amount: transaction.total_amount, happyPath: false, frictionType: "reversal" }),
+          recordOutcome({ transactionId: transaction.id, eventId: failedEvent.id, operationType: transaction.transaction_type, product: "daily_utilities", status: "failed", amount: transaction.total_amount, happyPath: false, frictionType: "reversal", failureReason: "mfb_rejected" }),
           emitSignal({ userId: transaction.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId: transaction.id }).catch(err => console.error("[SIGNAL] webhook transfer_failed failed:", (err as Error).message)),
         ]);
       }
@@ -253,7 +262,7 @@ router.post("/:provider", async (req, res) => {
       });
 
       await Promise.all([
-        recordOutcome({ transactionId: transaction.id, operationType: "deposit", product: "daily_utilities", status: "success", amount: transaction.total_amount }),
+        recordOutcome({ transactionId: transaction.id, eventId: depositEvent.id, operationType: "deposit", product: "daily_utilities", status: "success", amount: transaction.total_amount }),
         emitSignal({ userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId: transaction.id }),
       ]);
     }
@@ -395,7 +404,7 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
     });
 
     await Promise.all([
-      recordOutcome({ transactionId, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
+      recordOutcome({ transactionId, eventId: depositEvent.id, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
       emitSignal({ userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
     ]);
 

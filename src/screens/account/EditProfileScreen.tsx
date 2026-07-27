@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   View,
   Text,
@@ -6,25 +6,21 @@ import {
   ScrollView,
   TextInput,
   Alert,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import DateTimePicker from "@react-native-community/datetimepicker";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
-
-const PROFILE_DATA = {
-  name: "Emeka Okafor",
-  initials: "EO",
-  phone: "+234 901 234 5678",
-  email: "emeka.okafor@email.com",
-  dateOfBirth: "July 10, 1992",
-  bvn: "1234",
-  address: "Lagos, Nigeria",
-};
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { useProfile } from "../../hooks/useProfile";
+import { useAvatarActions } from "../../hooks/useAvatarActions";
+import { UserAvatar } from "../../components/UserAvatar";
 
 // ─── Editable field ───────────────────────────────────────────────────────────
 function EditField({
@@ -88,15 +84,16 @@ function LockedField({
   label,
   value,
   note,
-  masked,
   tokens,
+  onPress,
 }: {
   label: string;
   value: string;
   note: string;
-  masked?: boolean;
   tokens: ThemeTokens;
+  onPress?: () => void;
 }) {
+  const Wrapper = onPress ? TouchableOpacity : View;
   return (
     <View style={{ marginBottom: 4 }}>
       <Text
@@ -112,7 +109,9 @@ function LockedField({
       >
         {label}
       </Text>
-      <View
+      <Wrapper
+        activeOpacity={onPress ? 0.7 : undefined}
+        onPress={onPress}
         style={{
           backgroundColor: tokens.background,
           borderWidth: 1.5,
@@ -126,10 +125,10 @@ function LockedField({
         }}
       >
         <Text style={[typography.cardTitle, { color: tokens.textSecondary }]}>
-          {masked ? "••••••••" + value : value}
+          {value}
         </Text>
-        <Ionicons name="lock-closed" size={16} color={tokens.textSecondary} />
-      </View>
+        <Ionicons name={onPress ? "chevron-forward" : "lock-closed"} size={16} color={tokens.textSecondary} />
+      </Wrapper>
       <View style={{ flexDirection: "row", alignItems: "center", marginTop: 6 }}>
         <Ionicons name="information-circle-outline" size={13} color={tokens.primary} />
         <Text
@@ -138,6 +137,59 @@ function LockedField({
           {note}
         </Text>
       </View>
+    </View>
+  );
+}
+
+// ─── Date of Birth field (real, editable — profiles.date_of_birth) ───────────
+function DobField({
+  value,
+  onChange,
+  tokens,
+}: {
+  value: Date | null;
+  onChange: (d: Date) => void;
+  tokens: ThemeTokens;
+}) {
+  const [showPicker, setShowPicker] = useState(false);
+  return (
+    <View style={{ marginBottom: 4 }}>
+      <Text
+        style={[typography.label, { color: tokens.primaryDark, marginBottom: 8, letterSpacing: 0.3, textTransform: "uppercase" }]}
+      >
+        Date of Birth
+      </Text>
+      <TouchableOpacity
+        activeOpacity={0.7}
+        onPress={() => setShowPicker(true)}
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          backgroundColor: tokens.card,
+          borderWidth: 1.5,
+          borderColor: tokens.border,
+          borderRadius: 14,
+          paddingHorizontal: 16,
+          paddingVertical: 15,
+        }}
+      >
+        <Ionicons name="calendar-outline" size={18} color={tokens.textSecondary} style={{ marginRight: 10 }} />
+        <Text style={[typography.cardTitle, { color: value ? tokens.textPrimary : tokens.textSecondary }]}>
+          {value ? value.toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" }) : "Add your date of birth"}
+        </Text>
+      </TouchableOpacity>
+      {showPicker && (
+        <DateTimePicker
+          value={value ?? new Date(2000, 0, 1)}
+          mode="date"
+          display={Platform.OS === "ios" ? "inline" : "default"}
+          maximumDate={new Date()}
+          onChange={(_, date) => {
+            setShowPicker(Platform.OS === "ios");
+            if (date) onChange(date);
+          }}
+        />
+      )}
     </View>
   );
 }
@@ -186,13 +238,63 @@ export function EditProfileScreen({
   navigation,
 }: RootStackScreenProps<"EditProfile">) {
   const { tokens } = useTheme();
-  const [fullName, setFullName] = useState(PROFILE_DATA.name);
-  const [email, setEmail] = useState(PROFILE_DATA.email);
-  const [address, setAddress] = useState(PROFILE_DATA.address);
+  const { profile, loading: profileLoading, refetch: refetchProfile } = useProfile();
+  const { uploading, promptChange } = useAvatarActions({
+    hasPhoto: !!profile?.profileImageUrl,
+    onUpdated: () => refetchProfile(),
+  });
 
-  function handleSave() {
-    Alert.alert("Profile Updated", "Your changes have been saved successfully.");
+  const [fullName, setFullName] = useState("");
+  const [address, setAddress] = useState("");
+  const [occupation, setOccupation] = useState("");
+  const [dateOfBirth, setDateOfBirth] = useState<Date | null>(null);
+  const [gender, setGender] = useState<string | null>(null);
+  const [seeded, setSeeded] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  // Seed local editable state once, the first time real data arrives — a
+  // refetch triggered elsewhere (e.g. focus) shouldn't clobber in-progress edits.
+  useEffect(() => {
+    if (profile && !seeded) {
+      setFullName(profile.fullName ?? "");
+      setAddress(profile.address ?? "");
+      setOccupation(profile.occupation ?? "");
+      setDateOfBirth(profile.dateOfBirth ? new Date(profile.dateOfBirth) : null);
+      setGender(profile.gender ?? null);
+      setSeeded(true);
+    }
+  }, [profile, seeded]);
+
+  async function handleSave() {
+    if (!fullName.trim()) {
+      Alert.alert("Full name required", "Please enter your full name.");
+      return;
+    }
+    setSaving(true);
+    try {
+      await apiRequest("/auth/profile", {
+        method: "PATCH",
+        body: {
+          fullName: fullName.trim(),
+          address: address.trim() || null,
+          occupation: occupation.trim() || null,
+          dateOfBirth: dateOfBirth ? dateOfBirth.toISOString().slice(0, 10) : null,
+          gender: gender ?? null,
+        },
+      });
+      await refetchProfile();
+      Alert.alert("Profile Updated", "Your changes have been saved successfully.", [
+        { text: "OK", onPress: () => navigation.goBack() },
+      ]);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't save your changes. Check your connection and try again.";
+      Alert.alert("Save failed", message);
+    } finally {
+      setSaving(false);
+    }
   }
+
+  const GENDER_OPTIONS = ["Male", "Female", "Prefer not to say"];
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
@@ -227,24 +329,32 @@ export function EditProfileScreen({
           onPress={handleSave}
           hitSlop={8}
           activeOpacity={0.7}
+          disabled={saving}
           style={{
             backgroundColor: tokens.card,
             paddingHorizontal: 14,
             paddingVertical: 7,
             borderRadius: 20,
+            opacity: saving ? 0.6 : 1,
           }}
         >
           <Text style={[typography.label, { color: tokens.primary }]}>
-            Save
+            {saving ? "Saving…" : "Save"}
           </Text>
         </TouchableOpacity>
       </View>
 
+      {profileLoading && !seeded ? (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+          <ActivityIndicator color={tokens.primary} />
+        </View>
+      ) : (
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
+          style={{ flex: 1 }}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: 16, paddingBottom: 48 }}
         >
@@ -263,53 +373,20 @@ export function EditProfileScreen({
               elevation: 3,
             }}
           >
-            {/* Avatar circle */}
-            <View style={{ marginBottom: 14 }}>
-              <View
-                style={{
-                  width: 88,
-                  height: 88,
-                  borderRadius: 44,
-                  backgroundColor: tokens.card,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderWidth: 2,
-                  borderColor: tokens.border,
-                }}
-              >
-                <Text
-                  style={[typography.display, { fontSize: 28, lineHeight: 32, color: tokens.primaryDark, letterSpacing: 1 }]}
-                >
-                  {PROFILE_DATA.initials}
-                </Text>
-              </View>
-              {/* Camera overlay */}
-              <View
-                style={{
-                  position: "absolute",
-                  bottom: 0,
-                  right: 0,
-                  width: 28,
-                  height: 28,
-                  borderRadius: 14,
-                  backgroundColor: tokens.primary,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderWidth: 2,
-                  borderColor: tokens.surface,
-                }}
-              >
-                <Ionicons name="camera" size={13} color={tokens.onPrimary} />
-              </View>
-            </View>
+            <TouchableOpacity activeOpacity={0.85} onPress={promptChange} style={{ marginBottom: 14 }}>
+              <UserAvatar
+                name={profile?.fullName ?? "?"}
+                photoUrl={profile?.profileImageUrl}
+                size={88}
+                editable
+                loading={uploading}
+              />
+            </TouchableOpacity>
 
-            <TouchableOpacity activeOpacity={0.7}>
+            <TouchableOpacity activeOpacity={0.7} onPress={promptChange}>
               <Text style={[typography.label, { color: tokens.primary }]}>
                 Change Photo
               </Text>
-            </TouchableOpacity>
-            <TouchableOpacity activeOpacity={0.7} style={{ marginTop: 4 }}>
-              <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>Remove Photo</Text>
             </TouchableOpacity>
           </View>
 
@@ -322,13 +399,42 @@ export function EditProfileScreen({
               placeholder="Enter your full name"
               tokens={tokens}
             />
+            <DobField value={dateOfBirth} onChange={setDateOfBirth} tokens={tokens} />
+            <View>
+              <Text style={[typography.label, { color: tokens.primaryDark, marginBottom: 8, letterSpacing: 0.3, textTransform: "uppercase" }]}>
+                Gender
+              </Text>
+              <View style={{ flexDirection: "row", gap: 8 }}>
+                {GENDER_OPTIONS.map((option) => {
+                  const selected = gender === option;
+                  return (
+                    <TouchableOpacity
+                      key={option}
+                      activeOpacity={0.7}
+                      onPress={() => setGender(option)}
+                      style={{
+                        flex: 1,
+                        paddingVertical: 12,
+                        borderRadius: 14,
+                        alignItems: "center",
+                        backgroundColor: selected ? tokens.primaryLight : tokens.card,
+                        borderWidth: 1.5,
+                        borderColor: selected ? tokens.primary : tokens.border,
+                      }}
+                    >
+                      <Text style={[typography.caption, { color: selected ? tokens.primaryDark : tokens.textSecondary, textAlign: "center" }]}>
+                        {option}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            </View>
             <EditField
-              label="Email Address"
-              value={email}
-              onChangeText={setEmail}
-              placeholder="Add email for receipts and updates"
-              keyboardType="email-address"
-              autoCapitalize="none"
+              label="Occupation"
+              value={occupation}
+              onChangeText={setOccupation}
+              placeholder="What do you do?"
               tokens={tokens}
             />
             <EditField
@@ -340,25 +446,28 @@ export function EditProfileScreen({
             />
           </SectionCard>
 
-          {/* Locked fields */}
-          <SectionCard title="Locked Information" tokens={tokens}>
+          {/* Locked fields — phone/email double as login identity, so they
+              route to their own dedicated, more careful change flows rather
+              than a plain text field; BVN never leaves verified state once set. */}
+          <SectionCard title="Login & Identity" tokens={tokens}>
             <LockedField
               label="Phone Number"
-              value={PROFILE_DATA.phone}
-              note="Contact support to change phone number"
+              value={profile?.phone ?? "—"}
+              note="Tap to change your phone number"
+              onPress={() => navigation.navigate("ChangePhone")}
               tokens={tokens}
             />
             <LockedField
-              label="Date of Birth"
-              value={PROFILE_DATA.dateOfBirth}
-              note="Cannot be changed"
+              label="Email Address"
+              value={profile?.email ?? "Not set"}
+              note="Tap to change your email address"
+              onPress={() => navigation.navigate("ChangeEmail")}
               tokens={tokens}
             />
             <LockedField
               label="Bank Verification Number (BVN)"
-              value={PROFILE_DATA.bvn}
-              note="Contact support to update BVN"
-              masked
+              value={profile?.bvnVerified ? "Verified" : "Not linked yet"}
+              note="Contact support to update your BVN"
               tokens={tokens}
             />
           </SectionCard>
@@ -367,6 +476,7 @@ export function EditProfileScreen({
           <TouchableOpacity
             onPress={handleSave}
             activeOpacity={0.8}
+            disabled={saving}
             style={{
               backgroundColor: tokens.primary,
               borderRadius: 18,
@@ -377,14 +487,20 @@ export function EditProfileScreen({
               shadowRadius: 10,
               shadowOffset: { width: 0, height: 4 },
               elevation: 6,
+              opacity: saving ? 0.7 : 1,
             }}
           >
-            <Text style={[typography.button, { color: tokens.onPrimary }]}>
-              Save Changes
-            </Text>
+            {saving ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text style={[typography.button, { color: tokens.onPrimary }]}>
+                Save Changes
+              </Text>
+            )}
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>
+      )}
     </SafeAreaView>
   );
 }

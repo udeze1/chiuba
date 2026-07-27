@@ -7,11 +7,13 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { UserAvatar } from "../../components/UserAvatar";
 
 type Preview = {
-  groupName: string; 
+  groupName: string;
   leaderName: string;
-  memberCount: number; 
+  leaderAvatarUrl: string | null;
+  memberCount: number;
   maxMembers: number;
 };
 
@@ -112,6 +114,9 @@ export function GroupInvitePreviewScreen({ navigation, route }: RootStackScreenP
             <View className="w-full flex-row justify-between mb-6">
               <View className="flex-1 items-center">
                 <Text style={[typography.caption, { color: tokens.textSecondary, marginBottom: 4 }]}>Group Leader</Text>
+                <View className="mb-1">
+                  <UserAvatar name={preview.leaderName} photoUrl={preview.leaderAvatarUrl} size={32} />
+                </View>
                 <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{preview.leaderName}</Text>
               </View>
               <View className="flex-1 items-center">

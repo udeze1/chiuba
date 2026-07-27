@@ -1,5 +1,5 @@
 import "./global.css";
-import { View, Text } from "react-native";
+import { useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { NavigationContainer, DefaultTheme, DarkTheme } from "@react-navigation/native";
 import { AppNavigator } from ".//src/navigation/AppNavigator";
@@ -8,33 +8,14 @@ import { AppearanceProvider, useAppearance } from "./src/theme/AppearanceProvide
 import { ThemeProvider, useTheme } from "./src/theme/ThemeProvider";
 import { PrivacyProvider } from "./src/theme/PrivacyProvider";
 import { AuthProvider, useAuth } from "./src/context/AuthProvider";
-import { typography } from "./src/theme/typography";
 import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
-
-function SplashScreen() {
-  const { tokens } = useTheme();
-  return (
-    <View style={{ flex: 1, alignItems: "center", justifyContent: "center", backgroundColor: tokens.background }}>
-      <View
-        style={{
-          width: 72,
-          height: 72,
-          borderRadius: 22,
-          backgroundColor: tokens.primary,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Text style={[typography.display, { fontSize: 32, lineHeight: 36, color: tokens.onPrimary }]}>C</Text>
-      </View>
-    </View>
-  );
-}
+import { SplashScreen } from "./src/screens/SplashScreen";
 
 function NavigationRoot() {
   const { resolvedAppearance } = useAppearance();
   const { tokens } = useTheme();
   const { isLoading, isAuthenticated, pendingPinPhone } = useAuth();
+  const [splashVisible, setSplashVisible] = useState(true);
 
   const navigationTheme = {
     ...(resolvedAppearance === "dark" ? DarkTheme : DefaultTheme),
@@ -49,8 +30,8 @@ function NavigationRoot() {
     },
   };
 
-  if (isLoading) {
-    return <SplashScreen />;
+  if (splashVisible) {
+    return <SplashScreen appReady={!isLoading} onFinished={() => setSplashVisible(false)} />;
   }
 
   const initialRouteName = isAuthenticated ? "MainTabs" : pendingPinPhone ? "CreatePin" : "Welcome";

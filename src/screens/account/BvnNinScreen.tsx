@@ -1,42 +1,37 @@
-import { View, Text, TouchableOpacity, ScrollView, Alert } from "react-native";
+import { View, Text, TouchableOpacity, ScrollView, ActivityIndicator } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import * as Clipboard from "expo-clipboard";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
+import { useProfile } from "../../hooks/useProfile";
 
-// Mock identity data (real app pulls from user profile)
-const IDENTITY = {
-  bvn: "23045678910",
-  bvnLinkedBank: "Polaris Bank",
-  nin: "12345678901",
-};
-
-function formatDocNumber(num: string) {
-  // e.g. "23045678910" → "2304 5678 910"
-  return num.replace(/(\d{4})(\d{4})(\d{3})/, "$1 $2 $3");
-}
-
-function VerifiedBadge({ tokens }: { tokens: ThemeTokens }) {
+// CHiUBA never stores a recoverable BVN or NIN — auth.ts computes a one-way
+// SHA-256 digest before the raw value ever reaches a database write (see
+// CLAUDE.md's Security Architecture entry). There is no real number for
+// this screen to display or let a user copy; showing masked fake digits
+// (the previous "••••••••1234"-style mock) implied a capability the backend
+// deliberately doesn't have. This screen shows real verification STATUS
+// only — what actually exists.
+function StatusBadge({ verified, tokens }: { verified: boolean; tokens: ThemeTokens }) {
   return (
     <View
       style={{
         flexDirection: "row",
         alignItems: "center",
-        backgroundColor: tokens.card,
+        backgroundColor: verified ? tokens.card : `${tokens.error}1A`,
         borderRadius: 20,
         paddingHorizontal: 10,
         paddingVertical: 4,
         alignSelf: "flex-start",
       }}
     >
-      <Ionicons name="checkmark-circle" size={13} color={tokens.primary} />
+      <Ionicons name={verified ? "checkmark-circle" : "close-circle"} size={13} color={verified ? tokens.primary : tokens.error} />
       <Text
-        style={[typography.smallLabel, { color: tokens.primary, marginLeft: 4 }]}
+        style={[typography.smallLabel, { color: verified ? tokens.primary : tokens.error, marginLeft: 4 }]}
       >
-        Verified
+        {verified ? "Verified" : "Not Verified"}
       </Text>
     </View>
   );
@@ -45,17 +40,13 @@ function VerifiedBadge({ tokens }: { tokens: ThemeTokens }) {
 function DocSection({
   iconName,
   title,
-  number,
-  note,
-  onCopy,
+  verified,
   last,
   tokens,
 }: {
   iconName: keyof typeof Ionicons.glyphMap;
   title: string;
-  number: string;
-  note?: string;
-  onCopy: () => void;
+  verified: boolean;
   last?: boolean;
   tokens: ThemeTokens;
 }) {
@@ -67,7 +58,7 @@ function DocSection({
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
-          marginBottom: 14,
+          marginBottom: 10,
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center" }}>
@@ -90,51 +81,14 @@ function DocSection({
             {title}
           </Text>
         </View>
-        <VerifiedBadge tokens={tokens} />
+        <StatusBadge verified={verified} tokens={tokens} />
       </View>
 
-      {/* Number display */}
-      <Text
-        style={[
-          typography.display,
-          { color: tokens.primaryDark, letterSpacing: 3, marginBottom: 6 },
-        ]}
-      >
-        {formatDocNumber(number)}
+      <Text style={[typography.body, { color: tokens.textPrimary }]}>
+        {verified
+          ? "Your identity has been confirmed with this document."
+          : "This document hasn't been verified yet."}
       </Text>
-
-      {/* Note (e.g. linked bank) */}
-      {note && (
-        <Text
-          style={[typography.caption, { color: tokens.textSecondary, marginBottom: 14 }]}
-        >
-          {note}
-        </Text>
-      )}
-
-      {/* Copy button */}
-      <TouchableOpacity
-        onPress={onCopy}
-        activeOpacity={0.7}
-        style={{
-          flexDirection: "row",
-          alignItems: "center",
-          alignSelf: "flex-start",
-          backgroundColor: tokens.surface,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          borderRadius: 20,
-          paddingHorizontal: 14,
-          paddingVertical: 7,
-        }}
-      >
-        <Ionicons name="copy-outline" size={14} color={tokens.primary} />
-        <Text
-          style={[typography.label, { color: tokens.primary, marginLeft: 6 }]}
-        >
-          Copy
-        </Text>
-      </TouchableOpacity>
 
       {/* Divider — only between sections */}
       {!last && (
@@ -155,16 +109,7 @@ export function BvnNinScreen({
   navigation,
 }: RootStackScreenProps<"BvnNin">) {
   const { tokens } = useTheme();
-
-  async function copyBvn() {
-    await Clipboard.setStringAsync(IDENTITY.bvn);
-    Alert.alert("Copied", "BVN copied to clipboard");
-  }
-
-  async function copyNin() {
-    await Clipboard.setStringAsync(IDENTITY.nin);
-    Alert.alert("Copied", "NIN copied to clipboard");
-  }
+  const { profile, loading } = useProfile();
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
@@ -195,7 +140,13 @@ export function BvnNinScreen({
         <View style={{ width: 40 }} />
       </View>
 
+      {loading ? (
+        <View style={{ flex: 1, alignItems: "center", justifyContent: "center" }}>
+          <ActivityIndicator color={tokens.primary} />
+        </View>
+      ) : (
       <ScrollView
+        style={{ flex: 1 }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: 16, paddingBottom: 48 }}
       >
@@ -219,8 +170,7 @@ export function BvnNinScreen({
               { flex: 1, color: tokens.textPrimary, marginLeft: 10 },
             ]}
           >
-            Keep this information private. Never share your BVN or NIN with
-            anyone — not even CHiUBA staff.
+            For your security, CHiUBA never stores or displays your actual BVN or NIN — only whether each has been verified.
           </Text>
         </View>
 
@@ -240,20 +190,37 @@ export function BvnNinScreen({
           <DocSection
             iconName="shield-checkmark-outline"
             title="Bank Verification Number (BVN)"
-            number={IDENTITY.bvn}
-            note={`Linked to ${IDENTITY.bvnLinkedBank}`}
-            onCopy={copyBvn}
+            verified={profile?.bvnVerified ?? false}
             tokens={tokens}
           />
           <DocSection
             iconName="card-outline"
             title="National Identity Number (NIN)"
-            number={IDENTITY.nin}
-            onCopy={copyNin}
+            verified={profile?.ninVerified ?? false}
             last
             tokens={tokens}
           />
         </View>
+
+        {(!profile?.bvnVerified || !profile?.ninVerified) && (
+          <TouchableOpacity
+            activeOpacity={0.7}
+            onPress={() => navigation.navigate("ContactSupport", { topic: "Identity Verification" })}
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              justifyContent: "center",
+              marginTop: 16,
+              backgroundColor: tokens.primary,
+              borderRadius: 16,
+              paddingVertical: 15,
+            }}
+          >
+            <Text style={[typography.button, { color: tokens.onPrimary }]}>
+              Contact Support to Verify
+            </Text>
+          </TouchableOpacity>
+        )}
 
         {/* Bottom tip */}
         <View
@@ -268,11 +235,11 @@ export function BvnNinScreen({
           <Text
             style={[typography.caption, { color: tokens.textSecondary, marginLeft: 6, flex: 1 }]}
           >
-            This screen required your transaction PIN to open and is protected
-            from screenshots.
+            This screen required your transaction PIN to open.
           </Text>
         </View>
       </ScrollView>
+      )}
     </SafeAreaView>
   );
 }

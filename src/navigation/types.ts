@@ -23,7 +23,7 @@ export type RootStackParamList = {
   CreatePin: { phoneNumber: string };
   MainTabs: NavigatorScreenParams<TabParamList>;
   OtherBankTransfer: { selectedRecipient?: { name: string; bank: string; accountNumber: string } };
-  ChiubaTransfer: { selectedRecipient?: { name: string; identifier: string } };
+  ChiubaTransfer: { selectedRecipient?: { name?: string; accountNumber: string } };
   Recipients: { type: "chiuba" } | { type: "other-bank" };
   TransferReview: {
     type: "other-bank" | "chiuba";
@@ -96,6 +96,8 @@ export type RootStackParamList = {
   PersonalProfile: undefined;
   Referral: undefined;
   AccountLimits: undefined;
+  AddMoney: undefined;
+  BankTransfer: undefined;
   BvnNin: undefined;
   ChangePhone: undefined;
   ChangeEmail: undefined;
@@ -104,12 +106,14 @@ export type RootStackParamList = {
   Security: undefined;
   DeleteAccount: undefined;
   ChangePin: undefined;
-  ChangePassword: undefined;
   Notifications: undefined;
   HelpSupport: undefined;
   ContactSupport: { topic?: string };
   MyTickets: undefined;
   TicketDetail: { ticketId: string };
+  FeedbackCentre: undefined;
+  SubmitFeedback: undefined;
+  MyFeedback: undefined;
   ThemeSettings: undefined;
   AppearanceSettings: undefined;
   PaymentSuccess: {
@@ -120,7 +124,9 @@ export type RootStackParamList = {
     amount: number;
     cashbackEarned: number;
     newBalance: number;
+    reference: string;
   };
+  Electricity: undefined;
 };
 
 export type RootStackScreenProps<T extends keyof RootStackParamList> =

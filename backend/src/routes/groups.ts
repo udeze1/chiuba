@@ -2,18 +2,21 @@ import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { transferBetweenAccounts, creditAccountsSplit } from "../lib/ledger";
+import { creditAccountsSplit } from "../lib/ledger";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { triggerGroupHealth } from "../lib/groupHealth";
+import { triggerGroupBehavior } from "../lib/groupBehavior";
 import { enforceRules, rankPayoutOrder } from "../lib/rules";
-import { triggerLiquidityEvent } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
-import { groupPayoutLimiter } from "../middleware/rateLimiter";
 import { generateUniqueCode } from "../lib/codes";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { generateCycleSchedule, openCycle, awardMilestone } from "../lib/groupCycles";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
+import { blockIfInvitationsDisabled } from "../middleware/groupInvitationGate";
+import { blockIfPaidEarlyAccessDisabled } from "../middleware/paidEarlyAccessGate";
+import { earlyAccessLimiter } from "../middleware/rateLimiter";
+import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 
 const router = Router();
 router.use(authMiddleware);
@@ -34,46 +37,21 @@ export function generateGroupAccountNumber(): string {
   return "8" + Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000).toString();
 }
 
-export async function getUserAccount(userId: string) {
-  const { data } = await supabase
-    .from("accounts")
-    .select("id, account_number, balance, account_status")
-    .eq("owner_id", userId)
-    .eq("owner_type", "user")
-    .eq("account_status", "active")
-    .single();
-  return data ?? null;
-}
-
-export async function getGroupPoolAccount(groupId: string) {
-  const { data } = await supabase
-    .from("accounts")
-    .select("id, balance, account_number")
-    .eq("owner_id", groupId)
-    .eq("owner_type", "group")
-    .eq("account_type", "group_pool")
-    .eq("account_status", "active")
-    .single();
-  return data ?? null;
-}
-
-export async function getGroupEmergencyFundAccount(groupId: string) {
-  const { data } = await supabase
-    .from("accounts")
-    .select("id, balance, account_number")
-    .eq("owner_id", groupId)
-    .eq("owner_type", "group")
-    .eq("account_type", "group_emergency_fund")
-    .eq("account_status", "active")
-    .single();
-  return data ?? null;
-}
-
-// 3% of every contribution funds the group's Emergency Fund, which exists to
-// cover payout shortfalls caused by defaulting members — not a member-facing
-// request. See docs/GROUP_MANAGEMENT_MODEL.md and the emergency fund section
-// of the Group Savings production-readiness pass for the full model.
-export const EMERGENCY_FUND_CONTRIBUTION_RATE = 0.03;
+// Moved to lib/groupAccounts.ts (so lib/payoutEngine.ts can share them
+// without a routes<->lib circular import) — re-exported here so every
+// existing import of these from "./groups" (e.g. admin.ts) keeps working.
+export {
+  getUserAccount,
+  getGroupPoolAccount,
+  getGroupEmergencyFundAccount,
+  EMERGENCY_FUND_CONTRIBUTION_RATE,
+} from "../lib/groupAccounts";
+import {
+  getUserAccount,
+  getGroupPoolAccount,
+  getGroupEmergencyFundAccount,
+  EMERGENCY_FUND_CONTRIBUTION_RATE,
+} from "../lib/groupAccounts";
 
 // ─── POST /groups/create ──────────────────────────────────────────────────────
 // Creates group + pool account + leader membership atomically via Postgres RPC
@@ -88,22 +66,22 @@ router.post("/create", async (req, res) => {
     res.status(400).json({ error: "frequency must be daily, weekly, biweekly, or monthly" });
     return;
   }
-  // Bug fix (found during Group Savings verification): this was looser than
-  // the real DB constraint (groups_valid_member_range: 5-20), so a value
-  // like 3 passed this check and then failed with a raw, confusing
-  // constraint-violation error instead of a clean validation message.
-  if (maxMembers < 5 || maxMembers > 20) {
-    res.status(400).json({ error: "maxMembers must be between 5 and 20" });
+  // Mirrors the real DB CHECK constraint on groups.max_members (see the
+  // group_savings migration) so a bad value fails with a clean validation
+  // message instead of a raw constraint-violation error.
+  if (maxMembers < MIN_GROUP_MEMBERS || maxMembers > MAX_GROUP_MEMBERS) {
+    res.status(400).json({ error: `maxMembers must be between ${MIN_GROUP_MEMBERS} and ${MAX_GROUP_MEMBERS}` });
     return;
   }
-  if (typeof contributionAmount !== "number" || contributionAmount < 100) {
-    res.status(400).json({ error: "Minimum contribution amount is ₦100" });
+  if (typeof contributionAmount !== "number" || contributionAmount < MIN_GROUP_CONTRIBUTION) {
+    res.status(400).json({ error: `Minimum contribution amount is ₦${MIN_GROUP_CONTRIBUTION}` });
     return;
   }
 
   try {
-    // Trust band check — Known and above required to create a group
-    const createRule = await enforceRules(req.userId, "group_create");
+    // Trust band + per-band contribution ceiling + max-groups-led check —
+    // see rules.ts's group_create rule and groupSavingsConfig.ts.
+    const createRule = await enforceRules(req.userId, "group_create", { amount: contributionAmount });
     if (!createRule.allowed) {
       res.status(403).json({ error: createRule.reason, decision: createRule.decision });
       return;
@@ -176,55 +154,52 @@ router.post("/join", async (req, res) => {
       res.status(404).json({ error: "Invalid invite code" });
       return;
     }
-    if (group.status !== "forming" && group.status !== "active") {
-      res.status(400).json({ error: "This group is not accepting new members" });
-      return;
-    }
-    if ((group.current_member_count ?? 0) >= group.max_members) {
-      res.status(400).json({ error: "Group is full" });
-      return;
-    }
 
-    // CBN tier must support the group's contribution amount
-    const joinRule = await enforceRules(req.userId, "group_join", { amount: group.contribution_amount, groupId: group.id });
+    // MVP: open join, no trust-band/CBN gate — only the flat max-active-groups
+    // cap (see rules.ts's group_join rule + groupSavingsConfig.ts). Checked
+    // ahead of the atomic RPC since it's a per-user cap, not a per-group
+    // capacity race — the RPC below is what closes the actual race (two
+    // concurrent joiners near a group's max_members).
+    const joinRule = await enforceRules(req.userId, "group_join", { groupId: group.id });
     if (!joinRule.allowed) {
       res.status(403).json({ error: joinRule.reason, decision: joinRule.decision });
       return;
     }
 
-    // Check if already a member
-    const { data: existingMember } = await supabase
-      .from("group_members")
-      .select("id, status")
-      .eq("group_id", group.id)
-      .eq("user_id", req.userId)
-      .single();
-
-    if (existingMember && existingMember.status !== "left") {
-      res.status(400).json({ error: "You are already a member of this group" });
-      return;
-    }
-
+    // Atomic: locks the group row, re-checks status/capacity/existing-
+    // membership, and inserts + increments in one transaction — closes the
+    // read-then-write race the old inline logic had (two concurrent joiners
+    // near capacity could both pass the "not full" check and both increment
+    // from the same stale count).
     const memberId = uuidv4();
-    const { error: memberError } = await supabase.from("group_members").insert({
-      id: memberId,
-      group_id: group.id,
-      user_id: req.userId,
-      role: "member",
-      status: "active",
-      joined_at: new Date().toISOString(),
+    const { data: joinStatus, error: joinRpcError } = await (supabase as any).rpc("join_group_atomic", {
+      p_group_id: group.id,
+      p_user_id: req.userId,
+      p_member_id: memberId,
     });
 
-    if (memberError) {
-      console.error("[groups/join] insert error:", memberError.message);
+    if (joinRpcError) {
+      console.error("[groups/join] RPC error:", joinRpcError.message);
       res.status(500).json({ error: "Failed to join group" });
       return;
     }
 
-    await supabase
-      .from("groups")
-      .update({ current_member_count: (group.current_member_count ?? 0) + 1 })
-      .eq("id", group.id);
+    if (joinStatus === "not_found") {
+      res.status(404).json({ error: "Invalid invite code" });
+      return;
+    }
+    if (joinStatus === "not_accepting") {
+      res.status(400).json({ error: "This group is not accepting new members" });
+      return;
+    }
+    if (joinStatus === "full") {
+      res.status(400).json({ error: "Group is full" });
+      return;
+    }
+    if (joinStatus === "already_member") {
+      res.status(400).json({ error: "You are already a member of this group" });
+      return;
+    }
 
     await emitEvent({
       eventType: "group_joined",
@@ -238,6 +213,12 @@ router.post("/join", async (req, res) => {
     // Recompute health whenever membership composition changes
     triggerGroupHealth(group.id).catch(err => {
       console.error("[GROUP_HEALTH] join trigger failed:", (err as Error).message);
+    });
+    // Immediate Trust Engine recalculation (Item 5) — covers both the
+    // initial-join and rejoin-after-leaving cases (this route handles both,
+    // see join_group_atomic's already_member/left handling).
+    triggerGroupBehavior(req.userId).catch(err => {
+      console.error("[GROUP_BEHAVIOR] join trigger failed:", (err as Error).message);
     });
 
     res.status(201).json({
@@ -536,6 +517,12 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
     triggerGroupHealth(groupId).catch(err => {
       console.error("[GROUP_HEALTH] contribute trigger failed:", (err as Error).message);
     });
+    // Immediate Trust Engine recalculation (Item 5) — don't wait for the
+    // nightly batch. triggerGroupBehavior() cascades into triggerTrust()
+    // itself (see groupBehavior.ts), so this one call covers both.
+    triggerGroupBehavior(req.userId).catch(err => {
+      console.error("[GROUP_BEHAVIOR] contribute trigger failed:", (err as Error).message);
+    });
 
     res.status(201).json({
       success: true,
@@ -556,399 +543,116 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
 });
 
 // ─── POST /groups/payout ──────────────────────────────────────────────────────
-// Only the group leader can trigger payouts.
-// Payout amount = contributionAmount × current_member_count (the pot this cycle).
-// Rate limit: max 1 payout trigger per 10 min per user (spec Layer D)
-router.post("/payout", groupPayoutLimiter, blockDuringMaintenance, async (req, res) => {
-  const { groupId, recipientUserId, idempotencyKey } = req.body;
-
-  if (!groupId || !recipientUserId) {
-    res.status(400).json({ error: "groupId and recipientUserId are required" });
-    return;
-  }
-
-  try {
-    const replay = await findIdempotentReplay(idempotencyKey);
-    if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This payout was already processed.", idempotentReplay: true });
-      return;
-    }
-
-    const { data: group, error: groupError } = await supabase
-      .from("groups")
-      .select("id, name, status, contribution_amount, current_member_count, total_payouts_completed, payout_order_type, current_cycle, total_cycles_planned")
-      .eq("id", groupId)
-      .single();
-
-    if (groupError || !group) {
-      res.status(404).json({ error: "Group not found" });
-      return;
-    }
-    if (group.status !== "active") {
-      res.status(400).json({ error: "Group is not active" });
-      return;
-    }
-
-    // Caller must be the group leader
-    const { data: callerMember } = await supabase
-      .from("group_members")
-      .select("role, status")
-      .eq("group_id", groupId)
-      .eq("user_id", req.userId)
-      .single();
-
-    if (!callerMember || callerMember.role !== "leader" || callerMember.status !== "active") {
-      res.status(403).json({ error: "Only the group leader can trigger payouts" });
-      return;
-    }
-
-    // Validate recipient is active member who hasn't been paid yet this cycle
-    const { data: recipientMember, error: recipientError } = await supabase
-      .from("group_members")
-      .select("id, status, payout_collected")
-      .eq("group_id", groupId)
-      .eq("user_id", recipientUserId)
-      .single();
-
-    if (recipientError || !recipientMember) {
-      res.status(404).json({ error: "Recipient is not a member of this group" });
-      return;
-    }
-    if (recipientMember.status !== "active") {
-      res.status(400).json({ error: "Recipient membership is not active" });
-      return;
-    }
-    if (recipientMember.payout_collected) {
-      res.status(400).json({ error: "This member has already received their payout this cycle" });
-      return;
-    }
-
-    const currentCycle = group.current_cycle ?? 1;
-
-    const { data: cycleRow } = await supabase
-      .from("group_cycles")
-      .select("id, cycle_number, payout_recipient_user_id")
-      .eq("group_id", groupId)
-      .eq("cycle_number", currentCycle)
-      .maybeSingle();
-
-    // For automatic-order groups, the recipient is decided by the Rule
-    // Engine's ranking at activation (rankPayoutOrder), not chosen freely by
-    // the leader each cycle. Manual-order groups are unchanged — leader
-    // still picks anyone. A missing cycleRow (group activated before this
-    // schedule existed) falls back to the old free-choice behavior rather
-    // than blocking every payout for a pre-existing group.
-    if (group.payout_order_type === "automatic" && cycleRow?.payout_recipient_user_id) {
-      if (cycleRow.payout_recipient_user_id !== recipientUserId) {
-        res.status(400).json({
-          error: `It's not this member's turn yet. This group's automatic rotation has a different member assigned to cycle ${currentCycle}.`,
-        });
-        return;
-      }
-    }
-
-    // Expected pool contribution per member nets out the 3% Emergency Fund
-    // skim (see EMERGENCY_FUND_CONTRIBUTION_RATE) — matches exactly what
-    // /contribute actually credits to the pool per member, so no drift
-    // between "expected" and "actually collected".
-    const netPerMemberContribution = group.contribution_amount - Math.round(group.contribution_amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
-    const payoutAmount = netPerMemberContribution * (group.current_member_count ?? 0);
-
-    // AML risk-state check on the recipient — payout moves money into their
-    // control, so the restriction (see RESTRICTED_ACTIONS in rules.ts) applies
-    // to them, not the leader triggering the payout. CBN daily/balance limits
-    // deliberately don't apply here — this is an internal pool→wallet move,
-    // not new money entering the regulated system (see rules.ts Rule 4 comment).
-    const payoutRule = await enforceRules(recipientUserId, "payout", { amount: payoutAmount, groupId });
-    if (!payoutRule.allowed) {
-      res.status(403).json({ error: payoutRule.reason, decision: payoutRule.decision });
-      return;
-    }
-
-    const poolAccount = await getGroupPoolAccount(groupId);
-    if (!poolAccount) {
-      res.status(404).json({ error: "Group pool account not found" });
-      return;
-    }
-
-    // Emergency Fund safety net: covers a shortfall caused by defaulting
-    // members so the recipient still gets their full expected payout. Bounded
-    // by the fund's actual balance — a partial top-up is still attempted even
-    // if it can't close the whole gap, and the remaining shortfall (if any)
-    // blocks the payout below exactly like before this feature existed.
-    let emergencyFundToppedUp = 0;
-    if (poolAccount.balance < payoutAmount) {
-      const shortfall = payoutAmount - poolAccount.balance;
-      const emergencyFundAccount = await getGroupEmergencyFundAccount(groupId);
-      const efBalance = emergencyFundAccount?.balance ?? 0;
-
-      if (emergencyFundAccount && efBalance > 0) {
-        const topUpAmount = Math.min(shortfall, efBalance);
-        const efTransactionId = uuidv4();
-        await supabase.from("transactions").insert({
-          id: efTransactionId,
-          reference: `EFD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "emergency_fund_disbursement",
-          status: "success",
-          total_amount: topUpAmount,
-          currency: "NGN",
-          initiated_by: req.userId,
-          metadata: { group_id: groupId, group_name: group.name, cycle: currentCycle, reason: "payout_shortfall_cover" },
-        });
-        await transferBetweenAccounts({
-          senderAccountId: emergencyFundAccount.id,
-          recipientAccountId: poolAccount.id,
-          transactionId: efTransactionId,
-          amount: topUpAmount,
-          description: `Emergency Fund cover for ${group.name}, cycle ${currentCycle}`,
-        });
-        emergencyFundToppedUp = topUpAmount;
-        poolAccount.balance += topUpAmount;
-
-        await emitEvent({
-          eventType: "emergency_fund_disbursed",
-          aggregateId: groupId,
-          aggregateType: "group",
-          payload: { groupId, groupName: group.name, cycle: currentCycle, amount: topUpAmount, fullyCovered: topUpAmount >= shortfall },
-          amount: topUpAmount,
-          transactionId: efTransactionId,
-          initiatedBy: req.userId,
-          destinationId: groupId,
-          source: "groups",
-        });
-      }
-    }
-
-    if (poolAccount.balance < payoutAmount) {
-      res.status(400).json({
-        error: `Insufficient pool balance even after Emergency Fund cover. Pool has ₦${poolAccount.balance}, payout requires ₦${payoutAmount}.`,
-      });
-      return;
-    }
-
-    const recipientAccount = await getUserAccount(recipientUserId);
-    if (!recipientAccount) {
-      res.status(404).json({ error: "Recipient wallet not found" });
-      return;
-    }
-
-    const transactionId = uuidv4();
-    const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-
-    // 1. Create transaction record
-    let txInsert;
-    try {
-      txInsert = await insertIdempotentTransaction({
-        id: transactionId,
-        reference,
-        transaction_type: "payout",
-        status: "pending",
-        total_amount: payoutAmount,
-        currency: "NGN",
-        initiated_by: req.userId,
-        idempotency_key: idempotencyKey ?? null,
-        metadata: {
-          group_id: groupId,
-          group_name: group.name,
-          recipient_user_id: recipientUserId,
-          recipient_member_id: recipientMember.id,
-          pool_account_id: poolAccount.id,
-          recipient_account_id: recipientAccount.id,
-        },
-      });
-    } catch {
-      res.status(500).json({ error: "Failed to create payout transaction" });
-      return;
-    }
-    if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This payout was already processed.", idempotentReplay: true });
-      return;
-    }
-
-    // 2. Emit payout requested (before execution — so even if transfer fails, the intent is recorded)
-    await emitEvent({
-      eventType: "payout_requested",
-      aggregateId: groupId,
-      aggregateType: "group",
-      payload: { groupId, transactionId, recipientUserId, amount: payoutAmount },
-      amount: payoutAmount,
-      transactionId,
-      initiatedBy: req.userId,
-      destinationId: recipientUserId,
-      source: "groups",
-    });
-
-    // 3. Atomic transfer: group pool → recipient wallet
-    const result = await transferBetweenAccounts({
-      senderAccountId: poolAccount.id,
-      recipientAccountId: recipientAccount.id,
-      transactionId,
-      amount: payoutAmount,
-      description: `Payout from ${group.name}`,
-    });
-
-    // 4. Mark success + update tracking
-    await Promise.all([
-      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
-      supabase.from("group_members").update({
-        payout_collected: true,
-        payout_collected_at: new Date().toISOString(),
-        payout_amount: payoutAmount,
-      }).eq("id", recipientMember.id),
-      supabase.from("groups").update({
-        total_payouts_completed: (group.total_payouts_completed ?? 0) + 1,
-      }).eq("id", groupId),
-      cycleRow
-        ? supabase.from("group_cycles").update({ status: "completed", updated_at: new Date().toISOString() }).eq("id", cycleRow.id)
-        : Promise.resolve(),
-    ]);
-
-    // Cycle advancement: this cycle's payout is done — either the group has
-    // finished its full rotation, or the next cycle opens.
-    const totalCyclesPlanned = group.total_cycles_planned ?? group.current_member_count ?? currentCycle;
-    const nextCycle = currentCycle + 1;
-
-    if (nextCycle > totalCyclesPlanned) {
-      await supabase.from("groups").update({ status: "completed" }).eq("id", groupId);
-      const { data: allMembersForCompletion } = await supabase
-        .from("group_members").select("id, user_id, total_contributions_missed").eq("group_id", groupId).eq("status", "active");
-
-      // Every member's own participation in this rotation is done —
-      // group_members.status='completed' was a real enum value nothing ever
-      // set (see member_status enum); this is its first real caller.
-      await supabase.from("group_members").update({ status: "completed" }).eq("group_id", groupId).eq("status", "active");
-
-      for (const m of allMembersForCompletion ?? []) {
-        await emitEvent({
-          eventType: "group_cycle_completed",
-          aggregateId: m.user_id,
-          aggregateType: "user",
-          payload: { groupId, groupName: group.name, totalCycles: totalCyclesPlanned },
-          initiatedBy: req.userId,
-          source: "groups",
-        });
-
-        await awardMilestone({ userId: m.user_id, groupId, milestoneType: "group_completed", groupName: group.name });
-        if ((m.total_contributions_missed ?? 0) === 0) {
-          await awardMilestone({ userId: m.user_id, groupId, milestoneType: "perfect_record", groupName: group.name });
-        }
-      }
-    } else {
-      await supabase.from("groups").update({ current_cycle: nextCycle }).eq("id", groupId);
-      await openCycle(groupId, nextCycle);
-    }
-
-    // GS-29: did every member actually pay this cycle (as opposed to the
-    // Emergency Fund covering a gap)? Purely informational — doesn't affect
-    // whether the payout above was allowed to happen.
-    if (cycleRow) {
-      const { data: unpaidRows } = await supabase
-        .from("group_cycle_contributions")
-        .select("id")
-        .eq("group_id", groupId)
-        .eq("cycle_number", currentCycle)
-        .in("status", ["pending", "missed"]);
-      if (!unpaidRows || unpaidRows.length === 0) {
-        const { data: fundedMembers } = await supabase
-          .from("group_members").select("user_id").eq("group_id", groupId).eq("status", "active");
-        for (const m of fundedMembers ?? []) {
-          await emitEvent({
-            eventType: "group_fully_funded",
-            aggregateId: m.user_id,
-            aggregateType: "user",
-            payload: { groupId, groupName: group.name, cycle: currentCycle },
-            initiatedBy: req.userId,
-            source: "groups",
-          });
-        }
-      }
-    }
-
-    // 5. Emit payout completed
-    const payoutEvent = await emitEvent({
-      eventType: "payout_completed",
-      aggregateId: groupId,
-      aggregateType: "group",
-      payload: {
-        groupId, transactionId, recipientUserId, amount: payoutAmount,
-        recipientNewBalance: result.recipientBalanceAfter,
-        poolBalance: result.senderBalanceAfter,
-      },
-      amount: payoutAmount,
-      transactionId,
-      initiatedBy: req.userId,
-      destinationId: recipientUserId,
-      source: "groups",
-    });
-
-    await Promise.all([
-      // A payout the Emergency Fund had to top up still succeeded, but not
-      // via the pool's own full balance — real friction (a defaulting
-      // member's shortfall) that the schema's recovery_type/friction_type
-      // enums exist specifically to capture, per Operational Intelligence's
-      // own extended-columns spec.
-      recordOutcome({
-        transactionId, eventId: payoutEvent.id, operationType: "payout", product: "group_savings",
-        status: "success", amount: payoutAmount,
-        happyPath: emergencyFundToppedUp === 0,
-        frictionType: emergencyFundToppedUp > 0 ? "extended_recovery" : undefined,
-        recoveryType: emergencyFundToppedUp > 0 ? "emergency_fund" : undefined,
-        metadata: emergencyFundToppedUp > 0 ? { emergencyFundToppedUp } : undefined,
-      }),
-      emitSignal({
-        userId: req.userId,
-        eventId: payoutEvent.id,
-        eventType: "payout_completed",
-        ruleId: RULES.PAYOUT_COMPLETED,
-        signalCore: "consistency",
-        rawSignal: 0.5,
-        signalDirection: "positive",
-        intentClass: "good_intent",
-        productType: "group_savings",
-        groupId,
-        transactionId,
-      }),
-    ]);
-
-    // Recompute group health after payout — cycle completion data changed
-    triggerGroupHealth(groupId).catch(err => {
-      console.error("[GROUP_HEALTH] payout trigger failed:", (err as Error).message);
-    });
-
-    triggerLiquidityEvent({ eventType: "payout_disbursed", amount: payoutAmount, referenceId: transactionId, referenceType: "transaction" });
-
-    res.status(201).json({
-      success: true,
-      transactionId,
-      reference,
-      amount: payoutAmount,
-      recipientUserId,
-      recipientNewBalance: result.recipientBalanceAfter,
-      groupPoolBalance: result.senderBalanceAfter,
-      emergencyFundToppedUp,
-      message: "Payout completed successfully",
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Payout failed";
-    const status = message === "Insufficient funds" ? 400 : 500;
-    res.status(status).json({ error: message });
-  }
+// Payout System item 1: the backend is the SOLE authority for payouts — a
+// leader may never choose a recipient, approve, execute, or trigger one, in
+// any group, manual-order or not. Manual order no longer exists as a real
+// behavior: activation already generates a real schedule (rankPayoutOrder +
+// generateCycleSchedule) unconditionally regardless of payout_order_type,
+// so runAutomaticGroupPayouts() (lib/payoutEngine.ts) now executes every
+// active group's payouts, including any pre-existing group still labeled
+// 'manual'. Route kept (not removed — no API changes), purely informational,
+// since a leader-triggered payout is never a valid action anymore.
+router.post("/payout", async (req, res) => {
+  res.status(400).json({
+    error: "Payouts are fully automatic — the system pays the eligible recipient the moment it's their turn. There's no leader action to take here.",
+    code: "PAYOUT_IS_SYSTEM_DRIVEN",
+  });
 });
 
 // ─── POST /groups/:groupId/request-early-payout ──────────────────────────────
-// Wires the previously-dead early_payout RuleAction (rules.ts) — real gate,
-// real caller, real mechanics for the first time. Kept deliberately simple:
-// the requester swaps payout_position/payout_recipient_user_id with the
-// current cycle's assigned recipient — no queue-jumping beyond a single
-// swap. Manual-order groups don't have a meaningful "swap" (the leader
-// already picks freely every cycle), so this is automatic-order only.
+// No longer performs a swap — early payout is now fully backend-decided
+// (Trust Engine trust.ts/rules.ts's early_payout rule + the automatic
+// promotion-on-default logic in payoutEngine.ts's runAutomaticGroupPayouts),
+// with zero user action. Route kept (not removed — no API changes) purely
+// as an informational endpoint, since there's no frontend caller today to
+// migrate. Still tells the caller their real eligibility via the same
+// enforceRules("early_payout") check everything else now reads.
 router.post("/:groupId/request-early-payout", async (req, res) => {
   const { groupId } = req.params;
 
   try {
     const { data: group } = await supabase
       .from("groups")
-      .select("id, name, status, payout_order_type, current_cycle")
+      .select("id, status")
+      .eq("id", groupId)
+      .single();
+
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, status")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!member || member.status !== "active") {
+      res.status(403).json({ error: "You are not an active member of this group" });
+      return;
+    }
+
+    const earlyPayoutRule = await enforceRules(req.userId, "early_payout", { groupId });
+
+    res.json({
+      success: true,
+      eligible: earlyPayoutRule.allowed,
+      reason: earlyPayoutRule.allowed ? undefined : earlyPayoutRule.reason,
+      message: earlyPayoutRule.allowed
+        ? "You're eligible for early payout. There's nothing to request — if a cycle's scheduled recipient has a missed contribution, the system automatically promotes the best-ranked eligible member, which may be you."
+        : "Early payout is decided automatically by the system, not by request. " + earlyPayoutRule.reason,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check early payout eligibility" });
+  }
+});
+
+// ─── POST /groups/:groupId/early-access/mark-paid ────────────────────────────
+// Infrastructure only — see docs/post-launch/paid-early-access.md. Feature-
+// flagged off (ENABLE_PAID_EARLY_ACCESS). Deliberately does NOT move any
+// real money — no ledger entry, no wallet debit, no fee amount charged. It
+// only records that this member has "paid" for this cycle's early-access
+// slot, so rankPaidEarlyAccessCandidates() (payoutEngine.ts) has real rows
+// to rank against. Wiring an actual fee charge later means adding a real
+// debit before this insert, not changing this route's shape.
+//
+// Item 6 — Early Payout Protection: the same idempotency-key + rate-limiter
+// pattern real payout/contribution routes already have, so a duplicate
+// request/replay/spam attempt is handled here exactly like everywhere else,
+// ready the moment real payment is wired in.
+router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, earlyAccessLimiter, async (req, res) => {
+  // Explicit string cast: chaining two middlewares before this handler
+  // changes which Express route-typing overload TS picks, and the less
+  // specific one types params as `string | string[]` even though a single
+  // `:groupId` segment is always a plain string at runtime.
+  const groupId = req.params.groupId as string;
+  const { idempotencyKey } = req.body ?? {};
+
+  try {
+    if (idempotencyKey) {
+      const { data: existing } = await (supabase as any)
+        .from("group_early_access_requests")
+        .select("group_id, cycle_number")
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+
+      if (existing) {
+        res.status(200).json({
+          success: true,
+          groupId: existing.group_id,
+          cycle: existing.cycle_number,
+          message: "Paid early access was already recorded for this cycle.",
+          idempotentReplay: true,
+        });
+        return;
+      }
+    }
+
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, status, current_cycle")
       .eq("id", groupId)
       .single();
 
@@ -958,10 +662,6 @@ router.post("/:groupId/request-early-payout", async (req, res) => {
     }
     if (group.status !== "active") {
       res.status(400).json({ error: "Group is not active" });
-      return;
-    }
-    if (group.payout_order_type !== "automatic") {
-      res.status(400).json({ error: "Early payout requests only apply to groups with automatic payout order" });
       return;
     }
 
@@ -981,69 +681,61 @@ router.post("/:groupId/request-early-payout", async (req, res) => {
       return;
     }
 
-    const earlyPayoutRule = await enforceRules(req.userId, "early_payout", { groupId });
-    if (!earlyPayoutRule.allowed) {
-      res.status(403).json({ error: earlyPayoutRule.reason, decision: earlyPayoutRule.decision });
+    // Payout System item 5: only Trusted/Respected/Elder may purchase Early
+    // Access — the same trust_engine.early_payout band boolean everything
+    // else reads, not the full free-tier early_payout eligibility bar
+    // (which also requires group health/clean history — deliberately not
+    // applied here, since paying is a different, narrower-gated path).
+    const { data: trustRow } = await supabase
+      .from("trust_engine")
+      .select("early_payout")
+      .eq("user_id", req.userId)
+      .maybeSingle();
+
+    if (!trustRow?.early_payout) {
+      res.status(403).json({ error: "Paid Early Access is available to Trusted, Respected, and Elder members only." });
       return;
     }
 
     const currentCycle = group.current_cycle ?? 1;
 
-    const { data: currentCycleRow } = await supabase
-      .from("group_cycles")
-      .select("id, cycle_number, payout_recipient_user_id, payout_position")
-      .eq("group_id", groupId)
-      .eq("cycle_number", currentCycle)
-      .maybeSingle();
+    const { error: insertError } = await (supabase as any)
+      .from("group_early_access_requests")
+      .insert({
+        group_id: groupId,
+        cycle_number: currentCycle,
+        member_id: member.id,
+        user_id: req.userId,
+        idempotency_key: idempotencyKey ?? null,
+      });
 
-    if (!currentCycleRow) {
-      res.status(404).json({ error: "This group doesn't have a generated payout schedule yet" });
-      return;
-    }
-    if (currentCycleRow.payout_recipient_user_id === req.userId) {
-      res.status(400).json({ error: "You're already scheduled to be paid this cycle" });
-      return;
-    }
-
-    const { data: ownFutureCycleRow } = await supabase
-      .from("group_cycles")
-      .select("id, cycle_number, payout_position")
-      .eq("group_id", groupId)
-      .eq("payout_recipient_user_id", req.userId)
-      .gt("cycle_number", currentCycle)
-      .order("cycle_number", { ascending: true })
-      .limit(1)
-      .maybeSingle();
-
-    if (!ownFutureCycleRow) {
-      res.status(400).json({ error: "You don't have a future payout scheduled in this group to bring forward" });
+    if (insertError) {
+      if (insertError.code === "23505") {
+        res.status(400).json({ error: "You've already requested paid early access for this cycle" });
+        return;
+      }
+      res.status(500).json({ error: `Failed to record paid early access: ${insertError.message}` });
       return;
     }
 
-    const previousRecipientUserId = currentCycleRow.payout_recipient_user_id;
-    const previousRecipientPosition = currentCycleRow.payout_position;
+    await emitEvent({
+      eventType: "early_access_purchased",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: { groupId, groupName: group.name, cycle: currentCycle, userId: req.userId },
+      initiatedBy: req.userId,
+      destinationId: req.userId,
+      source: "groups",
+    });
 
-    await supabase.from("group_cycles").update({
-      payout_recipient_user_id: req.userId,
-      payout_position: ownFutureCycleRow.payout_position,
-      updated_at: new Date().toISOString(),
-    }).eq("id", currentCycleRow.id);
-
-    await supabase.from("group_cycles").update({
-      payout_recipient_user_id: previousRecipientUserId,
-      payout_position: previousRecipientPosition,
-      updated_at: new Date().toISOString(),
-    }).eq("id", ownFutureCycleRow.id);
-
-    res.json({
+    res.status(201).json({
       success: true,
       groupId,
       cycle: currentCycle,
-      swappedWithUserId: previousRecipientUserId,
-      message: `Your payout has been moved to cycle ${currentCycle}. The member previously scheduled for this cycle now receives cycle ${ownFutureCycleRow.cycle_number} instead.`,
+      message: "Paid early access recorded for this cycle (no real payment was charged — infrastructure only).",
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Early payout request failed" });
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record paid early access" });
   }
 });
 
@@ -1079,8 +771,10 @@ router.post("/:groupId/activate", async (req, res) => {
       res.status(403).json({ error: "Only the group leader can activate the group" });
       return;
     }
-    if ((group.current_member_count ?? 0) < 2) {
-      res.status(400).json({ error: "Need at least 2 members before activating" });
+    // Item 6: a group must reach its real intended minimum operating size
+    // before it starts moving money — was previously a loose "at least 2".
+    if ((group.current_member_count ?? 0) < MIN_GROUP_MEMBERS) {
+      res.status(400).json({ error: `Need at least ${MIN_GROUP_MEMBERS} members before activating` });
       return;
     }
 
@@ -1152,7 +846,13 @@ router.post("/:groupId/activate", async (req, res) => {
 });
 
 // ─── POST /groups/:groupId/leave ─────────────────────────────────────────────
-// Only allowed before the cycle starts — see docs/GROUP_MANAGEMENT_MODEL.md §1.
+// Non-leaders: unchanged — only allowed before the cycle starts (see
+// docs/GROUP_MANAGEMENT_MODEL.md §1). Leaders: a leader MAY now leave a
+// forming-or-active group — the backend auto-transfers leadership to the
+// highest-ranked eligible active member (same trust/behavior ranking
+// rankPayoutOrder already uses for payout order) and then removes the
+// departing leader, atomically. If no eligible successor exists, leaving is
+// blocked with a clear error — the group is never auto-dissolved.
 router.post("/:groupId/leave", async (req, res) => {
   const { groupId } = req.params;
 
@@ -1179,10 +879,83 @@ router.post("/:groupId/leave", async (req, res) => {
       res.status(403).json({ error: "You are not an active member of this group" });
       return;
     }
+
     if (member.role === "leader") {
-      res.status(400).json({ error: "Transfer leadership to another member before leaving the group" });
+      if (group.status !== "forming" && group.status !== "active") {
+        res.status(400).json({ error: "This group has no active rotation to leave — contact CHiUBA support." });
+        return;
+      }
+
+      const ranked = await rankPayoutOrder(groupId);
+      const successor = ranked.find(r => r.memberId !== member.id);
+
+      if (!successor) {
+        res.status(400).json({
+          error: "Leadership cannot be transferred because no eligible successor exists.",
+        });
+        return;
+      }
+
+      const { data: successionStatus, error: successionRpcError } = await (supabase as any).rpc(
+        "leave_group_with_succession_atomic",
+        { p_group_id: groupId, p_leaving_member_id: member.id, p_successor_member_id: successor.memberId }
+      );
+
+      if (successionRpcError) {
+        console.error("[groups/leave] succession RPC error:", successionRpcError.message);
+        res.status(500).json({ error: "Failed to leave group" });
+        return;
+      }
+      if (successionStatus === "leaving_not_leader") {
+        res.status(400).json({ error: "You are not this group's current leader" });
+        return;
+      }
+      if (successionStatus !== "ok") {
+        res.status(400).json({
+          error: "Leadership cannot be transferred because no eligible successor exists.",
+        });
+        return;
+      }
+
+      const { data: remainingMembers } = await supabase
+        .from("group_members")
+        .select("user_id")
+        .eq("group_id", groupId)
+        .eq("status", "active");
+
+      for (const m of remainingMembers ?? []) {
+        await emitEvent({
+          eventType: "group_leadership_changed",
+          aggregateId: m.user_id,
+          aggregateType: "user",
+          payload: { groupId, groupName: group.name, newLeaderUserId: successor.userId },
+          initiatedBy: req.userId,
+          source: "groups",
+        });
+        await emitEvent({
+          eventType: "group_left",
+          aggregateId: m.user_id,
+          aggregateType: "user",
+          payload: { groupId, groupName: group.name },
+          initiatedBy: req.userId,
+          source: "groups",
+        });
+      }
+
+      // Recompute health — both a leave and a leadership change happened here.
+      triggerGroupHealth(groupId).catch(err => {
+        console.error("[GROUP_HEALTH] leader-leave trigger failed:", (err as Error).message);
+      });
+
+      res.json({
+        success: true,
+        groupId,
+        newLeaderUserId: successor.userId,
+        message: "Leadership was transferred automatically, and you have left the group",
+      });
       return;
     }
+
     if (group.status !== "forming") {
       res.status(400).json({
         error: "You can only leave a group before its cycle starts. Once contributions begin, leaving isn't available — reach out to your group leader.",
@@ -1328,15 +1101,21 @@ router.patch("/:groupId", async (req, res) => {
     }
 
     const cosmeticFields = ["name", "location"] as const;
+    // payout_order_type intentionally removed — the leader never decides
+    // payout order, full stop (Payout System item 1/3). Every group — new
+    // or pre-existing, regardless of what this column happens to say — gets
+    // its schedule from the backend's ranking and is paid out entirely by
+    // runAutomaticGroupPayouts() (lib/payoutEngine.ts); there is no leader-
+    // triggered fallback path anymore.
     const financialFields = [
-      "contribution_amount", "contribution_frequency", "max_members", "start_date", "payout_order_type",
+      "contribution_amount", "contribution_frequency", "max_members", "start_date",
     ] as const;
 
     if (group.status !== "forming") {
       const attemptedFinancialEdit = financialFields.some(f => body[f] !== undefined);
       if (attemptedFinancialEdit) {
         res.status(400).json({
-          error: "Contribution amount, frequency, member cap, and payout order are locked once the group is active. Only the name and location can be updated now.",
+          error: "Contribution amount, frequency, and member cap are locked once the group is active. Only the name and location can be updated now.",
         });
         return;
       }
@@ -1346,12 +1125,12 @@ router.patch("/:groupId", async (req, res) => {
       res.status(400).json({ error: "frequency must be daily, weekly, biweekly, or monthly" });
       return;
     }
-    if (body.max_members !== undefined && (body.max_members < 5 || body.max_members > 20)) {
-      res.status(400).json({ error: "maxMembers must be between 5 and 20" });
+    if (body.max_members !== undefined && (body.max_members < MIN_GROUP_MEMBERS || body.max_members > MAX_GROUP_MEMBERS)) {
+      res.status(400).json({ error: `maxMembers must be between ${MIN_GROUP_MEMBERS} and ${MAX_GROUP_MEMBERS}` });
       return;
     }
-    if (body.contribution_amount !== undefined && (typeof body.contribution_amount !== "number" || body.contribution_amount < 100)) {
-      res.status(400).json({ error: "Minimum contribution amount is ₦100" });
+    if (body.contribution_amount !== undefined && (typeof body.contribution_amount !== "number" || body.contribution_amount < MIN_GROUP_CONTRIBUTION)) {
+      res.status(400).json({ error: `Minimum contribution amount is ₦${MIN_GROUP_CONTRIBUTION}` });
       return;
     }
 
@@ -1385,7 +1164,7 @@ router.patch("/:groupId", async (req, res) => {
 // ─── POST /groups/:groupId/invite ────────────────────────────────────────────
 // Leader-only, Phase 1 — see docs/GROUP_MANAGEMENT_MODEL.md §3. Creates a
 // "invited" member row; the invitee accepts/declines via the routes below.
-router.post("/:groupId/invite", async (req, res) => {
+router.post("/:groupId/invite", blockIfInvitationsDisabled, async (req, res) => {
   const { groupId } = req.params;
   const { phoneNumber } = req.body;
 
@@ -1544,19 +1323,22 @@ router.get("/invite/:code/preview", async (req, res) => {
       .maybeSingle();
 
     let leaderName = "CHiUBA group leader";
+    let leaderAvatarUrl: string | null = null;
     if (leaderMember) {
       const { data: leaderProfile } = await supabase
         .from("profiles")
-        .select("full_name")
+        .select("full_name, profile_image_url")
         .eq("user_id", leaderMember.user_id)
         .maybeSingle();
       leaderName = leaderProfile?.full_name ?? leaderName;
+      leaderAvatarUrl = leaderProfile?.profile_image_url ?? null;
     }
 
     res.json({
       success: true,
       groupName: group.name,
       leaderName,
+      leaderAvatarUrl,
       memberCount: group.current_member_count ?? 0,
       maxMembers: group.max_members,
       status: group.status,
@@ -1568,7 +1350,7 @@ router.get("/invite/:code/preview", async (req, res) => {
 
 // ─── GET /groups/invites/mine ─────────────────────────────────────────────────
 // Lists the current user's pending ("invited") invitations across all groups.
-router.get("/invites/mine", async (req, res) => {
+router.get("/invites/mine", blockIfInvitationsDisabled, async (req, res) => {
   try {
     const { data: invites, error } = await supabase
       .from("group_members")
@@ -1596,14 +1378,15 @@ router.get("/invites/mine", async (req, res) => {
     const leaderIds = [...new Set((groupsData ?? []).map(g => g.created_by))];
     const { data: leaderProfiles } = await supabase
       .from("profiles")
-      .select("user_id, full_name")
+      .select("user_id, full_name, profile_image_url")
       .in("user_id", leaderIds);
-    const leaderNameById = new Map((leaderProfiles ?? []).map(p => [p.user_id, p.full_name]));
+    const leaderById = new Map((leaderProfiles ?? []).map(p => [p.user_id, p]));
 
     res.json({
       success: true,
       invites: invites.map(invite => {
         const group = groupsById.get(invite.group_id);
+        const leader = group ? leaderById.get(group.created_by) : undefined;
         return {
           id: invite.id,
           groupId: invite.group_id,
@@ -1611,7 +1394,8 @@ router.get("/invites/mine", async (req, res) => {
           location: group?.location ?? "",
           contributionAmount: group?.contribution_amount ?? 0,
           frequency: group?.contribution_frequency ?? "",
-          invitedByName: (group ? leaderNameById.get(group.created_by) : null) ?? "The group leader",
+          invitedByName: leader?.full_name ?? "The group leader",
+          invitedByAvatarUrl: leader?.profile_image_url ?? null,
         };
       }),
     });
@@ -1621,7 +1405,7 @@ router.get("/invites/mine", async (req, res) => {
 });
 
 // ─── POST /groups/invites/:memberId/accept ───────────────────────────────────
-router.post("/invites/:memberId/accept", async (req, res) => {
+router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, async (req, res) => {
   const { memberId } = req.params;
 
   try {
@@ -1674,6 +1458,10 @@ router.post("/invites/:memberId/accept", async (req, res) => {
     triggerGroupHealth(group.id).catch(err => {
       console.error("[GROUP_HEALTH] invite-accept trigger failed:", (err as Error).message);
     });
+    // Immediate Trust Engine recalculation (Item 5) — same "member joins" case as POST /join.
+    triggerGroupBehavior(req.userId).catch(err => {
+      console.error("[GROUP_BEHAVIOR] invite-accept trigger failed:", (err as Error).message);
+    });
 
     res.json({ success: true, groupId: group.id, groupName: group.name, message: "Joined group successfully" });
   } catch (err: unknown) {
@@ -1682,7 +1470,7 @@ router.post("/invites/:memberId/accept", async (req, res) => {
 });
 
 // ─── POST /groups/invites/:memberId/decline ──────────────────────────────────
-router.post("/invites/:memberId/decline", async (req, res) => {
+router.post("/invites/:memberId/decline", blockIfInvitationsDisabled, async (req, res) => {
   const { memberId } = req.params;
 
   try {
@@ -1760,8 +1548,22 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
       return;
     }
 
-    await supabase.from("group_members").update({ role: "member" }).eq("id", callerMember.id);
-    await supabase.from("group_members").update({ role: "leader" }).eq("id", targetMember.id);
+    // Atomic — closes a real gap: the old two-separate-UPDATE version could
+    // leave a group with zero leaders if a failure landed between them.
+    const { data: transferStatus, error: transferRpcError } = await (supabase as any).rpc(
+      "transfer_group_leadership_atomic",
+      { p_group_id: groupId, p_from_member_id: callerMember.id, p_to_member_id: targetMember.id }
+    );
+
+    if (transferRpcError) {
+      console.error("[groups/transfer-leadership] RPC error:", transferRpcError.message);
+      res.status(500).json({ error: "Failed to transfer leadership" });
+      return;
+    }
+    if (transferStatus !== "ok") {
+      res.status(400).json({ error: "Leadership transfer failed — please refresh and try again" });
+      return;
+    }
 
     const { data: allMembers } = await supabase
       .from("group_members")
@@ -1779,6 +1581,11 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
         source: "groups",
       });
     }
+
+    // Recompute health whenever group composition/leadership changes
+    triggerGroupHealth(groupId).catch(err => {
+      console.error("[GROUP_HEALTH] transfer-leadership trigger failed:", (err as Error).message);
+    });
 
     res.json({ success: true, groupId, newLeaderUserId, message: "Leadership transferred" });
   } catch (err: unknown) {
@@ -1856,7 +1663,7 @@ router.get("/discover", async (req, res) => {
   try {
     let query = supabase
       .from("groups")
-      .select("id, name, location, contribution_amount, contribution_frequency, max_members, current_member_count, start_date, payout_order_type, group_health_score, status", { count: "exact" })
+      .select("id, name, location, contribution_amount, contribution_frequency, max_members, current_member_count, start_date, group_health_score, status", { count: "exact" })
       .eq("visibility", "public")
       .in("status", ["forming", "active"]);
 
@@ -1887,7 +1694,10 @@ router.get("/discover", async (req, res) => {
         maxMembers: g.max_members,
         currentMemberCount: g.current_member_count ?? 0,
         spotsRemaining: g.max_members - (g.current_member_count ?? 0),
-        payoutOrderType: g.payout_order_type,
+        // payoutOrderType intentionally not returned here — legacy field,
+        // no longer influences any payout decision, and this response's
+        // consumer (AvailableGroupsScreen.tsx's DiscoverGroup type) never
+        // declared or read it.
         healthScore: g.group_health_score ?? 0,
         status: g.status,
         startDate: g.start_date,
@@ -1930,9 +1740,9 @@ router.get("/:groupId/public-preview", async (req, res) => {
     const memberIds = (members ?? []).map(m => m.user_id);
     const { data: profiles } = await supabase
       .from("profiles")
-      .select("user_id, full_name")
+      .select("user_id, full_name, profile_image_url")
       .in("user_id", memberIds.length > 0 ? memberIds : ["00000000-0000-0000-0000-000000000000"]);
-    const nameByUserId = new Map((profiles ?? []).map(p => [p.user_id, p.full_name]));
+    const profileByUserId = new Map((profiles ?? []).map(p => [p.user_id, p]));
 
     res.json({
       success: true,
@@ -1947,6 +1757,14 @@ router.get("/:groupId/public-preview", async (req, res) => {
         spotsRemaining: group.max_members - (group.current_member_count ?? 0),
         startDate: group.start_date,
         totalCyclesPlanned: group.total_cycles_planned,
+        // payoutOrderType: legacy compatibility field only — kept here
+        // because GroupDetailsScreen.tsx still renders a "Payout order" row
+        // from it. The value no longer influences any payout decision
+        // (Payout System item 3); this is display metadata only, and the
+        // "Manual (leader assigns)" copy that screen shows for a legacy
+        // 'manual' group is no longer literally true — worth a frontend
+        // copy fix or removing the row entirely when that screen is next
+        // touched, not done here since it wasn't asked for this pass.
         payoutOrderType: group.payout_order_type,
         healthScore: group.group_health_score ?? 0,
         status: group.status,
@@ -1959,7 +1777,8 @@ router.get("/:groupId/public-preview", async (req, res) => {
       members: (members ?? []).map(m => ({
         userId: m.user_id,
         role: m.role,
-        fullName: nameByUserId.get(m.user_id) ?? "CHiUBA member",
+        fullName: profileByUserId.get(m.user_id)?.full_name ?? "CHiUBA member",
+        avatarUrl: profileByUserId.get(m.user_id)?.profile_image_url ?? null,
         contributionsMade: m.total_contributions_made ?? 0,
       })),
     });
@@ -2074,7 +1893,7 @@ router.get("/:groupId/follow-ups", async (req, res) => {
     const userIds = (overdueMembers ?? []).map(m => m.user_id);
     const { data: profiles } = await supabase
       .from("profiles")
-      .select("user_id, full_name, phone_number")
+      .select("user_id, full_name, phone_number, profile_image_url")
       .in("user_id", userIds.length > 0 ? userIds : ["00000000-0000-0000-0000-000000000000"]);
     const profileByUserId = new Map((profiles ?? []).map(p => [p.user_id, p]));
 
@@ -2091,6 +1910,7 @@ router.get("/:groupId/follow-ups", async (req, res) => {
           memberId: m.id,
           userId: m.user_id,
           name: profile?.full_name ?? "CHiUBA member",
+          avatarUrl: profile?.profile_image_url ?? null,
           phoneNumber: profile?.phone_number ?? null,
           consecutiveMissed: m.consecutive_missed_cycles,
           daysOverdue,
@@ -2252,9 +2072,9 @@ router.get("/:groupId", async (req, res) => {
     const memberUserIds = (members ?? []).map(m => m.user_id);
     const { data: memberProfiles } = await supabase
       .from("profiles")
-      .select("user_id, full_name")
+      .select("user_id, full_name, profile_image_url")
       .in("user_id", memberUserIds.length > 0 ? memberUserIds : ["00000000-0000-0000-0000-000000000000"]);
-    const nameByUserId = new Map((memberProfiles ?? []).map(p => [p.user_id, p.full_name]));
+    const profileByUserId = new Map((memberProfiles ?? []).map(p => [p.user_id, p]));
 
     const poolAccount = await getGroupPoolAccount(groupId);
 
@@ -2264,7 +2084,11 @@ router.get("/:groupId", async (req, res) => {
         ...group,
         poolBalance: poolAccount?.balance ?? 0,
       },
-      members: (members ?? []).map(m => ({ ...m, fullName: nameByUserId.get(m.user_id) ?? "CHiUBA member" })),
+      members: (members ?? []).map(m => ({
+        ...m,
+        fullName: profileByUserId.get(m.user_id)?.full_name ?? "CHiUBA member",
+        avatarUrl: profileByUserId.get(m.user_id)?.profile_image_url ?? null,
+      })),
       yourRole: callerMember.role,
     });
   } catch (err: unknown) {

@@ -1,15 +1,12 @@
 import type { RefObject } from "react";
 import {
-  Text,
   TextInput,
-  View,
   type KeyboardTypeOptions,
   type LayoutChangeEvent,
   type ReturnKeyTypeOptions,
 } from "react-native";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-import { spacing } from "../../theme/spacing";
 import { FormCard } from "./FormCard";
 
 type Props = {
@@ -28,11 +25,16 @@ type Props = {
   onLayout?: (e: LayoutChangeEvent) => void;
 };
 
-// The generic slim "label + single-line input" card — reused for the
-// CHiUBA recipient field, the bank account-number field, and the narration
-// field. helperText (a digit/char counter) renders inline to the right of
-// the input rather than on its own line, keeping every field the same
-// height regardless of whether it has a counter.
+// The generic single-line input card — reused for the CHiUBA recipient
+// field, the bank account-number field, and the narration field. Per the
+// approved Transfer screen mockups, the field carries no separate floating
+// label above it — the placeholder text itself (e.g. "Enter 10-digit
+// account no.") reads as the field's identity, exactly as pictured.
+// `label` is kept as the input's accessibilityLabel only, so screen
+// readers still get the same identification the old visible caption gave.
+// helperText (a digit/char counter) is likewise no longer shown, matching
+// the mockups — the underlying maxLength truncation callers already do is
+// untouched, only the visible counter is gone.
 export function LabeledInputCard({
   label,
   value,
@@ -41,7 +43,6 @@ export function LabeledInputCard({
   keyboardType,
   maxLength,
   autoCapitalize,
-  helperText,
   inputRef,
   onFocus,
   onSubmitEditing,
@@ -52,30 +53,21 @@ export function LabeledInputCard({
 
   return (
     <FormCard onLayout={onLayout}>
-      <Text style={[typography.label, { fontSize: 12, fontWeight: "500", color: tokens.textSecondary, marginBottom: 3 }]}>
-        {label}
-      </Text>
-      <View style={{ flexDirection: "row", alignItems: "center" }}>
-        <TextInput
-          ref={inputRef}
-          style={[typography.cardTitle, { fontSize: 15, lineHeight: 19, flex: 1, color: tokens.textPrimary, padding: 0 }]}
-          placeholder={placeholder}
-          placeholderTextColor={`${tokens.textSecondary}80`}
-          value={value}
-          onChangeText={onChangeText}
-          keyboardType={keyboardType}
-          maxLength={maxLength}
-          autoCapitalize={autoCapitalize}
-          returnKeyType={returnKeyType}
-          onFocus={onFocus}
-          onSubmitEditing={onSubmitEditing}
-        />
-        {helperText ? (
-          <Text style={[typography.caption, { marginLeft: spacing.sm, color: tokens.textSecondary }]}>
-            {helperText}
-          </Text>
-        ) : null}
-      </View>
+      <TextInput
+        ref={inputRef}
+        accessibilityLabel={label}
+        style={[typography.cardTitle, { fontSize: 16, fontWeight: "500", lineHeight: 20, color: tokens.textPrimary, padding: 0 }]}
+        placeholder={placeholder}
+        placeholderTextColor={`${tokens.textSecondary}CC`}
+        value={value}
+        onChangeText={onChangeText}
+        keyboardType={keyboardType}
+        maxLength={maxLength}
+        autoCapitalize={autoCapitalize}
+        returnKeyType={returnKeyType}
+        onFocus={onFocus}
+        onSubmitEditing={onSubmitEditing}
+      />
     </FormCard>
   );
 }

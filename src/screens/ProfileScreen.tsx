@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { View, Text, TouchableOpacity, ScrollView, Modal, ActivityIndicator, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import * as Clipboard from "expo-clipboard";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
@@ -9,6 +10,9 @@ import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
 import { clearSession } from "../lib/session";
+import { useProfile } from "../hooks/useProfile";
+import { useAvatarActions } from "../hooks/useAvatarActions";
+import { UserAvatar } from "../components/UserAvatar";
 
 type MyGroup = {
   groupId: string;
@@ -20,13 +24,10 @@ type MyGroup = {
   totalCyclesPlanned: number;
 };
 
-const PROFILE = {
-  name: "Chiuba Okafor",
-  initials: "CO",
-  phone: "08012345678",
-  accountNumber: "8012345678",
-  memberSince: "Feb 2026",
-};
+function formatMemberSince(iso: string | null): string {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleDateString("en-NG", { month: "short", year: "numeric" });
+}
 
 type SettingsItemProps = {
   icon: keyof typeof Ionicons.glyphMap;
@@ -64,6 +65,11 @@ export function ProfileScreen() {
   const navigation =
     useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { tokens } = useTheme();
+  const { profile, refetch: refetchProfile } = useProfile();
+  const { uploading, promptChange } = useAvatarActions({
+    hasPhoto: !!profile?.profileImageUrl,
+    onUpdated: () => refetchProfile(),
+  });
   const [showLogoutModal, setShowLogoutModal] = useState(false);
   const [loggingOut, setLoggingOut] = useState(false);
   const [myGroups, setMyGroups] = useState<MyGroup[]>([]);
@@ -132,46 +138,39 @@ export function ProfileScreen() {
         contentContainerStyle={{ paddingBottom: 40 }}
       >
         <View className="items-center pt-6 pb-2">
-          <View className="relative mb-5">
-            <View
-              className="h-28 w-28 rounded-full items-center justify-center"
-              style={{
-                backgroundColor: tokens.surface,
-                borderWidth: 4,
-                borderColor: tokens.border,
-              }}
-            >
-              <Text style={[typography.display, { color: tokens.primaryDark, fontSize: 30, lineHeight: 36 }]}>
-                {PROFILE.initials}
-              </Text>
-            </View>
-            <TouchableOpacity
-              className="absolute bottom-0 right-0 h-10 w-10 rounded-full items-center justify-center"
-              activeOpacity={0.7}
-              style={{
-                backgroundColor: tokens.primaryDark,
-                borderWidth: 3,
-                borderColor: tokens.background,
-              }}
-            >
-              <Ionicons name="camera" size={18} color={tokens.onPrimary} />
-            </TouchableOpacity>
-          </View>
+          <TouchableOpacity activeOpacity={0.85} onPress={promptChange} className="relative mb-5">
+            <UserAvatar
+              name={profile?.fullName ?? "?"}
+              photoUrl={profile?.profileImageUrl}
+              size={112}
+              editable
+              loading={uploading}
+            />
+          </TouchableOpacity>
 
           <Text style={[typography.screenTitle, { color: tokens.textPrimary, marginBottom: 4 }]}>
-            {PROFILE.name}
+            {profile?.fullName ?? "—"}
           </Text>
-          <Text style={[typography.body, { color: tokens.textSecondary, marginBottom: 4 }]}>{PROFILE.phone}</Text>
-          <View className="flex-row items-center mb-1">
-            <Text style={[typography.body, { color: tokens.textPrimary }]}>
-              {PROFILE.accountNumber}
-            </Text>
-            <TouchableOpacity className="ml-2" activeOpacity={0.7} hitSlop={8}>
-              <Ionicons name="copy-outline" size={18} color={tokens.textSecondary} />
-            </TouchableOpacity>
-          </View>
+          <Text style={[typography.body, { color: tokens.textSecondary, marginBottom: 4 }]}>{profile?.phone ?? "—"}</Text>
+          {!!profile?.accountNumber && (
+            <View className="flex-row items-center mb-1">
+              <Text style={[typography.body, { color: tokens.textPrimary }]}>
+                {profile.accountNumber}
+              </Text>
+              <TouchableOpacity
+                className="ml-2"
+                activeOpacity={0.7}
+                hitSlop={8}
+                onPress={async () => {
+                  await Clipboard.setStringAsync(profile.accountNumber!);
+                }}
+              >
+                <Ionicons name="copy-outline" size={18} color={tokens.textSecondary} />
+              </TouchableOpacity>
+            </View>
+          )}
           <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
-            Member since {PROFILE.memberSince}
+            Member since {formatMemberSince(profile?.memberSince ?? null)}
           </Text>
         </View>
 
@@ -266,18 +265,19 @@ export function ProfileScreen() {
           <SettingsItem
             icon="shield-outline"
             title="Security"
-            subtitle="PIN, password, biometrics"
+            subtitle="PIN, biometrics"
             onPress={() => navigation.navigate("Security")}
           />
           <SettingsItem
             icon="receipt-outline"
             title="Transaction History"
             subtitle="View all transactions"
+            onPress={() => navigation.navigate("MainTabs", { screen: "Activity", params: undefined })}
           />
           <SettingsItem
             icon="business-outline"
             title="Linked Accounts"
-            subtitle="Manage bank accounts"
+            subtitle="Your account & withdrawal history"
             onPress={() => navigation.navigate("LinkedAccounts")}
           />
           <SettingsItem
@@ -302,6 +302,7 @@ export function ProfileScreen() {
             icon="settings-outline"
             title="Preferences"
             subtitle="Language, currency"
+            onPress={() => Alert.alert("Coming Soon", "Language and currency preferences aren't available yet — CHiUBA currently supports English and Naira only.")}
           />
         </View>
 
@@ -321,17 +322,19 @@ export function ProfileScreen() {
           />
           <SettingsItem
             icon="chatbubble-ellipses-outline"
-            title="Send Feedback"
-            subtitle="Suggestions, ideas, anything else"
-            onPress={() => navigation.navigate("ContactSupport", { topic: "Feedback & Suggestions" })}
+            title="Feedback Centre"
+            subtitle="Feedback, suggestions, ideas"
+            onPress={() => navigation.navigate("FeedbackCentre")}
           />
           <SettingsItem
             icon="document-text-outline"
             title="Terms & Conditions"
+            onPress={() => Alert.alert("Not Yet Published", "CHiUBA's Terms & Conditions aren't published in-app yet. Contact Support if you need a copy.")}
           />
           <SettingsItem
             icon="lock-closed-outline"
             title="Privacy Policy"
+            onPress={() => Alert.alert("Not Yet Published", "CHiUBA's Privacy Policy isn't published in-app yet. Contact Support if you need a copy.")}
           />
         </View>
 

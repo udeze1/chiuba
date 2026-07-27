@@ -7,21 +7,39 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { InlineBanner } from "../../components/bills/InlineBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
-import { TV_PROVIDERS, TV_PACKAGES, WALLET_BALANCE_BILLS } from "../../data/billsData";
+import { TV_PROVIDERS, TV_PACKAGES } from "../../data/billsData";
 import type { TvProvider, TvPackage } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-import { apiRequest, ApiError } from "../../lib/apiClient";
+import { apiRequest } from "../../lib/apiClient";
+import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
+import { useWalletBalance } from "../../hooks/useWalletBalance";
+
+// Provider brand colors — a legend, not a theme accent, same convention as
+// NETWORKS/BOOKMAKERS elsewhere in this module.
+const PROVIDER_COLORS: Record<string, string> = {
+  dstv: "#1565C0",
+  gotv: "#2E7D32",
+  startimes: "#E53935",
+};
+
+const MIN_IUC_LENGTH = 10;
+
+type BillPaymentResult = {
+  reference: string;
+  newBalance?: number;
+};
 
 export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
   const { tokens } = useTheme();
+  const { balance, refetch: refetchBalance } = useWalletBalance();
   const [selectedProvider, setSelectedProvider] = useState<TvProvider>(TV_PROVIDERS[0]);
   const [selectedPackage, setSelectedPackage] = useState<TvPackage | null>(null);
   const [iucNumber, setIucNumber] = useState("");
@@ -29,22 +47,34 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
   const [showPackagePicker, setShowPackagePicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorTone, setErrorTone] = useState<"warning" | "error">("warning");
   const idempotencyKey = useRef(generateIdempotencyKey());
 
   const packages = TV_PACKAGES.filter((p) => p.providerId === selectedProvider.id);
   const amount = selectedPackage?.price || 0;
-  const canPay = amount > 0 && iucNumber.length >= 10;
+  const iucValid = iucNumber.length >= MIN_IUC_LENGTH;
+  const canPay = amount > 0 && iucValid;
 
   function openPayment() {
     if (!canPay) return;
+    setErrorMessage(null);
     idempotencyKey.current = generateIdempotencyKey();
     setShowPayModal(true);
   }
 
+  function payButtonLabel(): string {
+    if (!selectedPackage) return "Select a package";
+    if (!iucNumber) return "Enter smart card / IUC number";
+    if (!iucValid) return "IUC number looks too short";
+    return `Pay ₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
+  }
+
   async function handlePay() {
     setSubmitting(true);
+    setErrorMessage(null);
     try {
-      await apiRequest("/utilities/bill", {
+      const result = await apiRequest<BillPaymentResult>("/utilities/bill", {
         method: "POST",
         body: {
           billType: "cable_tv",
@@ -62,11 +92,14 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
         recipientValue: iucNumber,
         amount,
         cashbackEarned: 0,
-        newBalance: WALLET_BALANCE_BILLS - amount,
+        newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
+        reference: result.reference,
       });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this payment. Check your connection and try again.";
-      Alert.alert("Payment Failed", message);
+      const { tone, message } = describePaymentError(err);
+      setErrorTone(tone);
+      setErrorMessage(message);
+      refetchBalance();
     } finally {
       setSubmitting(false);
     }
@@ -74,19 +107,15 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
-          <TouchableOpacity
-            onPress={() => navigation.goBack()}
-            className="flex-row items-center"
-          >
+          <TouchableOpacity onPress={() => navigation.goBack()} className="flex-row items-center">
             <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
             <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>TV</Text>
           </TouchableOpacity>
-          <TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => navigation.navigate("MainTabs", { screen: "Activity", params: { initialFilter: "bills_utilities" } })}
+          >
             <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
@@ -96,6 +125,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingTop: 16, paddingBottom: 16 }}
         >
+          {errorMessage && <InlineBanner tone={errorTone} message={errorMessage} />}
 
           {/* Provider Selector */}
           <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
@@ -110,8 +140,8 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
             }}
           >
             <View className="flex-row items-center">
-              <View className="h-12 w-12 rounded-xl items-center justify-center mr-3" style={{ backgroundColor: tokens.primaryLight }}>
-                <Ionicons name="tv" size={24} color={tokens.primary} />
+              <View className="h-12 w-12 rounded-xl items-center justify-center mr-3" style={{ backgroundColor: PROVIDER_COLORS[selectedProvider.id] ?? tokens.primary }}>
+                <Text style={[typography.cardTitle, { fontSize: 14, color: "#fff" }]}>{selectedProvider.name.slice(0, 2).toUpperCase()}</Text>
               </View>
               <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
                 {selectedProvider.name}
@@ -140,8 +170,8 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
                     setShowProviderPicker(false);
                   }}
                 >
-                  <View className="h-12 w-12 rounded-xl items-center justify-center mr-4" style={{ backgroundColor: tokens.primaryLight }}>
-                    <Ionicons name="tv" size={24} color={tokens.primary} />
+                  <View className="h-12 w-12 rounded-xl items-center justify-center mr-4" style={{ backgroundColor: PROVIDER_COLORS[prov.id] ?? tokens.primary }}>
+                    <Text style={[typography.cardTitle, { fontSize: 14, color: "#fff" }]}>{prov.name.slice(0, 2).toUpperCase()}</Text>
                   </View>
                   <Text style={[typography.cardTitle, { fontSize: 18, flex: 1, color: tokens.textPrimary }]}>
                     {prov.name}
@@ -167,14 +197,9 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
             }}
           >
             <Text
-              style={[
-                typography.body,
-                { fontWeight: selectedPackage ? "600" : "400", color: selectedPackage ? tokens.textPrimary : tokens.textSecondary },
-              ]}
+              style={[typography.body, { fontWeight: selectedPackage ? "600" : "400", color: selectedPackage ? tokens.textPrimary : tokens.textSecondary }]}
             >
-              {selectedPackage
-                ? `${selectedPackage.name} — ₦${selectedPackage.price.toLocaleString()}`
-                : "Choose a package"}
+              {selectedPackage ? `${selectedPackage.name} — ₦${selectedPackage.price.toLocaleString()}` : "Choose a package"}
             </Text>
             <Ionicons name="chevron-down" size={20} color={tokens.textSecondary} />
           </TouchableOpacity>
@@ -213,7 +238,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Smart Card / IUC Number
           </Text>
-          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-6" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-2" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: iucNumber && !iucValid ? tokens.error : tokens.border }}>
             <TextInput
               className="flex-1"
               style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
@@ -226,10 +251,15 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
             />
             <Ionicons name="card-outline" size={22} color={tokens.textSecondary} />
           </View>
+          {iucNumber.length > 0 && !iucValid && (
+            <Text style={[typography.caption, { marginBottom: 8, color: tokens.error }]}>
+              IUC/smart card numbers are usually {MIN_IUC_LENGTH}+ digits.
+            </Text>
+          )}
 
           {/* Amount display */}
           {amount > 0 && (
-            <View className="rounded-2xl px-5 py-4 mb-2" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+            <View className="rounded-2xl px-5 py-4 mt-4 mb-2" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
               <View className="flex-row items-center justify-between">
                 <Text style={[typography.body, { fontSize: 18, color: tokens.textSecondary }]}>Amount</Text>
                 <Text style={[typography.screenTitle, { color: tokens.textPrimary }]}>
@@ -239,6 +269,16 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
             </View>
           )}
 
+          {/* Wallet Balance */}
+          <View className="mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
+            <View className="flex-row items-center">
+              <Ionicons name="wallet" size={22} color={tokens.primary} />
+              <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
+            </View>
+            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
+              {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+            </Text>
+          </View>
         </ScrollView>
 
         <View className="px-5 pb-6 pt-3" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
@@ -246,19 +286,13 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
             className="rounded-full py-4 items-center"
             style={{
               backgroundColor: canPay ? tokens.primary : tokens.disabled,
-              ...(canPay
-                ? { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }
-                : {}),
+              ...(canPay ? { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 } : {}),
             }}
             onPress={openPayment}
             activeOpacity={canPay ? 0.8 : 1}
           >
-            <Text
-              style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
-            >
-              {canPay
-                ? `Pay ₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`
-                : "Select package & enter IUC number"}
+            <Text style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}>
+              {payButtonLabel()}
             </Text>
           </TouchableOpacity>
         </View>
@@ -272,6 +306,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           submitting={submitting}
           amount={amount}
           cashback={0}
+          balance={balance}
           details={[
             { label: "Provider", value: selectedProvider.name },
             { label: "Package", value: selectedPackage.name },

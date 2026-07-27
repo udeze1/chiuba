@@ -4,10 +4,11 @@ import {
   ScrollView,
   TouchableOpacity,
   TextInput,
-  Switch,
   KeyboardAvoidingView,
   Platform,
   Alert,
+  LayoutAnimation,
+  UIManager,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -15,35 +16,41 @@ import { useState, useEffect, useRef } from "react";
 import * as Clipboard from "expo-clipboard";
 import { BankPickerModal } from "../components/BankPickerModal";
 import {
-  MOCK_ACCOUNT_NAMES,
   NIGERIAN_BANKS,
-  USER_BALANCE,
   formatNaira,
-  RECENT_RECIPIENTS,
   detectBankFromAccountNumber,
 } from "../data/mockData";
+import { useWalletBalance } from "../hooks/useWalletBalance";
+import { useDailyTransferLimit } from "../hooks/useDailyTransferLimit";
+import { apiRequest, ApiError } from "../lib/apiClient";
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
-import { spacing, radius, shadows } from "../theme/spacing";
+import { spacing, radius } from "../theme/spacing";
 import { PrimaryButton } from "../components/forms/PrimaryButton";
 import { LabeledInputCard } from "../components/forms/LabeledInputCard";
 import { AmountInputCard } from "../components/forms/AmountInputCard";
 import { RecipientRow } from "../components/transfer/RecipientRow";
 import { ResolvedRecipientCard } from "../components/transfer/ResolvedRecipientCard";
 import { DetectedBankRow } from "../components/transfer/DetectedBankRow";
+import { TransferBalanceCard } from "../components/transfer/TransferBalanceCard";
+import { TransferTypeTabs } from "../components/transfer/TransferTypeTabs";
 import { initialsOf } from "../components/transfer/initials";
 
-const RANDOM_NAMES = [
-  "Adaeze Okonkwo", "Tunde Bakare", "Fatima Bello",
-  "Chinedu Igwe", "Blessing Osagie", "Ibrahim Musa",
-];
+// Android's old architecture needs this opt-in for LayoutAnimation to
+// animate view insertion/removal (iOS and the New Architecture already
+// support it) — guarded since setLayoutAnimationEnabledExperimental only
+// exists on the legacy bridge.
+if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 // Consistent gap between distinct fields in the Transfer Details area
 // (account number, amount, narration) — not used for the tight coupling
 // between a field and its own inline feedback (that stays spacing.xs).
 const FIELD_GAP = 18;
 
+type ExternalRecipient = { bankCode: string; accountNumber: string; accountName: string };
 type RecipientSuggestion = {
   id: string;
   name: string;
@@ -52,23 +59,23 @@ type RecipientSuggestion = {
   accountNumber: string;
 };
 
-function searchRecipients(query: string): RecipientSuggestion[] {
+function bankNameFor(code: string): string {
+  return NIGERIAN_BANKS.find((b) => b.code === code)?.name ?? code;
+}
+
+function searchRecipients(query: string, recent: ExternalRecipient[]): RecipientSuggestion[] {
   if (!query) return [];
   const q = query.toLowerCase();
-  return RECENT_RECIPIENTS.filter((r) =>
-    r.accountNumber.includes(query) ||
-    r.name.toLowerCase().includes(q) ||
-    r.bank.toLowerCase().includes(q)
-  ).map((r) => {
-    const bankEntry = NIGERIAN_BANKS.find((b) => b.name === r.bank);
-    return {
-      id: r.id,
-      name: r.name,
-      bank: r.bank,
-      bankCode: bankEntry?.code ?? "057",
+  return recent
+    .filter((r) => r.accountNumber.includes(query) || r.accountName.toLowerCase().includes(q))
+    .map((r) => ({
+      id: `${r.bankCode}-${r.accountNumber}`,
+      name: r.accountName,
+      bank: bankNameFor(r.bankCode),
+      bankCode: r.bankCode,
       accountNumber: r.accountNumber,
-    };
-  }).slice(0, 5);
+    }))
+    .slice(0, 5);
 }
 
 function isValidAccountClipboard(text: string): boolean {
@@ -80,6 +87,8 @@ export function OtherBankTransferScreen({
   route,
 }: RootStackScreenProps<"OtherBankTransfer">) {
   const { tokens } = useTheme();
+  const { balance } = useWalletBalance();
+  const dailyLimit = useDailyTransferLimit();
   const [balanceHidden, setBalanceHidden] = useState(false);
   const [bankPickerVisible, setBankPickerVisible] = useState(false);
   const [selectedBank, setSelectedBank] = useState<{ code: string; name: string } | null>(null);
@@ -89,9 +98,16 @@ export function OtherBankTransferScreen({
   const [accountSuggestions, setAccountSuggestions] = useState<RecipientSuggestion[]>([]);
   const [amount, setAmount] = useState("");
   const [narration, setNarration] = useState("");
-  const [saveBeneficiary, setSaveBeneficiary] = useState(false);
   const [resolving, setResolving] = useState(false);
+  const [resolveError, setResolveError] = useState<string | null>(null);
   const [clipboardValue, setClipboardValue] = useState<string | null>(null);
+  const [recentExternalRecipients, setRecentExternalRecipients] = useState<ExternalRecipient[]>([]);
+  const [recentExpanded, setRecentExpanded] = useState(false);
+
+  function toggleRecentExpanded() {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setRecentExpanded((v) => !v);
+  }
 
   const scrollViewRef = useRef<ScrollView>(null);
   const amountRef = useRef<TextInput>(null);
@@ -114,51 +130,75 @@ export function OtherBankTransferScreen({
       .catch(() => {});
   }, []);
 
+  // Real withdrawal history — only ever populated once the user has actually
+  // completed an external bank withdrawal (GET /wallet/recent-external-recipients).
+  useEffect(() => {
+    apiRequest<{ recipients: ExternalRecipient[] }>("/wallet/recent-external-recipients")
+      .then((res) => setRecentExternalRecipients(res.recipients))
+      .catch(() => setRecentExternalRecipients([]));
+  }, []);
+
   // Bank auto-detection: fires on every keystroke so bank fills in as user types
   useEffect(() => {
     if (manualBankSelected) return;
     if (!accountNumber) { setSelectedBank(null); return; }
 
-    // Priority 1 — exact match in recent recipients (most accurate)
+    // Priority 1 — exact match in real past withdrawal history (most accurate)
     if (accountNumber.length === 10) {
-      const match = RECENT_RECIPIENTS.find((r) => r.accountNumber === accountNumber);
+      const match = recentExternalRecipients.find((r) => r.accountNumber === accountNumber);
       if (match) {
-        const bankEntry = NIGERIAN_BANKS.find((b) => b.name === match.bank);
-        if (bankEntry) { setSelectedBank({ code: bankEntry.code, name: bankEntry.name }); return; }
+        setSelectedBank({ code: match.bankCode, name: bankNameFor(match.bankCode) });
+        return;
       }
     }
 
-    // Priority 2 — prefix heuristic (works from the very first digit)
+    // Priority 2 — prefix heuristic (works from the very first digit) — a
+    // best-guess UI convenience only; the real bank/name-enquiry check
+    // below is always what actually confirms the account, never this guess.
     const detected = detectBankFromAccountNumber(accountNumber);
     setSelectedBank(detected);
-  }, [accountNumber, manualBankSelected]);
+  }, [accountNumber, manualBankSelected, recentExternalRecipients]);
 
-  // Auto-verify when account number is complete and bank is selected
+  // Real-time name-enquiry against the actual payment provider — fires only
+  // once the account number is complete and a bank is selected.
   useEffect(() => {
-    if (accountNumber.length === 10 && selectedBank) {
-      setResolving(true);
-      setAccountName("");
-      setAccountSuggestions([]);
-      const timer = setTimeout(() => {
-        const name =
-          MOCK_ACCOUNT_NAMES[accountNumber] ||
-          RANDOM_NAMES[Math.floor(Math.random() * RANDOM_NAMES.length)];
-        setAccountName(name);
-        setResolving(false);
+    if (accountNumber.length !== 10 || !selectedBank) return;
+    setResolving(true);
+    setAccountName("");
+    setResolveError(null);
+    setAccountSuggestions([]);
+    let cancelled = false;
+
+    apiRequest<{ accountName: string }>(
+      `/wallet/resolve-bank-account?bankCode=${selectedBank.code}&accountNumber=${accountNumber}`
+    )
+      .then((res) => {
+        if (cancelled) return;
+        setAccountName(res.accountName);
         setTimeout(() => amountRef.current?.focus(), 150);
-      }, 1000);
-      return () => clearTimeout(timer);
-    }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setResolveError(err instanceof ApiError ? err.message : "Couldn't verify this account.");
+      })
+      .finally(() => {
+        if (!cancelled) setResolving(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [accountNumber, selectedBank]);
 
   function handleAccountNumberChange(text: string) {
     const digits = text.replace(/\D/g, "").slice(0, 10);
     setAccountNumber(digits);
     setAccountName("");
+    setResolveError(null);
     setClipboardValue(null);
 
     if (digits.length > 0 && digits.length < 10) {
-      setAccountSuggestions(searchRecipients(digits));
+      setAccountSuggestions(searchRecipients(digits, recentExternalRecipients));
     } else {
       setAccountSuggestions([]);
     }
@@ -171,6 +211,16 @@ export function OtherBankTransferScreen({
     setAccountSuggestions([]);
     setClipboardValue(null);
     // resolution fires via useEffect
+  }
+
+  function selectExternalRecipient(r: ExternalRecipient) {
+    selectRecipientSuggestion({
+      id: `${r.bankCode}-${r.accountNumber}`,
+      name: r.accountName,
+      bank: bankNameFor(r.bankCode),
+      bankCode: r.bankCode,
+      accountNumber: r.accountNumber,
+    });
   }
 
   function pasteClipboard() {
@@ -204,7 +254,7 @@ export function OtherBankTransferScreen({
 
   function handleReview() {
     const numAmount = parseFloat(amount.replace(/,/g, ""));
-    if (numAmount > USER_BALANCE) {
+    if (balance != null && numAmount > balance) {
       Alert.alert("Insufficient Balance", "You don't have enough funds for this transfer.");
       return;
     }
@@ -220,11 +270,7 @@ export function OtherBankTransferScreen({
   }
 
   const showAccountSuggestions = accountSuggestions.length > 0 && !accountName && !resolving;
-  // Mirrors DetectedBankRow's own visibility rule so the spacing above it
-  // matches exactly what will render.
-  const bankRowVisible = !!selectedBank || accountNumber.length >= 3;
-  const hasAccountInputTail = bankRowVisible || resolving || showAccountSuggestions || !!accountName;
-  const hasBankRowTail = resolving || showAccountSuggestions || !!accountName;
+  const hasAccountInputTail = resolving || showAccountSuggestions || !!accountName || !!resolveError;
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
@@ -233,13 +279,12 @@ export function OtherBankTransferScreen({
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
         {/* Header */}
-        <View style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 16 }}>
-          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-            <TouchableOpacity onPress={() => navigation.goBack()} style={{ height: 44, width: 44, alignItems: "center", justifyContent: "center" }} hitSlop={8}>
+        <View style={{ backgroundColor: tokens.background, paddingHorizontal: 20, paddingTop: 16, paddingBottom: 12 }}>
+          <View style={{ flexDirection: "row", alignItems: "center" }}>
+            <TouchableOpacity onPress={() => navigation.goBack()} style={{ height: 44, width: 44, alignItems: "center", justifyContent: "center", marginLeft: -10 }} hitSlop={8}>
               <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
             </TouchableOpacity>
-            <Text style={[typography.screenTitle, { fontSize: 19, color: tokens.primaryDark }]}>Bank Transfer</Text>
-            <View style={{ width: 44 }} />
+            <Text style={[typography.screenTitle, { fontSize: 24, fontWeight: "700", color: tokens.primaryDark, marginLeft: spacing.sm }]}>Other Bank Transfer</Text>
           </View>
         </View>
 
@@ -253,42 +298,55 @@ export function OtherBankTransferScreen({
           {/* Balance card — collapses entirely while suggestions are open, so the
               suggestion list gets the maximum room above the keyboard. */}
           {!showAccountSuggestions && (
-            <View
-              style={{
-                backgroundColor: tokens.primary,
-                borderRadius: radius.lg,
-                paddingHorizontal: spacing.lg,
-                paddingVertical: spacing.md,
-                marginBottom: spacing.md,
-                shadowColor: tokens.primary,
-                shadowOpacity: 0.3,
-                shadowRadius: 16,
-                shadowOffset: { width: 0, height: 6 },
-                elevation: 8,
-              }}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: 2 }}>
-                <Text style={[typography.body, { fontSize: 13, color: tokens.onPrimary, opacity: 0.8 }]}>
-                  Available Balance
-                </Text>
-                <TouchableOpacity onPress={() => setBalanceHidden(!balanceHidden)} hitSlop={8}>
-                  <Ionicons
-                    name={balanceHidden ? "eye-off-outline" : "eye-outline"}
-                    size={18}
-                    color={tokens.onPrimary}
-                    style={{ opacity: 0.7 }}
-                  />
-                </TouchableOpacity>
-              </View>
-              <Text style={[typography.display, { fontSize: 28, lineHeight: 33, color: tokens.onPrimary, marginTop: 2 }]}>
-                {balanceHidden ? "•••••••" : formatNaira(USER_BALANCE)}
-              </Text>
-            </View>
+            <TransferBalanceCard balance={balance} hidden={balanceHidden} onToggleHidden={() => setBalanceHidden(!balanceHidden)} />
           )}
 
-          <Text style={[typography.sectionTitle, { color: tokens.primaryDark, marginBottom: spacing.sm }]}>
-            Transfer Details
-          </Text>
+          {!showAccountSuggestions && (
+            <TransferTypeTabs
+              active="other-bank"
+              onPressOtherBank={() => {}}
+              onPressChiuba={() => navigation.replace("ChiubaTransfer", {})}
+            />
+          )}
+
+          {/* Recent — the single most recent external withdrawal recipient
+              by default (real history only, same recentExternalRecipients
+              state already fetched above); tapping its chevron expands the
+              rest of that same already-fetched list in place, no extra
+              request. */}
+          {!showAccountSuggestions && recentExternalRecipients.length > 0 && (
+            <View style={{ marginBottom: spacing.lg }}>
+              <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: spacing.sm }]}>Recent</Text>
+              <View
+                style={{ backgroundColor: tokens.surface, borderRadius: radius.md, overflow: "hidden", borderWidth: 1, borderColor: `${tokens.textSecondary}33` }}
+              >
+                <RecipientRow
+                  variant="recent"
+                  avatarSize={48}
+                  initials={initialsOf(recentExternalRecipients[0].accountName)}
+                  name={recentExternalRecipients[0].accountName}
+                  subtitle={`${recentExternalRecipients[0].accountNumber} · ${bankNameFor(recentExternalRecipients[0].bankCode)}`}
+                  isLast={!recentExpanded || recentExternalRecipients.length === 1}
+                  onPress={() => selectExternalRecipient(recentExternalRecipients[0])}
+                  expanded={recentExpanded}
+                  onToggleExpand={recentExternalRecipients.length > 1 ? toggleRecentExpanded : undefined}
+                />
+                {recentExpanded &&
+                  recentExternalRecipients.slice(1).map((r, i, arr) => (
+                    <RecipientRow
+                      key={`${r.bankCode}-${r.accountNumber}`}
+                      variant="recent"
+                      avatarSize={48}
+                      initials={initialsOf(r.accountName)}
+                      name={r.accountName}
+                      subtitle={`${r.accountNumber} · ${bankNameFor(r.bankCode)}`}
+                      isLast={i === arr.length - 1}
+                      onPress={() => selectExternalRecipient(r)}
+                    />
+                  ))}
+              </View>
+            </View>
+          )}
 
           {/* Clipboard paste suggestion */}
           {clipboardValue && !accountNumber && (
@@ -296,7 +354,7 @@ export function OtherBankTransferScreen({
               onPress={pasteClipboard}
               activeOpacity={0.75}
               style={{
-                backgroundColor: tokens.card,
+                backgroundColor: tokens.surface,
                 borderRadius: radius.md,
                 paddingHorizontal: spacing.base,
                 paddingVertical: spacing.sm + 2,
@@ -304,7 +362,7 @@ export function OtherBankTransferScreen({
                 flexDirection: "row",
                 alignItems: "center",
                 borderWidth: 1,
-                borderColor: tokens.border,
+                borderColor: `${tokens.textSecondary}33`,
               }}
             >
               <Text style={[typography.body, { marginRight: 6 }]}>📋</Text>
@@ -315,44 +373,44 @@ export function OtherBankTransferScreen({
             </TouchableOpacity>
           )}
 
-          {/* Account Number Input — now the primary first field. Tight gap to
-              its own inline feedback below (xs), full FIELD_GAP down to
-              Amount when nothing renders there. */}
+          {/* Bank picker — now the primary first field, matching the
+              redesign's field order. Same selectedBank state, same
+              BankPickerModal, same auto-detect effect — only the trigger's
+              visibility (alwaysVisible) and position changed. */}
+          <View style={{ marginBottom: FIELD_GAP }}>
+            <DetectedBankRow
+              selectedBank={selectedBank}
+              accountNumberLength={accountNumber.length}
+              onPressChange={() => setBankPickerVisible(true)}
+              alwaysVisible
+            />
+          </View>
+
+          {/* Account Number Input. Tight gap to its own inline feedback
+              below (xs), full FIELD_GAP down to Amount when nothing
+              renders there. */}
           <View style={{ marginBottom: hasAccountInputTail ? spacing.xs : FIELD_GAP }}>
             <LabeledInputCard
               label="Account Number"
               value={accountNumber}
               onChangeText={handleAccountNumberChange}
-              placeholder="0000000000"
+              placeholder="Enter 10-digit account no."
               keyboardType="number-pad"
               maxLength={10}
-              helperText={accountNumber.length > 0 && accountNumber.length < 10 ? `${accountNumber.length}/10` : undefined}
             />
           </View>
 
-          {/* Inline bank auto-detection — replaces the old "Choose Bank" gate.
-              Only takes up space (and a gap) when it actually renders. */}
-          {bankRowVisible && (
-            <View style={{ marginBottom: hasBankRowTail ? spacing.xs : FIELD_GAP }}>
-              <DetectedBankRow
-                selectedBank={selectedBank}
-                accountNumberLength={accountNumber.length}
-                onPressChange={() => setBankPickerVisible(true)}
-              />
-            </View>
-          )}
-
-          {/* Below the input: exactly one of — resolving / suggestions / resolved / recent */}
+          {/* Below the input: exactly one of — resolving / error / suggestions / resolved */}
           {resolving ? (
             <View
               style={{
-                backgroundColor: tokens.card,
+                backgroundColor: tokens.surface,
                 borderRadius: radius.md,
                 paddingHorizontal: spacing.base,
                 paddingVertical: spacing.md,
                 marginBottom: FIELD_GAP,
                 borderWidth: 1,
-                borderColor: tokens.border,
+                borderColor: `${tokens.textSecondary}33`,
                 flexDirection: "row",
                 alignItems: "center",
               }}
@@ -362,19 +420,35 @@ export function OtherBankTransferScreen({
                 Verifying account...
               </Text>
             </View>
+          ) : resolveError ? (
+            <View
+              style={{
+                backgroundColor: tokens.surface,
+                borderRadius: radius.md,
+                paddingHorizontal: spacing.base,
+                paddingVertical: spacing.md,
+                marginBottom: FIELD_GAP,
+                borderWidth: 1,
+                borderColor: `${tokens.error}66`,
+                flexDirection: "row",
+                alignItems: "center",
+              }}
+            >
+              <Ionicons name="close-circle-outline" size={18} color={tokens.error} />
+              <Text style={[typography.secondaryBody, { fontSize: 13, fontWeight: "600", color: tokens.error, marginLeft: spacing.sm, flex: 1 }]}>
+                {resolveError}
+              </Text>
+            </View>
           ) : showAccountSuggestions ? (
             <View
-              style={[
-                shadows.card,
-                {
-                  backgroundColor: tokens.surface,
-                  borderRadius: radius.md,
-                  overflow: "hidden",
-                  marginBottom: FIELD_GAP,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                },
-              ]}
+              style={{
+                backgroundColor: tokens.surface,
+                borderRadius: radius.md,
+                overflow: "hidden",
+                marginBottom: FIELD_GAP,
+                borderWidth: 1,
+                borderColor: `${tokens.textSecondary}33`,
+              }}
             >
               {accountSuggestions.map((s, i) => (
                 <RecipientRow
@@ -398,7 +472,7 @@ export function OtherBankTransferScreen({
           ) : null}
 
           {/* Amount */}
-          <View style={{ marginBottom: FIELD_GAP }}>
+          <View style={{ marginBottom: 6 }}>
             <AmountInputCard
               value={amount}
               onChangeText={setAmount}
@@ -409,90 +483,38 @@ export function OtherBankTransferScreen({
             />
           </View>
 
+          {/* Real per-tier daily cap (backend/src/lib/rules.ts's CBN_LIMITS)
+              — there is no separate per-transaction maximum in the rule
+              engine, so "Maximum Transaction Amount" (the mockups' label)
+              is bound to the same real, live per-tier figure the old
+              "Daily Transfer Limit" caption showed — only the caption text
+              changed, not what value backs it. */}
+          {dailyLimit != null && (
+            <Text style={[typography.secondaryBody, { fontSize: 14, color: tokens.textSecondary, marginBottom: FIELD_GAP }]}>
+              Maximum Transaction Amount: {formatNaira(dailyLimit)}
+            </Text>
+          )}
+
           {/* Narration */}
           <View style={{ marginBottom: spacing.sm }}>
             <LabeledInputCard
               label="Narration (Optional)"
               value={narration}
               onChangeText={(t) => setNarration(t.slice(0, 50))}
-              placeholder="What's this for?"
+              placeholder="Narration (optional)"
               maxLength={50}
               returnKeyType="done"
-              helperText={`${narration.length}/50`}
               inputRef={narrationRef}
               onFocus={() => setTimeout(() => scrollToY(narrationY.current), 250)}
               onLayout={(e) => { narrationY.current = e.nativeEvent.layout.y; }}
             />
           </View>
-
-          {/* Save Beneficiary — whole row toggles; Switch itself ignores touches
-              (pointerEvents="none") so tapping it doesn't double-fire the toggle. */}
-          <TouchableOpacity
-            activeOpacity={0.7}
-            onPress={() => setSaveBeneficiary((v) => !v)}
-            style={{
-              flexDirection: "row",
-              alignItems: "center",
-              justifyContent: "space-between",
-              marginVertical: spacing.md,
-              paddingHorizontal: 4,
-              paddingVertical: spacing.xs,
-            }}
-          >
-            <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.textPrimary }]}>Save as Beneficiary</Text>
-            <Switch
-              value={saveBeneficiary}
-              onValueChange={setSaveBeneficiary}
-              trackColor={{ false: tokens.disabled, true: tokens.primaryLight }}
-              thumbColor={saveBeneficiary ? tokens.primary : "#fff"}
-              pointerEvents="none"
-            />
-          </TouchableOpacity>
-
-          {/* Recent Recipients — convenience shortcut at the bottom, out of the transfer flow */}
-          {RECENT_RECIPIENTS.length > 0 && (
-            <View
-              style={[
-                shadows.card,
-                { backgroundColor: tokens.surface, borderRadius: radius.lg, padding: spacing.base, marginTop: spacing.base },
-              ]}
-            >
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", marginBottom: spacing.sm }}>
-                <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>Recent Recipients</Text>
-                <TouchableOpacity onPress={() => navigation.navigate("Recipients", { type: "other-bank" })} hitSlop={8}>
-                  <Text style={[typography.label, { color: tokens.primary }]}>See all</Text>
-                </TouchableOpacity>
-              </View>
-              {RECENT_RECIPIENTS.map((r, i) => {
-                const bankEntry = NIGERIAN_BANKS.find((b) => b.name === r.bank);
-                return (
-                  <RecipientRow
-                    key={r.id}
-                    avatarSize={48}
-                    initials={initialsOf(r.name)}
-                    name={r.name}
-                    subtitle={r.bank}
-                    isLast={i === RECENT_RECIPIENTS.length - 1}
-                    onPress={() =>
-                      selectRecipientSuggestion({
-                        id: r.id,
-                        name: r.name,
-                        bank: r.bank,
-                        bankCode: bankEntry?.code ?? "057",
-                        accountNumber: r.accountNumber,
-                      })
-                    }
-                  />
-                );
-              })}
-            </View>
-          )}
         </ScrollView>
 
         {/* Bottom Button — extra horizontal inset so the pill floats above
             the edge rather than stretching full-bleed */}
-        <View style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border, paddingHorizontal: spacing.xl, paddingBottom: Platform.OS === "ios" ? 32 : 24, paddingTop: spacing.md }}>
-          <PrimaryButton label="Review Transfer" size="full" disabled={!canReview} onPress={handleReview} />
+        <View style={{ backgroundColor: tokens.background, paddingHorizontal: spacing.xl, paddingBottom: Platform.OS === "ios" ? 32 : 24, paddingTop: spacing.md }}>
+          <PrimaryButton label="Proceed" size="full" disabled={!canReview} onPress={handleReview} />
         </View>
 
         <BankPickerModal

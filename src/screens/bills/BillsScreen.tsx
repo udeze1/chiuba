@@ -7,25 +7,31 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { InlineBanner } from "../../components/bills/InlineBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
-import {
-  BILL_CATEGORIES,
-  BILL_PROVIDERS,
-  WALLET_BALANCE_BILLS,
-} from "../../data/billsData";
+import { BILL_CATEGORIES, BILL_PROVIDERS } from "../../data/billsData";
 import type { BillProvider } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-import { apiRequest, ApiError } from "../../lib/apiClient";
+import { apiRequest } from "../../lib/apiClient";
+import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
+import { useWalletBalance } from "../../hooks/useWalletBalance";
+
+type BillPaymentResult = {
+  reference: string;
+  newBalance?: number;
+};
+
+const MIN_CUSTOMER_ID_LENGTH = 5;
 
 export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
   const { tokens } = useTheme();
+  const { balance, refetch: refetchBalance } = useWalletBalance();
   const [selectedCategory, setSelectedCategory] = useState(BILL_CATEGORIES[0]);
   const [selectedProvider, setSelectedProvider] = useState<BillProvider | null>(null);
   const [customerNumber, setCustomerNumber] = useState("");
@@ -33,24 +39,33 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
   const [showProviderPicker, setShowProviderPicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorTone, setErrorTone] = useState<"warning" | "error">("warning");
   const idempotencyKey = useRef(generateIdempotencyKey());
 
-  const providers = BILL_PROVIDERS.filter(
-    (p) => p.categoryId === selectedCategory.id
-  );
+  const providers = BILL_PROVIDERS.filter((p) => p.categoryId === selectedCategory.id);
   const amount = Number(customAmount) || 0;
-  const canPay = amount > 0 && customerNumber && selectedProvider;
+  const customerIdValid = customerNumber.length >= MIN_CUSTOMER_ID_LENGTH;
+  const canPay = amount > 0 && customerIdValid && selectedProvider;
 
   function openPayment() {
     if (!canPay) return;
+    setErrorMessage(null);
     idempotencyKey.current = generateIdempotencyKey();
     setShowPayModal(true);
   }
 
+  function selectCategory(cat: typeof BILL_CATEGORIES[number]) {
+    setSelectedCategory(cat);
+    setSelectedProvider(null);
+    setShowProviderPicker(false);
+  }
+
   async function handlePay() {
     setSubmitting(true);
+    setErrorMessage(null);
     try {
-      await apiRequest("/utilities/bill", {
+      const result = await apiRequest<BillPaymentResult>("/utilities/bill", {
         method: "POST",
         body: {
           billType: selectedCategory.id,
@@ -68,11 +83,14 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
         recipientValue: customerNumber,
         amount,
         cashbackEarned: 0,
-        newBalance: WALLET_BALANCE_BILLS - amount,
+        newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
+        reference: result.reference,
       });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this payment. Check your connection and try again.";
-      Alert.alert("Payment Failed", message);
+      const { tone, message } = describePaymentError(err);
+      setErrorTone(tone);
+      setErrorMessage(message);
+      refetchBalance();
     } finally {
       setSubmitting(false);
     }
@@ -80,19 +98,15 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
-          <TouchableOpacity
-            onPress={() => navigation.goBack()}
-            className="flex-row items-center"
-          >
+          <TouchableOpacity onPress={() => navigation.goBack()} className="flex-row items-center">
             <Ionicons name="arrow-back" size={28} color={tokens.textPrimary} />
             <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>Bills</Text>
           </TouchableOpacity>
-          <TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => navigation.navigate("MainTabs", { screen: "Activity", params: { initialFilter: "bills_utilities" } })}
+          >
             <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
@@ -102,6 +116,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingTop: 16, paddingBottom: 16 }}
         >
+          {errorMessage && <InlineBanner tone={errorTone} message={errorMessage} />}
 
           {/* Category Selector */}
           <Text style={[typography.sectionTitle, { marginBottom: 16, color: tokens.textPrimary }]}>
@@ -119,10 +134,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
                     backgroundColor: isSelected ? tokens.card : tokens.surface,
                     borderColor: isSelected ? tokens.primary : tokens.border,
                   }}
-                  onPress={() => {
-                    setSelectedCategory(cat);
-                    setSelectedProvider(null);
-                  }}
+                  onPress={() => selectCategory(cat)}
                   activeOpacity={0.7}
                 >
                   <Ionicons
@@ -130,9 +142,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
                     size={28}
                     color={isSelected ? tokens.primary : tokens.textSecondary}
                   />
-                  <Text
-                    style={[typography.smallLabel, { fontSize: 13, marginTop: 8, color: isSelected ? tokens.primaryDark : tokens.textSecondary }]}
-                  >
+                  <Text style={[typography.smallLabel, { fontSize: 13, marginTop: 8, color: isSelected ? tokens.primaryDark : tokens.textSecondary }]}>
                     {cat.name}
                   </Text>
                 </TouchableOpacity>
@@ -147,13 +157,11 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           <TouchableOpacity
             className="flex-row items-center justify-between rounded-2xl px-5 py-4 mb-5"
             style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
-            onPress={() => setShowProviderPicker(!showProviderPicker)}
+            onPress={() => providers.length > 0 && setShowProviderPicker(!showProviderPicker)}
+            activeOpacity={providers.length > 0 ? 0.7 : 1}
           >
             <Text
-              style={[
-                typography.body,
-                { fontWeight: selectedProvider ? "600" : "400", color: selectedProvider ? tokens.textPrimary : tokens.textSecondary },
-              ]}
+              style={[typography.body, { fontWeight: selectedProvider ? "600" : "400", color: selectedProvider ? tokens.textPrimary : tokens.textSecondary }]}
             >
               {selectedProvider?.name || "Choose a provider"}
             </Text>
@@ -165,40 +173,40 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
               className="rounded-2xl mb-5 overflow-hidden"
               style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border, shadowColor: "#000", shadowOpacity: 0.08, shadowRadius: 16, shadowOffset: { width: 0, height: 4 }, elevation: 5 }}
             >
-              {providers.length > 0 ? (
-                providers.map((prov, i) => (
-                  <TouchableOpacity
-                    key={prov.id}
-                    className="flex-row items-center justify-between px-5 py-4"
-                    style={{
-                      borderBottomWidth: i < providers.length - 1 ? 1 : 0,
-                      borderBottomColor: tokens.border,
-                      backgroundColor: selectedProvider?.id === prov.id ? tokens.card : undefined,
-                    }}
-                    onPress={() => {
-                      setSelectedProvider(prov);
-                      setShowProviderPicker(false);
-                    }}
-                  >
-                    <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
-                      {prov.name}
-                    </Text>
-                    {selectedProvider?.id === prov.id && (
-                      <Ionicons
-                        name="checkmark-circle"
-                        size={22}
-                        color={tokens.primary}
-                      />
-                    )}
-                  </TouchableOpacity>
-                ))
-              ) : (
-                <View className="px-5 py-4">
-                  <Text style={[typography.body, { color: tokens.textSecondary }]}>
-                    No providers for this category yet
+              {providers.map((prov, i) => (
+                <TouchableOpacity
+                  key={prov.id}
+                  className="flex-row items-center justify-between px-5 py-4"
+                  style={{
+                    borderBottomWidth: i < providers.length - 1 ? 1 : 0,
+                    borderBottomColor: tokens.border,
+                    backgroundColor: selectedProvider?.id === prov.id ? tokens.card : undefined,
+                  }}
+                  onPress={() => {
+                    setSelectedProvider(prov);
+                    setShowProviderPicker(false);
+                  }}
+                >
+                  <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
+                    {prov.name}
                   </Text>
-                </View>
-              )}
+                  {selectedProvider?.id === prov.id && (
+                    <Ionicons name="checkmark-circle" size={22} color={tokens.primary} />
+                  )}
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
+
+          {providers.length === 0 && (
+            <View className="items-center rounded-2xl px-5 py-8 mb-5" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+              <Ionicons name="construct-outline" size={32} color={tokens.textSecondary} />
+              <Text style={[typography.cardTitle, { marginTop: 12, color: tokens.textPrimary }]}>
+                No {selectedCategory.name.toLowerCase()} providers yet
+              </Text>
+              <Text style={[typography.secondaryBody, { marginTop: 4, textAlign: "center", color: tokens.textSecondary }]}>
+                We're adding more billers soon. Try another category for now.
+              </Text>
             </View>
           )}
 
@@ -206,7 +214,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           <Text style={[typography.sectionTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Customer Number
           </Text>
-          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-8" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-2" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: customerNumber && !customerIdValid ? tokens.error : tokens.border }}>
             <TextInput
               className="flex-1"
               style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
@@ -219,9 +227,14 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
             />
             <Ionicons name="document-text-outline" size={22} color={tokens.textSecondary} />
           </View>
+          {customerNumber.length > 0 && !customerIdValid && (
+            <Text style={[typography.caption, { marginBottom: 8, color: tokens.error }]}>
+              Customer numbers are usually {MIN_CUSTOMER_ID_LENGTH}+ digits.
+            </Text>
+          )}
 
           {/* Amount + Pay */}
-          <View className="flex-row items-center gap-3">
+          <View className="flex-row items-center gap-3 mt-6">
             <View className="flex-1 flex-row items-center rounded-2xl px-5 py-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
               <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 8, color: tokens.textSecondary }]}>₦</Text>
               <TextInput
@@ -231,9 +244,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
                 placeholderTextColor={tokens.textSecondary}
                 keyboardType="number-pad"
                 value={customAmount}
-                onChangeText={(text) =>
-                  setCustomAmount(text.replace(/\D/g, ""))
-                }
+                onChangeText={(text) => setCustomAmount(text.replace(/\D/g, ""))}
               />
             </View>
             <TouchableOpacity
@@ -242,9 +253,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
               onPress={openPayment}
               activeOpacity={canPay ? 0.8 : 1}
             >
-              <Text
-                style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
-              >
+              <Text style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}>
                 Pay
               </Text>
             </TouchableOpacity>
@@ -253,6 +262,17 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           <Text style={[typography.secondaryBody, { marginTop: 12, color: tokens.textSecondary }]}>
             Enter the amount to pay your bill
           </Text>
+
+          {/* Wallet Balance */}
+          <View className="mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
+            <View className="flex-row items-center">
+              <Ionicons name="wallet" size={22} color={tokens.primary} />
+              <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
+            </View>
+            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
+              {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+            </Text>
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -264,6 +284,7 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           submitting={submitting}
           amount={amount}
           cashback={0}
+          balance={balance}
           details={[
             { label: "Category", value: selectedCategory.name },
             { label: "Provider", value: selectedProvider.name },

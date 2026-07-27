@@ -80,7 +80,10 @@ export function TransactionDetailsScreen({ navigation, route }: RootStackScreenP
 
   const handleRepeat = () => {
     if (!counterparty) return;
-    navigation.navigate("ChiubaTransfer", { selectedRecipient: { name: counterparty, identifier: counterparty } });
+    // counterparty is the real account number from this past transaction,
+    // not a name — ChiubaTransferScreen re-resolves the real recipient name
+    // from it rather than displaying the raw account number as if it were one.
+    navigation.navigate("ChiubaTransfer", { selectedRecipient: { accountNumber: counterparty } });
   };
 
   return (
@@ -99,7 +102,7 @@ export function TransactionDetailsScreen({ navigation, route }: RootStackScreenP
         </Text>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
+      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
         <View
           style={{
             backgroundColor: tokens.surface, borderRadius: 24, overflow: "hidden",

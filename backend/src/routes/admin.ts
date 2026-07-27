@@ -8,6 +8,7 @@ import { logAdminAction, hasPermission } from "../lib/security";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
 import { getUserAccount, getGroupPoolAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
+import { MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 import { recomputeRiskProfile } from "../lib/fraud";
 import { writeAuditLog } from "../lib/compliance";
 import { reverseFee } from "../lib/feeReversal";
@@ -933,8 +934,11 @@ router.post("/groups/create-seeded", async (req, res) => {
     res.status(400).json({ error: "frequency must be weekly, biweekly, or monthly" });
     return;
   }
-  if (maxMembers < 2 || maxMembers > 100) {
-    res.status(400).json({ error: "maxMembers must be between 2 and 100" });
+  // Matches the real groups_valid_member_range DB constraint (5-20) — a
+  // looser admin-only range would just fail at the DB layer now instead of
+  // with a clean validation message here.
+  if (maxMembers < MIN_GROUP_MEMBERS || maxMembers > MAX_GROUP_MEMBERS) {
+    res.status(400).json({ error: `maxMembers must be between ${MIN_GROUP_MEMBERS} and ${MAX_GROUP_MEMBERS}` });
     return;
   }
   if (typeof contributionAmount !== "number" || contributionAmount < 100) {

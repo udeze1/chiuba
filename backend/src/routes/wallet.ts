@@ -34,7 +34,7 @@ router.use(authMiddleware);
 async function getUserAccount(userId: string) {
   const { data, error } = await supabase
     .from("accounts")
-    .select("id, account_number, balance, account_status")
+    .select("id, account_number, balance, account_status, provider, provider_reference")
     .eq("owner_id", userId)
     .eq("account_status", "active")
     .single();
@@ -62,6 +62,212 @@ router.get("/balance", async (req, res) => {
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch balance" });
+  }
+});
+
+// ─── GET /wallet/account-details ───────────────────────────────────────────────
+// Powers the Add Money / Bank Transfer screen — the real account number, real
+// account holder name, and the real assigned virtual-account provider (or
+// null, for a user who registered without completing identity verification
+// and so was never assigned a real VFD virtual account — see auth.ts's
+// createUserAccount). Frontend-only integration gap found and closed during
+// a frontend production-readiness pass: no existing route exposed
+// accounts.provider/provider_reference, so the Add Money screen had no way
+// to show a real bank name without hardcoding one.
+router.get("/account-details", async (req, res) => {
+  try {
+    const [account, profileRes] = await Promise.all([
+      getUserAccount(req.userId),
+      supabase.from("profiles").select("full_name").eq("user_id", req.userId).maybeSingle(),
+    ]);
+
+    if (!account) {
+      res.status(404).json({ error: "Active account not found" });
+      return;
+    }
+
+    res.json({
+      success: true,
+      accountNumber: account.account_number,
+      fullName: profileRes.data?.full_name ?? null,
+      provider: account.provider,
+      providerReference: account.provider_reference,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch account details" });
+  }
+});
+
+// ─── Recipient resolution & history (Profile & Settings Production Pass, 2026-07-22) ──
+// Closes a real, live safety gap found while auditing ChiubaTransferScreen/
+// OtherBankTransferScreen: both screens locally fabricated a plausible-looking
+// recipient name for ANY typed identifier (a random name from a fixed list,
+// or a hardcoded mock directory) before the user ever confirmed a transfer —
+// meaning a user could believe they'd verified who they were sending to when
+// nothing had actually been checked. Both routes below are read-only wrappers
+// around lookups the real transfer/withdraw routes already perform at
+// submission time (the `accounts` lookup in POST /wallet/transfer, and
+// paymentProvider.nameEnquiry() in POST /wallet/withdraw) — no new business
+// logic, just a pre-flight preview of what would happen anyway.
+
+// GET /wallet/resolve-recipient?accountNumber=  — CHiUBA-to-CHiUBA preview
+router.get("/resolve-recipient", async (req, res) => {
+  const { accountNumber } = req.query as { accountNumber?: string };
+  if (!accountNumber) {
+    res.status(400).json({ error: "accountNumber is required" });
+    return;
+  }
+
+  try {
+    const { data: account } = await supabase
+      .from("accounts")
+      .select("id, owner_id, owner_type, account_status")
+      .eq("account_number", accountNumber)
+      .eq("owner_type", "user")
+      .maybeSingle();
+
+    if (!account || account.account_status !== "active") {
+      res.status(404).json({ success: false, error: "No CHiUBA account found for this number" });
+      return;
+    }
+
+    if (account.owner_id === req.userId) {
+      res.status(400).json({ success: false, error: "You can't send money to your own account" });
+      return;
+    }
+
+    const { data: profile } = await supabase
+      .from("profiles")
+      .select("full_name, profile_image_url")
+      .eq("user_id", account.owner_id)
+      .maybeSingle();
+
+    res.json({
+      success: true,
+      accountName: profile?.full_name ?? "CHiUBA member",
+      profileImageUrl: profile?.profile_image_url ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve recipient" });
+  }
+});
+
+// GET /wallet/resolve-bank-account?bankCode=&accountNumber=  — other-bank preview
+router.get("/resolve-bank-account", async (req, res) => {
+  const { bankCode, accountNumber } = req.query as { bankCode?: string; accountNumber?: string };
+  if (!bankCode || !accountNumber) {
+    res.status(400).json({ error: "bankCode and accountNumber are required" });
+    return;
+  }
+
+  try {
+    const result = await paymentProvider.nameEnquiry(accountNumber, bankCode);
+    if (!result.success) {
+      res.status(404).json({ success: false, error: "Could not verify this bank account" });
+      return;
+    }
+    res.json({ success: true, accountName: result.accountName });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve bank account" });
+  }
+});
+
+const RECENT_RECIPIENTS_LOOKBACK = 200; // recent successful transactions scanned to derive distinct recipients
+const RECENT_RECIPIENTS_LIMIT = 8;
+
+// GET /wallet/recent-recipients — real past CHiUBA-to-CHiUBA transfer recipients,
+// most recent first, deduped by account number. Empty until the user has
+// actually completed a transfer — never seeded or fabricated.
+router.get("/recent-recipients", async (req, res) => {
+  try {
+    const { data: txs, error } = await supabase
+      .from("transactions")
+      .select("metadata, created_at")
+      .eq("initiated_by", req.userId)
+      .eq("transaction_type", "transfer")
+      .eq("status", "success")
+      .order("created_at", { ascending: false })
+      .limit(RECENT_RECIPIENTS_LOOKBACK);
+    if (error) throw error;
+
+    const seen = new Set<string>();
+    const accountNumbers: string[] = [];
+    for (const tx of txs ?? []) {
+      const meta = tx.metadata as Record<string, unknown> | null;
+      const accNum = meta?.recipient_account_number as string | undefined;
+      if (accNum && !seen.has(accNum)) {
+        seen.add(accNum);
+        accountNumbers.push(accNum);
+        if (accountNumbers.length >= RECENT_RECIPIENTS_LIMIT) break;
+      }
+    }
+
+    if (accountNumbers.length === 0) {
+      res.json({ success: true, recipients: [] });
+      return;
+    }
+
+    const { data: accounts } = await supabase
+      .from("accounts")
+      .select("account_number, owner_id")
+      .in("account_number", accountNumbers);
+    const ownerByAccountNumber = new Map((accounts ?? []).map(a => [a.account_number, a.owner_id]));
+
+    const ownerIds = [...new Set([...ownerByAccountNumber.values()])];
+    const { data: profiles } = ownerIds.length
+      ? await supabase.from("profiles").select("user_id, full_name, profile_image_url").in("user_id", ownerIds)
+      : { data: [] as { user_id: string; full_name: string | null; profile_image_url: string | null }[] };
+    const profileByOwnerId = new Map((profiles ?? []).map(p => [p.user_id, p]));
+
+    const recipients = accountNumbers.map(accNum => {
+      const ownerId = ownerByAccountNumber.get(accNum);
+      const profile = ownerId ? profileByOwnerId.get(ownerId) : undefined;
+      return {
+        accountNumber: accNum,
+        name: profile?.full_name ?? "CHiUBA member",
+        profileImageUrl: profile?.profile_image_url ?? null,
+      };
+    });
+
+    res.json({ success: true, recipients });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent recipients" });
+  }
+});
+
+// GET /wallet/recent-external-recipients — real past other-bank withdrawal
+// recipients, deduped by (bankCode, accountNumber). Same empty-until-real-
+// history rule as above.
+router.get("/recent-external-recipients", async (req, res) => {
+  try {
+    const { data: txs, error } = await supabase
+      .from("transactions")
+      .select("metadata, created_at")
+      .eq("initiated_by", req.userId)
+      .eq("transaction_type", "withdrawal")
+      .eq("status", "success")
+      .order("created_at", { ascending: false })
+      .limit(RECENT_RECIPIENTS_LOOKBACK);
+    if (error) throw error;
+
+    const seen = new Set<string>();
+    const recipients: { bankCode: string; accountNumber: string; accountName: string }[] = [];
+    for (const tx of txs ?? []) {
+      const meta = tx.metadata as Record<string, unknown> | null;
+      const bankCode = meta?.bank_code as string | undefined;
+      const accNum = meta?.bank_account_number as string | undefined;
+      const beneficiaryName = meta?.beneficiary_name as string | undefined;
+      if (!bankCode || !accNum) continue;
+      const key = `${bankCode}:${accNum}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      recipients.push({ bankCode, accountNumber: accNum, accountName: beneficiaryName ?? "Account holder" });
+      if (recipients.length >= RECENT_RECIPIENTS_LIMIT) break;
+    }
+
+    res.json({ success: true, recipients });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent recipients" });
   }
 });
 

@@ -583,7 +583,7 @@ router.get("/me", authMiddleware, async (req, res) => {
       .from("users")
       .select(`
         id, phone_number, email, status, created_at,
-        identity_verification ( phone_verified, bvn_verified, nin_verified, verification_level, verification_status )
+        identity_verification ( phone_verified, bvn_verified, nin_verified, verification_level, verification_status, updated_at )
       `)
       .eq("id", req.userId)
       .single();
@@ -596,21 +596,294 @@ router.get("/me", authMiddleware, async (req, res) => {
     // Verification state lives in Supabase Auth (email_confirmed_at), not our
     // own users table — read once here so callers (e.g. Download Statement's
     // "edit only if unverified" rule) don't each need their own admin lookup.
-    const [{ data: authUser }, { data: profile }, { data: account }] = await Promise.all([
+    //
+    // Profile Production Pass (2026-07-22): extended with the full profile
+    // (name/DOB/gender/address/occupation/avatar — profiles.profile_image_url
+    // existed since before this pass, provisioned but never read by any
+    // route) plus real stats (trust score, group count, transaction count,
+    // profile completion) that PersonalProfileScreen previously hardcoded.
+    // Purely additive — DownloadStatementScreen, this route's only existing
+    // caller, only ever reads `user.email`/`emailVerified`/`hasAddress`, all
+    // still present unchanged.
+    const [{ data: authUser }, { data: profile }, { data: account }, { data: trustSnapshot }, { count: groupsCount }, { count: transactionsCount }] = await Promise.all([
       supabase.auth.admin.getUserById(req.userId),
-      supabase.from("profiles").select("address").eq("user_id", req.userId).maybeSingle(),
+      supabase.from("profiles").select("full_name, date_of_birth, gender, address, occupation, profile_image_url").eq("user_id", req.userId).maybeSingle(),
       supabase.from("accounts").select("id, account_number, balance, currency, account_status").eq("owner_id", req.userId).eq("owner_type", "user").maybeSingle(),
+      supabase.from("financial_identity_snapshots").select("trust_score").eq("user_id", req.userId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+      supabase.from("group_members").select("*", { count: "exact", head: true }).eq("user_id", req.userId).eq("status", "active"),
+      supabase.from("transactions").select("*", { count: "exact", head: true }).eq("initiated_by", req.userId).eq("status", "success"),
     ]);
+
+    const identityRaw = (user as { identity_verification?: unknown }).identity_verification;
+    const identity = (Array.isArray(identityRaw) ? identityRaw[0] : identityRaw) as
+      | { bvn_verified?: boolean; nin_verified?: boolean; phone_verified?: boolean; verification_level?: number; verification_status?: string; updated_at?: string }
+      | undefined;
+    const bvnVerified = !!identity?.bvn_verified;
+    const ninVerified = !!identity?.nin_verified;
+    const phoneVerified = !!identity?.phone_verified;
+    const emailVerified = !!authUser?.user?.email_confirmed_at;
+
+    // Real completion signal, not a hardcoded percentage — 7 fields that
+    // together represent "a genuinely usable, verified profile".
+    const completionSignals = [
+      !!profile?.full_name, !!user.email, !!profile?.date_of_birth,
+      !!profile?.address, !!profile?.profile_image_url, bvnVerified, ninVerified,
+    ];
+    const profileCompletionPercent = Math.round(
+      (completionSignals.filter(Boolean).length / completionSignals.length) * 100
+    );
 
     res.json({
       success: true,
       user: { ...user, accounts: account ? [account] : [] },
-      emailVerified: !!authUser?.user?.email_confirmed_at,
+      emailVerified,
       hasAddress: !!profile?.address,
+      profile: {
+        fullName: profile?.full_name ?? null,
+        email: user.email,
+        phone: user.phone_number,
+        dateOfBirth: profile?.date_of_birth ?? null,
+        gender: profile?.gender ?? null,
+        address: profile?.address ?? null,
+        occupation: profile?.occupation ?? null,
+        profileImageUrl: profile?.profile_image_url ?? null,
+        accountNumber: account?.account_number ?? null,
+        memberSince: user.created_at,
+        phoneVerified,
+        emailVerified,
+        bvnVerified,
+        ninVerified,
+        verificationLevel: identity?.verification_level ?? 0,
+        verificationStatus: identity?.verification_status ?? "pending",
+        identityUpdatedAt: identity?.updated_at ?? null,
+        // trust_engine's native 0-100 scale (see CLAUDE.md's Analytics layer
+        // entry on the trust_metrics scale-mismatch bug this pass took care
+        // to match, not reintroduce) — null until the pipeline has scored
+        // this user at least once, not defaulted to a fake number.
+        trustScore: trustSnapshot?.trust_score != null ? Math.round(trustSnapshot.trust_score) : null,
+        groupsCount: groupsCount ?? 0,
+        transactionsCount: transactionsCount ?? 0,
+        profileCompletionPercent,
+      },
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Failed to fetch profile";
     res.status(500).json({ error: message });
+  }
+});
+
+// PATCH /auth/profile
+// Updates editable metadata fields — name, DOB, gender, address, occupation.
+// Email/phone deliberately excluded: both double as login identity (email
+// for Supabase Auth sign-in, phone feeds derivePassword()), so they go
+// through their own dedicated, more careful endpoints below rather than a
+// generic partial update.
+router.patch("/profile", authMiddleware, async (req, res) => {
+  const { fullName, dateOfBirth, gender, address, occupation } = req.body as {
+    fullName?: string; dateOfBirth?: string; gender?: string; address?: string; occupation?: string;
+  };
+
+  const updates: Record<string, unknown> = {};
+  if (fullName !== undefined) {
+    if (!fullName.trim()) {
+      res.status(400).json({ error: "Full name cannot be empty" });
+      return;
+    }
+    updates.full_name = fullName.trim();
+  }
+  if (dateOfBirth !== undefined) updates.date_of_birth = dateOfBirth || null;
+  if (gender !== undefined) updates.gender = gender || null;
+  if (address !== undefined) updates.address = address || null;
+  if (occupation !== undefined) updates.occupation = occupation || null;
+
+  if (Object.keys(updates).length === 0) {
+    res.status(400).json({ error: "No fields to update" });
+    return;
+  }
+  updates.updated_at = new Date().toISOString();
+
+  try {
+    const { error } = await supabase.from("profiles").update(updates).eq("user_id", req.userId);
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update profile" });
+  }
+});
+
+// ─── Avatar ─────────────────────────────────────────────────────────────────
+// Same server-mediated-signed-URL pattern as support.ts's ticket-attachment
+// uploads: the client never gets write access to the bucket directly, only a
+// short-lived signed URL scoped to a path under its own user id. Unlike
+// ticket-attachments, the "avatars" bucket is public (see the migration's own
+// comment for why) — reads never need a signed URL, so there's no read-side
+// route at all, just PATCH-to-save and DELETE-to-remove.
+const AVATAR_ALLOWED_TYPES = ["image/png", "image/jpeg", "image/jpg"];
+
+router.get("/avatar-upload-url", authMiddleware, async (req, res) => {
+  const { contentType } = req.query as { contentType?: string };
+  if (!contentType || !AVATAR_ALLOWED_TYPES.includes(contentType)) {
+    res.status(400).json({ error: "Content type must be PNG or JPG" });
+    return;
+  }
+
+  const ext = contentType === "image/png" ? "png" : "jpg";
+  const path = `${req.userId}/${Date.now()}.${ext}`;
+
+  try {
+    const { data, error } = await supabase.storage.from("avatars").createSignedUploadUrl(path);
+    if (error) throw error;
+    res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+  }
+});
+
+// PATCH /auth/avatar — call after the client has PUT the file to uploadUrl.
+router.patch("/avatar", authMiddleware, async (req, res) => {
+  const { path } = req.body as { path?: string };
+  if (!path || !path.startsWith(`${req.userId}/`)) {
+    res.status(403).json({ error: "File path does not belong to this user" });
+    return;
+  }
+
+  try {
+    const { data } = supabase.storage.from("avatars").getPublicUrl(path);
+    const { error } = await supabase
+      .from("profiles")
+      .update({ profile_image_url: data.publicUrl, updated_at: new Date().toISOString() })
+      .eq("user_id", req.userId);
+    if (error) throw error;
+    res.json({ success: true, profileImageUrl: data.publicUrl });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to save avatar" });
+  }
+});
+
+// DELETE /auth/avatar — reverts to the client's generated default avatar.
+// The now-orphaned storage file is left in place rather than deleted: avatar
+// files are small (3MB cap) and this keeps the endpoint simple and fast;
+// low-priority storage cleanup is recorded in docs/RECOMMENDATIONS.md.
+router.delete("/avatar", authMiddleware, async (req, res) => {
+  try {
+    const { error } = await supabase
+      .from("profiles")
+      .update({ profile_image_url: null, updated_at: new Date().toISOString() })
+      .eq("user_id", req.userId);
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove avatar" });
+  }
+});
+
+// POST /auth/change-email
+// Authenticated, immediate (no separate double-opt-in confirmation link —
+// this app has no real email-sending infrastructure yet, same "mock-mode
+// today, real provider later" position already taken for SMS/push/WhatsApp;
+// see notificationProviders.ts). Security control is the app's existing
+// re-enter-your-PIN gate, enforced client-side before this is ever called
+// (same pattern DeleteAccountScreen already uses for its own destructive
+// action) — this endpoint trusts the authenticated session, exactly like
+// every other authenticated mutation in this file.
+router.post("/change-email", authMiddleware, async (req, res) => {
+  const { newEmail } = req.body as { newEmail?: string };
+  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
+    res.status(400).json({ error: "A valid email address is required" });
+    return;
+  }
+
+  try {
+    const { data: existing } = await supabase
+      .from("users").select("id").eq("email", newEmail).neq("id", req.userId).maybeSingle();
+    if (existing) {
+      res.status(409).json({ error: "This email address is already in use" });
+      return;
+    }
+
+    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
+      email: newEmail,
+      email_confirm: true,
+    });
+    if (authErr) throw authErr;
+
+    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId);
+    if (userErr) throw userErr;
+
+    res.json({ success: true, email: newEmail });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update email address" });
+  }
+});
+
+// POST /auth/change-phone
+// Real, but with one non-obvious requirement: this app's Supabase Auth
+// password is *derived* from (phone, PIN) — see session.ts's
+// derivePassword(). Changing phone_number without also re-deriving and
+// re-setting the password would silently break the next login (the client
+// would derive a password from the new phone that no longer matches what
+// Supabase has on file). The client computes newPassword =
+// derivePassword(newPhone, currentPin) locally (the PIN itself never
+// leaves the device, same rule as everywhere else this derivation is used)
+// and sends both together so they change atomically.
+router.post("/change-phone", authMiddleware, async (req, res) => {
+  const { newPhone, newPassword } = req.body as { newPhone?: string; newPassword?: string };
+  if (!newPhone || !/^0[7-9]\d{9}$/.test(newPhone)) {
+    res.status(400).json({ error: "A valid Nigerian phone number is required" });
+    return;
+  }
+  if (!newPassword) {
+    res.status(400).json({ error: "newPassword is required" });
+    return;
+  }
+
+  try {
+    const { data: existing } = await supabase
+      .from("users").select("id").eq("phone_number", newPhone).neq("id", req.userId).maybeSingle();
+    if (existing) {
+      res.status(409).json({ error: "This phone number is already in use" });
+      return;
+    }
+
+    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
+      phone: newPhone,
+      phone_confirm: true,
+      password: newPassword,
+    });
+    if (authErr) throw authErr;
+
+    await Promise.all([
+      supabase.from("users").update({ phone_number: newPhone }).eq("id", req.userId),
+      supabase.from("profiles").update({ phone_number: newPhone }).eq("user_id", req.userId),
+    ]);
+
+    res.json({ success: true, phone: newPhone });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update phone number" });
+  }
+});
+
+// POST /auth/change-pin
+// The 4-digit PIN doubles as this app's real Supabase Auth password, via
+// derivePassword(phone, pin) — see session.ts. Changing it locally
+// (savePinHash) without also updating what Supabase has on file would leave
+// the two silently out of sync, the exact same class of gap change-phone
+// guards against above. The client verifies the *current* PIN locally
+// (against its own SecureStore-held hash) before ever calling this —
+// this endpoint only updates the password to match the new one.
+router.post("/change-pin", authMiddleware, async (req, res) => {
+  const { newPassword } = req.body as { newPassword?: string };
+  if (!newPassword) {
+    res.status(400).json({ error: "newPassword is required" });
+    return;
+  }
+
+  try {
+    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, { password: newPassword });
+    if (authErr) throw authErr;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update PIN" });
   }
 });
 

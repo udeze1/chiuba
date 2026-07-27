@@ -23,13 +23,13 @@ export function QuickActions() {
       icon: "send",
       label: "To CHiUBA",
       iconColor: tokens.primary,
-      onPress: () => navigation.navigate("ChiubaTransfer"),
+      onPress: () => navigation.navigate("ChiubaTransfer", {}),
     },
     {
       icon: "business-outline",
       label: "To Bank",
       iconColor: "#F59E0B",
-      onPress: () => navigation.navigate("OtherBankTransfer"),
+      onPress: () => navigation.navigate("OtherBankTransfer", {}),
     },
     {
       icon: "people-outline",

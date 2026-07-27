@@ -13,6 +13,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { apiRequest } from "../../lib/apiClient";
+import { UserAvatar } from "../../components/UserAvatar";
 import type { RootStackScreenProps } from "../../navigation/types";
 
 type MyGroup = {
@@ -42,6 +43,7 @@ type GroupMember = {
   role: "leader" | "member";
   status: string;
   fullName: string;
+  avatarUrl: string | null;
   total_contributions_made: number;
   payout_collected: boolean;
 };
@@ -251,7 +253,10 @@ function MembersSection({ members, maxMembers, tokens }: { members: GroupMember[
       </View>
       {displayMembers.map((member, index) => (
         <View key={member.user_id} className="flex-row items-center py-3" style={index < displayMembers.length - 1 ? { borderBottomWidth: 1, borderBottomColor: tokens.border } : undefined}>
-          <View className="h-3.5 w-3.5 rounded-full mr-3" style={{ backgroundColor: statusColor(member.status, member.payout_collected, tokens) }} />
+          <View className="mr-3">
+            <UserAvatar name={member.fullName} seed={member.user_id} photoUrl={member.avatarUrl} size={36} />
+          </View>
+          <View className="h-3 w-3 rounded-full mr-2" style={{ backgroundColor: statusColor(member.status, member.payout_collected, tokens) }} />
           <Text style={[typography.cardTitle, { flex: 1, color: tokens.textPrimary }]}>{member.fullName}{member.role === "leader" ? " (Leader)" : ""}</Text>
           <Text style={[typography.label, { color: statusColor(member.status, member.payout_collected, tokens) }]}>
             {statusLabel(member.status, member.payout_collected, member.total_contributions_made)}

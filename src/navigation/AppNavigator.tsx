@@ -42,6 +42,7 @@ import { DataScreen } from "../screens/bills/DataScreen";
 import { TvScreen } from "../screens/bills/TvScreen";
 import { BillsScreen } from "../screens/bills/BillsScreen";
 import { BettingScreen } from "../screens/bills/BettingScreen";
+import { ElectricityScreen } from "../screens/bills/ElectricityScreen";
 import { PaymentSuccessScreen } from "../screens/bills/PaymentSuccessScreen";
 import { PersonalProfileScreen } from "../screens/PersonalProfileScreen";
 import { ReferralScreen } from "../screens/ReferralScreen";
@@ -53,10 +54,14 @@ import { LinkedAccountsScreen } from "../screens/account/LinkedAccountsScreen";
 import { SecurityScreen } from "../screens/account/SecurityScreen";
 import { DeleteAccountScreen } from "../screens/account/DeleteAccountScreen";
 import { AccountLimitsScreen } from "../screens/account/AccountLimitsScreen";
+import { AddMoneyScreen } from "../screens/AddMoneyScreen";
+import { BankTransferScreen } from "../screens/BankTransferScreen";
 import { ChangePinScreen } from "../screens/account/ChangePinScreen";
-import { ChangePasswordScreen } from "../screens/account/ChangePasswordScreen";
 import { NotificationsScreen } from "../screens/account/NotificationsScreen";
 import { HelpSupportScreen } from "../screens/support/HelpSupportScreen";
+import { FeedbackCentreScreen } from "../screens/support/FeedbackCentreScreen";
+import { SubmitFeedbackScreen } from "../screens/support/SubmitFeedbackScreen";
+import { MyFeedbackScreen } from "../screens/support/MyFeedbackScreen";
 import { ContactSupportScreen } from "../screens/support/ContactSupportScreen";
 import { MyTicketsScreen } from "../screens/support/MyTicketsScreen";
 import { TicketDetailScreen } from "../screens/support/TicketDetailScreen";
@@ -341,6 +346,11 @@ export function AppNavigator({
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
+        name="Electricity"
+        component={ElectricityScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
         name="PaymentSuccess"
         component={PaymentSuccessScreen}
         options={{ animation: "fade", gestureEnabled: false }}
@@ -396,13 +406,18 @@ export function AppNavigator({
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
-        name="ChangePin"
-        component={ChangePinScreen}
+        name="AddMoney"
+        component={AddMoneyScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
-        name="ChangePassword"
-        component={ChangePasswordScreen}
+        name="BankTransfer"
+        component={BankTransferScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ChangePin"
+        component={ChangePinScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
@@ -428,6 +443,21 @@ export function AppNavigator({
       <Stack.Screen
         name="TicketDetail"
         component={TicketDetailScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="FeedbackCentre"
+        component={FeedbackCentreScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="SubmitFeedback"
+        component={SubmitFeedbackScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="MyFeedback"
+        component={MyFeedbackScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

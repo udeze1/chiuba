@@ -6,6 +6,7 @@ const REFRESH_TOKEN_KEY = "chiuba_refresh_token";
 const USER_ID_KEY = "chiuba_user_id";
 const PHONE_KEY = "chiuba_phone";
 const PIN_HASH_KEY = "chiuba_pin_hash";
+const BIOMETRIC_ENABLED_KEY = "chiuba_biometric_enabled";
 
 export type Session = {
   accessToken: string;
@@ -41,6 +42,13 @@ export async function updateTokens(accessToken: string, refreshToken: string): P
   ]);
 }
 
+// Called after a successful POST /auth/change-phone — keeps the locally
+// cached phone (used by derivePassword() if this device ever needs to
+// re-derive a Supabase password) in sync with the real, just-changed value.
+export async function updateStoredPhone(phone: string): Promise<void> {
+  await SecureStore.setItemAsync(PHONE_KEY, phone);
+}
+
 export async function clearSession(): Promise<void> {
   await Promise.all([
     SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
@@ -69,6 +77,22 @@ export async function verifyPin(pin: string): Promise<boolean> {
 
 export async function hasLocalPin(): Promise<boolean> {
   return (await SecureStore.getItemAsync(PIN_HASH_KEY)) !== null;
+}
+
+// A real, device-local preference (SecurityScreen's "Biometric Login"
+// toggle) — LoginScreen reads this before auto-prompting or even offering
+// the fingerprint/Face ID button, so turning it off genuinely stops
+// biometric login rather than just flipping a decorative switch. Defaults
+// to enabled (unset === true) so existing installs keep today's behavior
+// — auto-prompt whenever compatible hardware is enrolled — until a user
+// explicitly opts out.
+export async function isBiometricLoginEnabled(): Promise<boolean> {
+  const stored = await SecureStore.getItemAsync(BIOMETRIC_ENABLED_KEY);
+  return stored !== "false";
+}
+
+export async function setBiometricLoginEnabled(enabled: boolean): Promise<void> {
+  await SecureStore.setItemAsync(BIOMETRIC_ENABLED_KEY, enabled ? "true" : "false");
 }
 
 // Supabase's email+password sign-in needs a real password, but this app's

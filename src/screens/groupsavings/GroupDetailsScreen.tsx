@@ -7,6 +7,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { apiRequest } from "../../lib/apiClient";
+import { UserAvatar } from "../../components/UserAvatar";
 
 type PreviewGroup = {
   id: string;
@@ -19,12 +20,11 @@ type PreviewGroup = {
   spotsRemaining: number;
   startDate: string;
   totalCyclesPlanned: number;
-  payoutOrderType: string;
   healthScore: number;
   status: string;
 };
 
-type PreviewMember = { userId: string; role: string; fullName: string; contributionsMade: number };
+type PreviewMember = { userId: string; role: string; fullName: string; avatarUrl: string | null; contributionsMade: number };
 
 function healthLabel(score: number): string {
   if (score >= 86) return "Resilient";
@@ -34,9 +34,6 @@ function healthLabel(score: number): string {
   return "New / unproven";
 }
 
-function initialsOf(name: string): string {
-  return name.split(" ").map(p => p[0]).slice(0, 2).join("").toUpperCase() || "?";
-}
 
 function DetailRow({ icon, label, value, valueColor, tokens }: {
   icon: keyof typeof Ionicons.glyphMap; label: string; value: string; valueColor?: string; tokens: ThemeTokens;
@@ -113,7 +110,12 @@ export function GroupDetailsScreen({
           <DetailRow icon="people-outline" label="Members" value={`${group.currentMemberCount}/${group.maxMembers} (${group.spotsRemaining} spot${group.spotsRemaining !== 1 ? "s" : ""} left)`} tokens={tokens} />
           <DetailRow icon="calendar-outline" label="Start date" value={new Date(group.startDate).toDateString()} tokens={tokens} />
           <DetailRow icon="time-outline" label="Cycles" value={`${group.totalCyclesPlanned}`} tokens={tokens} />
-          <DetailRow icon="sync-outline" label="Payout order" value={group.payoutOrderType === "automatic" ? "Automatic (ranked by track record)" : "Manual (leader assigns)"} tokens={tokens} />
+          {/* Always "Automatic" now — the backend ranks every group's payout
+              order, including any pre-existing group whose stored
+              payout_order_type still legacy-reads 'manual' (that column no
+              longer influences any real behavior — see
+              backend/src/routes/groups.ts's public-preview route). */}
+          <DetailRow icon="sync-outline" label="Payout order" value="Automatic (ranked by track record)" tokens={tokens} />
           <DetailRow icon="shield-checkmark-outline" label="Group health" value={healthLabel(group.healthScore)} tokens={tokens} />
         </View>
 
@@ -124,8 +126,8 @@ export function GroupDetailsScreen({
 
           {members.map((member, index) => (
             <View key={member.userId} className="flex-row items-center py-3" style={index < members.length - 1 ? { borderBottomWidth: 1, borderBottomColor: tokens.border } : undefined}>
-              <View className="h-12 w-12 rounded-full items-center justify-center mr-3" style={{ backgroundColor: tokens.card }}>
-                <Text style={[typography.label, { color: tokens.primaryDark }]}>{initialsOf(member.fullName)}</Text>
+              <View className="mr-3">
+                <UserAvatar name={member.fullName} seed={member.userId} photoUrl={member.avatarUrl} size={48} />
               </View>
               <View className="flex-1">
                 <Text style={[typography.screenTitle, { color: tokens.textPrimary }]}>

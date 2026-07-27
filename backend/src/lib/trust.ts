@@ -1,7 +1,7 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 
-type TrustBand       = "emerging" | "known" | "trusted" | "respected" | "elder";
+export type TrustBand = "emerging" | "known" | "trusted" | "respected" | "elder";
 type DisplayBand     = "Emerging" | "Known" | "Trusted" | "Respected" | "Elder";
 type DisplayMaturity = "Seed" | "Observed" | "Verified" | "Trusted" | "Institutional";
 type MaturityStage   = "seed" | "observed" | "verified" | "trusted" | "institutional";
@@ -18,7 +18,10 @@ const COMPUTATION_VERSION = 1;
 
 // ─── Band thresholds ─────────────────────────────────────────────────────────
 
-function scoreToBand(score: number): TrustBand {
+// Exported so rules.ts can resolve a user's band (not just raw score) for
+// band-based policy checks — e.g. the per-band group-creation contribution
+// ceiling in groupSavingsConfig.ts's GROUP_CONTRIBUTION_LIMITS.
+export function scoreToBand(score: number): TrustBand {
   if (score < 0.20) return "emerging";
   if (score < 0.40) return "known";
   if (score < 0.60) return "trusted";
@@ -95,7 +98,6 @@ function displayMessage(band: TrustBand, trend: ScoreTrend): string {
 // ─── Limits per band ─────────────────────────────────────────────────────────
 
 type TrustLimits = {
-  groupLimit: number | null;
   emergencyLoanLimit: number;
   earlyPayout: boolean;
   emergencyAccess: boolean;
@@ -116,13 +118,16 @@ function limitsForBand(band: TrustBand): TrustLimits {
   // weekly_limit is intentionally NOT set here.
   // CBN regulatory tier (Tier 1/2/3) governs spend limits, not CHiUBA trust band.
   // These limits gate access to CHiUBA FEATURES only.
-  // group_limit: -1 = unlimited (elder only).
+  // Group limits are NOT a per-band trust capability anymore — they're now a
+  // flat, platform-wide config (GROUP_LIMITS in groupSavingsConfig.ts,
+  // already enforced in rules.ts's group_create/group_join rules), so they
+  // no longer belong in this per-band map at all.
   const map: Record<TrustBand, TrustLimits> = {
-    emerging:  { groupLimit: 5,   emergencyLoanLimit: 0,       earlyPayout: false, emergencyAccess: false },
-    known:     { groupLimit: 10,  emergencyLoanLimit: 5_000,   earlyPayout: false, emergencyAccess: false },
-    trusted:   { groupLimit: 20,  emergencyLoanLimit: 20_000,  earlyPayout: true,  emergencyAccess: false },
-    respected: { groupLimit: 50,  emergencyLoanLimit: 50_000,  earlyPayout: true,  emergencyAccess: true  },
-    elder:     { groupLimit: -1,  emergencyLoanLimit: 100_000, earlyPayout: true,  emergencyAccess: true  },
+    emerging:  { emergencyLoanLimit: 0,       earlyPayout: false, emergencyAccess: false },
+    known:     { emergencyLoanLimit: 5_000,   earlyPayout: false, emergencyAccess: false },
+    trusted:   { emergencyLoanLimit: 20_000,  earlyPayout: true,  emergencyAccess: false },
+    respected: { emergencyLoanLimit: 50_000,  earlyPayout: true,  emergencyAccess: true  },
+    elder:     { emergencyLoanLimit: 100_000, earlyPayout: true,  emergencyAccess: true  },
   };
   return map[band];
 }
@@ -442,7 +447,11 @@ export async function triggerTrust(userId: string): Promise<void> {
     score_velocity:       scoreVelocity,
 
     // ── Operational outputs ───────────────────────────────────────────────────
-    group_limit:           limits.groupLimit,
+    // group_limit column intentionally cleared — group limits are now the
+    // flat GROUP_LIMITS platform config (groupSavingsConfig.ts), not a
+    // per-band Trust Engine output. Column kept (not dropped) per the
+    // "no unnecessary database changes" instruction; just no longer written.
+    group_limit:           null,
     weekly_limit:          null,           // CBN tier compliance — not trust engine concern
     early_payout:          limits.earlyPayout,
     emergency_access:      limits.emergencyAccess,

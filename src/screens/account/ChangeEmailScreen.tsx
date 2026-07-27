@@ -5,6 +5,7 @@ import {
   TouchableOpacity,
   TextInput,
   Alert,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -14,8 +15,8 @@ import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-
-const CURRENT_EMAIL = "emeka.okafor@email.com";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { useProfile } from "../../hooks/useProfile";
 
 function isValidEmail(email: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
@@ -25,16 +26,26 @@ export function ChangeEmailScreen({
   navigation,
 }: RootStackScreenProps<"ChangeEmail">) {
   const { tokens } = useTheme();
+  const { profile, loading: profileLoading } = useProfile();
   const [newEmail, setNewEmail] = useState("");
+  const [saving, setSaving] = useState(false);
 
-  const isValid = isValidEmail(newEmail) && newEmail.trim() !== CURRENT_EMAIL;
+  const currentEmail = profile?.email ?? null;
+  const isValid = isValidEmail(newEmail) && newEmail.trim() !== currentEmail;
 
-  function handleSave() {
-    Alert.alert(
-      "Verification Link Sent",
-      `A verification link has been sent to ${newEmail.trim()}. Open it to confirm your new email address.`,
-      [{ text: "OK" }]
-    );
+  async function handleSave() {
+    setSaving(true);
+    try {
+      await apiRequest("/auth/change-email", { method: "POST", body: { newEmail: newEmail.trim() } });
+      Alert.alert("Email Updated", "Your email address has been changed successfully.", [
+        { text: "OK", onPress: () => navigation.goBack() },
+      ]);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't update your email. Check your connection and try again.";
+      Alert.alert("Update failed", message);
+    } finally {
+      setSaving(false);
+    }
   }
 
   return (
@@ -69,9 +80,10 @@ export function ChangeEmailScreen({
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
+          style={{ flex: 1 }}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: 16, paddingBottom: 48 }}
           keyboardShouldPersistTaps="handled"
@@ -108,14 +120,18 @@ export function ChangeEmailScreen({
                 Current Email
               </Text>
             </View>
-            <Text
-              style={[
-                typography.cardTitle,
-                { color: tokens.textPrimary, marginLeft: 48 },
-              ]}
-            >
-              {CURRENT_EMAIL}
-            </Text>
+            {profileLoading ? (
+              <ActivityIndicator color={tokens.primary} style={{ marginLeft: 48, alignSelf: "flex-start" }} />
+            ) : (
+              <Text
+                style={[
+                  typography.cardTitle,
+                  { color: tokens.textPrimary, marginLeft: 48 },
+                ]}
+              >
+                {currentEmail ?? "Not set"}
+              </Text>
+            )}
           </View>
 
           {/* New email input */}
@@ -165,6 +181,7 @@ export function ChangeEmailScreen({
               autoCorrect={false}
               value={newEmail}
               onChangeText={setNewEmail}
+              editable={!saving}
             />
             {newEmail.length > 0 && !isValidEmail(newEmail) && (
               <Text
@@ -173,7 +190,7 @@ export function ChangeEmailScreen({
                 Enter a valid email address
               </Text>
             )}
-            {newEmail.trim() === CURRENT_EMAIL && (
+            {currentEmail && newEmail.trim() === currentEmail && (
               <Text
                 style={[typography.caption, { color: tokens.warning, marginTop: 6 }]}
               >
@@ -202,15 +219,14 @@ export function ChangeEmailScreen({
                 { flex: 1, color: tokens.primaryDark, marginLeft: 10 },
               ]}
             >
-              A verification link will be sent to your new email. Your address
-              won't change until you confirm it.
+              Your email address will be updated immediately. Make sure it's correct — this address is used for account communication.
             </Text>
           </View>
 
           {/* Save button */}
           <TouchableOpacity
             onPress={handleSave}
-            disabled={!isValid}
+            disabled={!isValid || saving}
             activeOpacity={0.8}
             style={{
               backgroundColor: isValid ? tokens.primary : tokens.disabled,
@@ -222,13 +238,18 @@ export function ChangeEmailScreen({
               shadowRadius: 10,
               shadowOffset: { width: 0, height: 4 },
               elevation: isValid ? 6 : 0,
+              opacity: saving ? 0.7 : 1,
             }}
           >
-            <Text
-              style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
-            >
-              Send Verification Link
-            </Text>
+            {saving ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text
+                style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
+              >
+                Update Email Address
+              </Text>
+            )}
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoidingView>

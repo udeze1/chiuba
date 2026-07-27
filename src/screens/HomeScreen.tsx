@@ -9,22 +9,86 @@ import { BalanceCard } from "../components/BalanceCard";
 import { QuickActions } from "../components/QuickActions";
 import { PayAndBuy } from "../components/PayAndBuy";
 import { TransactionItem } from "../components/TransactionItem";
-import { RECENT_TRANSACTIONS } from "../data/mockData";
-import { PENDING_INVITES } from "../data/groupManagementData";
+import type { Transaction } from "../data/mockData";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
+import { buildDetailsParams, type StatementEntry } from "./ActivityScreen";
+import { categoryVisual } from "../lib/statementDisplay";
+import { useProfile } from "../hooks/useProfile";
+import { UserAvatar } from "../components/UserAvatar";
+
+type PendingInvite = { id: string; groupName: string };
+
+function greeting(): string {
+  const hour = new Date().getHours();
+  if (hour < 12) return "Good morning";
+  if (hour < 17) return "Good afternoon";
+  return "Good evening";
+}
+
+function firstNameOf(fullName: string | null): string {
+  if (!fullName) return "";
+  return fullName.trim().split(/\s+/)[0];
+}
+
+function relativeTime(iso: string): string {
+  const diffMs = Date.now() - new Date(iso).getTime();
+  const mins = Math.round(diffMs / 60000);
+  if (mins < 1) return "Just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.round(mins / 60);
+  if (hours < 24) return `Today, ${new Date(iso).toLocaleTimeString("en-NG", { hour: "2-digit", minute: "2-digit" })}`;
+  const days = Math.round(hours / 24);
+  if (days === 1) return "Yesterday";
+  if (days < 7) return `${days}d ago`;
+  return new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "short" });
+}
+
+// Adapts a real statement entry onto TransactionItem's existing display
+// props — TransactionItem/its card visual stay exactly as designed; only
+// the data source and navigation are real now, not the mock RECENT_TRANSACTIONS
+// array this screen used to read.
+function toDisplayTransaction(entry: StatementEntry): Transaction {
+  const visual = categoryVisual(entry.category);
+  return {
+    id: entry.id,
+    title: entry.counterparty ?? visual.title,
+    subtitle: entry.description,
+    amount: entry.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 }),
+    type: entry.entryType === "credit" ? "credit" : "debit",
+    time: relativeTime(entry.createdAt),
+  };
+}
 
 export function HomeScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const { tokens } = useTheme();
+  const { profile } = useProfile();
   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
+  const [pendingInvites, setPendingInvites] = useState<PendingInvite[]>([]);
+  const [recentEntries, setRecentEntries] = useState<StatementEntry[]>([]);
+  const [transactionsError, setTransactionsError] = useState(false);
 
   useFocusEffect(
     useCallback(() => {
       apiRequest<{ unreadCount: number }>("/notifications/unread-count")
         .then((res) => setHasUnreadNotifications(res.unreadCount > 0))
         .catch(() => {}); // badge silently stays as-is on a transient failure — not worth an error UI for a dot
+
+      apiRequest<{ invites: PendingInvite[] }>("/groups/invites/mine")
+        .then((res) => setPendingInvites(res.invites))
+        .catch(() => setPendingInvites([])); // no real invitations known → banner correctly stays hidden
+
+      const now = new Date();
+      const params = new URLSearchParams({ month: String(now.getMonth() + 1), year: String(now.getFullYear()) });
+      setTransactionsError(false);
+      apiRequest<{ entries: StatementEntry[] }>(`/wallet/statement?${params.toString()}`)
+        .then((res) => setRecentEntries(res.entries.slice(0, 4)))
+        .catch(() => {
+          setRecentEntries([]);
+          setTransactionsError(true);
+        });
     }, [])
   );
   return (
@@ -36,15 +100,14 @@ export function HomeScreen() {
             onPress={() => navigation.navigate("PersonalProfile")}
             className="flex-row items-center"
           >
-            <View className="relative mr-4">
-              <View className="h-14 w-14 rounded-full items-center justify-center" style={{ backgroundColor: tokens.card }}>
-                <Text style={[typography.cardTitle, { color: tokens.primaryDark }]}>EO</Text>
-              </View>
-              <View className="absolute -bottom-0.5 -right-0.5 h-4 w-4 rounded-full border-2" style={{ backgroundColor: tokens.primary, borderColor: tokens.background }} />
+            <View className="mr-4">
+              <UserAvatar name={profile?.fullName ?? "?"} photoUrl={profile?.profileImageUrl} size={56} showBadge />
             </View>
             <View>
-              <Text style={[typography.body, { color: tokens.textSecondary }]}>Good morning</Text>
-              <Text style={[typography.screenTitle, { color: tokens.textPrimary, marginTop: -1 }]}>Emeka</Text>
+              <Text style={[typography.body, { color: tokens.textSecondary }]}>{greeting()}</Text>
+              <Text style={[typography.screenTitle, { color: tokens.textPrimary, marginTop: -1 }]}>
+                {firstNameOf(profile?.fullName ?? null) || "there"}
+              </Text>
             </View>
           </TouchableOpacity>
           <View className="flex-row gap-2">
@@ -76,7 +139,7 @@ export function HomeScreen() {
           <BalanceCard />
         </View>
 
-        {PENDING_INVITES.length > 0 && (
+        {pendingInvites.length > 0 && (
           <View className="px-6 mt-4">
             <TouchableOpacity
               activeOpacity={0.8}
@@ -89,7 +152,7 @@ export function HomeScreen() {
               </View>
               <View className="flex-1">
                 <Text style={[typography.cardTitle, { color: tokens.primaryDark }]}>
-                  {PENDING_INVITES.length} group invitation{PENDING_INVITES.length > 1 ? "s" : ""} waiting
+                  {pendingInvites.length} group invitation{pendingInvites.length > 1 ? "s" : ""} waiting
                 </Text>
                 <Text style={[typography.caption, { color: tokens.primary, marginTop: 2 }]}>Tap to view</Text>
               </View>
@@ -113,17 +176,34 @@ export function HomeScreen() {
           >
             <View className="flex-row items-center justify-between mb-5">
               <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>Recent Transactions</Text>
-              <TouchableOpacity className="flex-row items-center">
+              <TouchableOpacity
+                className="flex-row items-center"
+                activeOpacity={0.7}
+                onPress={() => navigation.navigate("MainTabs", { screen: "Activity", params: undefined })}
+              >
                 <Text style={[typography.label, { color: tokens.primaryDark }]}>See All</Text>
               </TouchableOpacity>
             </View>
 
-            {RECENT_TRANSACTIONS.slice(0, 4).map((txn, index) => (
-              <View key={txn.id}>
-                <TransactionItem item={txn} />
-                {index < 3 && <View className="h-px my-1" style={{ backgroundColor: tokens.border }} />}
-              </View>
-            ))}
+            {transactionsError ? (
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, paddingVertical: 8 }]}>
+                Couldn't load recent transactions.
+              </Text>
+            ) : recentEntries.length === 0 ? (
+              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, paddingVertical: 8 }]}>
+                No transactions yet this month.
+              </Text>
+            ) : (
+              recentEntries.map((entry, index) => (
+                <View key={entry.id}>
+                  <TransactionItem
+                    item={toDisplayTransaction(entry)}
+                    onPress={() => navigation.navigate("TransactionDetails", buildDetailsParams(entry))}
+                  />
+                  {index < recentEntries.length - 1 && <View className="h-px my-1" style={{ backgroundColor: tokens.border }} />}
+                </View>
+              ))
+            )}
           </View>
         </View>
       </ScrollView>

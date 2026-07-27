@@ -66,6 +66,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
       </View>
 
       <ScrollView
+        style={{ flex: 1 }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ padding: 20, paddingBottom: 40 }}
       >

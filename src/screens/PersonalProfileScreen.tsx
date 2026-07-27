@@ -15,6 +15,20 @@ import { usePrivacy } from "../theme/PrivacyProvider";
 import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
+import { verifyPin } from "../lib/session";
+import { useProfile } from "../hooks/useProfile";
+import { useAvatarActions } from "../hooks/useAvatarActions";
+import { UserAvatar } from "../components/UserAvatar";
+
+function formatMemberSince(iso: string | null): string {
+  if (!iso) return "—";
+  return new Date(iso).toLocaleDateString("en-NG", { month: "short", year: "numeric" });
+}
+
+function formatDob(iso: string | null): string {
+  if (!iso) return "Not set";
+  return new Date(iso).toLocaleDateString("en-NG", { day: "numeric", month: "long", year: "numeric" });
+}
 
 // ─── Circular progress ring (two-half D-shape rotation) ──────────────────────
 const CP_SIZE = 56;
@@ -230,7 +244,39 @@ function InfoRow({ icon, label, value, verified, cannotChange, last, onPress, to
 }
 
 // ─── Combined BVN + NIN identity row ─────────────────────────────────────────
-function IdentityRow({ onPress, tokens }: { onPress: () => void; tokens: ThemeTokens }) {
+// Shows real verification STATUS, not the actual digits — CHiUBA never
+// stores a recoverable BVN/NIN at all (one-way hash only, by design, see
+// CLAUDE.md's Security Architecture entry on identity data protection), so
+// there is no real masked value to show. The previous "••••••••1234"-style
+// display was fabricated data with no backing field anywhere in the schema.
+function VerificationBadge({ verified, tokens }: { verified: boolean; tokens: ThemeTokens }) {
+  return (
+    <View
+      style={{
+        backgroundColor: verified ? tokens.card : `${tokens.error}1A`,
+        borderRadius: 20,
+        paddingHorizontal: 10,
+        paddingVertical: 4,
+      }}
+    >
+      <Text style={[typography.smallLabel, { color: verified ? tokens.primary : tokens.error }]}>
+        {verified ? "Verified" : "Not Verified"}
+      </Text>
+    </View>
+  );
+}
+
+function IdentityRow({
+  onPress,
+  bvnVerified,
+  ninVerified,
+  tokens,
+}: {
+  onPress: () => void;
+  bvnVerified: boolean;
+  ninVerified: boolean;
+  tokens: ThemeTokens;
+}) {
   return (
     <TouchableOpacity
       activeOpacity={0.7}
@@ -269,20 +315,12 @@ function IdentityRow({ onPress, tokens }: { onPress: () => void; tokens: ThemeTo
             Bank Verification Number (BVN)
           </Text>
           <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
-            ••••••••1234
+            {bvnVerified ? "Identity confirmed" : "Not linked yet"}
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center" }}>
-          <View
-            style={{
-              backgroundColor: tokens.card,
-              borderRadius: 20,
-              paddingHorizontal: 10,
-              paddingVertical: 4,
-              marginRight: 8,
-            }}
-          >
-            <Text style={[typography.smallLabel, { color: tokens.primary }]}>Verified</Text>
+          <View style={{ marginRight: 8 }}>
+            <VerificationBadge verified={bvnVerified} tokens={tokens} />
           </View>
           {/* Chevron + lock — only shown once on the right of the whole block */}
           <View style={{ alignItems: "center" }}>
@@ -330,19 +368,10 @@ function IdentityRow({ onPress, tokens }: { onPress: () => void; tokens: ThemeTo
             National Identity Number (NIN)
           </Text>
           <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
-            •••••••••11
+            {ninVerified ? "Identity confirmed" : "Not linked yet"}
           </Text>
         </View>
-        <View
-          style={{
-            backgroundColor: tokens.card,
-            borderRadius: 20,
-            paddingHorizontal: 10,
-            paddingVertical: 4,
-          }}
-        >
-          <Text style={[typography.smallLabel, { color: tokens.primary }]}>Verified</Text>
-        </View>
+        <VerificationBadge verified={ninVerified} tokens={tokens} />
       </View>
     </TouchableOpacity>
   );
@@ -350,7 +379,6 @@ function IdentityRow({ onPress, tokens }: { onPress: () => void; tokens: ThemeTo
 
 // ─── PIN numpad modal ─────────────────────────────────────────────────────────
 const PIN_LENGTH = 4;
-const CORRECT_PIN = "1234";
 const NUMPAD = [
   ["1", "2", "3"],
   ["4", "5", "6"],
@@ -372,7 +400,7 @@ function PinModal({
   const [pin, setPin] = useState("");
   const [shake, setShake] = useState(false);
 
-  function handleKey(key: string) {
+  async function handleKey(key: string) {
     if (key === "⌫") {
       setPin((p) => p.slice(0, -1));
       return;
@@ -384,7 +412,8 @@ function PinModal({
     setPin(next);
 
     if (next.length === PIN_LENGTH) {
-      if (next === CORRECT_PIN) {
+      const correct = await verifyPin(next);
+      if (correct) {
         setPin("");
         onSuccess();
       } else {
@@ -539,13 +568,22 @@ export function PersonalProfileScreen({
 }: RootStackScreenProps<"PersonalProfile">) {
   const { tokens } = useTheme();
   const { hideStats, setHideStats } = usePrivacy();
+  const { profile, refetch: refetchProfile } = useProfile();
+  const { uploading, promptChange } = useAvatarActions({
+    hasPhoto: !!profile?.profileImageUrl,
+    onUpdated: () => refetchProfile(),
+  });
   const [pinVisible, setPinVisible] = useState(false);
   const [currentTier, setCurrentTier] = useState<number | null>(null);
+  const [unreadCount, setUnreadCount] = useState(0);
 
   useEffect(() => {
     apiRequest<{ currentTier: number }>("/wallet/account-limits")
       .then((data) => setCurrentTier(data.currentTier))
       .catch((err) => console.error("[PROFILE] Failed to load account tier:", (err as Error).message));
+    apiRequest<{ unreadCount: number }>("/notifications/unread-count")
+      .then((data) => setUnreadCount(data.unreadCount))
+      .catch(() => {});
   }, []);
 
   function handleIdentityTap() {
@@ -586,26 +624,31 @@ export function PersonalProfileScreen({
           style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
         >
           <Ionicons name="notifications-outline" size={24} color={tokens.textPrimary} />
-          <View
-            style={{
-              position: "absolute",
-              top: 6,
-              right: 5,
-              backgroundColor: tokens.primary,
-              borderRadius: 8,
-              minWidth: 16,
-              height: 16,
-              alignItems: "center",
-              justifyContent: "center",
-              paddingHorizontal: 3,
-            }}
-          >
-            <Text style={[typography.smallLabel, { fontSize: 9, color: tokens.onPrimary }]}>3</Text>
-          </View>
+          {unreadCount > 0 && (
+            <View
+              style={{
+                position: "absolute",
+                top: 6,
+                right: 5,
+                backgroundColor: tokens.primary,
+                borderRadius: 8,
+                minWidth: 16,
+                height: 16,
+                alignItems: "center",
+                justifyContent: "center",
+                paddingHorizontal: 3,
+              }}
+            >
+              <Text style={[typography.smallLabel, { fontSize: 9, color: tokens.onPrimary }]}>
+                {unreadCount > 9 ? "9+" : unreadCount}
+              </Text>
+            </View>
+          )}
         </TouchableOpacity>
       </View>
 
       <ScrollView
+        style={{ flex: 1 }}
         showsVerticalScrollIndicator={false}
         contentContainerStyle={{ paddingBottom: 40 }}
       >
@@ -627,67 +670,61 @@ export function PersonalProfileScreen({
           {/* Top row: avatar | name/badge | tier */}
           <View style={{ flexDirection: "row", alignItems: "flex-start" }}>
             {/* Avatar */}
-            <View style={{ marginRight: 14 }}>
-              <View
-                style={{
-                  width: 76,
-                  height: 76,
-                  borderRadius: 38,
-                  backgroundColor: tokens.card,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderWidth: 2,
-                  borderColor: tokens.border,
-                }}
-              >
-                <Text style={[typography.display, { fontSize: 24, lineHeight: 28, color: tokens.primaryDark, letterSpacing: 1 }]}>
-                  EO
-                </Text>
-              </View>
-              <View
-                style={{
-                  position: "absolute",
-                  bottom: 0,
-                  right: 0,
-                  width: 26,
-                  height: 26,
-                  borderRadius: 13,
-                  backgroundColor: tokens.primary,
-                  alignItems: "center",
-                  justifyContent: "center",
-                  borderWidth: 2,
-                  borderColor: tokens.surface,
-                }}
-              >
-                <Ionicons name="camera" size={13} color={tokens.onPrimary} />
-              </View>
-            </View>
+            <TouchableOpacity activeOpacity={0.85} onPress={promptChange} style={{ marginRight: 14 }}>
+              <UserAvatar
+                name={profile?.fullName ?? "?"}
+                photoUrl={profile?.profileImageUrl}
+                size={76}
+                editable
+                loading={uploading}
+              />
+            </TouchableOpacity>
 
-            {/* Name + username + Verified Member */}
+            {/* Name + Verified Member */}
             <View style={{ flex: 1 }}>
               <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap" }}>
                 <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginRight: 6 }]}>
-                  Emeka Okafor
+                  {profile?.fullName ?? "—"}
                 </Text>
-                <Ionicons name="checkmark-circle" size={18} color={tokens.primary} />
+                {!!profile?.bvnVerified && !!profile?.ninVerified && (
+                  <Ionicons name="checkmark-circle" size={18} color={tokens.primary} />
+                )}
               </View>
-              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>@emeka_okafor</Text>
-              <View
-                style={{
-                  alignSelf: "flex-start",
-                  marginTop: 8,
-                  backgroundColor: tokens.card,
-                  borderRadius: 20,
-                  paddingHorizontal: 12,
-                  paddingVertical: 4,
-                  borderWidth: 1,
-                  borderColor: tokens.border,
-                }}
-              >
-                <Text style={[typography.smallLabel, { color: tokens.primary }]}>
-                  Verified Member
-                </Text>
-              </View>
+              {(profile?.bvnVerified && profile?.ninVerified) ? (
+                <View
+                  style={{
+                    alignSelf: "flex-start",
+                    marginTop: 8,
+                    backgroundColor: tokens.card,
+                    borderRadius: 20,
+                    paddingHorizontal: 12,
+                    paddingVertical: 4,
+                    borderWidth: 1,
+                    borderColor: tokens.border,
+                  }}
+                >
+                  <Text style={[typography.smallLabel, { color: tokens.primary }]}>
+                    Verified Member
+                  </Text>
+                </View>
+              ) : (
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={() => navigation.navigate("BvnNin")}
+                  style={{
+                    alignSelf: "flex-start",
+                    marginTop: 8,
+                    backgroundColor: `${tokens.warning}1A`,
+                    borderRadius: 20,
+                    paddingHorizontal: 12,
+                    paddingVertical: 4,
+                  }}
+                >
+                  <Text style={[typography.smallLabel, { color: tokens.warning }]}>
+                    Complete Verification
+                  </Text>
+                </TouchableOpacity>
+              )}
             </View>
 
             {/* Tier card */}
@@ -755,10 +792,21 @@ export function PersonalProfileScreen({
               paddingTop: 14,
             }}
           >
-            <StatCol icon="calendar-outline" label={"Member since"} value="May 2024" tokens={tokens} />
-            <StatCol icon="shield-checkmark-outline" label="Trust Score" value={hideStats ? "••••" : "85/100"} tokens={tokens} />
-            <StatCol icon="people-outline" label="Groups" value="7" tokens={tokens} />
-            <StatCol icon="swap-horizontal-outline" label="Transactions" value={hideStats ? "••••" : "124"} last tokens={tokens} />
+            <StatCol icon="calendar-outline" label={"Member since"} value={formatMemberSince(profile?.memberSince ?? null)} tokens={tokens} />
+            <StatCol
+              icon="shield-checkmark-outline"
+              label="Trust Score"
+              value={hideStats ? "••••" : profile?.trustScore != null ? `${profile.trustScore}/100` : "—"}
+              tokens={tokens}
+            />
+            <StatCol icon="people-outline" label="Groups" value={String(profile?.groupsCount ?? 0)} tokens={tokens} />
+            <StatCol
+              icon="swap-horizontal-outline"
+              label="Transactions"
+              value={hideStats ? "••••" : String(profile?.transactionsCount ?? 0)}
+              last
+              tokens={tokens}
+            />
           </View>
 
           {/* Profile completion banner */}
@@ -792,7 +840,7 @@ export function PersonalProfileScreen({
               Complete your profile to increase your limits and unlock more features.
             </Text>
             <View style={{ marginLeft: 14, alignItems: "center" }}>
-              <CircularProgress percent={80} tokens={tokens} />
+              <CircularProgress percent={profile?.profileCompletionPercent ?? 0} tokens={tokens} />
               <Text style={[typography.smallLabel, { color: tokens.primary, marginTop: 5 }]}>
                 Complete
               </Text>
@@ -836,35 +884,39 @@ export function PersonalProfileScreen({
               overflow: "hidden",
             }}
           >
-            <InfoRow icon="person-outline" label="Full Name" value="Emeka Okafor" tokens={tokens} />
+            <InfoRow icon="person-outline" label="Full Name" value={profile?.fullName ?? "Not set"} tokens={tokens} />
             <InfoRow
               icon="call-outline"
               label="Phone Number"
-              value="+234 901 234 5678"
-              verified
+              value={profile?.phone ?? "—"}
+              verified={profile?.phoneVerified}
               onPress={() => navigation.navigate("ChangePhone")}
               tokens={tokens}
             />
             <InfoRow
               icon="mail-outline"
               label="Email Address"
-              value="emeka.okafor@email.com"
-              verified
+              value={profile?.email ?? "Not set"}
+              verified={profile?.emailVerified}
               onPress={() => navigation.navigate("ChangeEmail")}
               tokens={tokens}
             />
             <InfoRow
               icon="calendar-outline"
               label="Date of Birth"
-              value="July 10, 1992"
-              cannotChange
+              value={formatDob(profile?.dateOfBirth ?? null)}
               tokens={tokens}
             />
 
             {/* Combined BVN + NIN row (PIN-gated) */}
-            <IdentityRow onPress={handleIdentityTap} tokens={tokens} />
+            <IdentityRow
+              onPress={handleIdentityTap}
+              bvnVerified={profile?.bvnVerified ?? false}
+              ninVerified={profile?.ninVerified ?? false}
+              tokens={tokens}
+            />
 
-            <InfoRow icon="location-outline" label="Address" value="Lagos, Nigeria" last tokens={tokens} />
+            <InfoRow icon="location-outline" label="Address" value={profile?.address ?? "Not set"} last tokens={tokens} />
           </View>
         </View>
       </ScrollView>

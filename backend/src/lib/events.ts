@@ -40,7 +40,7 @@ type EventType =
   | "group_frozen" | "group_unfrozen"
   | "member_invited" | "member_removed" | "group_leadership_changed"
   | "group_cycle_completed" | "group_fully_funded" | "group_milestone_earned"
-  | "payout_turn_approaching"
+  | "payout_turn_approaching" | "early_access_purchased"
   // Behavioral milestones
   | "streak_milestone" | "trust_band_changed" | "trust_score_declining"
   // Account & KYC

@@ -144,7 +144,7 @@ export function AddMoneyGroupScreen({
         </Text>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
+      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
         {!group ? (
           <View style={{ alignItems: "center", paddingTop: 60 }}>
             <Ionicons name="people-outline" size={48} color={tokens.textSecondary} />

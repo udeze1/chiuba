@@ -20,6 +20,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { radius } from "../../theme/spacing";
+import { UserAvatar } from "../../components/UserAvatar";
 
 type GroupDetail = {
   id: string;
@@ -35,6 +36,7 @@ type GroupMember = {
   role: "leader" | "member";
   status: string;
   fullName: string;
+  avatarUrl: string | null;
 };
 
 function SectionCard({ title, children, tokens }: { title: string; children: React.ReactNode; tokens: ThemeTokens }) {
@@ -503,7 +505,12 @@ export function GroupSettingsScreen({
                       className="flex-row items-center justify-between py-2.5"
                       style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}
                     >
-                      <Text style={[typography.body, { color: tokens.textPrimary }]}>{invite.fullName}</Text>
+                      <View className="flex-row items-center flex-1">
+                        <View className="mr-3">
+                          <UserAvatar name={invite.fullName} seed={invite.user_id} photoUrl={invite.avatarUrl} size={32} />
+                        </View>
+                        <Text style={[typography.body, { color: tokens.textPrimary }]}>{invite.fullName}</Text>
+                      </View>
                       <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
                         Invite pending
                       </Text>
@@ -535,10 +542,8 @@ export function GroupSettingsScreen({
                       borderBottomColor: tokens.border,
                     }}
                   >
-                    <View className="h-10 w-10 rounded-full items-center justify-center mr-3" style={{ backgroundColor: tokens.card }}>
-                      <Text style={[typography.label, { color: tokens.primaryDark }]}>
-                        {member.fullName.split(" ").map((p) => p[0]).slice(0, 2).join("").toUpperCase()}
-                      </Text>
+                    <View className="mr-3">
+                      <UserAvatar name={member.fullName} seed={member.user_id} photoUrl={member.avatarUrl} size={40} />
                     </View>
                     <Text style={[typography.cardTitle, { flex: 1, color: tokens.textPrimary }]}>{member.fullName}</Text>
                     <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />

@@ -13,6 +13,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { apiRequest } from "../../lib/apiClient";
+import { UserAvatar } from "../../components/UserAvatar";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
@@ -22,6 +23,7 @@ type QueueMember = {
   memberId: string;
   userId: string;
   name: string;
+  avatarUrl: string | null;
   phoneNumber: string | null;
   consecutiveMissed: number;
   daysOverdue: number;
@@ -44,9 +46,18 @@ function ActionQueueCard({ member, onCall, onViewHistory, tokens }: {
   return (
     <View style={{ borderRadius: 18, borderWidth: 1, borderColor: `${tokens.warning}4D`, backgroundColor: `${tokens.warning}1A`, padding: 16, marginBottom: 14 }}>
       <View className="flex-row items-center flex-1">
-        <View className="h-11 w-11 rounded-full items-center justify-center mr-3" style={{ backgroundColor: `${tokens.warning}33` }}>
-          <Text style={[typography.label, { color: tokens.warning }]}>{initialsOf(member.name)}</Text>
-        </View>
+        {/* A real photo always wins; the warning-tinted circle stays the
+            fallback (not the standard green UserAvatar palette) so the
+            overdue-alert styling this card is built around isn't diluted. */}
+        {member.avatarUrl ? (
+          <View className="mr-3">
+            <UserAvatar name={member.name} seed={member.userId} photoUrl={member.avatarUrl} size={44} />
+          </View>
+        ) : (
+          <View className="h-11 w-11 rounded-full items-center justify-center mr-3" style={{ backgroundColor: `${tokens.warning}33` }}>
+            <Text style={[typography.label, { color: tokens.warning }]}>{initialsOf(member.name)}</Text>
+          </View>
+        )}
         <View className="flex-1">
           <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{member.name}</Text>
           <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.warning }]}>

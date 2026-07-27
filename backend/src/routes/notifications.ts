@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { EVENT_REGISTRY } from "../lib/eventRegistry";
+import { PREFERENCE_GATED_CHANNELS } from "../lib/notificationDecisionEngine";
+import type { NotificationCategory } from "../lib/notificationTypes";
 
 // ── Notification Inbox — user-facing read API ──────────────────────────────
 //
@@ -187,6 +189,100 @@ router.post("/read-all", async (req, res) => {
     res.json({ success: true, markedCount: (data ?? []).length });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark all notifications read" });
+  }
+});
+
+// ── Preferences (Profile & Settings Production Pass, 2026-07-22) ───────────
+//
+// `notification_preferences` (user_id, category, channel, enabled) already
+// existed and was already the real, live input isChannelEnabled() (the
+// frozen Decision Engine) reads before dispatching every push/SMS/email —
+// confirmed by reading notificationDecisionEngine.ts directly. It just had
+// no route letting a user actually set their own rows; NotificationsScreen
+// has shown 11 toggles against fake local state since it was built. The 11
+// toggles map exactly 1:1 onto the real NotificationCategory enum — not a
+// coincidence, the screen was clearly built against this schema and never
+// wired up.
+//
+// One toggle per category (matching the existing UI, not rebuilt) turns
+// off every *preference-gated* channel for that category at once
+// (PREFERENCE_GATED_CHANNELS — push/sms/email; in_app/whatsapp are never
+// gated by preference, per the Decision Engine's own existing design, left
+// untouched). A missing row means "use the default", so turning a category
+// back on deletes its override rows rather than writing enabled:true rows —
+// either is correct, deleting is simply less state to keep consistent.
+const ALL_CATEGORIES: NotificationCategory[] = [
+  "group_contributions", "payouts", "group_activity", "low_balance",
+  "transaction_alerts", "security_alerts", "monthly_statements", "receipts",
+  "promotions", "account_verification", "support_updates",
+];
+
+// GET /notifications/preferences — one row per category, defaulted true
+// unless every gated channel has an explicit disabling override.
+router.get("/preferences", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("notification_preferences")
+      .select("category, channel, enabled")
+      .eq("user_id", req.userId)
+      .in("channel", PREFERENCE_GATED_CHANNELS);
+    if (error) throw error;
+
+    const disabledCategories = new Set<string>();
+    for (const category of ALL_CATEGORIES) {
+      const rowsForCategory = (data ?? []).filter(r => r.category === category);
+      const allGatedChannelsDisabled =
+        PREFERENCE_GATED_CHANNELS.length > 0 &&
+        PREFERENCE_GATED_CHANNELS.every(ch => rowsForCategory.some(r => r.channel === ch && r.enabled === false));
+      if (allGatedChannelsDisabled) disabledCategories.add(category);
+    }
+
+    const preferences = Object.fromEntries(
+      ALL_CATEGORIES.map(c => [c, !disabledCategories.has(c)])
+    );
+
+    res.json({ success: true, preferences });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch notification preferences" });
+  }
+});
+
+// PATCH /notifications/preferences — body: { category: NotificationCategory, enabled: boolean }
+router.patch("/preferences", async (req, res) => {
+  const { category, enabled } = req.body as { category?: string; enabled?: boolean };
+  if (!category || !ALL_CATEGORIES.includes(category as NotificationCategory)) {
+    res.status(400).json({ error: "A valid notification category is required" });
+    return;
+  }
+  if (typeof enabled !== "boolean") {
+    res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+
+  try {
+    if (enabled) {
+      // Reverting to the default is "no override row" — simpler than
+      // writing enabled:true rows that would need cleaning up later.
+      const { error } = await supabase
+        .from("notification_preferences")
+        .delete()
+        .eq("user_id", req.userId)
+        .eq("category", category)
+        .in("channel", PREFERENCE_GATED_CHANNELS);
+      if (error) throw error;
+    } else {
+      const rows = PREFERENCE_GATED_CHANNELS.map(channel => ({
+        user_id: req.userId, category, channel, enabled: false, updated_at: new Date().toISOString(),
+      }));
+      const { error } = await supabase
+        .from("notification_preferences")
+        .upsert(rows, { onConflict: "user_id,category,channel" });
+      if (error) throw error;
+    }
+
+    res.json({ success: true, category, enabled });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update notification preference" });
   }
 });
 

@@ -7,21 +7,31 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
+import { InlineBanner } from "../../components/bills/InlineBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
-import { BOOKMAKERS, BETTING_AMOUNTS, WALLET_BALANCE_BILLS } from "../../data/billsData";
+import { BOOKMAKERS, BETTING_AMOUNTS } from "../../data/billsData";
 import type { Bookmaker } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-import { apiRequest, ApiError } from "../../lib/apiClient";
+import { apiRequest } from "../../lib/apiClient";
+import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
+import { useWalletBalance } from "../../hooks/useWalletBalance";
+
+const MIN_ACCOUNT_ID_LENGTH = 6;
+
+type BillPaymentResult = {
+  reference: string;
+  newBalance?: number;
+};
 
 export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
   const { tokens } = useTheme();
+  const { balance, refetch: refetchBalance } = useWalletBalance();
   const [selectedBookmaker, setSelectedBookmaker] = useState<Bookmaker>(BOOKMAKERS[2]);
   const [accountId, setAccountId] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
@@ -29,21 +39,26 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
   const [showBookmakerPicker, setShowBookmakerPicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorTone, setErrorTone] = useState<"warning" | "error">("warning");
   const idempotencyKey = useRef(generateIdempotencyKey());
 
   const amount = selectedAmount || Number(customAmount) || 0;
-  const canPay = amount > 0 && accountId;
+  const accountIdValid = accountId.length >= MIN_ACCOUNT_ID_LENGTH;
+  const canPay = amount > 0 && accountIdValid;
 
   function openPayment() {
     if (!canPay) return;
+    setErrorMessage(null);
     idempotencyKey.current = generateIdempotencyKey();
     setShowPayModal(true);
   }
 
   async function handlePay() {
     setSubmitting(true);
+    setErrorMessage(null);
     try {
-      await apiRequest("/utilities/bill", {
+      const result = await apiRequest<BillPaymentResult>("/utilities/bill", {
         method: "POST",
         body: {
           billType: "betting",
@@ -61,11 +76,14 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         recipientValue: accountId,
         amount,
         cashbackEarned: 0,
-        newBalance: WALLET_BALANCE_BILLS - amount,
+        newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
+        reference: result.reference,
       });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this transaction. Check your connection and try again.";
-      Alert.alert("Transaction Failed", message);
+      const { tone, message } = describePaymentError(err);
+      setErrorTone(tone);
+      setErrorMessage(message);
+      refetchBalance();
     } finally {
       setSubmitting(false);
     }
@@ -73,21 +91,17 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
-      <KeyboardAvoidingView
-        className="flex-1"
-        behavior={Platform.OS === "ios" ? "padding" : undefined}
-      >
+      <KeyboardAvoidingView className="flex-1" behavior={Platform.OS === "ios" ? "padding" : undefined}>
         <View className="px-5 pt-4 pb-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, borderBottomWidth: 1, borderBottomColor: tokens.border }}>
-          <TouchableOpacity
-            onPress={() => navigation.goBack()}
-            className="flex-row items-center"
-          >
+          <TouchableOpacity onPress={() => navigation.goBack()} className="flex-row items-center">
             <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
             <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.primaryDark }]}>
               Betting
             </Text>
           </TouchableOpacity>
-          <TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => navigation.navigate("MainTabs", { screen: "Activity", params: { initialFilter: "bills_utilities" } })}
+          >
             <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
@@ -97,6 +111,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ paddingTop: 16, paddingBottom: 16 }}
         >
+          {errorMessage && <InlineBanner tone={errorTone} message={errorMessage} />}
 
           {/* Bookmaker Selector */}
           <Text style={[typography.screenTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
@@ -156,11 +171,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
                     {bk.name}
                   </Text>
                   {selectedBookmaker.id === bk.id && (
-                    <Ionicons
-                      name="checkmark-circle"
-                      size={24}
-                      color={tokens.primary}
-                    />
+                    <Ionicons name="checkmark-circle" size={24} color={tokens.primary} />
                   )}
                 </TouchableOpacity>
               ))}
@@ -171,7 +182,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
           <Text style={[typography.screenTitle, { marginBottom: 12, color: tokens.textPrimary }]}>
             Wallet / Account ID
           </Text>
-          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-8" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+          <View className="flex-row items-center rounded-2xl px-5 py-4 mb-2" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: accountId && !accountIdValid ? tokens.error : tokens.border }}>
             <TextInput
               className="flex-1"
               style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
@@ -184,9 +195,18 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
             />
             <Ionicons name="person-outline" size={22} color={tokens.textSecondary} />
           </View>
+          {accountId.length > 0 && !accountIdValid ? (
+            <Text style={[typography.caption, { marginBottom: 8, color: tokens.error }]}>
+              Account IDs are usually {MIN_ACCOUNT_ID_LENGTH}+ digits.
+            </Text>
+          ) : (
+            <Text style={[typography.caption, { marginBottom: 8, color: tokens.textSecondary }]}>
+              Double-check this ID — betting wallet top-ups can't be reversed once confirmed.
+            </Text>
+          )}
 
           {/* Amount + Pay */}
-          <View className="flex-row items-center gap-3 mb-5">
+          <View className="flex-row items-center gap-3 mb-5 mt-4">
             <View className="flex-1 flex-row items-center rounded-2xl px-5 py-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
               <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 8, color: tokens.textSecondary }]}>₦</Text>
               <TextInput
@@ -208,9 +228,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
               onPress={openPayment}
               activeOpacity={canPay ? 0.8 : 1}
             >
-              <Text
-                style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}
-              >
+              <Text style={[typography.button, { color: canPay ? tokens.onPrimary : tokens.textSecondary }]}>
                 Pay
               </Text>
             </TouchableOpacity>
@@ -235,9 +253,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
                   }}
                   activeOpacity={0.7}
                 >
-                  <Text
-                    style={[typography.screenTitle, { color: isSelected ? tokens.onPrimary : tokens.textPrimary }]}
-                  >
+                  <Text style={[typography.screenTitle, { color: isSelected ? tokens.onPrimary : tokens.textPrimary }]}>
                     ₦{amt.toLocaleString()}
                   </Text>
                 </TouchableOpacity>
@@ -248,6 +264,17 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
           <Text style={[typography.body, { marginTop: 16, color: tokens.textSecondary }]}>
             Enter amount or select quick amount
           </Text>
+
+          {/* Wallet Balance */}
+          <View className="mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
+            <View className="flex-row items-center">
+              <Ionicons name="wallet" size={22} color={tokens.primary} />
+              <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
+            </View>
+            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
+              {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+            </Text>
+          </View>
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -258,6 +285,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         submitting={submitting}
         amount={amount}
         cashback={0}
+        balance={balance}
         details={[
           { label: "Bookmaker", value: selectedBookmaker.name },
           { label: "Account ID", value: accountId },

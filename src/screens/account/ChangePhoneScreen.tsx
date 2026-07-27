@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useState, useCallback } from "react";
 import {
   View,
   Text,
   TouchableOpacity,
   TextInput,
   Alert,
+  ActivityIndicator,
   KeyboardAvoidingView,
   Platform,
   ScrollView,
@@ -14,27 +15,168 @@ import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { useProfile } from "../../hooks/useProfile";
+import { verifyPin, derivePassword, updateStoredPhone } from "../../lib/session";
 
-const CURRENT_PHONE = "+234 901 234 5678";
+const PIN_LENGTH = 4;
 
 export function ChangePhoneScreen({
   navigation,
 }: RootStackScreenProps<"ChangePhone">) {
   const { tokens } = useTheme();
+  const { profile, loading: profileLoading } = useProfile();
+  const [step, setStep] = useState<"phone" | "pin">("phone");
   const [newPhone, setNewPhone] = useState("");
+  const [pin, setPin] = useState("");
+  const [pinError, setPinError] = useState("");
+  const [shake, setShake] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
 
-  const isValid = newPhone.replace(/\D/g, "").length >= 10;
+  const currentPhone = profile?.phone ?? null;
+  const isValid = newPhone.length === 11 && /^0[7-9]\d{9}$/.test(newPhone) && newPhone !== currentPhone;
 
   function formatPhone(text: string) {
     const digits = text.replace(/\D/g, "").slice(0, 11);
     setNewPhone(digits);
   }
 
-  function handleContinue() {
-    Alert.alert(
-      "Verification Code Sent",
-      `A 6-digit code has been sent to +234 ${newPhone}. Enter it to confirm your new number.`,
-      [{ text: "OK" }]
+  const handlePinKey = useCallback(
+    (digit: string) => {
+      if (submitting || pin.length >= PIN_LENGTH) return;
+      setPinError("");
+      const next = pin + digit;
+      setPin(next);
+      if (next.length === PIN_LENGTH) {
+        setTimeout(() => submitChange(next), 100);
+      }
+    },
+    [pin, submitting, newPhone]
+  );
+
+  const handlePinDelete = useCallback(() => {
+    if (submitting) return;
+    setPin((prev) => prev.slice(0, -1));
+  }, [submitting]);
+
+  async function submitChange(enteredPin: string) {
+    setSubmitting(true);
+    try {
+      const isCorrect = await verifyPin(enteredPin);
+      if (!isCorrect) {
+        setShake(true);
+        setPinError("Wrong PIN. Try again.");
+        setTimeout(() => {
+          setPin("");
+          setShake(false);
+        }, 600);
+        return;
+      }
+
+      const newPassword = derivePassword(newPhone, enteredPin);
+      await apiRequest("/auth/change-phone", { method: "POST", body: { newPhone, newPassword } });
+      await updateStoredPhone(newPhone);
+
+      Alert.alert("Phone Number Updated", "Your phone number has been changed successfully.", [
+        { text: "OK", onPress: () => navigation.goBack() },
+      ]);
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't update your phone number. Check your connection and try again.";
+      setPinError(message);
+      setPin("");
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  if (step === "pin") {
+    return (
+      <SafeAreaView style={{ flex: 1, backgroundColor: tokens.background }} edges={["top"]}>
+        <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 20, paddingTop: 8, paddingBottom: 12 }}>
+          <TouchableOpacity
+            onPress={() => (submitting ? null : setStep("phone"))}
+            style={{ width: 40, height: 40, alignItems: "center", justifyContent: "center" }}
+            hitSlop={8}
+            activeOpacity={0.7}
+            disabled={submitting}
+          >
+            <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
+          </TouchableOpacity>
+        </View>
+
+        <View style={{ flex: 1, justifyContent: "space-between" }}>
+          <View style={{ alignItems: "center", paddingTop: 24, paddingHorizontal: 24 }}>
+            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary, marginBottom: 8, textAlign: "center" }]}>
+              Enter your PIN to confirm
+            </Text>
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 32, textAlign: "center" }]}>
+              This confirms it's really you before changing your phone number to +234 {newPhone}.
+            </Text>
+
+            <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 24, transform: [{ translateX: shake ? 6 : 0 }] }}>
+              {[0, 1, 2, 3].map((i) => (
+                <View
+                  key={i}
+                  style={{
+                    marginHorizontal: 12,
+                    height: 18,
+                    width: 18,
+                    borderRadius: 9,
+                    backgroundColor: i < pin.length ? tokens.primary : "transparent",
+                    borderWidth: 2,
+                    borderColor: i < pin.length ? tokens.primary : tokens.disabled,
+                  }}
+                />
+              ))}
+            </View>
+
+            {submitting ? (
+              <ActivityIndicator color={tokens.primary} />
+            ) : pinError ? (
+              <Text style={[typography.label, { color: tokens.error, textAlign: "center" }]}>{pinError}</Text>
+            ) : null}
+          </View>
+
+          <View style={{ paddingHorizontal: 40, paddingBottom: 40 }}>
+            {[
+              ["1", "2", "3"],
+              ["4", "5", "6"],
+              ["7", "8", "9"],
+              ["", "0", "del"],
+            ].map((row, rowIndex) => (
+              <View key={rowIndex} style={{ flexDirection: "row", justifyContent: "space-between", marginBottom: 16 }}>
+                {row.map((key, keyIndex) => {
+                  if (key === "") return <View key={keyIndex} style={{ height: 64, width: 80 }} />;
+                  if (key === "del") {
+                    return (
+                      <TouchableOpacity
+                        key={keyIndex}
+                        onPress={handlePinDelete}
+                        activeOpacity={0.7}
+                        style={{ height: 64, width: 80, alignItems: "center", justifyContent: "center" }}
+                        disabled={submitting}
+                      >
+                        <Ionicons name="backspace-outline" size={28} color={tokens.textPrimary} />
+                      </TouchableOpacity>
+                    );
+                  }
+                  return (
+                    <TouchableOpacity
+                      key={keyIndex}
+                      onPress={() => handlePinKey(key)}
+                      activeOpacity={0.7}
+                      style={{ height: 64, width: 80, borderRadius: 20, alignItems: "center", justifyContent: "center", backgroundColor: tokens.surface }}
+                      disabled={submitting}
+                    >
+                      <Text style={[typography.screenTitle, { fontSize: 24, color: tokens.textPrimary }]}>{key}</Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ))}
+          </View>
+        </View>
+      </SafeAreaView>
     );
   }
 
@@ -70,9 +212,10 @@ export function ChangePhoneScreen({
 
       <KeyboardAvoidingView
         style={{ flex: 1 }}
-        behavior={Platform.OS === "ios" ? "padding" : "height"}
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
+          style={{ flex: 1 }}
           showsVerticalScrollIndicator={false}
           contentContainerStyle={{ padding: 16, paddingBottom: 48 }}
           keyboardShouldPersistTaps="handled"
@@ -109,14 +252,18 @@ export function ChangePhoneScreen({
                 Current Number
               </Text>
             </View>
-            <Text
-              style={[
-                typography.display,
-                { fontSize: 20, lineHeight: 25, color: tokens.textPrimary, marginLeft: 48 },
-              ]}
-            >
-              {CURRENT_PHONE}
-            </Text>
+            {profileLoading ? (
+              <ActivityIndicator color={tokens.primary} style={{ marginLeft: 48, alignSelf: "flex-start" }} />
+            ) : (
+              <Text
+                style={[
+                  typography.display,
+                  { fontSize: 20, lineHeight: 25, color: tokens.textPrimary, marginLeft: 48 },
+                ]}
+              >
+                {currentPhone ?? "Not set"}
+              </Text>
+            )}
           </View>
 
           {/* New phone input */}
@@ -158,20 +305,12 @@ export function ChangePhoneScreen({
                 borderColor: newPhone.length > 0 ? tokens.primary : tokens.border,
               }}
             >
-              <Text
-                style={[typography.cardTitle, { color: tokens.primaryDark, marginRight: 4 }]}
-              >
-                🇳🇬  +234
-              </Text>
-              <View
-                style={{ width: 1, height: 22, backgroundColor: tokens.border, marginHorizontal: 10 }}
-              />
               <TextInput
                 style={[
                   typography.cardTitle,
                   { flex: 1, fontSize: 18, color: tokens.textPrimary, padding: 0 },
                 ]}
-                placeholder="000 000 0000"
+                placeholder="0801 234 5678"
                 placeholderTextColor={tokens.textSecondary}
                 keyboardType="phone-pad"
                 value={newPhone}
@@ -179,6 +318,16 @@ export function ChangePhoneScreen({
                 maxLength={11}
               />
             </View>
+            {newPhone.length > 0 && !isValid && newPhone !== currentPhone && (
+              <Text style={[typography.caption, { color: tokens.error, marginTop: 6 }]}>
+                Enter a valid Nigerian phone number (e.g. 0801 234 5678)
+              </Text>
+            )}
+            {currentPhone && newPhone === currentPhone && (
+              <Text style={[typography.caption, { color: tokens.warning, marginTop: 6 }]}>
+                This is already your current number
+              </Text>
+            )}
           </View>
 
           {/* Info notice */}
@@ -201,14 +350,13 @@ export function ChangePhoneScreen({
                 { flex: 1, color: tokens.primaryDark, marginLeft: 10 },
               ]}
             >
-              A 6-digit verification code will be sent to your new number to confirm
-              the change.
+              You'll be asked to re-enter your PIN to confirm this change.
             </Text>
           </View>
 
           {/* Continue button */}
           <TouchableOpacity
-            onPress={handleContinue}
+            onPress={() => setStep("pin")}
             disabled={!isValid}
             activeOpacity={0.8}
             style={{
@@ -226,7 +374,7 @@ export function ChangePhoneScreen({
             <Text
               style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
             >
-              Send Verification Code
+              Continue
             </Text>
           </TouchableOpacity>
         </ScrollView>

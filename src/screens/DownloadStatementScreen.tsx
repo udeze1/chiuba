@@ -239,7 +239,7 @@ export function DownloadStatementScreen({ navigation }: RootStackScreenProps<"Do
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
       {Header}
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
+      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 40 }}>
         {/* Statement Period */}
         <View className="rounded-2xl p-5 mb-4" style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}>
           <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: 14 }]}>Statement Period</Text>

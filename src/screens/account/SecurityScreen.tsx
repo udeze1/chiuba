@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   View,
   Text,
@@ -12,6 +12,8 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
+import { isBiometricLoginEnabled, setBiometricLoginEnabled } from "../../lib/session";
+import { useProfile } from "../../hooks/useProfile";
 
 type SecurityItemProps = {
   icon?: keyof typeof Ionicons.glyphMap;
@@ -83,9 +85,17 @@ export function SecurityScreen({
   navigation,
 }: RootStackScreenProps<"Security">) {
   const { tokens } = useTheme();
+  const { profile } = useProfile();
   const [biometric, setBiometric] = useState(true);
-  const [smsVerification, setSmsVerification] = useState(true);
-  const [emailVerification, setEmailVerification] = useState(true);
+
+  useEffect(() => {
+    isBiometricLoginEnabled().then(setBiometric);
+  }, []);
+
+  async function handleBiometricToggle(value: boolean) {
+    setBiometric(value);
+    await setBiometricLoginEnabled(value);
+  }
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
@@ -112,24 +122,17 @@ export function SecurityScreen({
         <View className="px-5">
           <SecurityItem
             title="Change PIN"
-            subtitle="4-digit PIN for transactions"
+            subtitle="4-digit PIN for transactions and login"
             type="navigate"
             onPress={() => navigation.navigate("ChangePin")}
             tokens={tokens}
           />
           <SecurityItem
-            title="Change Password"
-            subtitle="Password for login"
-            type="navigate"
-            onPress={() => navigation.navigate("ChangePassword")}
-            tokens={tokens}
-          />
-          <SecurityItem
             title="Biometric Login"
-            subtitle="Use fingerprint/Face ID"
+            subtitle="Use fingerprint/Face ID instead of your PIN"
             type="toggle"
             value={biometric}
-            onToggle={setBiometric}
+            onToggle={handleBiometricToggle}
             tokens={tokens}
           />
         </View>
@@ -139,28 +142,41 @@ export function SecurityScreen({
           style={{ height: 1, backgroundColor: tokens.border }}
         />
 
+        {/* Real verification status (from the same identity data
+            PersonalProfileScreen reads), not toggleable — this app has no
+            per-login SMS/email 2FA flow to switch on or off. */}
         <View className="px-5">
           <Text
             style={[typography.sectionTitle, { color: tokens.primaryDark, marginTop: 12, marginBottom: 4 }]}
           >
-            Two-Factor Authentication
+            Verification Status
           </Text>
-          <SecurityItem
-            title="SMS Verification"
-            subtitle=""
-            type="toggle"
-            value={smsVerification}
-            onToggle={setSmsVerification}
-            tokens={tokens}
-          />
-          <SecurityItem
-            title="Email Verification"
-            subtitle=""
-            type="toggle"
-            value={emailVerification}
-            onToggle={setEmailVerification}
-            tokens={tokens}
-          />
+          <View className="flex-row items-center py-4">
+            <View className="flex-1">
+              <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>Phone Number</Text>
+            </View>
+            <View
+              className="rounded-full px-3 py-1"
+              style={{ backgroundColor: profile?.phoneVerified ? tokens.card : `${tokens.error}1A` }}
+            >
+              <Text style={[typography.smallLabel, { color: profile?.phoneVerified ? tokens.primary : tokens.error }]}>
+                {profile?.phoneVerified ? "Verified" : "Not Verified"}
+              </Text>
+            </View>
+          </View>
+          <View className="flex-row items-center py-4">
+            <View className="flex-1">
+              <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>Email Address</Text>
+            </View>
+            <View
+              className="rounded-full px-3 py-1"
+              style={{ backgroundColor: profile?.emailVerified ? tokens.card : `${tokens.error}1A` }}
+            >
+              <Text style={[typography.smallLabel, { color: profile?.emailVerified ? tokens.primary : tokens.error }]}>
+                {profile?.emailVerified ? "Verified" : "Not Verified"}
+              </Text>
+            </View>
+          </View>
         </View>
 
         <View
@@ -168,11 +184,16 @@ export function SecurityScreen({
           style={{ height: 1, backgroundColor: tokens.border }}
         />
 
+        {/* Genuinely not built yet — no device/session listing or remote
+            revocation exists on the backend (see CLAUDE.md's Security
+            Architecture entry). Shown, not hidden, but honestly disabled
+            rather than navigating to a screen with nothing real to show. */}
         <View className="px-5">
           <TouchableOpacity
             className="rounded-2xl p-4 mt-2"
             activeOpacity={0.7}
-            style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
+            disabled
+            style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border, opacity: 0.6 }}
           >
             <View className="flex-row items-center">
               <View className="flex-1">
@@ -184,10 +205,9 @@ export function SecurityScreen({
                 <Text
                   style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}
                 >
-                  Manage logged-in devices
+                  Coming soon — device management isn't available yet
                 </Text>
               </View>
-              <Ionicons name="chevron-forward" size={20} color={tokens.textSecondary} />
             </View>
           </TouchableOpacity>
         </View>
@@ -197,10 +217,16 @@ export function SecurityScreen({
           style={{ height: 1, backgroundColor: tokens.border }}
         />
 
+        {/* Freezing is a real backend capability, but admin-only today (no
+            self-service endpoint) — routes to the real Contact Support flow
+            instead of pretending to freeze the account directly. */}
         <View className="px-5">
           <TouchableOpacity
             className="flex-row items-center py-3"
             activeOpacity={0.7}
+            onPress={() =>
+              navigation.navigate("ContactSupport", { topic: "Freeze my account" })
+            }
           >
             <Ionicons
               name="warning"
@@ -217,7 +243,7 @@ export function SecurityScreen({
               <Text
                 style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}
               >
-                Temporarily disable transactions
+                Contact support to temporarily disable transactions
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={20} color={tokens.textSecondary} />

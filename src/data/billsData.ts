@@ -42,6 +42,15 @@ export interface Bookmaker {
   color: string;
 }
 
+export interface ElectricityProvider {
+  id: string;
+  name: string;
+  fullName: string;
+  color: string;
+}
+
+export type MeterType = "prepaid" | "postpaid";
+
 export const NETWORKS: Network[] = [
   { id: "mtn", name: "MTN", color: "#FFC107" },
   { id: "airtel", name: "Airtel", color: "#E53935" },
@@ -77,21 +86,34 @@ export const TV_PACKAGES: TvPackage[] = [
 ];
 
 export const BILL_CATEGORIES: BillCategory[] = [
-  { id: "electricity", name: "Electricity", icon: "flash-outline" },
   { id: "water", name: "Water", icon: "water-outline" },
   { id: "internet", name: "Internet", icon: "wifi-outline" },
   { id: "others", name: "Others", icon: "ellipsis-horizontal" },
 ];
 
 export const BILL_PROVIDERS: BillProvider[] = [
-  { id: "aedc", name: "AEDC - Abuja", categoryId: "electricity" },
-  { id: "ekedc", name: "EKEDC - Lagos", categoryId: "electricity" },
-  { id: "ibedc", name: "IBEDC - Ibadan", categoryId: "electricity" },
-  { id: "eedc", name: "EEDC - Enugu", categoryId: "electricity" },
   { id: "fctwb", name: "FCT Water Board", categoryId: "water" },
+  { id: "lswc", name: "Lagos Water Corporation", categoryId: "water" },
   { id: "spectranet", name: "Spectranet", categoryId: "internet" },
   { id: "smile", name: "Smile", categoryId: "internet" },
 ];
+
+// Real Nigerian electricity distribution companies (DISCOs) — Electricity
+// gets its own dedicated screen (matching how prominently it appears in
+// production fintech apps) rather than living inside the generic Bills
+// category picker above.
+export const ELECTRICITY_PROVIDERS: ElectricityProvider[] = [
+  { id: "aedc", name: "AEDC", fullName: "Abuja Electricity Distribution Company", color: "#1565C0" },
+  { id: "ekedc", name: "EKEDC", fullName: "Eko Electricity Distribution Company", color: "#2D6A4F" },
+  { id: "ikedc", name: "IKEDC", fullName: "Ikeja Electric", color: "#F59E0B" },
+  { id: "ibedc", name: "IBEDC", fullName: "Ibadan Electricity Distribution Company", color: "#E53935" },
+  { id: "eedc", name: "EEDC", fullName: "Enugu Electricity Distribution Company", color: "#7C3AED" },
+  { id: "phed", name: "PHED", fullName: "Port Harcourt Electricity Distribution Company", color: "#0EA5E9" },
+  { id: "kedco", name: "KEDCO", fullName: "Kano Electricity Distribution Company", color: "#C2410C" },
+  { id: "jed", name: "JED", fullName: "Jos Electricity Distribution Company", color: "#059669" },
+];
+
+export const ELECTRICITY_AMOUNTS = [1000, 2000, 5000, 10000, 20000, 50000];
 
 export const BOOKMAKERS: Bookmaker[] = [
   { id: "bet9ja", name: "Bet9ja", color: "#2D6A4F" },
@@ -104,4 +126,3 @@ export const BETTING_AMOUNTS = [500, 1000, 2000, 5000];
 
 export const CASHBACK_PERCENT = 6;
 export const CASHBACK_BALANCE = 456;
-export const WALLET_BALANCE_BILLS = 20850;

@@ -7,21 +7,29 @@ import {
   ScrollView,
   KeyboardAvoidingView,
   Platform,
-  Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { CashbackBanner } from "../../components/bills/CashbackBanner";
+import { InlineBanner } from "../../components/bills/InlineBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
-import { NETWORKS, AIRTIME_AMOUNTS, CASHBACK_PERCENT, WALLET_BALANCE_BILLS } from "../../data/billsData";
+import { NETWORKS, AIRTIME_AMOUNTS, CASHBACK_PERCENT, CASHBACK_BALANCE } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-import { apiRequest, ApiError } from "../../lib/apiClient";
+import { apiRequest } from "../../lib/apiClient";
+import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
+import { useWalletBalance } from "../../hooks/useWalletBalance";
+
+type AirtimePaymentResult = {
+  reference: string;
+  newBalance?: number;
+};
 
 export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const { tokens } = useTheme();
+  const { balance, refetch: refetchBalance } = useWalletBalance();
   const [selectedNetwork, setSelectedNetwork] = useState(NETWORKS[0]);
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
@@ -29,6 +37,8 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const [showNetworkPicker, setShowNetworkPicker] = useState(false);
   const [showPayModal, setShowPayModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorTone, setErrorTone] = useState<"warning" | "error">("warning");
   const idempotencyKey = useRef(generateIdempotencyKey());
 
   const amount = selectedAmount || Number(customAmount) || 0;
@@ -37,14 +47,16 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
   function openPayment() {
     if (!amount || !phoneNumber) return;
+    setErrorMessage(null);
     idempotencyKey.current = generateIdempotencyKey(); // fresh key per distinct purchase attempt
     setShowPayModal(true);
   }
 
   async function handlePay() {
     setSubmitting(true);
+    setErrorMessage(null);
     try {
-      const result = await apiRequest<{ transactionId: string; reference: string }>("/utilities/airtime", {
+      const result = await apiRequest<AirtimePaymentResult>("/utilities/airtime", {
         method: "POST",
         body: { phone: phoneNumber, amount, network: selectedNetwork.name.toUpperCase(), idempotencyKey: idempotencyKey.current },
       });
@@ -56,11 +68,14 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         recipientValue: phoneNumber,
         amount,
         cashbackEarned: cashback,
-        newBalance: WALLET_BALANCE_BILLS - amount,
+        newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
+        reference: result.reference,
       });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this purchase. Check your connection and try again.";
-      Alert.alert("Purchase Failed", message);
+      const { tone, message } = describePaymentError(err);
+      setErrorTone(tone);
+      setErrorMessage(message);
+      refetchBalance();
     } finally {
       setSubmitting(false);
     }
@@ -82,7 +97,9 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
               Airtime
             </Text>
           </TouchableOpacity>
-          <TouchableOpacity>
+          <TouchableOpacity
+            onPress={() => navigation.navigate("MainTabs", { screen: "Activity", params: { initialFilter: "airtime_data" } })}
+          >
             <Text style={[typography.button, { color: tokens.primary }]}>History</Text>
           </TouchableOpacity>
         </View>
@@ -93,6 +110,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
           contentContainerStyle={{ paddingBottom: 20 }}
         >
           <View className="px-5 pt-5">
+            {errorMessage && <InlineBanner tone={errorTone} message={errorMessage} />}
             <CashbackBanner label="On all airtime purchases" />
           </View>
 
@@ -196,6 +214,15 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                     onPress={() => {
                       setSelectedAmount(amt);
                       setCustomAmount("");
+                      // A quick-amount tap is a complete, deliberate choice
+                      // (unlike typing a custom amount digit-by-digit) — jump
+                      // straight to confirmation, matching Data's bundle-tap
+                      // behavior, as long as a phone number is already in.
+                      if (phoneNumber) {
+                        setErrorMessage(null);
+                        idempotencyKey.current = generateIdempotencyKey();
+                        setShowPayModal(true);
+                      }
                     }}
                     activeOpacity={0.7}
                   >
@@ -267,7 +294,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
               <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
             </View>
             <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
-              ₦{WALLET_BALANCE_BILLS.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+              {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
             </Text>
           </View>
         </ScrollView>
@@ -280,6 +307,8 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         submitting={submitting}
         amount={amount}
         cashback={cashback}
+        cashbackBalance={CASHBACK_BALANCE}
+        balance={balance}
         details={[
           { label: "Product Name", value: `${selectedNetwork.name} Airtime` },
           { label: "Recipient Mobile", value: phoneNumber },

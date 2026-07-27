@@ -2,6 +2,8 @@ import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
 import { resolveLatestPredictionForEntity } from "./predictions";
+import { triggerGroupHealth } from "./groupHealth";
+import { triggerGroupBehavior } from "./groupBehavior";
 
 // System-driven removal — see docs/GROUP_MANAGEMENT_MODEL.md §2. The leader
 // never removes a member directly; this runs after 2 consecutive missed
@@ -72,6 +74,12 @@ export async function removeDefaultingMember(params: {
       userId: removedMember.user_id, eventId: removalEvent.id, eventType: "member_removed", ruleId: RULES.MEMBER_REMOVED_FOR_DEFAULT,
       signalCore: "reliability", rawSignal: -0.35, signalDirection: "negative", intentClass: "bad_intent", productType: "group_savings", groupId,
     }).catch(err => console.error("[SIGNAL] member_removed failed:", (err as Error).message));
+
+    // Immediate Trust Engine recalculation (Item 5) — a removal shouldn't
+    // sit stale until the nightly batch.
+    triggerGroupBehavior(removedMember.user_id).catch(err => {
+      console.error("[GROUP_BEHAVIOR] member-removed trigger failed:", (err as Error).message);
+    });
   }
 
   await supabase
@@ -83,6 +91,10 @@ export async function removeDefaultingMember(params: {
       total_defaults: (group.total_defaults ?? 0) + 1,
     })
     .eq("id", groupId);
+
+  triggerGroupHealth(groupId).catch(err => {
+    console.error("[GROUP_HEALTH] member-removed trigger failed:", (err as Error).message);
+  });
 
   const { data: remainingMembers } = await supabase
     .from("group_members")

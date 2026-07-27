@@ -10,6 +10,7 @@ import { runMetricsPipeline } from "./metrics";
 import { runCapacityPipeline } from "./capacity";
 import { runGroupBehaviorPipeline } from "./groupBehavior";
 import { runMissedContributionDetection, runGroupReminders } from "./groupCycles";
+import { runAutomaticGroupPayouts } from "./payoutEngine";
 import { checkAndFlagFreeRiders } from "./rules";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
@@ -244,6 +245,14 @@ const JOBS: JobDef[] = [
     description: "Group Savings: marks contributions still pending past their grace period as missed, resets/increments streak counters, and triggers automatic removal after 2 consecutive misses (docs/GROUP_MANAGEMENT_MODEL.md §2)",
     timeoutMs:   5 * 60 * 1000,
     run:         () => runMissedContributionDetection(),
+  },
+  {
+    name:        "group_automatic_payouts",
+    schedule:    "15 5 * * *",       // 5:15am WAT daily — after group_missed_contribution_detection (5am) so the current cycle's contribution statuses are settled first
+    timezone:    "Africa/Lagos",
+    description: "Group Savings Item 10: for automatic-order groups past their current cycle's grace period, executes the scheduled recipient's payout with zero leader involvement (Emergency Fund covers any shortfall exactly as the leader-triggered path always did; retried automatically on the next run if still short)",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runAutomaticGroupPayouts(),
   },
   {
     name:        "group_reminders",

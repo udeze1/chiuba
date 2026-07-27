@@ -1,6 +1,16 @@
 import { supabase } from "./supabase";
 import { evaluateRiskPolicy } from "./riskPolicy";
 import { logPrediction } from "./predictions";
+import { scoreToBand } from "./trust";
+import { getGroupComposition } from "./groupHealth";
+import { rankByCriteria, payoutRankCriteria } from "./payoutRanking";
+import {
+  GROUP_CONTRIBUTION_LIMITS,
+  BANDS_ALLOWED_TO_CREATE_GROUP,
+  GROUP_HEALTH_CONFIG,
+  GROUP_LIMITS,
+  MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT,
+} from "../config/groupSavingsConfig";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -18,6 +28,9 @@ export const ENFORCEMENT_RULES = {
   RISK_STATE_RESTRICTED:   "b1c2d3e4-0011-0000-0000-000000000011",
   FREE_RIDER_FLAG:         "b1c2d3e4-0012-0000-0000-000000000012",
   WITHDRAWAL_MANUAL_REVIEW: "b1c2d3e4-0013-0000-0000-000000000013",
+  GROUP_CONTRIBUTION_CEILING: "b1c2d3e4-0014-0000-0000-000000000014",
+  MAX_ACTIVE_GROUPS_EXCEEDED: "b1c2d3e4-0015-0000-0000-000000000015",
+  MAX_GROUPS_LED_EXCEEDED:    "b1c2d3e4-0016-0000-0000-000000000016",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -50,15 +63,14 @@ export const CBN_LIMITS: Record<number, { dailyLimit: number; maxBalance: number
 // ── Trust score thresholds for feature access ─────────────────────────────────
 // chiuba_trust_score is 0–1 from trust_engine
 const MIN_SCORE_GROUP_CREATE  = 0.4;  // Trusted and above — deliberately the same bar as early payout
-const MIN_SCORE_EARLY_PAYOUT  = 0.4;  // Trusted and above
-// Proven track record in THIS group, on top of platform-wide trust — a
-// Trusted-band member who just joined a group hasn't earned anything here yet.
-const MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT = 2;
+// Early payout's own trust-band gate is no longer a separate hardcoded
+// threshold here — it reads trust_engine.early_payout directly (see Rule 3
+// below), which is the same 0.4/Trusted+ bar, computed once in trust.ts.
 
 // ── Group composition thresholds ──────────────────────────────────────────────
 const MIN_LOW_RISK_MEMBERS  = 2;   // at least 2 Respected/Elder (score ≥ 0.6)
 const MAX_HIGH_RISK_MEMBERS = 3;   // no more than 3 Emerging/Known (score < 0.4)
-const MIN_GROUP_HEALTH      = 31;  // below this = unhealthy, block activation
+// Health-score floor lives in GROUP_HEALTH_CONFIG.MIN_HEALTH_SCORE now (MVP-configurable).
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -108,6 +120,36 @@ async function getUserTrustScore(userId: string): Promise<number> {
     .eq("user_id", userId)
     .single();
   return data?.chiuba_trust_score ?? 0;
+}
+
+// Trust Engine as the single source of truth for early-payout eligibility —
+// reads the actual computed outputs (trust.ts's limitsForBand()) instead of
+// re-deriving a parallel hardcoded score threshold. A missing row (never
+// computed yet) reads as the least-privileged case on every field.
+async function getUserEarlyPayoutSignals(userId: string): Promise<{
+  earlyPayoutBand: boolean;
+  severeViolation: boolean;
+  inRecoveryMode: boolean;
+}> {
+  const { data } = await supabase
+    .from("trust_engine")
+    .select("early_payout, severe_violation, in_recovery_mode")
+    .eq("user_id", userId)
+    .maybeSingle();
+  return {
+    earlyPayoutBand: data?.early_payout ?? false,
+    severeViolation: data?.severe_violation ?? false,
+    inRecoveryMode:  data?.in_recovery_mode ?? false,
+  };
+}
+
+async function getGroupHealthScore(groupId: string): Promise<number> {
+  const { data } = await supabase
+    .from("groups")
+    .select("group_health_score")
+    .eq("id", groupId)
+    .maybeSingle();
+  return data?.group_health_score ?? 0;
 }
 
 // Sum all outgoing transactions today (transfers, withdrawals, contributions, utility payments)
@@ -166,8 +208,15 @@ export async function enforceRules(
       }
     }
 
-    // ── Rule 1: CBN tier limits (all outgoing money operations) ───────────────
-    const isOutflow = ["transfer", "withdraw", "contribution", "airtime", "bill", "data"].includes(action);
+    // ── Rule 1: CBN tier limits (money leaving/entering the regulated system) ─
+    // "contribution" deliberately excluded — Group Savings is an internal
+    // CHiUBA ledger movement (wallet → group pool, both inside the platform),
+    // not money leaving or entering the regulated system, so CBN daily-limit
+    // math doesn't apply to it. CBN tiers still gate transfer/withdraw/
+    // airtime/bill/data — every one of those actually moves money to/from
+    // outside CHiUBA. AML risk-state restriction (Rule 0, above) still covers
+    // contribution regardless — this only removes the CBN numeric limit.
+    const isOutflow = ["transfer", "withdraw", "airtime", "bill", "data"].includes(action);
     const isDeposit = action === "deposit";
 
     if ((isOutflow || isDeposit) && amount > 0) {
@@ -265,7 +314,14 @@ export async function enforceRules(
       }
     }
 
-    // ── Rule 2: Group creation requires Known trust band or above ─────────────
+    // ── Rule 2: Group creation requires Trusted band or above, and the
+    // proposed per-cycle contribution amount must sit within the creator's
+    // band's ceiling (GROUP_CONTRIBUTION_LIMITS) — a Trusted creator cannot
+    // set up a group whose contributions only an Elder could actually afford
+    // to be proposing. `amount` is the group's contributionAmount here, not
+    // an outflow — this is a policy ceiling, not a CBN check (see Rule 4's
+    // removal note below for why CBN limits don't apply to internal group
+    // movement at all).
     if (action === "group_create") {
       const trustScore = await getUserTrustScore(userId);
       if (trustScore < MIN_SCORE_GROUP_CREATE) {
@@ -279,19 +335,83 @@ export async function enforceRules(
           riskSeverity: "medium",
         };
       }
+
+      const band = scoreToBand(trustScore);
+      const allowedBands: readonly string[] = BANDS_ALLOWED_TO_CREATE_GROUP;
+      if (!allowedBands.includes(band)) {
+        // trustScore >= MIN_SCORE_GROUP_CREATE (0.4) already guarantees this
+        // in practice — 0.4 is exactly the Trusted floor — but this reads the
+        // "which bands may create" policy from groupSavingsConfig.ts
+        // explicitly, rather than re-deriving it from a single float
+        // comparison that would drift silently if the config changed.
+        logBlock(userId, action, ENFORCEMENT_RULES.TRUST_GROUP_CREATE, "medium", eventId, groupId,
+          `Band ${band} is not permitted to create groups`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: "You need more transaction history before creating a group. Keep using CHiUBA — your access will unlock as you build your record.",
+          ruleId: ENFORCEMENT_RULES.TRUST_GROUP_CREATE,
+          riskSeverity: "medium",
+        };
+      }
+
+      if (amount > 0) {
+        // Safe cast — the allowedBands.includes(band) check above already
+        // guarantees band is one of GROUP_CONTRIBUTION_LIMITS's keys at
+        // runtime; TS just can't narrow through a generic .includes() call.
+        const ceiling = GROUP_CONTRIBUTION_LIMITS[band as keyof typeof GROUP_CONTRIBUTION_LIMITS];
+        if (amount > ceiling) {
+          logBlock(userId, action, ENFORCEMENT_RULES.GROUP_CONTRIBUTION_CEILING, "medium", eventId, groupId,
+            `Proposed contribution ₦${amount.toLocaleString()} exceeds ${band} ceiling ₦${ceiling.toLocaleString()}`);
+          return {
+            allowed: false,
+            decision: "restrict_action",
+            reason: `As a ${band} member, you can set a per-cycle contribution of up to ₦${ceiling.toLocaleString()}. Lower the amount, or build more trust to unlock a higher ceiling.`,
+            ruleId: ENFORCEMENT_RULES.GROUP_CONTRIBUTION_CEILING,
+            riskSeverity: "medium",
+          };
+        }
+      }
+
+      // MVP flat cap on groups led — see GROUP_LIMITS in groupSavingsConfig.ts.
+      // Creating a group makes the creator its leader, so this belongs on the
+      // create gate specifically (not the general group_join gate below).
+      const { count: ledCount } = await supabase
+        .from("group_members")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId)
+        .eq("role", "leader")
+        .eq("status", "active");
+
+      if ((ledCount ?? 0) >= GROUP_LIMITS.MAX_GROUPS_LED_BY_USER) {
+        logBlock(userId, action, ENFORCEMENT_RULES.MAX_GROUPS_LED_EXCEEDED, "low", eventId, groupId,
+          `Already leads ${ledCount} groups, max ${GROUP_LIMITS.MAX_GROUPS_LED_BY_USER}`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: `You're already leading ${GROUP_LIMITS.MAX_GROUPS_LED_BY_USER} group(s), the current limit. Wait for one to finish before starting another.`,
+          ruleId: ENFORCEMENT_RULES.MAX_GROUPS_LED_EXCEEDED,
+          riskSeverity: "low",
+        };
+      }
     }
 
-    // ── Rule 3: Early payout requires Trusted band + proven contribution
-    // history in this specific group ─────────────────────────────────────────
-    // Trust score alone isn't enough — a Trusted-band member who just joined
-    // this particular group hasn't proven anything here yet. Strengthened
-    // per this session's direction: Trusted+ AND a real track record in the
-    // requesting group, not just platform-wide reputation.
+    // ── Rule 3: Early payout eligibility — Trust Engine is the single source
+    // of truth ────────────────────────────────────────────────────────────────
+    // Every check here reads a real, already-computed signal rather than
+    // re-deriving one: trust_engine.early_payout (Trusted+ band, computed by
+    // trust.ts's limitsForBand()), severe_violation/in_recovery_mode (also
+    // trust_engine), and the group's own group_health_score. This is the one
+    // place early-payout eligibility is decided — the ranking function in
+    // payoutEngine.ts calls this same rule per-candidate rather than keeping
+    // its own copy, and the now-informational POST /:groupId/request-early-
+    // payout route reads it too.
     if (action === "early_payout") {
-      const trustScore = await getUserTrustScore(userId);
-      if (trustScore < MIN_SCORE_EARLY_PAYOUT) {
+      const signals = await getUserEarlyPayoutSignals(userId);
+
+      if (!signals.earlyPayoutBand) {
         logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId, groupId,
-          `Trust score ${trustScore.toFixed(2)} below minimum ${MIN_SCORE_EARLY_PAYOUT}`);
+          `Trust band below Trusted — early_payout=false`);
         return {
           allowed: false,
           decision: "restrict_action",
@@ -301,7 +421,32 @@ export async function enforceRules(
         };
       }
 
+      if (signals.severeViolation || signals.inRecoveryMode) {
+        logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId, groupId,
+          `Active violation — severeViolation=${signals.severeViolation}, inRecoveryMode=${signals.inRecoveryMode}`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: "Early payout isn't available while your account has an active violation on record.",
+          ruleId: ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT,
+          riskSeverity: "medium",
+        };
+      }
+
       if (groupId) {
+        const healthScore = await getGroupHealthScore(groupId);
+        if (healthScore < GROUP_HEALTH_CONFIG.MIN_HEALTH_SCORE) {
+          logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId, groupId,
+            `Group health ${healthScore} below minimum ${GROUP_HEALTH_CONFIG.MIN_HEALTH_SCORE}`);
+          return {
+            allowed: false,
+            decision: "restrict_action",
+            reason: `Early payout needs this group's health score to be at least ${GROUP_HEALTH_CONFIG.MIN_HEALTH_SCORE}/100. It's currently ${healthScore}.`,
+            ruleId: ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT,
+            riskSeverity: "medium",
+          };
+        }
+
         const { data: member } = await supabase
           .from("group_members")
           .select("total_contributions_made, total_contributions_missed")
@@ -326,28 +471,42 @@ export async function enforceRules(
       }
     }
 
-    // ── Rule 4: Group join — CBN tier must support the contribution amount ───────
-    // Payout is exempt — it's an internal wallet-to-wallet move inside CHiUBA.
-    // Only the contribution (money leaving user's wallet) is CBN-regulated at join time.
-    if (action === "group_join" && amount > 0) {
-      const kycTier = await getUserKycTier(userId);
-      const effectiveTier = CBN_LIMITS[kycTier] ? kycTier : 1;
-      const limits = CBN_LIMITS[effectiveTier];
-      if (amount > limits.dailyLimit) {
-        logBlock(userId, action, ENFORCEMENT_RULES.CBN_GROUP_JOIN_TIER, "high", eventId, groupId,
-          `Tier ${effectiveTier} daily limit ₦${limits.dailyLimit.toLocaleString()} < group contribution ₦${amount.toLocaleString()}`);
+    // ── Rule 4: Group join — MVP is open join, no trust-band or CBN-tier gate.
+    // CBN tier no longer applies here (same internal-ledger-movement reasoning
+    // as Rule 1 above — the old ENFORCEMENT_RULES.CBN_GROUP_JOIN_TIER check is
+    // removed). The only thing enforced at join is the flat, platform-wide
+    // "how many groups can one person be in" cap — real risk management for
+    // MVP is Group Health + Trust Engine monitoring + operational vetting of
+    // beta groups, not an automatic block at join time (see
+    // GROUP_HEALTH_CONFIG.ENFORCE_ON_ACTIVATION).
+    if (action === "group_join") {
+      const { count: activeCount } = await supabase
+        .from("group_members")
+        .select("id", { count: "exact", head: true })
+        .eq("user_id", userId)
+        .eq("status", "active");
+
+      if ((activeCount ?? 0) >= GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER) {
+        logBlock(userId, action, ENFORCEMENT_RULES.MAX_ACTIVE_GROUPS_EXCEEDED, "low", eventId, groupId,
+          `Already in ${activeCount} groups, max ${GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER}`);
         return {
           allowed: false,
-          decision: "block",
-          reason: `Your account (Tier ${effectiveTier}) cannot support this group's contribution of ₦${amount.toLocaleString()} per cycle. Your current daily limit is ₦${limits.dailyLimit.toLocaleString()}. Upgrade your KYC tier to join this group.`,
-          ruleId: ENFORCEMENT_RULES.CBN_GROUP_JOIN_TIER,
-          riskSeverity: "high",
+          decision: "restrict_action",
+          reason: `You're already in ${GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER} group(s), the current limit. Leave or complete one before joining another.`,
+          ruleId: ENFORCEMENT_RULES.MAX_ACTIVE_GROUPS_EXCEEDED,
+          riskSeverity: "low",
         };
       }
     }
 
     // ── Rule 5: Group activation — composition + health check ─────────────────
-    if (action === "group_activate" && groupId) {
+    // MVP: GROUP_HEALTH_CONFIG.ENFORCE_ON_ACTIVATION is false — Group Health
+    // keeps computing and storing a real score on every join/leave/
+    // leadership-change (triggerGroupHealth), it just doesn't block
+    // activation yet. Beta groups are manually vetted operationally instead.
+    // Flip the flag later to re-enable this exact check with no redesign —
+    // MIN_HEALTH_SCORE becomes the floor checkGroupComposition() enforces.
+    if (action === "group_activate" && groupId && GROUP_HEALTH_CONFIG.ENFORCE_ON_ACTIVATION) {
       const check = await checkGroupComposition(groupId);
       if (!check.passed) {
         logBlock(userId, action, ENFORCEMENT_RULES.GROUP_COMPOSITION, "high", eventId, groupId, check.reason);
@@ -388,41 +547,25 @@ async function checkGroupComposition(groupId: string): Promise<{ passed: boolean
 
   if (!group) return { passed: false, reason: "Group not found." };
 
-  // Health score must be above the unhealthy threshold
+  // Health score must be above the configured floor (see
+  // GROUP_HEALTH_CONFIG.MIN_HEALTH_SCORE — only reachable when
+  // ENFORCE_ON_ACTIVATION is true; MVP never calls this function today).
   const healthScore = group.group_health_score ?? 0;
-  if (healthScore < MIN_GROUP_HEALTH) {
+  if (healthScore < GROUP_HEALTH_CONFIG.MIN_HEALTH_SCORE) {
     return {
       passed: false,
       reason: `Group health score is too low (${healthScore}/100). Add more experienced members to improve the group composition before activating.`,
     };
   }
 
-  // Get member trust scores
-  const { data: members } = await supabase
-    .from("group_members")
-    .select("user_id, trust_score_at_join")
-    .eq("group_id", groupId)
-    .eq("status", "active");
+  // Item 8: one shared risk-categorisation implementation — reads the same
+  // getGroupComposition()/memberRiskCategory() groupHealth.ts's own scoring
+  // already uses, instead of re-fetching members/trust scores and
+  // re-bucketing them independently here.
+  const composition = await getGroupComposition(groupId);
+  if (!composition) return { passed: false, reason: "No active members found." };
 
-  if (!members || members.length === 0) return { passed: false, reason: "No active members found." };
-
-  const userIds = members.map(m => m.user_id);
-  const { data: trustRows } = await supabase
-    .from("trust_engine")
-    .select("user_id, chiuba_trust_score")
-    .in("user_id", userIds);
-
-  const trustMap = new Map<string, number>();
-  for (const row of (trustRows ?? [])) {
-    if (row.chiuba_trust_score !== null) trustMap.set(row.user_id, row.chiuba_trust_score);
-  }
-
-  let lowRiskCount = 0, highRiskCount = 0;
-  for (const member of members) {
-    const score = trustMap.get(member.user_id) ?? (member.trust_score_at_join ?? 0);
-    if (score >= 0.6) lowRiskCount++;        // Respected / Elder
-    else if (score < 0.4) highRiskCount++;   // Emerging / Known
-  }
+  const { lowCount: lowRiskCount, highCount: highRiskCount } = composition;
 
   if (lowRiskCount < MIN_LOW_RISK_MEMBERS) {
     return {
@@ -444,25 +587,23 @@ async function checkGroupComposition(groupId: string): Promise<{ passed: boolean
 // ── Payout order ranking ──────────────────────────────────────────────────────
 // The Rule Engine is the only component authorized to decide payout order —
 // Trust and Group Behavioral Intelligence are information providers, not
-// decision-makers (see CLAUDE.md's guiding principle). Combines three inputs,
-// none newly computed here — all three already exist and already run
-// nightly/continuously elsewhere:
-//   - trust_engine.chiuba_trust_score        (platform-wide trust)
+// decision-makers (see CLAUDE.md's guiding principle). Uses the one shared
+// ranking engine (payoutRanking.ts) every payout-order decision in the
+// codebase now goes through — no hardcoded weighted percentages (Payout
+// System item 4): Group Behaviour, Contribution Consistency, Completed
+// Contribution History, Trust Band (tie-breaker only), then earliest-
+// eligible-position (who joined this group first) as the final tie-break.
+// None of the inputs are newly computed here — they already exist and
+// already run nightly/continuously elsewhere:
 //   - group_behavior_metrics.group_behavior_score, lifetime window
-//     (commitment, cross-group consistency, social capital — groupBehavior.ts)
-//   - this group's own contribution history  (group_members counters)
-// Weights are fixed and documented, same treatment as groupHealth.ts's
-// composition/performance split (60/40) — tunable here, not user-configurable.
-const PAYOUT_RANK_WEIGHT_TRUST           = 0.40;
-const PAYOUT_RANK_WEIGHT_GROUP_BEHAVIOR  = 0.35;
-const PAYOUT_RANK_WEIGHT_THIS_GROUP_HIST = 0.25;
-
-export type PayoutRankEntry = { userId: string; memberId: string; position: number; compositeScore: number };
+//   - this group's own contribution history (group_members counters)
+//   - trust_engine.chiuba_trust_score, resolved to a band for the tie-break
+export type PayoutRankEntry = { userId: string; memberId: string; position: number };
 
 export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[]> {
   const { data: members } = await supabase
     .from("group_members")
-    .select("id, user_id, total_contributions_made, total_contributions_missed")
+    .select("id, user_id, total_contributions_made, total_contributions_missed, joined_at")
     .eq("group_id", groupId)
     .eq("status", "active");
 
@@ -478,26 +619,25 @@ export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[
   const trustMap    = new Map((trustRes.data    ?? []).map(r => [r.user_id, r.chiuba_trust_score    ?? 0]));
   const behaviorMap = new Map((behaviorRes.data ?? []).map(r => [r.user_id, r.group_behavior_score  ?? 0]));
 
-  const ranked = members.map(m => {
-    const trust    = trustMap.get(m.user_id)    ?? 0;
-    const behavior = behaviorMap.get(m.user_id) ?? 0;
-
+  const ranked = rankByCriteria(members.map(m => {
     const totalAttempts = (m.total_contributions_made ?? 0) + (m.total_contributions_missed ?? 0);
     // Neutral 0.5 for a brand-new member with no history yet in this group —
     // same "hasn't proven or failed yet" convention groupHealth.ts uses.
-    const thisGroupHistory = totalAttempts > 0
+    const contributionConsistency = totalAttempts > 0
       ? (m.total_contributions_made ?? 0) / totalAttempts
       : 0.5;
 
-    const compositeScore =
-      trust           * PAYOUT_RANK_WEIGHT_TRUST +
-      behavior        * PAYOUT_RANK_WEIGHT_GROUP_BEHAVIOR +
-      thisGroupHistory * PAYOUT_RANK_WEIGHT_THIS_GROUP_HIST;
-
-    return { userId: m.user_id, memberId: m.id, compositeScore };
-  });
-
-  ranked.sort((a, b) => b.compositeScore - a.compositeScore);
+    return {
+      entity: { userId: m.user_id, memberId: m.id },
+      criteria: payoutRankCriteria({
+        groupBehaviorScore: behaviorMap.get(m.user_id) ?? 0,
+        contributionConsistency,
+        completedContributionHistory: m.total_contributions_made ?? 0,
+        trustBand: scoreToBand(trustMap.get(m.user_id) ?? 0),
+        earliestTiebreakMs: m.joined_at ? new Date(m.joined_at).getTime() : Date.now(),
+      }),
+    };
+  }));
 
   return ranked.map((r, idx) => ({ ...r, position: idx + 1 }));
 }

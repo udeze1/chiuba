@@ -20,12 +20,12 @@ export function ResolvedRecipientCard({ initials, name, subtitle }: Props) {
     <FadeIn>
       <View
         style={{
-          backgroundColor: tokens.card,
+          backgroundColor: tokens.surface,
           borderRadius: radius.md,
-          paddingHorizontal: spacing.base,
-          paddingVertical: spacing.md,
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.base,
           borderWidth: 1,
-          borderColor: tokens.border,
+          borderColor: `${tokens.textSecondary}33`,
           flexDirection: "row",
           alignItems: "center",
         }}

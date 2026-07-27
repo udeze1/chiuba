@@ -1,6 +1,8 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 import { removeDefaultingMember } from "./groupMembership";
+import { triggerGroupHealth } from "./groupHealth";
+import { triggerGroupBehavior } from "./groupBehavior";
 
 // ── Group Savings — cycle schedule ────────────────────────────────────────────
 // The calendar/schedule backbone. group_cycles rows are generated in full at
@@ -104,8 +106,9 @@ export async function openCycle(groupId: string, cycleNumber: number): Promise<v
 
 // ── Rewards / badges (non-monetary) ───────────────────────────────────────────
 // No new scoring system — group_milestones is a durable record of what
-// already unlocked a privilege via the existing Trust gates
-// (MIN_SCORE_GROUP_CREATE, MIN_SCORE_EARLY_PAYOUT). idempotent per
+// already unlocked a privilege via the existing Trust gates (rules.ts's
+// group_create trust-score check, and its early_payout rule reading
+// trust_engine.early_payout directly). idempotent per
 // (user, group, milestone_type) so a badge is only ever awarded once.
 export async function awardMilestone(params: {
   userId: string;
@@ -211,6 +214,16 @@ export async function runMissedContributionDetection(): Promise<{ success: boole
           aggregateType: "user",
           payload: { groupId: group.id, groupName: group.name, cycle: currentCycle },
           source: "groupCycles",
+        });
+
+        // Immediate Trust Engine recalculation (Item 5) — a miss shouldn't
+        // sit stale until the nightly batch; the nightly run stays as a
+        // reconciliation pass on top of this.
+        triggerGroupHealth(group.id).catch(err => {
+          console.error("[GROUP_HEALTH] missed-contribution trigger failed:", (err as Error).message);
+        });
+        triggerGroupBehavior(row.user_id).catch(err => {
+          console.error("[GROUP_BEHAVIOR] missed-contribution trigger failed:", (err as Error).message);
         });
 
         if (newMissCount >= CONSECUTIVE_MISSES_BEFORE_REMOVAL) {

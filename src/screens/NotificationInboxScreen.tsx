@@ -399,7 +399,7 @@ export function NotificationInboxScreen({
       ) : (
         <ScrollView
           showsVerticalScrollIndicator={false}
-          style={{ backgroundColor: tokens.surface }}
+          style={{ flex: 1, backgroundColor: tokens.surface }}
           onScroll={handleScroll}
           scrollEventThrottle={200}
         >

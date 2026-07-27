@@ -9,7 +9,6 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
-import { CASHBACK_BALANCE, WALLET_BALANCE_BILLS } from "../../data/billsData";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 
@@ -25,6 +24,11 @@ interface PaymentModalProps {
   amount: number;
   details: PaymentDetail[];
   cashback: number;
+  cashbackBalance?: number;
+  // Real wallet balance (GET /wallet/balance) — replaces the hardcoded
+  // WALLET_BALANCE_BILLS mock every caller used to show here regardless of
+  // the user's actual balance. `null` while still loading.
+  balance: number | null;
   submitting?: boolean;
 }
 
@@ -35,11 +39,14 @@ export function PaymentModal({
   amount,
   details,
   cashback,
+  cashbackBalance = 0,
+  balance,
   submitting = false,
 }: PaymentModalProps) {
   const { tokens } = useTheme();
   const [useCashback, setUseCashback] = useState(true);
   const hasCashback = cashback > 0;
+  const insufficientBalance = balance != null && amount > balance;
 
   return (
     <Modal
@@ -94,7 +101,7 @@ export function PaymentModal({
                     Use Cashback
                   </Text>
                   <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>
-                    ₦{CASHBACK_BALANCE.toFixed(2)} available
+                    ₦{cashbackBalance.toFixed(2)} available
                   </Text>
                 </View>
                 <Switch
@@ -113,33 +120,58 @@ export function PaymentModal({
           <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 12 }]}>
             Payment Method
           </Text>
-          <View className="flex-row items-center rounded-2xl p-5" style={{ backgroundColor: tokens.card, borderWidth: 2, borderColor: tokens.border }}>
-            <Ionicons name="wallet" size={24} color={tokens.primary} />
+          <View
+            className="flex-row items-center rounded-2xl p-5"
+            style={{
+              backgroundColor: tokens.card,
+              borderWidth: 2,
+              borderColor: insufficientBalance ? tokens.error : tokens.border,
+            }}
+          >
+            <Ionicons name="wallet" size={24} color={insufficientBalance ? tokens.error : tokens.primary} />
             <View className="flex-1 ml-4">
               <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
                 Available Balance
               </Text>
               <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>
-                ₦{WALLET_BALANCE_BILLS.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+                {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </Text>
             </View>
-            <Ionicons name="checkmark-circle" size={28} color={tokens.primary} />
+            {balance == null ? (
+              <ActivityIndicator color={tokens.textSecondary} />
+            ) : insufficientBalance ? (
+              <Ionicons name="alert-circle" size={28} color={tokens.error} />
+            ) : (
+              <Ionicons name="checkmark-circle" size={28} color={tokens.primary} />
+            )}
           </View>
+
+          {insufficientBalance && (
+            <Text style={[typography.secondaryBody, { color: tokens.error, marginTop: 10 }]}>
+              This amount is more than your available balance. Top up your wallet to continue.
+            </Text>
+          )}
         </ScrollView>
 
         <View className="px-6 pb-10 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
           <TouchableOpacity
             className="rounded-full py-5 items-center"
             onPress={onPay}
-            disabled={submitting}
+            disabled={submitting || insufficientBalance}
             activeOpacity={0.8}
-            style={{ backgroundColor: tokens.primary, opacity: submitting ? 0.7 : 1, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
+            style={{
+              backgroundColor: insufficientBalance ? tokens.disabled : tokens.primary,
+              opacity: submitting ? 0.7 : 1,
+              ...(insufficientBalance ? {} : { shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }),
+            }}
           >
             {submitting ? (
               <ActivityIndicator color={tokens.onPrimary} />
             ) : (
-              <Text style={[typography.sectionTitle, { color: tokens.onPrimary }]}>
-                Pay ₦{amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
+              <Text style={[typography.sectionTitle, { color: insufficientBalance ? tokens.textSecondary : tokens.onPrimary }]}>
+                {insufficientBalance
+                  ? "Insufficient Balance"
+                  : `Pay ₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </Text>
             )}
           </TouchableOpacity>

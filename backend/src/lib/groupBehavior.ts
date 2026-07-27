@@ -119,10 +119,14 @@ async function computeForWindow(
   const contributionTimingScore = Math.min(1, successRate * 0.70 + streakBonus * 0.30);
 
   // ── Position (NULL-safe) ────────────────────────────────────────────────────
-  const orderedMemberships = activeMemberships.filter(m => {
-    const group = groupMap.get(m.group_id);
-    return group?.payout_order_type === "automatic" && m.payout_position !== null;
-  });
+  // payout_order_type no longer distinguishes anything (Payout System item
+  // 3 — manual order no longer exists as a real behavior; every group's
+  // schedule, including any pre-existing group still labeled 'manual', gets
+  // real positions from the same activation-time ranking). Checking
+  // payout_position directly is both sufficient and correct now — the old
+  // payout_order_type condition would have silently excluded a legacy
+  // 'manual' group's members from real position data they actually have.
+  const orderedMemberships = activeMemberships.filter(m => m.payout_position !== null);
 
   let earlyPositions   = 0;
   let latePositions    = 0;

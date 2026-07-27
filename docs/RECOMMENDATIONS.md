@@ -26,6 +26,22 @@ that would need to be satisfied before it could be built.
 
 ## Open Recommendations
 
+### R-036 — Delete the orphaned Storage object when a user removes their avatar
+
+- **Source:** Profile & Settings Production Pass, 2026-07-22/23
+- **Priority:** Low — no correctness or security impact, purely storage hygiene.
+- **Rationale:** `DELETE /auth/avatar` clears `profiles.profile_image_url` but deliberately leaves the underlying file in the `avatars` Storage bucket in place, to keep the endpoint simple and fast (no extra Storage round-trip on the hot delete path). Avatar files are capped at 3MB and every upload gets a fresh timestamped path, so orphaned files accumulate slowly and cheaply, never overwrite anything, and are trivially identifiable later (any object not referenced by the current `profile_image_url` of the user whose folder it's in).
+- **Expected benefit:** Slightly lower Storage usage over time; not currently worth the added latency on every avatar removal.
+- **Dependencies:** None — a small scheduled cleanup job (in the style of the existing `scheduler.ts` jobs) reading `avatars/{userId}/*` and comparing against `profiles.profile_image_url` would close this whenever it's prioritized.
+
+### R-035 — Import the brand mark's `.svg` directly via `react-native-svg-transformer` instead of hand-syncing path data
+
+- **Source:** Splash Screen + CHiUBA brand mark, 2026-07-22
+- **Priority:** Low — the current setup works correctly today; this is a maintainability improvement, not a fix.
+- **Rationale:** `assets/branding/chiuba-logo.svg` (the portable design/export asset) and `src/components/branding/ChiubaLogoMark.tsx` (the real in-app renderer) currently carry the same path data in two places, kept in sync by hand — there's no SVG-to-component build step in this project. `react-native-svg-transformer` would let the app `import Logo from '../../assets/branding/chiuba-logo.svg'` directly and render it as a component, eliminating the duplication, at the cost of a Metro config change (a new transformer + resolver entry in `metro.config.js`) that touches every `.svg` import project-wide, not just this one file.
+- **Expected benefit:** One source of truth for the mark's geometry — a future edit to the logo can't silently drift between the exported asset and what the app actually renders.
+- **Dependencies:** None technically, but touches shared Metro config — worth doing as its own small, isolated pass rather than a side effect of an unrelated task, per this file's own stated purpose.
+
 ### 🟢 HIGHEST PRIORITY — SYSTEM INTEGRATION & INTELLIGENCE VERIFICATION SUITE (POST-BACKEND FREEZE)
 
 - **Ref:** R-008 (kept for stable cross-reference — relocated to the top of this file and retitled per explicit user instruction, 2026-07-20, during the Intelligence History & Reproducibility Hardening pass. Content below is unchanged from its original write-up, plus one addition noted at the end.)
@@ -288,7 +304,29 @@ that would need to be satisfied before it could be built.
 
 ---
 
+### R-032 — Recent/saved billers for Electricity, TV, Betting, and Bills
+
+- **Source:** Frontend Production UX Review — Bills & Utilities, 2026-07-22
+- **Priority:** Low
+- **Rationale:** UX research into OPay/PalmPay/Moniepoint-class bill payment flows found "recent billers" (tappable chips for a previously-used meter/smartcard/betting account, skipping straight to amount entry) as a real, common convention for repeat payments. `GET /wallet/transactions` already exists and returns transaction metadata that could plausibly be filtered client-side by `transaction_type`/`billType` to derive this without any backend change — but wasn't attempted in this pass, to keep scope bounded to the 4 named screens' core redesign rather than adding a new derived-data feature on top.
+- **Expected benefit:** Meaningfully faster repeat payments (the dominant real-world usage pattern for these categories) — matching the research's finding that this is one of the highest-leverage UX conventions in this space.
+- **Dependencies:** None technically (existing endpoint, frontend-only work) — needs its own scoped pass to confirm the transaction metadata shape actually supports clean client-side derivation before committing to it.
+
+### R-033 — Real customer/meter/account-holder verification before payment
+
+- **Source:** Frontend Production UX Review — Bills & Utilities, 2026-07-22
+- **Priority:** Medium (real trust/safety gap, but genuinely blocked, not an oversight)
+- **Rationale:** Every production bill-payment flow researched (OPay, PalmPay, Quickteller, and the underlying VTpass-class rails they run on) verifies the meter/smartcard/betting-account number against the provider **before** payment and displays the real customer name back to the user as a confirmation ("Paying for: [Name]") — explicitly to prevent sending money to the wrong, unrecoverable destination. CHiUBA's backend has no such verification endpoint — `POST /utilities/bill` accepts `customerId`/`customerName` as freeform client-supplied fields with no server-side lookup against a real DISCO/cable/betting provider database (confirmed by reading the route directly; explicitly out of scope to add in this frontend-only pass per this task's own instructions). The redesigned screens are honest about this instead of faking it: no fabricated "Verifying…" spinner, no invented customer name — just a plain reminder that the payment can't be reversed, asking the user to double-check the number themselves.
+- **Expected benefit:** Matches the single most consistent safety pattern across every real competitor in this exact product category — meaningfully reduces "sent to the wrong meter/account" support cases.
+- **Dependencies:** Genuinely blocked on a real backend capability (a provider verification/lookup integration per bill category) that doesn't exist yet — not a frontend gap, and not something to fake with a client-side-only "spinner that always succeeds," which would be exactly the mock-like experience this review was asked to remove, not add.
+
+---
+
 ## Implemented Recommendations
+
+### R-034 — Wire the real wallet balance into `BalanceCard`, `ChiubaTransferScreen`, and `OtherBankTransferScreen` — Done 2026-07-22
+
+Completed as its own scoped pass, exactly as this recommendation's own "Dependencies" note asked for. `BalanceCard.tsx` (Home screen), `ChiubaTransferScreen.tsx`, and `OtherBankTransferScreen.tsx` now call the existing `useWalletBalance()` hook instead of reading `mockData.ts`'s hardcoded `USER_BALANCE`; the two transfer screens' client-side sufficient-funds check (`numAmount > balance`) now runs against the real live balance instead of a static ₦245,600 (the backend's own ledger-level check was never affected either way — this was a display/UX-validation bug, not a money-safety one). `USER_BALANCE` itself removed from `mockData.ts` as dead code once its last reader was migrated. See CLAUDE.md's crash-recovery/frontend-wiring entry for full detail and live verification.
 
 ### R-017 — Wire `NotificationInboxScreen` to real backend data — Done 2026-07-21
 

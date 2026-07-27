@@ -3,6 +3,7 @@ import { View, Text, TouchableOpacity, ScrollView, Alert, ActivityIndicator } fr
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { UserAvatar } from "../../components/UserAvatar";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
@@ -16,6 +17,7 @@ type GroupInvite = {
   contributionAmount: number;
   frequency: string;
   invitedByName: string;
+  invitedByAvatarUrl: string | null;
 };
 
 function InviteCard({
@@ -47,9 +49,14 @@ function InviteCard({
       <Text style={[typography.secondaryBody, { marginBottom: 4, color: tokens.primaryDark }]}>
         ₦{invite.contributionAmount.toLocaleString()} / {invite.frequency}
       </Text>
-      <Text style={[typography.secondaryBody, { marginBottom: 16, color: tokens.textSecondary }]}>
-        Invited by {invite.invitedByName}
-      </Text>
+      <View className="flex-row items-center" style={{ marginBottom: 16 }}>
+        <View className="mr-2">
+          <UserAvatar name={invite.invitedByName} photoUrl={invite.invitedByAvatarUrl} size={22} />
+        </View>
+        <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
+          Invited by {invite.invitedByName}
+        </Text>
+      </View>
 
       <View className="flex-row" style={{ gap: 10 }}>
         <TouchableOpacity

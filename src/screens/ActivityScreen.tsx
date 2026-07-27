@@ -9,7 +9,7 @@ import { typography } from "../theme/typography";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { CATEGORY_FILTERS, STATUS_FILTERS, categoryVisual, formatNaira, STATUS_VISUAL } from "../lib/statementDisplay";
 
-type StatementEntry = {
+export type StatementEntry = {
   id: string;
   transactionId: string;
   reference: string | null;
@@ -40,7 +40,7 @@ const MONTH_NAMES = [
 
 const MAX_MONTHS_BACK = 36; // hard safety cap on how far infinite scroll will walk
 
-function buildDetailsParams(entry: StatementEntry): RootStackParamList["TransactionDetails"] {
+export function buildDetailsParams(entry: StatementEntry): RootStackParamList["TransactionDetails"] {
   return {
     transactionId: entry.transactionId,
     reference: entry.reference,

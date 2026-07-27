@@ -1,8 +1,11 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 
-// chiuba_trust_score is 0-1. Map to risk category for group composition.
-function memberRiskCategory(score: number): "low" | "medium" | "high" {
+// chiuba_trust_score is 0-1. Map to risk category for group composition —
+// the one shared bucketing function (Contribution & Group Rules item 8):
+// both this file's own composition scoring and rules.ts's checkGroupComposition
+// (group-activation gate) consume this instead of each keeping its own copy.
+export function memberRiskCategory(score: number): "low" | "medium" | "high" {
   if (score >= 0.6) return "low";    // Respected / Elder
   if (score >= 0.4) return "medium"; // Trusted
   return "high";                      // Emerging / Known

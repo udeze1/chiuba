@@ -14,8 +14,12 @@ type Props = {
   onLayout?: (e: LayoutChangeEvent) => void;
 };
 
-// The hero amount field — the one input allowed to stay visually dominant
-// (typography.display) while everything around it gets slimmer.
+// The amount field — per the approved Transfer screen mockups this no
+// longer stands out as an oversized "hero" field; it reads at the same
+// visual weight as every other field on the screen (account number,
+// narration), with just the static currency symbol ahead of it. No
+// separate "Amount" caption above — the field's own placeholder ("Amount")
+// serves that role, matching the mockups exactly.
 export function AmountInputCard({
   value,
   onChangeText,
@@ -29,18 +33,16 @@ export function AmountInputCard({
 
   return (
     <FormCard onLayout={onLayout}>
-      <Text style={[typography.label, { fontSize: 12, fontWeight: "500", color: tokens.textSecondary, marginBottom: 3 }]}>
-        Amount
-      </Text>
       <View style={{ flexDirection: "row", alignItems: "center" }}>
-        <Text style={[typography.display, { fontSize: 20, lineHeight: 25, color: tokens.textSecondary, marginRight: 4 }]}>
+        <Text style={[typography.cardTitle, { fontSize: 16, fontWeight: "500", color: tokens.textSecondary, marginRight: 6 }]}>
           {currencySymbol}
         </Text>
         <TextInput
           ref={inputRef}
-          style={[typography.display, { flex: 1, fontSize: 28, lineHeight: 33, color: tokens.textPrimary, padding: 0 }]}
-          placeholder="0.00"
-          placeholderTextColor={`${tokens.textSecondary}80`}
+          accessibilityLabel="Amount"
+          style={[typography.cardTitle, { flex: 1, fontSize: 16, fontWeight: "500", lineHeight: 20, color: tokens.textPrimary, padding: 0 }]}
+          placeholder="Amount"
+          placeholderTextColor={`${tokens.textSecondary}CC`}
           value={value}
           onChangeText={onChangeText}
           keyboardType="numeric"

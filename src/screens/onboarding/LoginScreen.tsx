@@ -9,9 +9,15 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as LocalAuthentication from "expo-local-authentication";
 import type { RootStackScreenProps } from "../../navigation/types";
-import { verifyPin as verifyStoredPin, getSession } from "../../lib/session";
+import { verifyPin as verifyStoredPin, getSession, isBiometricLoginEnabled } from "../../lib/session";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+
+function maskPhone(phone: string): string {
+  const digits = phone.replace(/\D/g, "");
+  if (digits.length < 7) return phone;
+  return `${digits.slice(0, 4)} **** ${digits.slice(-3)}`;
+}
 
 const PIN_LENGTH = 4;
 
@@ -29,13 +35,18 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
   const [shake, setShake] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricType, setBiometricType] = useState<"face" | "fingerprint" | null>(null);
+  const [phone, setPhone] = useState<string | null>(null);
 
   useEffect(() => {
     checkBiometric();
+    getSession().then((session) => setPhone(session?.phone ?? null));
   }, []);
 
   async function checkBiometric() {
     try {
+      const userEnabled = await isBiometricLoginEnabled();
+      if (!userEnabled) return; // user turned this off in Security settings — don't offer it at all
+
       const compatible = await LocalAuthentication.hasHardwareAsync();
       const enrolled = await LocalAuthentication.isEnrolledAsync();
       if (compatible && enrolled) {
@@ -139,9 +150,11 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
           <Text style={[typography.display, { fontSize: 26, lineHeight: 32, color: tokens.primaryDark }]}>
             Welcome back
           </Text>
-          <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 6 }]}>
-            Emeka · 0801 **** 678
-          </Text>
+          {phone && (
+            <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 6 }]}>
+              {maskPhone(phone)}
+            </Text>
+          )}
         </View>
 
         {/* PIN dots */}

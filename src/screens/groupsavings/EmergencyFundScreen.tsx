@@ -99,7 +99,7 @@ export function EmergencyFundScreen({
           </Text>
         </View>
       ) : (
-        <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
+        <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
           <View style={{ backgroundColor: tokens.surface, alignItems: "center", paddingTop: 36, paddingBottom: 36, marginBottom: 16 }}>
             <View style={{ width: 72, height: 72, borderRadius: 36, backgroundColor: tokens.card, alignItems: "center", justifyContent: "center", marginBottom: 20 }}>
               <Ionicons name="shield-outline" size={34} color={tokens.primary} />

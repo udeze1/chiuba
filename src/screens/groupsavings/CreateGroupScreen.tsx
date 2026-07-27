@@ -24,6 +24,10 @@ import { apiRequest, ApiError } from "../../lib/apiClient";
 const AMOUNT_PRESETS = [5000, 10000, 20000];
 const MIN_MEMBERS = 5;
 const MAX_MEMBERS = 20;
+// Mirrors backend/src/config/groupSavingsConfig.ts's MIN_GROUP_CONTRIBUTION —
+// the backend is the real enforcement point; this only keeps the button's
+// enabled state (and the helper text below) from silently disagreeing with it.
+const MIN_CONTRIBUTION_AMOUNT = 500;
 
 type Frequency = "daily" | "weekly" | "biweekly" | "monthly";
 const FREQUENCY_OPTIONS: { value: Frequency; label: string }[] = [
@@ -75,7 +79,12 @@ function GroupSizeSlider({ value, onChange, tokens }: { value: number; onChange:
     () =>
       PanResponder.create({
         onStartShouldSetPanResponder: () => true,
-        onMoveShouldSetPanResponder: () => true,
+        // Only claim the gesture once horizontal intent is clear — a touch
+        // that starts on the track but moves mostly vertically (someone
+        // trying to scroll the screen, since this slider sits inside a
+        // ScrollView) should pass through to the parent instead of getting
+        // stuck here.
+        onMoveShouldSetPanResponder: (_evt, gesture) => Math.abs(gesture.dx) > Math.abs(gesture.dy),
         onPanResponderMove: (_evt, gesture) => {
           if (trackWidth.current === 0) return;
           const x = gesture.moveX - gesture.x0 + valueToX(value);
@@ -173,7 +182,7 @@ export function CreateGroupScreen({
     ? parseInt(customAmount.replace(/,/g, ""), 10) || 0
     : selectedPreset ?? 0;
 
-  const canSubmit = name.trim().length > 0 && location.trim().length > 0 && contributionAmount >= 100 && !submitting;
+  const canSubmit = name.trim().length > 0 && location.trim().length > 0 && contributionAmount >= MIN_CONTRIBUTION_AMOUNT && !submitting;
 
   async function handleCreate() {
     if (!canSubmit) return;
@@ -216,7 +225,7 @@ export function CreateGroupScreen({
         <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>Create Ajo Group</Text>
       </View>
 
-      <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
+      <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
         <Text style={[typography.body, { color: tokens.textSecondary, marginBottom: 24, lineHeight: 22 }]}>
           Set up your rotational ajo group. Invite people you know and trust.
         </Text>
@@ -302,7 +311,7 @@ export function CreateGroupScreen({
             }]}
           />
         )}
-        <HelperText tokens={tokens}>Everyone contributes the same amount</HelperText>
+        <HelperText tokens={tokens}>{`Everyone contributes the same amount. Minimum ₦${MIN_CONTRIBUTION_AMOUNT.toLocaleString()} per cycle.`}</HelperText>
 
         <FieldLabel tokens={tokens}>How often?</FieldLabel>
         <View className="flex-row items-center" style={{ flexWrap: "wrap", gap: 20, marginBottom: 24 }}>

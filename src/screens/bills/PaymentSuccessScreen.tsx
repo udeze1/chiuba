@@ -42,6 +42,7 @@ export function PaymentSuccessScreen({
     amount,
     cashbackEarned,
     newBalance,
+    reference,
   } = route.params;
 
   const scaleAnim = useRef(new Animated.Value(0)).current;
@@ -97,12 +98,14 @@ export function PaymentSuccessScreen({
               value={`₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               tokens={tokens}
             />
-            <DetailRow
-              label="Cashback Earned"
-              value={`+₦${cashbackEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
-              valueColor={tokens.primary}
-              tokens={tokens}
-            />
+            {cashbackEarned > 0 && (
+              <DetailRow
+                label="Cashback Earned"
+                value={`+₦${cashbackEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                valueColor={tokens.primary}
+                tokens={tokens}
+              />
+            )}
             <DetailRow
               label="New Balance"
               value={`₦${newBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
@@ -142,10 +145,12 @@ export function PaymentSuccessScreen({
               fields: [
                 { label: recipientLabel, value: recipientValue },
                 { label: "Amount", value: `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}` },
-                { label: "Cashback earned", value: `+₦${cashbackEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`, valueColor: "#07B33B" },
+                ...(cashbackEarned > 0
+                  ? [{ label: "Cashback earned", value: `+₦${cashbackEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`, valueColor: "#07B33B" }]
+                  : []),
                 { label: "New balance", value: `₦${newBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}` },
               ],
-              reference: "CHB" + Math.random().toString(36).substring(2, 12).toUpperCase(),
+              reference,
               timestamp: new Date().toLocaleString("en-NG", { dateStyle: "medium", timeStyle: "short" }),
             })
           }

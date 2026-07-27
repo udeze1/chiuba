@@ -1,7 +1,11 @@
 import { View, Text, TouchableOpacity } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useState } from "react";
-import { formatNaira, USER_BALANCE } from "../data/mockData";
+import { useNavigation } from "@react-navigation/native";
+import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
+import type { RootStackParamList } from "../navigation/types";
+import { formatNaira } from "../data/mockData";
+import { useWalletBalance } from "../hooks/useWalletBalance";
 import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
 
@@ -13,6 +17,8 @@ type BalanceCardProps = {
 export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardProps) {
   const [hidden, setHidden] = useState(false);
   const { tokens } = useTheme();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { balance } = useWalletBalance();
 
   return (
     <View
@@ -49,12 +55,14 @@ export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardPro
           },
         ]}
       >
-        {hidden ? "••••••" : formatNaira(USER_BALANCE)}
+        {hidden ? "••••••" : balance == null ? "Loading…" : formatNaira(balance)}
       </Text>
 
       {!compact && (
         <View className="flex-row items-center gap-3 mt-5">
           <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={() => navigation.navigate("AddMoney")}
             className="flex-1 flex-row items-center justify-center rounded-full py-3.5"
             style={{ backgroundColor: `${tokens.onPrimary}33` }}
           >
@@ -62,6 +70,8 @@ export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardPro
             <Text style={[typography.button, { color: tokens.onPrimary, marginLeft: 6 }]}>Add Money</Text>
           </TouchableOpacity>
           <TouchableOpacity
+            activeOpacity={0.8}
+            onPress={() => navigation.navigate("ChiubaTransfer", {})}
             className="flex-1 flex-row items-center justify-center rounded-full py-3.5"
             style={{ backgroundColor: `${tokens.onPrimary}33` }}
           >

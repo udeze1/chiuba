@@ -52,7 +52,10 @@ export const transferLimiter = rateLimit({
 
 // ── Group payout rate limit — per USER ────────────────────────────────────────
 // Spec: "group payouts: max 1/10 min"
-// One payout trigger per group per 10 minutes prevents double-payout race conditions.
+// No longer applied to any live route — payouts are fully system-driven now
+// (Payout System item 1), there's no leader-triggered endpoint left to rate
+// limit. Kept defined rather than deleted in case a future admin-triggered
+// manual-override endpoint needs the exact same policy.
 export const groupPayoutLimiter = rateLimit({
   windowMs:     10 * 60 * 1000,
   max:          1,
@@ -60,6 +63,21 @@ export const groupPayoutLimiter = rateLimit({
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Group payout rate limit exceeded. Only 1 payout per 10 minutes." },
+});
+
+// ── Paid Early Access purchase rate limit — per USER ──────────────────────────
+// Payout System item 6: same protection real payouts already have —
+// prevents duplicate requests / spam against the mark-paid endpoint. The
+// unique (group_id, cycle_number, member_id) DB constraint already stops a
+// true duplicate insert; this stops rapid repeated attempts from even
+// reaching that far.
+export const earlyAccessLimiter = rateLimit({
+  windowMs:     10 * 60 * 1000,
+  max:          1,
+  keyGenerator: userKey,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Early access request rate limit exceeded. Only 1 request per 10 minutes." },
 });
 
 // ── Statement generation — per USER ───────────────────────────────────────────

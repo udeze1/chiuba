@@ -13,6 +13,10 @@ type Props = {
 // unit of the app-wide compact form system (src/theme/spacing.ts tokens),
 // replacing the ad hoc "backgroundColor/borderRadius/padding/borderWidth"
 // object that used to be copy-pasted into every input's wrapping View.
+// Styled to match the approved Transfer screen mockups (its only consumers,
+// LabeledInputCard/AmountInputCard, are themselves only used by the two
+// transfer screens) — a plain white field with a light neutral border,
+// rather than CHiUBA's green-tinted card treatment, per the mockups.
 export function FormCard({ children, style, onLayout }: Props) {
   const { tokens } = useTheme();
 
@@ -21,12 +25,12 @@ export function FormCard({ children, style, onLayout }: Props) {
       onLayout={onLayout}
       style={[
         {
-          backgroundColor: tokens.card,
+          backgroundColor: tokens.surface,
           borderRadius: radius.md,
           borderWidth: 1,
-          borderColor: tokens.border,
-          paddingHorizontal: spacing.base,
-          paddingVertical: spacing.md - 2,
+          borderColor: `${tokens.textSecondary}33`,
+          paddingHorizontal: spacing.lg,
+          paddingVertical: spacing.base,
         },
         style,
       ]}

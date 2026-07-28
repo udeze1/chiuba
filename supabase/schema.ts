@@ -51,6 +51,8 @@ export type Database = {
           label: string | null
           owner_id: string | null
           owner_type: Database["public"]["Enums"]["account_owner_type"]
+          provider: string | null
+          provider_reference: string | null
           updated_at: string | null
         }
         Insert: {
@@ -64,6 +66,8 @@ export type Database = {
           label?: string | null
           owner_id?: string | null
           owner_type: Database["public"]["Enums"]["account_owner_type"]
+          provider?: string | null
+          provider_reference?: string | null
           updated_at?: string | null
         }
         Update: {
@@ -77,6 +81,8 @@ export type Database = {
           label?: string | null
           owner_id?: string | null
           owner_type?: Database["public"]["Enums"]["account_owner_type"]
+          provider?: string | null
+          provider_reference?: string | null
           updated_at?: string | null
         }
         Relationships: []
@@ -379,6 +385,7 @@ export type Database = {
           id: string
           idempotency_key: string | null
           inflow_stability: number | null
+          inputs_snapshot: Json | null
           is_cold_start: boolean | null
           last_decay_applied_at: string | null
           last_recovery_at: string | null
@@ -433,6 +440,7 @@ export type Database = {
           id?: string
           idempotency_key?: string | null
           inflow_stability?: number | null
+          inputs_snapshot?: Json | null
           is_cold_start?: boolean | null
           last_decay_applied_at?: string | null
           last_recovery_at?: string | null
@@ -487,6 +495,7 @@ export type Database = {
           id?: string
           idempotency_key?: string | null
           inflow_stability?: number | null
+          inputs_snapshot?: Json | null
           is_cold_start?: boolean | null
           last_decay_applied_at?: string | null
           last_recovery_at?: string | null
@@ -515,6 +524,192 @@ export type Database = {
             | null
           updated_at?: string | null
           user_id?: string
+          volatility_index?: number | null
+          volatility_score?: number | null
+          window_end?: string
+          window_start?: string
+          window_type?: Database["public"]["Enums"]["window_type"]
+        }
+        Relationships: []
+      }
+      behavioral_metrics_history: {
+        Row: {
+          activity_frequency_score: number | null
+          behavioral_class:
+            | Database["public"]["Enums"]["behavioral_class_type"]
+            | null
+          behavioral_variance: number | null
+          change_reason: string | null
+          changed_by_job: string | null
+          classification_confidence: number | null
+          classified_at: string | null
+          cold_start_cleared_at: string | null
+          consistency_score: number | null
+          created_at: string | null
+          current_streak: number | null
+          decay_factor_applied: number | null
+          decayed_behavior_score: number | null
+          equilibrium_index: number | null
+          failure_ratio: number | null
+          group_id: string | null
+          history_id: string
+          history_recorded_at: string
+          id: string
+          idempotency_key: string | null
+          inflow_stability: number | null
+          inputs_snapshot: Json | null
+          is_cold_start: boolean | null
+          last_decay_applied_at: string | null
+          last_recovery_at: string | null
+          last_signal_at: string | null
+          longest_streak: number | null
+          minimum_signals_reached: boolean | null
+          outflow_consistency: number | null
+          participation_frequency: number | null
+          post_failure_stability: number | null
+          predictability_score: number | null
+          product_context: Database["public"]["Enums"]["product_context_type"]
+          ratio_trend: Database["public"]["Enums"]["ratio_trend_type"] | null
+          recency_weighted_score: number | null
+          recovery_ratio: number | null
+          recovery_score: number | null
+          recovery_velocity: number | null
+          schedule_stability: number | null
+          signals_processed: number | null
+          stability_score: number | null
+          streak_broken_at: string | null
+          streak_strength: number | null
+          success_ratio: number | null
+          timing_variance: number | null
+          transaction_frequency_band:
+            | Database["public"]["Enums"]["frequency_band_type"]
+            | null
+          updated_at: string | null
+          user_id: string
+          valid_from: string
+          valid_to: string
+          volatility_index: number | null
+          volatility_score: number | null
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Insert: {
+          activity_frequency_score?: number | null
+          behavioral_class?:
+            | Database["public"]["Enums"]["behavioral_class_type"]
+            | null
+          behavioral_variance?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          classification_confidence?: number | null
+          classified_at?: string | null
+          cold_start_cleared_at?: string | null
+          consistency_score?: number | null
+          created_at?: string | null
+          current_streak?: number | null
+          decay_factor_applied?: number | null
+          decayed_behavior_score?: number | null
+          equilibrium_index?: number | null
+          failure_ratio?: number | null
+          group_id?: string | null
+          history_id?: string
+          history_recorded_at?: string
+          id: string
+          idempotency_key?: string | null
+          inflow_stability?: number | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean | null
+          last_decay_applied_at?: string | null
+          last_recovery_at?: string | null
+          last_signal_at?: string | null
+          longest_streak?: number | null
+          minimum_signals_reached?: boolean | null
+          outflow_consistency?: number | null
+          participation_frequency?: number | null
+          post_failure_stability?: number | null
+          predictability_score?: number | null
+          product_context: Database["public"]["Enums"]["product_context_type"]
+          ratio_trend?: Database["public"]["Enums"]["ratio_trend_type"] | null
+          recency_weighted_score?: number | null
+          recovery_ratio?: number | null
+          recovery_score?: number | null
+          recovery_velocity?: number | null
+          schedule_stability?: number | null
+          signals_processed?: number | null
+          stability_score?: number | null
+          streak_broken_at?: string | null
+          streak_strength?: number | null
+          success_ratio?: number | null
+          timing_variance?: number | null
+          transaction_frequency_band?:
+            | Database["public"]["Enums"]["frequency_band_type"]
+            | null
+          updated_at?: string | null
+          user_id: string
+          valid_from: string
+          valid_to: string
+          volatility_index?: number | null
+          volatility_score?: number | null
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Update: {
+          activity_frequency_score?: number | null
+          behavioral_class?:
+            | Database["public"]["Enums"]["behavioral_class_type"]
+            | null
+          behavioral_variance?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          classification_confidence?: number | null
+          classified_at?: string | null
+          cold_start_cleared_at?: string | null
+          consistency_score?: number | null
+          created_at?: string | null
+          current_streak?: number | null
+          decay_factor_applied?: number | null
+          decayed_behavior_score?: number | null
+          equilibrium_index?: number | null
+          failure_ratio?: number | null
+          group_id?: string | null
+          history_id?: string
+          history_recorded_at?: string
+          id?: string
+          idempotency_key?: string | null
+          inflow_stability?: number | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean | null
+          last_decay_applied_at?: string | null
+          last_recovery_at?: string | null
+          last_signal_at?: string | null
+          longest_streak?: number | null
+          minimum_signals_reached?: boolean | null
+          outflow_consistency?: number | null
+          participation_frequency?: number | null
+          post_failure_stability?: number | null
+          predictability_score?: number | null
+          product_context?: Database["public"]["Enums"]["product_context_type"]
+          ratio_trend?: Database["public"]["Enums"]["ratio_trend_type"] | null
+          recency_weighted_score?: number | null
+          recovery_ratio?: number | null
+          recovery_score?: number | null
+          recovery_velocity?: number | null
+          schedule_stability?: number | null
+          signals_processed?: number | null
+          stability_score?: number | null
+          streak_broken_at?: string | null
+          streak_strength?: number | null
+          success_ratio?: number | null
+          timing_variance?: number | null
+          transaction_frequency_band?:
+            | Database["public"]["Enums"]["frequency_band_type"]
+            | null
+          updated_at?: string | null
+          user_id?: string
+          valid_from?: string
+          valid_to?: string
           volatility_index?: number | null
           volatility_score?: number | null
           window_end?: string
@@ -784,6 +979,270 @@ export type Database = {
           },
         ]
       }
+      behavioral_signals_history: {
+        Row: {
+          active_without_contribution: boolean | null
+          adjusted_signal: number
+          amount_adherence_rate: number | null
+          app_time_during_contribution_mins: number | null
+          auto_debit_success_rate: number | null
+          change_reason: string | null
+          changed_by_job: string | null
+          churn_risk_score: number | null
+          context_multiplier: number
+          contribution_consistency_rate: number | null
+          contribution_rate_at_emergency: number | null
+          contribution_timeliness_days: number | null
+          created_at: string | null
+          cycle_completion_streak: number | null
+          dashboard_view_frequency: number | null
+          debt_interference_detected: boolean | null
+          deviation_from_personal_avg: number | null
+          dispute_involvement_rate: number | null
+          early_withdrawal_attempts: number | null
+          emergency_buffer_usage_rate: number | null
+          emergency_fund_default_rate: number | null
+          emergency_request_frequency: number | null
+          event_id: string
+          event_type: Database["public"]["Enums"]["event_type"]
+          extra_income_contribution_rate: number | null
+          free_rider_concentration: number | null
+          free_rider_score: number | null
+          group_avg_timeliness_score: number | null
+          group_chat_post_count: number | null
+          group_churn_rate: number | null
+          group_contribution_rate: number | null
+          group_cycle_completion_rate: number | null
+          group_default_rate: number | null
+          group_emergency_fund_usage_rate: number | null
+          group_id: string | null
+          group_leader_effectiveness: number | null
+          group_payout_dispute_rate: number | null
+          group_recovery_rate: number | null
+          group_velocity_trend: number | null
+          helping_behavior_count: number | null
+          history_id: string
+          history_recorded_at: string
+          id: string
+          idempotency_key: string | null
+          income_contribution_correlation: number | null
+          intent_class: Database["public"]["Enums"]["signal_intent_class"]
+          last_decayed_at: string | null
+          leadership_score: number | null
+          meeting_attendance_rate: number | null
+          new_member_success_rate: number | null
+          notification_response_time_mins: number | null
+          payout_acceptance_speed_hours: number | null
+          payout_goal_adherence: boolean | null
+          peer_influence_score: number | null
+          post_payout_large_outflow: boolean | null
+          pre_contribution_balance_check: boolean | null
+          product_type: Database["public"]["Enums"]["signal_product_type"]
+          raw_signal: number
+          recovery_speed_after_emergency: number | null
+          referral_count: number | null
+          reinvestment_rate: number | null
+          rule_id: string
+          saturation_applied: boolean | null
+          saturation_cap: number | null
+          seasonal_dip_detected: boolean | null
+          signal_core: Database["public"]["Enums"]["signal_core_type"]
+          signal_direction: Database["public"]["Enums"]["signal_direction"]
+          signal_source: Database["public"]["Enums"]["signal_source"]
+          signal_weight: number | null
+          slot_payment_consistency_rate: number | null
+          slot_payment_default_rate: number | null
+          slot_upgrade_behavior: boolean | null
+          top_up_frequency: number | null
+          user_default_count: number | null
+          user_default_rate: number | null
+          user_default_recovery_rate: number | null
+          user_id: string
+          utility_attempt_count: number | null
+          utility_failure_count: number | null
+          utility_failure_rate: number | null
+          utility_insufficient_funds_streak: number | null
+          utility_recovery_rate: number | null
+          valid_from: string
+          valid_to: string
+          voting_participation_rate: number | null
+        }
+        Insert: {
+          active_without_contribution?: boolean | null
+          adjusted_signal: number
+          amount_adherence_rate?: number | null
+          app_time_during_contribution_mins?: number | null
+          auto_debit_success_rate?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          churn_risk_score?: number | null
+          context_multiplier: number
+          contribution_consistency_rate?: number | null
+          contribution_rate_at_emergency?: number | null
+          contribution_timeliness_days?: number | null
+          created_at?: string | null
+          cycle_completion_streak?: number | null
+          dashboard_view_frequency?: number | null
+          debt_interference_detected?: boolean | null
+          deviation_from_personal_avg?: number | null
+          dispute_involvement_rate?: number | null
+          early_withdrawal_attempts?: number | null
+          emergency_buffer_usage_rate?: number | null
+          emergency_fund_default_rate?: number | null
+          emergency_request_frequency?: number | null
+          event_id: string
+          event_type: Database["public"]["Enums"]["event_type"]
+          extra_income_contribution_rate?: number | null
+          free_rider_concentration?: number | null
+          free_rider_score?: number | null
+          group_avg_timeliness_score?: number | null
+          group_chat_post_count?: number | null
+          group_churn_rate?: number | null
+          group_contribution_rate?: number | null
+          group_cycle_completion_rate?: number | null
+          group_default_rate?: number | null
+          group_emergency_fund_usage_rate?: number | null
+          group_id?: string | null
+          group_leader_effectiveness?: number | null
+          group_payout_dispute_rate?: number | null
+          group_recovery_rate?: number | null
+          group_velocity_trend?: number | null
+          helping_behavior_count?: number | null
+          history_id?: string
+          history_recorded_at?: string
+          id: string
+          idempotency_key?: string | null
+          income_contribution_correlation?: number | null
+          intent_class: Database["public"]["Enums"]["signal_intent_class"]
+          last_decayed_at?: string | null
+          leadership_score?: number | null
+          meeting_attendance_rate?: number | null
+          new_member_success_rate?: number | null
+          notification_response_time_mins?: number | null
+          payout_acceptance_speed_hours?: number | null
+          payout_goal_adherence?: boolean | null
+          peer_influence_score?: number | null
+          post_payout_large_outflow?: boolean | null
+          pre_contribution_balance_check?: boolean | null
+          product_type: Database["public"]["Enums"]["signal_product_type"]
+          raw_signal: number
+          recovery_speed_after_emergency?: number | null
+          referral_count?: number | null
+          reinvestment_rate?: number | null
+          rule_id: string
+          saturation_applied?: boolean | null
+          saturation_cap?: number | null
+          seasonal_dip_detected?: boolean | null
+          signal_core: Database["public"]["Enums"]["signal_core_type"]
+          signal_direction: Database["public"]["Enums"]["signal_direction"]
+          signal_source: Database["public"]["Enums"]["signal_source"]
+          signal_weight?: number | null
+          slot_payment_consistency_rate?: number | null
+          slot_payment_default_rate?: number | null
+          slot_upgrade_behavior?: boolean | null
+          top_up_frequency?: number | null
+          user_default_count?: number | null
+          user_default_rate?: number | null
+          user_default_recovery_rate?: number | null
+          user_id: string
+          utility_attempt_count?: number | null
+          utility_failure_count?: number | null
+          utility_failure_rate?: number | null
+          utility_insufficient_funds_streak?: number | null
+          utility_recovery_rate?: number | null
+          valid_from: string
+          valid_to: string
+          voting_participation_rate?: number | null
+        }
+        Update: {
+          active_without_contribution?: boolean | null
+          adjusted_signal?: number
+          amount_adherence_rate?: number | null
+          app_time_during_contribution_mins?: number | null
+          auto_debit_success_rate?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          churn_risk_score?: number | null
+          context_multiplier?: number
+          contribution_consistency_rate?: number | null
+          contribution_rate_at_emergency?: number | null
+          contribution_timeliness_days?: number | null
+          created_at?: string | null
+          cycle_completion_streak?: number | null
+          dashboard_view_frequency?: number | null
+          debt_interference_detected?: boolean | null
+          deviation_from_personal_avg?: number | null
+          dispute_involvement_rate?: number | null
+          early_withdrawal_attempts?: number | null
+          emergency_buffer_usage_rate?: number | null
+          emergency_fund_default_rate?: number | null
+          emergency_request_frequency?: number | null
+          event_id?: string
+          event_type?: Database["public"]["Enums"]["event_type"]
+          extra_income_contribution_rate?: number | null
+          free_rider_concentration?: number | null
+          free_rider_score?: number | null
+          group_avg_timeliness_score?: number | null
+          group_chat_post_count?: number | null
+          group_churn_rate?: number | null
+          group_contribution_rate?: number | null
+          group_cycle_completion_rate?: number | null
+          group_default_rate?: number | null
+          group_emergency_fund_usage_rate?: number | null
+          group_id?: string | null
+          group_leader_effectiveness?: number | null
+          group_payout_dispute_rate?: number | null
+          group_recovery_rate?: number | null
+          group_velocity_trend?: number | null
+          helping_behavior_count?: number | null
+          history_id?: string
+          history_recorded_at?: string
+          id?: string
+          idempotency_key?: string | null
+          income_contribution_correlation?: number | null
+          intent_class?: Database["public"]["Enums"]["signal_intent_class"]
+          last_decayed_at?: string | null
+          leadership_score?: number | null
+          meeting_attendance_rate?: number | null
+          new_member_success_rate?: number | null
+          notification_response_time_mins?: number | null
+          payout_acceptance_speed_hours?: number | null
+          payout_goal_adherence?: boolean | null
+          peer_influence_score?: number | null
+          post_payout_large_outflow?: boolean | null
+          pre_contribution_balance_check?: boolean | null
+          product_type?: Database["public"]["Enums"]["signal_product_type"]
+          raw_signal?: number
+          recovery_speed_after_emergency?: number | null
+          referral_count?: number | null
+          reinvestment_rate?: number | null
+          rule_id?: string
+          saturation_applied?: boolean | null
+          saturation_cap?: number | null
+          seasonal_dip_detected?: boolean | null
+          signal_core?: Database["public"]["Enums"]["signal_core_type"]
+          signal_direction?: Database["public"]["Enums"]["signal_direction"]
+          signal_source?: Database["public"]["Enums"]["signal_source"]
+          signal_weight?: number | null
+          slot_payment_consistency_rate?: number | null
+          slot_payment_default_rate?: number | null
+          slot_upgrade_behavior?: boolean | null
+          top_up_frequency?: number | null
+          user_default_count?: number | null
+          user_default_rate?: number | null
+          user_default_recovery_rate?: number | null
+          user_id?: string
+          utility_attempt_count?: number | null
+          utility_failure_count?: number | null
+          utility_failure_rate?: number | null
+          utility_insufficient_funds_streak?: number | null
+          utility_recovery_rate?: number | null
+          valid_from?: string
+          valid_to?: string
+          voting_participation_rate?: number | null
+        }
+        Relationships: []
+      }
       bvn_checks: {
         Row: {
           bvn_hash: string | null
@@ -853,6 +1312,7 @@ export type Database = {
             | Database["public"]["Enums"]["capacity_trend_type"]
             | null
           inflow_variance: number | null
+          inputs_snapshot: Json | null
           irregular_inflow_count: number | null
           irregular_outflow_count: number | null
           is_cold_start: boolean | null
@@ -917,6 +1377,7 @@ export type Database = {
             | Database["public"]["Enums"]["capacity_trend_type"]
             | null
           inflow_variance?: number | null
+          inputs_snapshot?: Json | null
           irregular_inflow_count?: number | null
           irregular_outflow_count?: number | null
           is_cold_start?: boolean | null
@@ -981,6 +1442,7 @@ export type Database = {
             | Database["public"]["Enums"]["capacity_trend_type"]
             | null
           inflow_variance?: number | null
+          inputs_snapshot?: Json | null
           irregular_inflow_count?: number | null
           irregular_outflow_count?: number | null
           is_cold_start?: boolean | null
@@ -1004,6 +1466,222 @@ export type Database = {
           transactions_processed?: number | null
           updated_at?: string | null
           user_id?: string
+          volatility_band?:
+            | Database["public"]["Enums"]["volatility_band_type"]
+            | null
+          volatility_index?: number | null
+          volatility_trend?:
+            | Database["public"]["Enums"]["volatility_trend_type"]
+            | null
+          window_end?: string
+          window_start?: string
+          window_type?: Database["public"]["Enums"]["window_type"]
+        }
+        Relationships: []
+      }
+      capacity_metrics_history: {
+        Row: {
+          average_inflow_size: number | null
+          average_outflow_size: number | null
+          avg_pre_credit_balance: number | null
+          capacity_band:
+            | Database["public"]["Enums"]["capacity_band_type"]
+            | null
+          capacity_confidence: number | null
+          capacity_percentile: number | null
+          capacity_score: number | null
+          capacity_trend:
+            | Database["public"]["Enums"]["capacity_trend_type"]
+            | null
+          cashflow_ratio: number | null
+          cashflow_stability_score: number | null
+          change_reason: string | null
+          changed_by_job: string | null
+          cold_start_cleared_at: string | null
+          created_at: string | null
+          financial_load_capacity: number | null
+          history_id: string
+          history_recorded_at: string
+          id: string
+          idempotency_key: string | null
+          income_rhythm_score: number | null
+          inflow_concentration_ratio: number | null
+          inflow_frequency: number | null
+          inflow_frequency_band:
+            | Database["public"]["Enums"]["frequency_band_type"]
+            | null
+          inflow_growth_trend:
+            | Database["public"]["Enums"]["capacity_trend_type"]
+            | null
+          inflow_variance: number | null
+          inputs_snapshot: Json | null
+          irregular_inflow_count: number | null
+          irregular_outflow_count: number | null
+          is_cold_start: boolean | null
+          last_transaction_at: string | null
+          max_lump_sum_capacity: number | null
+          min_balance_maintained: number | null
+          minimum_transactions_reached: boolean | null
+          net_cashflow: number | null
+          outflow_consistency_score: number | null
+          outflow_frequency: number | null
+          peak_balance_held: number | null
+          peak_inflow_amount: number | null
+          peak_outflow_amount: number | null
+          repayment_pressure_ratio: number | null
+          sacrifice_ratio: number | null
+          safe_contribution_estimate: number | null
+          sensitivity_level: string | null
+          sustainable_repayment_size: number | null
+          total_inflow: number | null
+          total_outflow: number | null
+          transactions_processed: number | null
+          updated_at: string | null
+          user_id: string
+          valid_from: string
+          valid_to: string
+          volatility_band:
+            | Database["public"]["Enums"]["volatility_band_type"]
+            | null
+          volatility_index: number | null
+          volatility_trend:
+            | Database["public"]["Enums"]["volatility_trend_type"]
+            | null
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Insert: {
+          average_inflow_size?: number | null
+          average_outflow_size?: number | null
+          avg_pre_credit_balance?: number | null
+          capacity_band?:
+            | Database["public"]["Enums"]["capacity_band_type"]
+            | null
+          capacity_confidence?: number | null
+          capacity_percentile?: number | null
+          capacity_score?: number | null
+          capacity_trend?:
+            | Database["public"]["Enums"]["capacity_trend_type"]
+            | null
+          cashflow_ratio?: number | null
+          cashflow_stability_score?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          cold_start_cleared_at?: string | null
+          created_at?: string | null
+          financial_load_capacity?: number | null
+          history_id?: string
+          history_recorded_at?: string
+          id: string
+          idempotency_key?: string | null
+          income_rhythm_score?: number | null
+          inflow_concentration_ratio?: number | null
+          inflow_frequency?: number | null
+          inflow_frequency_band?:
+            | Database["public"]["Enums"]["frequency_band_type"]
+            | null
+          inflow_growth_trend?:
+            | Database["public"]["Enums"]["capacity_trend_type"]
+            | null
+          inflow_variance?: number | null
+          inputs_snapshot?: Json | null
+          irregular_inflow_count?: number | null
+          irregular_outflow_count?: number | null
+          is_cold_start?: boolean | null
+          last_transaction_at?: string | null
+          max_lump_sum_capacity?: number | null
+          min_balance_maintained?: number | null
+          minimum_transactions_reached?: boolean | null
+          net_cashflow?: number | null
+          outflow_consistency_score?: number | null
+          outflow_frequency?: number | null
+          peak_balance_held?: number | null
+          peak_inflow_amount?: number | null
+          peak_outflow_amount?: number | null
+          repayment_pressure_ratio?: number | null
+          sacrifice_ratio?: number | null
+          safe_contribution_estimate?: number | null
+          sensitivity_level?: string | null
+          sustainable_repayment_size?: number | null
+          total_inflow?: number | null
+          total_outflow?: number | null
+          transactions_processed?: number | null
+          updated_at?: string | null
+          user_id: string
+          valid_from: string
+          valid_to: string
+          volatility_band?:
+            | Database["public"]["Enums"]["volatility_band_type"]
+            | null
+          volatility_index?: number | null
+          volatility_trend?:
+            | Database["public"]["Enums"]["volatility_trend_type"]
+            | null
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Update: {
+          average_inflow_size?: number | null
+          average_outflow_size?: number | null
+          avg_pre_credit_balance?: number | null
+          capacity_band?:
+            | Database["public"]["Enums"]["capacity_band_type"]
+            | null
+          capacity_confidence?: number | null
+          capacity_percentile?: number | null
+          capacity_score?: number | null
+          capacity_trend?:
+            | Database["public"]["Enums"]["capacity_trend_type"]
+            | null
+          cashflow_ratio?: number | null
+          cashflow_stability_score?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          cold_start_cleared_at?: string | null
+          created_at?: string | null
+          financial_load_capacity?: number | null
+          history_id?: string
+          history_recorded_at?: string
+          id?: string
+          idempotency_key?: string | null
+          income_rhythm_score?: number | null
+          inflow_concentration_ratio?: number | null
+          inflow_frequency?: number | null
+          inflow_frequency_band?:
+            | Database["public"]["Enums"]["frequency_band_type"]
+            | null
+          inflow_growth_trend?:
+            | Database["public"]["Enums"]["capacity_trend_type"]
+            | null
+          inflow_variance?: number | null
+          inputs_snapshot?: Json | null
+          irregular_inflow_count?: number | null
+          irregular_outflow_count?: number | null
+          is_cold_start?: boolean | null
+          last_transaction_at?: string | null
+          max_lump_sum_capacity?: number | null
+          min_balance_maintained?: number | null
+          minimum_transactions_reached?: boolean | null
+          net_cashflow?: number | null
+          outflow_consistency_score?: number | null
+          outflow_frequency?: number | null
+          peak_balance_held?: number | null
+          peak_inflow_amount?: number | null
+          peak_outflow_amount?: number | null
+          repayment_pressure_ratio?: number | null
+          sacrifice_ratio?: number | null
+          safe_contribution_estimate?: number | null
+          sensitivity_level?: string | null
+          sustainable_repayment_size?: number | null
+          total_inflow?: number | null
+          total_outflow?: number | null
+          transactions_processed?: number | null
+          updated_at?: string | null
+          user_id?: string
+          valid_from?: string
+          valid_to?: string
           volatility_band?:
             | Database["public"]["Enums"]["volatility_band_type"]
             | null
@@ -1060,6 +1738,13 @@ export type Database = {
             columns: ["ticket_id"]
             isOneToOne: false
             referencedRelation: "support_tickets"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "chargeback_cases_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
             referencedColumns: ["id"]
           },
         ]
@@ -1515,6 +2200,118 @@ export type Database = {
           },
         ]
       }
+      experiment_assignments: {
+        Row: {
+          assigned_at: string | null
+          experiment_id: string
+          id: string
+          user_id: string
+          variant_key: string
+        }
+        Insert: {
+          assigned_at?: string | null
+          experiment_id: string
+          id?: string
+          user_id: string
+          variant_key: string
+        }
+        Update: {
+          assigned_at?: string | null
+          experiment_id?: string
+          id?: string
+          user_id?: string
+          variant_key?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "experiment_assignments_experiment_id_fkey"
+            columns: ["experiment_id"]
+            isOneToOne: false
+            referencedRelation: "experiments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      experiment_results: {
+        Row: {
+          conversion_rate: number | null
+          conversions: number | null
+          created_at: string | null
+          date_bucket: string
+          experiment_id: string
+          id: string
+          org_id: string
+          participants: number | null
+          variant_key: string
+        }
+        Insert: {
+          conversion_rate?: number | null
+          conversions?: number | null
+          created_at?: string | null
+          date_bucket: string
+          experiment_id: string
+          id?: string
+          org_id: string
+          participants?: number | null
+          variant_key: string
+        }
+        Update: {
+          conversion_rate?: number | null
+          conversions?: number | null
+          created_at?: string | null
+          date_bucket?: string
+          experiment_id?: string
+          id?: string
+          org_id?: string
+          participants?: number | null
+          variant_key?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "experiment_results_experiment_id_fkey"
+            columns: ["experiment_id"]
+            isOneToOne: false
+            referencedRelation: "experiments"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      experiments: {
+        Row: {
+          conversion_event_type: string | null
+          created_at: string | null
+          description: string | null
+          ended_at: string | null
+          id: string
+          name: string
+          started_at: string | null
+          status: string
+          variants: Json
+        }
+        Insert: {
+          conversion_event_type?: string | null
+          created_at?: string | null
+          description?: string | null
+          ended_at?: string | null
+          id?: string
+          name: string
+          started_at?: string | null
+          status?: string
+          variants: Json
+        }
+        Update: {
+          conversion_event_type?: string | null
+          created_at?: string | null
+          description?: string | null
+          ended_at?: string | null
+          id?: string
+          name?: string
+          started_at?: string | null
+          status?: string
+          variants?: Json
+        }
+        Relationships: []
+      }
       external_statements: {
         Row: {
           amount: number
@@ -1551,6 +2348,50 @@ export type Database = {
           status?: string | null
           transaction_date?: string | null
           transaction_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "external_statements_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      fee_rules: {
+        Row: {
+          applies_to: string
+          config: Json
+          created_at: string
+          created_by: string | null
+          fee_type: string
+          id: string
+          is_active: boolean
+          name: string
+          updated_at: string
+        }
+        Insert: {
+          applies_to: string
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          fee_type: string
+          id?: string
+          is_active?: boolean
+          name: string
+          updated_at?: string
+        }
+        Update: {
+          applies_to?: string
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          fee_type?: string
+          id?: string
+          is_active?: boolean
+          name?: string
+          updated_at?: string
         }
         Relationships: []
       }
@@ -2176,6 +3017,351 @@ export type Database = {
         }
         Relationships: []
       }
+      group_behavior_metrics_history: {
+        Row: {
+          avg_peer_trust_score: number
+          avg_recovery_speed_days: number
+          best_group_timing_score: number
+          change_reason: string | null
+          changed_by_job: string | null
+          commitment_score: number
+          computed_at: string
+          consistency_across_groups: number
+          consistency_flag: boolean
+          contribution_timing_score: number
+          contributions_made: number
+          contributions_missed: number
+          contributions_total: number
+          created_at: string
+          cycle_completion_rate: number
+          cycle_multiplier: number
+          cycles_abandoned: number
+          cycles_active: number
+          cycles_completed: number
+          diminishing_returns_active: boolean
+          early_position_rate: number | null
+          early_positions_taken: number
+          group_behavior_score: number
+          group_trust_band: Database["public"]["Enums"]["group_trust_band_type"]
+          groups_abandoned_count: number
+          groups_completed: number
+          groups_joined: number
+          groups_organized: number
+          groups_with_data: number
+          groups_with_position_data: number
+          high_trust_peer_count: number
+          history_id: string
+          history_recorded_at: string
+          id: string
+          idempotency_key: string | null
+          inputs_snapshot: Json | null
+          is_cold_start: boolean
+          late_positions_taken: number
+          leadership_roles_held: number
+          max_consecutive_on_time: number
+          minimum_cycles_reached: boolean
+          minimum_group_data_reached: boolean
+          neutral_positions_taken: number
+          payout_seeking_flag: boolean
+          post_payout_continuation: boolean
+          recovery_after_escalation: number
+          recovery_events: number
+          recovery_proactivity_score: number
+          recovery_without_escalation: number
+          renewal_rate: number
+          social_capital_score: number
+          updated_at: string
+          user_id: string
+          valid_from: string
+          valid_to: string
+          vouching_events: number
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+          worst_group_timing_score: number
+        }
+        Insert: {
+          avg_peer_trust_score: number
+          avg_recovery_speed_days: number
+          best_group_timing_score: number
+          change_reason?: string | null
+          changed_by_job?: string | null
+          commitment_score: number
+          computed_at: string
+          consistency_across_groups: number
+          consistency_flag: boolean
+          contribution_timing_score: number
+          contributions_made: number
+          contributions_missed: number
+          contributions_total: number
+          created_at: string
+          cycle_completion_rate: number
+          cycle_multiplier: number
+          cycles_abandoned: number
+          cycles_active: number
+          cycles_completed: number
+          diminishing_returns_active: boolean
+          early_position_rate?: number | null
+          early_positions_taken: number
+          group_behavior_score: number
+          group_trust_band: Database["public"]["Enums"]["group_trust_band_type"]
+          groups_abandoned_count: number
+          groups_completed: number
+          groups_joined: number
+          groups_organized: number
+          groups_with_data: number
+          groups_with_position_data: number
+          high_trust_peer_count: number
+          history_id?: string
+          history_recorded_at?: string
+          id: string
+          idempotency_key?: string | null
+          inputs_snapshot?: Json | null
+          is_cold_start: boolean
+          late_positions_taken: number
+          leadership_roles_held: number
+          max_consecutive_on_time: number
+          minimum_cycles_reached: boolean
+          minimum_group_data_reached: boolean
+          neutral_positions_taken: number
+          payout_seeking_flag: boolean
+          post_payout_continuation: boolean
+          recovery_after_escalation: number
+          recovery_events: number
+          recovery_proactivity_score: number
+          recovery_without_escalation: number
+          renewal_rate: number
+          social_capital_score: number
+          updated_at: string
+          user_id: string
+          valid_from: string
+          valid_to: string
+          vouching_events: number
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+          worst_group_timing_score: number
+        }
+        Update: {
+          avg_peer_trust_score?: number
+          avg_recovery_speed_days?: number
+          best_group_timing_score?: number
+          change_reason?: string | null
+          changed_by_job?: string | null
+          commitment_score?: number
+          computed_at?: string
+          consistency_across_groups?: number
+          consistency_flag?: boolean
+          contribution_timing_score?: number
+          contributions_made?: number
+          contributions_missed?: number
+          contributions_total?: number
+          created_at?: string
+          cycle_completion_rate?: number
+          cycle_multiplier?: number
+          cycles_abandoned?: number
+          cycles_active?: number
+          cycles_completed?: number
+          diminishing_returns_active?: boolean
+          early_position_rate?: number | null
+          early_positions_taken?: number
+          group_behavior_score?: number
+          group_trust_band?: Database["public"]["Enums"]["group_trust_band_type"]
+          groups_abandoned_count?: number
+          groups_completed?: number
+          groups_joined?: number
+          groups_organized?: number
+          groups_with_data?: number
+          groups_with_position_data?: number
+          high_trust_peer_count?: number
+          history_id?: string
+          history_recorded_at?: string
+          id?: string
+          idempotency_key?: string | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean
+          late_positions_taken?: number
+          leadership_roles_held?: number
+          max_consecutive_on_time?: number
+          minimum_cycles_reached?: boolean
+          minimum_group_data_reached?: boolean
+          neutral_positions_taken?: number
+          payout_seeking_flag?: boolean
+          post_payout_continuation?: boolean
+          recovery_after_escalation?: number
+          recovery_events?: number
+          recovery_proactivity_score?: number
+          recovery_without_escalation?: number
+          renewal_rate?: number
+          social_capital_score?: number
+          updated_at?: string
+          user_id?: string
+          valid_from?: string
+          valid_to?: string
+          vouching_events?: number
+          window_end?: string
+          window_start?: string
+          window_type?: Database["public"]["Enums"]["window_type"]
+          worst_group_timing_score?: number
+        }
+        Relationships: []
+      }
+      group_cycle_contributions: {
+        Row: {
+          created_at: string | null
+          cycle_number: number
+          group_id: string
+          id: string
+          member_id: string
+          paid_at: string | null
+          status: string
+          transaction_id: string | null
+          updated_at: string | null
+          user_id: string
+        }
+        Insert: {
+          created_at?: string | null
+          cycle_number: number
+          group_id: string
+          id?: string
+          member_id: string
+          paid_at?: string | null
+          status?: string
+          transaction_id?: string | null
+          updated_at?: string | null
+          user_id: string
+        }
+        Update: {
+          created_at?: string | null
+          cycle_number?: number
+          group_id?: string
+          id?: string
+          member_id?: string
+          paid_at?: string | null
+          status?: string
+          transaction_id?: string | null
+          updated_at?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_cycle_contributions_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_cycle_contributions_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "group_members"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_cycle_contributions_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_cycles: {
+        Row: {
+          created_at: string | null
+          cycle_number: number
+          due_date: string
+          grace_ends_at: string
+          group_id: string
+          id: string
+          payout_position: number | null
+          payout_recipient_user_id: string | null
+          status: string
+          updated_at: string | null
+        }
+        Insert: {
+          created_at?: string | null
+          cycle_number: number
+          due_date: string
+          grace_ends_at: string
+          group_id: string
+          id?: string
+          payout_position?: number | null
+          payout_recipient_user_id?: string | null
+          status?: string
+          updated_at?: string | null
+        }
+        Update: {
+          created_at?: string | null
+          cycle_number?: number
+          due_date?: string
+          grace_ends_at?: string
+          group_id?: string
+          id?: string
+          payout_position?: number | null
+          payout_recipient_user_id?: string | null
+          status?: string
+          updated_at?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_cycles_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_early_access_requests: {
+        Row: {
+          created_at: string
+          cycle_number: number
+          group_id: string
+          id: string
+          idempotency_key: string | null
+          member_id: string
+          paid_at: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          cycle_number: number
+          group_id: string
+          id?: string
+          idempotency_key?: string | null
+          member_id: string
+          paid_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          cycle_number?: number
+          group_id?: string
+          id?: string
+          idempotency_key?: string | null
+          member_id?: string
+          paid_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_early_access_requests_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_early_access_requests_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "group_members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       group_health_snapshots: {
         Row: {
           band: string
@@ -2225,8 +3411,10 @@ export type Database = {
       }
       group_members: {
         Row: {
+          consecutive_missed_cycles: number | null
           consecutive_on_time: number | null
           created_at: string | null
+          emergency_fund_contributed: number | null
           group_id: string
           id: string
           joined_at: string | null
@@ -2252,8 +3440,10 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          consecutive_missed_cycles?: number | null
           consecutive_on_time?: number | null
           created_at?: string | null
+          emergency_fund_contributed?: number | null
           group_id: string
           id?: string
           joined_at?: string | null
@@ -2279,8 +3469,10 @@ export type Database = {
           user_id: string
         }
         Update: {
+          consecutive_missed_cycles?: number | null
           consecutive_on_time?: number | null
           created_at?: string | null
+          emergency_fund_contributed?: number | null
           group_id?: string
           id?: string
           joined_at?: string | null
@@ -2308,6 +3500,41 @@ export type Database = {
         Relationships: [
           {
             foreignKeyName: "group_members_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_milestones: {
+        Row: {
+          earned_at: string | null
+          group_id: string | null
+          id: string
+          metadata: Json | null
+          milestone_type: string
+          user_id: string
+        }
+        Insert: {
+          earned_at?: string | null
+          group_id?: string | null
+          id?: string
+          metadata?: Json | null
+          milestone_type: string
+          user_id: string
+        }
+        Update: {
+          earned_at?: string | null
+          group_id?: string | null
+          id?: string
+          metadata?: Json | null
+          milestone_type?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_milestones_group_id_fkey"
             columns: ["group_id"]
             isOneToOne: false
             referencedRelation: "groups"
@@ -2727,6 +3954,13 @@ export type Database = {
             referencedRelation: "accounts"
             referencedColumns: ["id"]
           },
+          {
+            foreignKeyName: "ledger_entries_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
         ]
       }
       ledger_invariants: {
@@ -2805,6 +4039,7 @@ export type Database = {
       }
       liquidity_health_snapshots: {
         Row: {
+          available_liquidity: number | null
           created_at: string | null
           id: string
           liquidity_ratio: number | null
@@ -2815,6 +4050,7 @@ export type Database = {
           total_reserves: number | null
         }
         Insert: {
+          available_liquidity?: number | null
           created_at?: string | null
           id?: string
           liquidity_ratio?: number | null
@@ -2825,6 +4061,7 @@ export type Database = {
           total_reserves?: number | null
         }
         Update: {
+          available_liquidity?: number | null
           created_at?: string | null
           id?: string
           liquidity_ratio?: number | null
@@ -2866,6 +4103,7 @@ export type Database = {
       liquidity_metrics: {
         Row: {
           available_float: number | null
+          available_liquidity: number | null
           created_at: string | null
           date_bucket: string
           id: string
@@ -2877,6 +4115,7 @@ export type Database = {
         }
         Insert: {
           available_float?: number | null
+          available_liquidity?: number | null
           created_at?: string | null
           date_bucket: string
           id?: string
@@ -2888,6 +4127,7 @@ export type Database = {
         }
         Update: {
           available_float?: number | null
+          available_liquidity?: number | null
           created_at?: string | null
           date_bucket?: string
           id?: string
@@ -3112,6 +4352,7 @@ export type Database = {
           id: string
           priority: Database["public"]["Enums"]["notification_priority_type"]
           quiet_hours_deferred: boolean
+          read_at: string | null
           rendered_copy: string
           status: Database["public"]["Enums"]["notification_decision_status_type"]
           template_id: string
@@ -3128,6 +4369,7 @@ export type Database = {
           id?: string
           priority: Database["public"]["Enums"]["notification_priority_type"]
           quiet_hours_deferred?: boolean
+          read_at?: string | null
           rendered_copy: string
           status?: Database["public"]["Enums"]["notification_decision_status_type"]
           template_id: string
@@ -3144,6 +4386,7 @@ export type Database = {
           id?: string
           priority?: Database["public"]["Enums"]["notification_priority_type"]
           quiet_hours_deferred?: boolean
+          read_at?: string | null
           rendered_copy?: string
           status?: Database["public"]["Enums"]["notification_decision_status_type"]
           template_id?: string
@@ -3362,6 +4605,161 @@ export type Database = {
           },
         ]
       }
+      predictions: {
+        Row: {
+          actual_outcome: string | null
+          confidence_score: number | null
+          created_at: string | null
+          entity_id: string
+          entity_type: string
+          id: string
+          org_id: string
+          predicted_at: string | null
+          predicted_value: string
+          prediction_type: string
+          resolved_at: string | null
+          resolves_at: string | null
+          was_accurate: boolean | null
+        }
+        Insert: {
+          actual_outcome?: string | null
+          confidence_score?: number | null
+          created_at?: string | null
+          entity_id: string
+          entity_type: string
+          id?: string
+          org_id: string
+          predicted_at?: string | null
+          predicted_value: string
+          prediction_type: string
+          resolved_at?: string | null
+          resolves_at?: string | null
+          was_accurate?: boolean | null
+        }
+        Update: {
+          actual_outcome?: string | null
+          confidence_score?: number | null
+          created_at?: string | null
+          entity_id?: string
+          entity_type?: string
+          id?: string
+          org_id?: string
+          predicted_at?: string | null
+          predicted_value?: string
+          prediction_type?: string
+          resolved_at?: string | null
+          resolves_at?: string | null
+          was_accurate?: boolean | null
+        }
+        Relationships: []
+      }
+      product_funnel_metrics: {
+        Row: {
+          completed_count: number | null
+          created_at: string | null
+          date_bucket: string
+          drop_off_count: number | null
+          entered_count: number | null
+          funnel_id: string
+          id: string
+          org_id: string
+          step_label: string | null
+          step_order: number
+        }
+        Insert: {
+          completed_count?: number | null
+          created_at?: string | null
+          date_bucket: string
+          drop_off_count?: number | null
+          entered_count?: number | null
+          funnel_id: string
+          id?: string
+          org_id: string
+          step_label?: string | null
+          step_order: number
+        }
+        Update: {
+          completed_count?: number | null
+          created_at?: string | null
+          date_bucket?: string
+          drop_off_count?: number | null
+          entered_count?: number | null
+          funnel_id?: string
+          id?: string
+          org_id?: string
+          step_label?: string | null
+          step_order?: number
+        }
+        Relationships: [
+          {
+            foreignKeyName: "product_funnel_metrics_funnel_id_fkey"
+            columns: ["funnel_id"]
+            isOneToOne: false
+            referencedRelation: "product_funnels"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      product_funnels: {
+        Row: {
+          created_at: string | null
+          description: string | null
+          id: string
+          is_active: boolean | null
+          name: string
+          steps: Json
+        }
+        Insert: {
+          created_at?: string | null
+          description?: string | null
+          id?: string
+          is_active?: boolean | null
+          name: string
+          steps: Json
+        }
+        Update: {
+          created_at?: string | null
+          description?: string | null
+          id?: string
+          is_active?: boolean | null
+          name?: string
+          steps?: Json
+        }
+        Relationships: []
+      }
+      product_metrics: {
+        Row: {
+          created_at: string | null
+          date_bucket: string
+          dimension_key: string
+          event_count: number | null
+          id: string
+          metric_type: string
+          org_id: string
+          unique_users: number | null
+        }
+        Insert: {
+          created_at?: string | null
+          date_bucket: string
+          dimension_key: string
+          event_count?: number | null
+          id?: string
+          metric_type: string
+          org_id: string
+          unique_users?: number | null
+        }
+        Update: {
+          created_at?: string | null
+          date_bucket?: string
+          dimension_key?: string
+          event_count?: number | null
+          id?: string
+          metric_type?: string
+          org_id?: string
+          unique_users?: number | null
+        }
+        Relationships: []
+      }
       profiles: {
         Row: {
           address: string | null
@@ -3475,10 +4873,31 @@ export type Database = {
         }
         Relationships: [
           {
+            foreignKeyName: "reconciliation_items_external_statement_id_fkey"
+            columns: ["external_statement_id"]
+            isOneToOne: false
+            referencedRelation: "external_statements"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reconciliation_items_ledger_entry_id_fkey"
+            columns: ["ledger_entry_id"]
+            isOneToOne: false
+            referencedRelation: "ledger_entries"
+            referencedColumns: ["id"]
+          },
+          {
             foreignKeyName: "reconciliation_items_run_id_fkey"
             columns: ["run_id"]
             isOneToOne: false
             referencedRelation: "reconciliation_runs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reconciliation_items_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
             referencedColumns: ["id"]
           },
         ]
@@ -3520,6 +4939,13 @@ export type Database = {
             columns: ["run_id"]
             isOneToOne: false
             referencedRelation: "reconciliation_runs"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "reconciliation_mismatches_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
             referencedColumns: ["id"]
           },
         ]
@@ -3584,6 +5010,39 @@ export type Database = {
           risk_score?: number | null
           risk_type?: string | null
           status?: string | null
+        }
+        Relationships: []
+      }
+      risk_policies: {
+        Row: {
+          config: Json
+          created_at: string
+          created_by: string | null
+          id: string
+          is_active: boolean
+          name: string
+          policy_type: string
+          updated_at: string
+        }
+        Insert: {
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          name: string
+          policy_type: string
+          updated_at?: string
+        }
+        Update: {
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          name?: string
+          policy_type?: string
+          updated_at?: string
         }
         Relationships: []
       }
@@ -3815,12 +5274,105 @@ export type Database = {
         }
         Relationships: []
       }
+      rule_definitions_history: {
+        Row: {
+          apply_context: boolean | null
+          change_reason: string | null
+          changed_by_job: string | null
+          contribution_lookback_days: number | null
+          created_at: string | null
+          description: string | null
+          effective_from: string
+          effective_until: string | null
+          event_type: Database["public"]["Enums"]["event_type"]
+          free_rider_threshold: number | null
+          history_id: string
+          history_recorded_at: string
+          id: string
+          intent_class: Database["public"]["Enums"]["intent_class"] | null
+          is_active: boolean | null
+          max_transaction_limit: number | null
+          min_contribution_rate: number | null
+          min_kyc_tier: string | null
+          outcome_status: Database["public"]["Enums"]["outcome_status"]
+          priority: number
+          risk_severity: Database["public"]["Enums"]["risk_severity"]
+          saturation_group: string | null
+          scope: Database["public"]["Enums"]["rule_scope"]
+          signal_core: string
+          signal_value: number
+          updated_at: string | null
+          valid_to: string
+          version: number | null
+        }
+        Insert: {
+          apply_context?: boolean | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          contribution_lookback_days?: number | null
+          created_at?: string | null
+          description?: string | null
+          effective_from: string
+          effective_until?: string | null
+          event_type: Database["public"]["Enums"]["event_type"]
+          free_rider_threshold?: number | null
+          history_id?: string
+          history_recorded_at?: string
+          id: string
+          intent_class?: Database["public"]["Enums"]["intent_class"] | null
+          is_active?: boolean | null
+          max_transaction_limit?: number | null
+          min_contribution_rate?: number | null
+          min_kyc_tier?: string | null
+          outcome_status: Database["public"]["Enums"]["outcome_status"]
+          priority: number
+          risk_severity: Database["public"]["Enums"]["risk_severity"]
+          saturation_group?: string | null
+          scope: Database["public"]["Enums"]["rule_scope"]
+          signal_core: string
+          signal_value: number
+          updated_at?: string | null
+          valid_to: string
+          version?: number | null
+        }
+        Update: {
+          apply_context?: boolean | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          contribution_lookback_days?: number | null
+          created_at?: string | null
+          description?: string | null
+          effective_from?: string
+          effective_until?: string | null
+          event_type?: Database["public"]["Enums"]["event_type"]
+          free_rider_threshold?: number | null
+          history_id?: string
+          history_recorded_at?: string
+          id?: string
+          intent_class?: Database["public"]["Enums"]["intent_class"] | null
+          is_active?: boolean | null
+          max_transaction_limit?: number | null
+          min_contribution_rate?: number | null
+          min_kyc_tier?: string | null
+          outcome_status?: Database["public"]["Enums"]["outcome_status"]
+          priority?: number
+          risk_severity?: Database["public"]["Enums"]["risk_severity"]
+          saturation_group?: string | null
+          scope?: Database["public"]["Enums"]["rule_scope"]
+          signal_core?: string
+          signal_value?: number
+          updated_at?: string | null
+          valid_to?: string
+          version?: number | null
+        }
+        Relationships: []
+      }
       rule_execution_log: {
         Row: {
           context_band: Database["public"]["Enums"]["context_band_type"] | null
           contribution_rate_at_flag: number | null
           decision: Database["public"]["Enums"]["rule_decision"]
-          event_id: string
+          event_id: string | null
           executed_at: string | null
           execution_note: string | null
           free_rider_flagged: boolean | null
@@ -3847,7 +5399,7 @@ export type Database = {
           context_band?: Database["public"]["Enums"]["context_band_type"] | null
           contribution_rate_at_flag?: number | null
           decision: Database["public"]["Enums"]["rule_decision"]
-          event_id: string
+          event_id?: string | null
           executed_at?: string | null
           execution_note?: string | null
           free_rider_flagged?: boolean | null
@@ -3874,7 +5426,7 @@ export type Database = {
           context_band?: Database["public"]["Enums"]["context_band_type"] | null
           contribution_rate_at_flag?: number | null
           decision?: Database["public"]["Enums"]["rule_decision"]
-          event_id?: string
+          event_id?: string | null
           executed_at?: string | null
           execution_note?: string | null
           free_rider_flagged?: boolean | null
@@ -4077,6 +5629,7 @@ export type Database = {
           id: string
           source: string | null
           status: string | null
+          transaction_id: string | null
         }
         Insert: {
           actual_received_time?: string | null
@@ -4087,6 +5640,7 @@ export type Database = {
           id?: string
           source?: string | null
           status?: string | null
+          transaction_id?: string | null
         }
         Update: {
           actual_received_time?: string | null
@@ -4097,8 +5651,17 @@ export type Database = {
           id?: string
           source?: string | null
           status?: string | null
+          transaction_id?: string | null
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "settlement_forecasts_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       settlement_reserves: {
         Row: {
@@ -4109,6 +5672,8 @@ export type Database = {
           id: string
           locked: boolean | null
           purpose: string
+          release_reason: string | null
+          released_at: string | null
         }
         Insert: {
           amount: number
@@ -4118,6 +5683,8 @@ export type Database = {
           id?: string
           locked?: boolean | null
           purpose: string
+          release_reason?: string | null
+          released_at?: string | null
         }
         Update: {
           amount?: number
@@ -4127,6 +5694,8 @@ export type Database = {
           id?: string
           locked?: boolean | null
           purpose?: string
+          release_reason?: string | null
+          released_at?: string | null
         }
         Relationships: []
       }
@@ -4158,7 +5727,15 @@ export type Database = {
           metadata?: Json | null
           transaction_id?: string
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "settlement_states_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: true
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       state_events: {
         Row: {
@@ -4811,6 +6388,8 @@ export type Database = {
           currency: string | null
           id: string
           metadata: Json | null
+          provider: string | null
+          provider_account_reference: string | null
           status: string | null
         }
         Insert: {
@@ -4820,6 +6399,8 @@ export type Database = {
           currency?: string | null
           id?: string
           metadata?: Json | null
+          provider?: string | null
+          provider_account_reference?: string | null
           status?: string | null
         }
         Update: {
@@ -4829,6 +6410,8 @@ export type Database = {
           currency?: string | null
           id?: string
           metadata?: Json | null
+          provider?: string | null
+          provider_account_reference?: string | null
           status?: string | null
         }
         Relationships: []
@@ -4836,6 +6419,7 @@ export type Database = {
       treasury_snapshots: {
         Row: {
           available_funds: number
+          available_liquidity: number | null
           created_at: string | null
           id: string
           liquidity_ratio: number | null
@@ -4845,6 +6429,7 @@ export type Database = {
         }
         Insert: {
           available_funds?: number
+          available_liquidity?: number | null
           created_at?: string | null
           id?: string
           liquidity_ratio?: number | null
@@ -4854,6 +6439,7 @@ export type Database = {
         }
         Update: {
           available_funds?: number
+          available_liquidity?: number | null
           created_at?: string | null
           id?: string
           liquidity_ratio?: number | null
@@ -5148,6 +6734,309 @@ export type Database = {
         }
         Relationships: []
       }
+      trust_engine_history: {
+        Row: {
+          account_age_days: number | null
+          behavioral_diversity_met: boolean | null
+          behavioral_score: number | null
+          behavioral_weight: number | null
+          capacity_score: number | null
+          capacity_weight: number | null
+          change_reason: string | null
+          changed_by_job: string | null
+          chiuba_trust_score: number | null
+          clean_cycles_after_failure: number | null
+          cold_start_cleared_at: string | null
+          computation_version: number | null
+          computed_at: string | null
+          confidence_band:
+            | Database["public"]["Enums"]["confidence_band_type"]
+            | null
+          confidence_score: number | null
+          created_at: string | null
+          cross_context_bonus: number | null
+          cross_context_score: number | null
+          cycle_multiplier: number | null
+          diminishing_returns_active: boolean | null
+          display_band: Database["public"]["Enums"]["display_band_type"] | null
+          display_maturity:
+            | Database["public"]["Enums"]["display_maturity_type"]
+            | null
+          display_message: string | null
+          display_score: number | null
+          early_payout: boolean | null
+          emergency_access: boolean | null
+          emergency_loan_limit: number | null
+          fraud_review_reason: string | null
+          fraud_review_triggered: boolean | null
+          group_limit: number | null
+          group_savings_stable: boolean | null
+          history_id: string
+          history_recorded_at: string
+          id: string
+          idempotency_key: string | null
+          in_recovery_mode: boolean | null
+          inflow_rhythm_stable: boolean | null
+          input_capacity_score: number | null
+          input_cashflow_stability: number | null
+          input_consistency: number | null
+          input_decayed_behavior: number | null
+          input_financial_strength: number | null
+          input_frequency: number | null
+          input_inflow_rhythm: number | null
+          input_predictability: number | null
+          input_ratios: number | null
+          input_recovery: number | null
+          input_stability: number | null
+          input_streaks: number | null
+          input_volatility: number | null
+          inputs_snapshot: Json | null
+          is_cold_start: boolean | null
+          maturity_stage:
+            | Database["public"]["Enums"]["maturity_stage_type"]
+            | null
+          maturity_stage_duration: number | null
+          maturity_stage_entered_at: string | null
+          maturity_unlocked_score: number | null
+          max_rise_180_days: number | null
+          max_rise_30_days: number | null
+          max_rise_365_days: number | null
+          max_rise_90_days: number | null
+          max_single_drop: number | null
+          minimum_cycles_completed: boolean | null
+          minimum_inputs_reached: boolean | null
+          prediction_basis:
+            | Database["public"]["Enums"]["prediction_basis_type"]
+            | null
+          previous_trust_score: number | null
+          raw_trust_score: number | null
+          recovery_cap: number | null
+          recovery_mode_entered_at: string | null
+          reliability_prediction: number | null
+          risk_review_triggered: boolean | null
+          risk_state: Database["public"]["Enums"]["risk_state_type"] | null
+          score_delta: number | null
+          score_trend: Database["public"]["Enums"]["score_trend_type"] | null
+          score_velocity: number | null
+          score_velocity_cap: number | null
+          severe_violation: boolean | null
+          severe_violation_at: string | null
+          total_cycles_completed: number | null
+          trust_band: Database["public"]["Enums"]["trust_band_type"] | null
+          trust_model_version: number | null
+          updated_at: string | null
+          user_id: string
+          utilities_stable: boolean | null
+          valid_from: string
+          valid_to: string
+          velocity_cap_hit: boolean | null
+          weekly_limit: number | null
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Insert: {
+          account_age_days?: number | null
+          behavioral_diversity_met?: boolean | null
+          behavioral_score?: number | null
+          behavioral_weight?: number | null
+          capacity_score?: number | null
+          capacity_weight?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          chiuba_trust_score?: number | null
+          clean_cycles_after_failure?: number | null
+          cold_start_cleared_at?: string | null
+          computation_version?: number | null
+          computed_at?: string | null
+          confidence_band?:
+            | Database["public"]["Enums"]["confidence_band_type"]
+            | null
+          confidence_score?: number | null
+          created_at?: string | null
+          cross_context_bonus?: number | null
+          cross_context_score?: number | null
+          cycle_multiplier?: number | null
+          diminishing_returns_active?: boolean | null
+          display_band?: Database["public"]["Enums"]["display_band_type"] | null
+          display_maturity?:
+            | Database["public"]["Enums"]["display_maturity_type"]
+            | null
+          display_message?: string | null
+          display_score?: number | null
+          early_payout?: boolean | null
+          emergency_access?: boolean | null
+          emergency_loan_limit?: number | null
+          fraud_review_reason?: string | null
+          fraud_review_triggered?: boolean | null
+          group_limit?: number | null
+          group_savings_stable?: boolean | null
+          history_id?: string
+          history_recorded_at?: string
+          id: string
+          idempotency_key?: string | null
+          in_recovery_mode?: boolean | null
+          inflow_rhythm_stable?: boolean | null
+          input_capacity_score?: number | null
+          input_cashflow_stability?: number | null
+          input_consistency?: number | null
+          input_decayed_behavior?: number | null
+          input_financial_strength?: number | null
+          input_frequency?: number | null
+          input_inflow_rhythm?: number | null
+          input_predictability?: number | null
+          input_ratios?: number | null
+          input_recovery?: number | null
+          input_stability?: number | null
+          input_streaks?: number | null
+          input_volatility?: number | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean | null
+          maturity_stage?:
+            | Database["public"]["Enums"]["maturity_stage_type"]
+            | null
+          maturity_stage_duration?: number | null
+          maturity_stage_entered_at?: string | null
+          maturity_unlocked_score?: number | null
+          max_rise_180_days?: number | null
+          max_rise_30_days?: number | null
+          max_rise_365_days?: number | null
+          max_rise_90_days?: number | null
+          max_single_drop?: number | null
+          minimum_cycles_completed?: boolean | null
+          minimum_inputs_reached?: boolean | null
+          prediction_basis?:
+            | Database["public"]["Enums"]["prediction_basis_type"]
+            | null
+          previous_trust_score?: number | null
+          raw_trust_score?: number | null
+          recovery_cap?: number | null
+          recovery_mode_entered_at?: string | null
+          reliability_prediction?: number | null
+          risk_review_triggered?: boolean | null
+          risk_state?: Database["public"]["Enums"]["risk_state_type"] | null
+          score_delta?: number | null
+          score_trend?: Database["public"]["Enums"]["score_trend_type"] | null
+          score_velocity?: number | null
+          score_velocity_cap?: number | null
+          severe_violation?: boolean | null
+          severe_violation_at?: string | null
+          total_cycles_completed?: number | null
+          trust_band?: Database["public"]["Enums"]["trust_band_type"] | null
+          trust_model_version?: number | null
+          updated_at?: string | null
+          user_id: string
+          utilities_stable?: boolean | null
+          valid_from: string
+          valid_to: string
+          velocity_cap_hit?: boolean | null
+          weekly_limit?: number | null
+          window_end: string
+          window_start: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Update: {
+          account_age_days?: number | null
+          behavioral_diversity_met?: boolean | null
+          behavioral_score?: number | null
+          behavioral_weight?: number | null
+          capacity_score?: number | null
+          capacity_weight?: number | null
+          change_reason?: string | null
+          changed_by_job?: string | null
+          chiuba_trust_score?: number | null
+          clean_cycles_after_failure?: number | null
+          cold_start_cleared_at?: string | null
+          computation_version?: number | null
+          computed_at?: string | null
+          confidence_band?:
+            | Database["public"]["Enums"]["confidence_band_type"]
+            | null
+          confidence_score?: number | null
+          created_at?: string | null
+          cross_context_bonus?: number | null
+          cross_context_score?: number | null
+          cycle_multiplier?: number | null
+          diminishing_returns_active?: boolean | null
+          display_band?: Database["public"]["Enums"]["display_band_type"] | null
+          display_maturity?:
+            | Database["public"]["Enums"]["display_maturity_type"]
+            | null
+          display_message?: string | null
+          display_score?: number | null
+          early_payout?: boolean | null
+          emergency_access?: boolean | null
+          emergency_loan_limit?: number | null
+          fraud_review_reason?: string | null
+          fraud_review_triggered?: boolean | null
+          group_limit?: number | null
+          group_savings_stable?: boolean | null
+          history_id?: string
+          history_recorded_at?: string
+          id?: string
+          idempotency_key?: string | null
+          in_recovery_mode?: boolean | null
+          inflow_rhythm_stable?: boolean | null
+          input_capacity_score?: number | null
+          input_cashflow_stability?: number | null
+          input_consistency?: number | null
+          input_decayed_behavior?: number | null
+          input_financial_strength?: number | null
+          input_frequency?: number | null
+          input_inflow_rhythm?: number | null
+          input_predictability?: number | null
+          input_ratios?: number | null
+          input_recovery?: number | null
+          input_stability?: number | null
+          input_streaks?: number | null
+          input_volatility?: number | null
+          inputs_snapshot?: Json | null
+          is_cold_start?: boolean | null
+          maturity_stage?:
+            | Database["public"]["Enums"]["maturity_stage_type"]
+            | null
+          maturity_stage_duration?: number | null
+          maturity_stage_entered_at?: string | null
+          maturity_unlocked_score?: number | null
+          max_rise_180_days?: number | null
+          max_rise_30_days?: number | null
+          max_rise_365_days?: number | null
+          max_rise_90_days?: number | null
+          max_single_drop?: number | null
+          minimum_cycles_completed?: boolean | null
+          minimum_inputs_reached?: boolean | null
+          prediction_basis?:
+            | Database["public"]["Enums"]["prediction_basis_type"]
+            | null
+          previous_trust_score?: number | null
+          raw_trust_score?: number | null
+          recovery_cap?: number | null
+          recovery_mode_entered_at?: string | null
+          reliability_prediction?: number | null
+          risk_review_triggered?: boolean | null
+          risk_state?: Database["public"]["Enums"]["risk_state_type"] | null
+          score_delta?: number | null
+          score_trend?: Database["public"]["Enums"]["score_trend_type"] | null
+          score_velocity?: number | null
+          score_velocity_cap?: number | null
+          severe_violation?: boolean | null
+          severe_violation_at?: string | null
+          total_cycles_completed?: number | null
+          trust_band?: Database["public"]["Enums"]["trust_band_type"] | null
+          trust_model_version?: number | null
+          updated_at?: string | null
+          user_id?: string
+          utilities_stable?: boolean | null
+          valid_from?: string
+          valid_to?: string
+          velocity_cap_hit?: boolean | null
+          weekly_limit?: number | null
+          window_end?: string
+          window_start?: string
+          window_type?: Database["public"]["Enums"]["window_type"]
+        }
+        Relationships: []
+      }
       trust_intelligence: {
         Row: {
           confidence_score: number | null
@@ -5413,35 +7302,98 @@ export type Database = {
       [_ in never]: never
     }
     Functions: {
-      create_group_with_pool: {
-        Args: {
-          p_contribution_amount: number
-          p_created_by: string
-          p_frequency: string
-          p_group_id: string
-          p_invite_code: string
-          p_max_members: number
-          p_name: string
-          p_pool_account_number: string
-          p_start_date: string
-          p_visibility?: string
-        }
-        Returns: undefined
-      }
-      create_user_onboarding: {
-        Args: {
-          p_account_number: string
-          p_email: string
-          p_full_name: string
-          p_phone: string
-          p_referral_code: string
-          p_user_id: string
-        }
-        Returns: undefined
-      }
+      create_group_with_pool:
+        | {
+            Args: {
+              p_contribution_amount: number
+              p_created_by: string
+              p_frequency: string
+              p_group_id: string
+              p_invite_code: string
+              p_max_members: number
+              p_name: string
+              p_pool_account_number: string
+              p_start_date: string
+              p_visibility?: string
+            }
+            Returns: undefined
+          }
+        | {
+            Args: {
+              p_contribution_amount: number
+              p_created_by: string
+              p_frequency: string
+              p_group_id: string
+              p_invite_code: string
+              p_location?: string
+              p_max_members: number
+              p_name: string
+              p_pool_account_number: string
+              p_start_date: string
+              p_visibility?: string
+            }
+            Returns: undefined
+          }
+      create_user_onboarding:
+        | {
+            Args: {
+              p_account_number: string
+              p_email: string
+              p_full_name: string
+              p_phone: string
+              p_referral_code: string
+              p_user_id: string
+            }
+            Returns: undefined
+          }
+        | {
+            Args: {
+              p_account_number: string
+              p_email: string
+              p_full_name: string
+              p_phone: string
+              p_provider?: string
+              p_provider_reference?: string
+              p_referral_code: string
+              p_user_id: string
+            }
+            Returns: undefined
+          }
       delete_user_account: {
         Args: { p_tombstone_phone: string; p_user_id: string }
         Returns: undefined
+      }
+      join_group_atomic: {
+        Args: { p_group_id: string; p_member_id: string; p_user_id: string }
+        Returns: string
+      }
+      leave_group_with_succession_atomic: {
+        Args: {
+          p_group_id: string
+          p_leaving_member_id: string
+          p_successor_member_id: string
+        }
+        Returns: string
+      }
+      process_group_contribution_split: {
+        Args: {
+          p_description?: string
+          p_ef_account_id: string
+          p_ef_amount: number
+          p_pool_account_id: string
+          p_pool_amount: number
+          p_sender_account_id: string
+          p_total_amount: number
+          p_transaction_id: string
+        }
+        Returns: {
+          ef_balance_after: number
+          ef_balance_before: number
+          pool_balance_after: number
+          pool_balance_before: number
+          sender_balance_after: number
+          sender_balance_before: number
+        }[]
       }
       process_ledger_credit: {
         Args: {
@@ -5490,6 +7442,24 @@ export type Database = {
           sender_balance_before: number
         }[]
       }
+      transfer_group_leadership_atomic: {
+        Args: {
+          p_from_member_id: string
+          p_group_id: string
+          p_to_member_id: string
+        }
+        Returns: string
+      }
+      verify_ledger_chain_integrity: {
+        Args: { p_account_id: string }
+        Returns: {
+          chain_link_valid: boolean
+          entry_created_at: string
+          entry_id: string
+          hash_valid: boolean
+          issue: string
+        }[]
+      }
     }
     Enums: {
       account_owner_type: "user" | "group" | "system"
@@ -5516,7 +7486,7 @@ export type Database = {
       confidence_band_type: "low" | "moderate" | "high" | "very_high"
       confidence_level_type: "low" | "moderate" | "high" | "very_high"
       context_band_type: "low" | "mid" | "high"
-      contribution_frequency: "weekly" | "biweekly" | "monthly"
+      contribution_frequency: "weekly" | "biweekly" | "monthly" | "daily"
       display_band_type:
         | "Emerging"
         | "Known"
@@ -5617,6 +7587,24 @@ export type Database = {
         | "member_invited"
         | "member_removed"
         | "group_leadership_changed"
+        | "group_cycle_completed"
+        | "group_fully_funded"
+        | "group_milestone_earned"
+        | "payout_turn_approaching"
+        | "first_transfer_completed"
+        | "withdrawal_manual_review_required"
+        | "large_deposit_received"
+        | "first_transaction_completed"
+        | "stuck_pending_transaction"
+        | "aml_case_resolved"
+        | "dispute_resolved"
+        | "risk_flag_created"
+        | "risk_flag_resolved"
+        | "support_ticket_assigned"
+        | "support_ticket_escalated"
+        | "support_ticket_reopened"
+        | "support_ticket_sla_breached"
+        | "early_access_purchased"
       evidence_type:
         | "contribution_pattern"
         | "payout_behavior"
@@ -5638,6 +7626,7 @@ export type Database = {
         | "weekly_limit_exceeded"
         | "system_error"
         | "user_cancelled"
+        | "manual_review_rejected"
       frequency_band_type: "low" | "mid" | "high"
       friction_type_enum:
         | "retry"
@@ -5722,6 +7711,7 @@ export type Database = {
         | "payout"
         | "airtime"
         | "bill"
+        | "data"
       outcome_status:
         | "success"
         | "failed"
@@ -5973,7 +7963,7 @@ export const Constants = {
       confidence_band_type: ["low", "moderate", "high", "very_high"],
       confidence_level_type: ["low", "moderate", "high", "very_high"],
       context_band_type: ["low", "mid", "high"],
-      contribution_frequency: ["weekly", "biweekly", "monthly"],
+      contribution_frequency: ["weekly", "biweekly", "monthly", "daily"],
       display_band_type: ["Emerging", "Known", "Trusted", "Respected", "Elder"],
       display_maturity_type: [
         "Seed",
@@ -6070,6 +8060,24 @@ export const Constants = {
         "member_invited",
         "member_removed",
         "group_leadership_changed",
+        "group_cycle_completed",
+        "group_fully_funded",
+        "group_milestone_earned",
+        "payout_turn_approaching",
+        "first_transfer_completed",
+        "withdrawal_manual_review_required",
+        "large_deposit_received",
+        "first_transaction_completed",
+        "stuck_pending_transaction",
+        "aml_case_resolved",
+        "dispute_resolved",
+        "risk_flag_created",
+        "risk_flag_resolved",
+        "support_ticket_assigned",
+        "support_ticket_escalated",
+        "support_ticket_reopened",
+        "support_ticket_sla_breached",
+        "early_access_purchased",
       ],
       evidence_type: [
         "contribution_pattern",
@@ -6093,6 +8101,7 @@ export const Constants = {
         "weekly_limit_exceeded",
         "system_error",
         "user_cancelled",
+        "manual_review_rejected",
       ],
       frequency_band_type: ["low", "mid", "high"],
       friction_type_enum: [
@@ -6182,6 +8191,7 @@ export const Constants = {
         "payout",
         "airtime",
         "bill",
+        "data",
       ],
       outcome_status: [
         "success",

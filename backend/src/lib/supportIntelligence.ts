@@ -13,6 +13,17 @@ import { emitEvent } from "./events";
 
 const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
 
+// Moved here from routes/support.ts (Notification Roadmap Phase 1.5, SC-09)
+// so this file's new SLA-nudge code can use the same human-readable ticket
+// reference support.ts's user-facing responses already show, without a
+// circular import (support.ts already imports several functions from this
+// file). support.ts re-imports this instead of defining its own copy.
+export function generateTicketRef(id: string, createdAt: string): string {
+  const year = new Date(createdAt).getFullYear();
+  const shortId = id.replace(/-/g, "").slice(-6).toUpperCase();
+  return `TK-${year}-${shortId}`;
+}
+
 // ── B. FORMAL STATE MACHINE ───────────────────────────────────────────────────
 //
 // Allowed transitions:
@@ -231,6 +242,24 @@ export async function runSLABreachDetection(): Promise<{
         },
         source: "support_sla_scheduler",
       });
+
+      // SC-09 — user-facing nudge, added alongside the existing internal
+      // SC-08 signal above (Notification Roadmap Phase 1.5). Same
+      // per-ticket dedup guard as SC-08 (the `existing` check above already
+      // covers this run; SC-09 piggybacks on that same "only once per
+      // breach" gate rather than adding a second lookup).
+      const expectedUpdateBy = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
+      await emitEvent({
+        eventType: "support_ticket_taking_longer",
+        aggregateId: ticket.user_id,
+        aggregateType: "user",
+        payload: {
+          ticketRef: generateTicketRef(ticket.id, ticket.created_at!),
+          expectedUpdateBy,
+        },
+        source: "support_sla_scheduler",
+      }).catch(err => console.error("[EVENTS] support_ticket_taking_longer failed:", (err as Error).message));
+
       newlyBreached++;
     } catch (err) {
       errors.push(`${ticket.id}: ${(err as Error).message}`);

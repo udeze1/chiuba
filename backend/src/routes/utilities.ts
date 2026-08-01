@@ -12,6 +12,9 @@ import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
+import { ingestSystemEvent } from "../lib/systemIntelligence";
+import { createScheduledPayment, cancelScheduledPayment } from "../lib/scheduledPayments";
+import type { Response } from "express";
 
 const router = Router();
 router.use(authMiddleware);
@@ -28,7 +31,10 @@ async function getUserAccount(userId: string) {
 }
 
 // Shared utility: debit wallet → call provider → reversal on failure → record outcome
-async function executeUtilityPayment(params: {
+// Exported for scheduledPayments.ts (MM-25/MM-26, Roadmap continuation
+// Feature 6/9) — the scheduled-airtime job reuses this exact function,
+// never a parallel payment path. No other behavior change.
+export async function executeUtilityPayment(params: {
   userId: string;
   accountId: string;
   transactionId: string;
@@ -36,9 +42,13 @@ async function executeUtilityPayment(params: {
   amount: number;
   description: string;
   operationType: OperationType;
+  // MM-12 template needs a short, natural label ("airtime", "data bundle",
+  // "Electricity") — distinct from `description`, which is a verbose,
+  // phone-number-bearing string not fit for "Your {biller_name} payment...".
+  billerLabel: string;
   providerCall: () => Promise<{ success: boolean; providerReference: string; message: string }>;
 }) {
-  const { userId, accountId, transactionId, reference, amount, description, operationType, providerCall } = params;
+  const { userId, accountId, transactionId, reference, amount, description, operationType, billerLabel, providerCall } = params;
 
   // 1. Debit wallet FIRST — prevents double spend
   const ledgerResult = await debitAccount({
@@ -83,10 +93,29 @@ async function executeUtilityPayment(params: {
         metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
       });
       await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
-      // No eventId: airtime/data/bill failures don't emit an event at all
-      // yet (tracked separately — MM-27, utilities failure notifications —
-      // deliberately not built here; this shared function has no event to
-      // reference either way, on top of that).
+
+      // MM-12 — utility payment reversed. This is the only real failure
+      // path in this shared function: provider rejects after the debit
+      // already happened, so the debit is reversed — semantically a
+      // reversal, not an outright failure. MM-27 ("utility payment failed")
+      // is deliberately left unwired: verified there is no distinct code
+      // path representing a payment that failed without ever debiting or
+      // reversing anything — only this one real branch and the generic
+      // preflight 400s (insufficient funds, invalid params) earlier in each
+      // route, which — same as wallet.ts's transfer preflight checks — don't
+      // carry the same "a real attempt was made" semantics MM-27 implies.
+      // Wiring MM-27 to this same occurrence would double-emit for one event.
+      await emitEvent({
+        eventType: "utility_reversed",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { biller_name: billerLabel },
+        amount,
+        transactionId,
+        initiatedBy: userId,
+        source: "utilities",
+      }).catch(err => console.error("[EVENTS] utility_reversed failed:", (err as Error).message));
+
       await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
     } catch (reversalErr) {
       console.error("CRITICAL: utility debit succeeded but reversal failed", { transactionId, userId, amount, error: reversalErr });
@@ -125,6 +154,76 @@ async function executeUtilityPayment(params: {
   return ledgerResult;
 }
 
+// MM-13 manual-review hold — shared by all 3 utility routes, same shape as
+// wallet.ts's withdrawal hold (rules.ts's Rule 1.6, evaluateRiskPolicy's
+// 'utility_manual_review' policy). Allowed=true but held: no debit, no
+// provider call, transaction sits 'pending' until an admin resolves it via
+// the existing transaction-flag admin surface — same scope boundary as
+// withdrawal's hold (a full approve-and-resume workflow is separate,
+// later work, not built here).
+async function holdUtilityPaymentForReview(params: {
+  res: Response;
+  userId: string;
+  amount: number;
+  operationType: OperationType;
+  billerLabel: string;
+  reason: string;
+  idempotencyKey?: string;
+  metadata: Record<string, unknown>;
+}): Promise<void> {
+  const { res, userId, amount, operationType, billerLabel, reason, idempotencyKey, metadata } = params;
+  const holdTransactionId = uuidv4();
+  const holdReference = `UTR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+  try {
+    await insertIdempotentTransaction({
+      id: holdTransactionId,
+      reference: holdReference,
+      transaction_type: operationType,
+      status: "pending",
+      total_amount: amount,
+      currency: "NGN",
+      idempotency_key: idempotencyKey ?? null,
+      initiated_by: userId,
+      metadata: { ...metadata, requiresManualReview: true, manualReviewReason: reason },
+    });
+  } catch (err) {
+    console.error("[utilities] hold tx insert error:", (err as Error).message);
+    res.status(500).json({ error: "Failed to create transaction record" });
+    return;
+  }
+
+  const reviewEvent = await emitEvent({
+    eventType: "utility_manual_review_required",
+    aggregateId: userId,
+    aggregateType: "user",
+    payload: { transactionId: holdTransactionId, biller_name: billerLabel, reason },
+    amount,
+    transactionId: holdTransactionId,
+    initiatedBy: userId,
+    source: "utilities",
+  });
+  await recordOutcome({ transactionId: holdTransactionId, eventId: reviewEvent.id, operationType, product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: reason });
+  ingestSystemEvent({
+    event_type:   "utility_manual_review_required",
+    source_layer: 5,
+    source_table: "transactions",
+    entity_type:  "transaction",
+    entity_id:    holdTransactionId,
+    severity:     "medium",
+    metadata:     { amount, reason, userId },
+  }).catch(err => console.error("[SYSTEM_INTELLIGENCE] utility_manual_review_required failed:", (err as Error).message));
+
+  res.status(202).json({
+    success: true,
+    transactionId: holdTransactionId,
+    reference: holdReference,
+    amount,
+    requiresManualReview: true,
+    message: reason,
+  });
+}
+
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
@@ -159,6 +258,14 @@ router.post("/airtime", blockDuringMaintenance, async (req, res) => {
     const airtimeRule = await enforceRules(req.userId, "airtime", { amount });
     if (!airtimeRule.allowed) {
       res.status(403).json({ error: airtimeRule.reason, decision: airtimeRule.decision });
+      return;
+    }
+    if (airtimeRule.requiresManualReview) {
+      await holdUtilityPaymentForReview({
+        res, userId: req.userId, amount, operationType: "airtime", billerLabel: "airtime",
+        reason: airtimeRule.reason, idempotencyKey,
+        metadata: { phone, network: network.toUpperCase(), account_id: account.id },
+      });
       return;
     }
 
@@ -202,6 +309,7 @@ router.post("/airtime", blockDuringMaintenance, async (req, res) => {
       amount,
       description,
       operationType: "airtime",
+      billerLabel: "airtime",
       providerCall: () => paymentProvider.buyAirtime(phone, amount, network.toUpperCase(), reference),
     });
 
@@ -232,6 +340,52 @@ router.post("/airtime", blockDuringMaintenance, async (req, res) => {
     const message = err instanceof Error ? err.message : "Airtime purchase failed";
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
+  }
+});
+
+// ─── Scheduled Airtime Top-ups (MM-25/MM-26, Roadmap continuation Feature
+// 6/9) ───────────────────────────────────────────────────────────────────────
+// Real execution happens in scheduledPayments.ts's runScheduledPayments()
+// (scheduler.ts job) — these are just the create/list/cancel endpoints.
+router.post("/airtime/schedule", async (req, res) => {
+  const { phone, amount, network, scheduledFor } = req.body as { phone?: string; amount?: number; network?: string; scheduledFor?: string };
+  if (!phone || !amount || !network || !scheduledFor) {
+    res.status(400).json({ error: "phone, amount, network, and scheduledFor are required" });
+    return;
+  }
+
+  try {
+    const payment = await createScheduledPayment({ userId: req.userId!, phone, amount, network, scheduledFor });
+    res.status(201).json({ success: true, scheduledPayment: payment });
+  } catch (err: unknown) {
+    res.status(400).json({ error: err instanceof Error ? err.message : "Failed to schedule payment" });
+  }
+});
+
+router.get("/airtime/schedule", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("scheduled_payments")
+      .select("id, phone, network, amount, scheduled_for, status, failure_reason, transaction_id, created_at, executed_at")
+      .eq("user_id", req.userId)
+      .order("scheduled_for", { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, scheduledPayments: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch scheduled payments" });
+  }
+});
+
+router.delete("/airtime/schedule/:id", async (req, res) => {
+  try {
+    const result = await cancelScheduledPayment(req.userId!, req.params.id);
+    if (!result.success) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to cancel scheduled payment" });
   }
 });
 
@@ -268,6 +422,14 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
     const dataRule = await enforceRules(req.userId, "data", { amount });
     if (!dataRule.allowed) {
       res.status(403).json({ error: dataRule.reason, decision: dataRule.decision });
+      return;
+    }
+    if (dataRule.requiresManualReview) {
+      await holdUtilityPaymentForReview({
+        res, userId: req.userId, amount, operationType: "data", billerLabel: "data bundle",
+        reason: dataRule.reason, idempotencyKey,
+        metadata: { phone, network: network.toUpperCase(), planCode, planName: planName ?? planCode, account_id: account.id },
+      });
       return;
     }
 
@@ -312,6 +474,7 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
       amount,
       description,
       operationType: "data",
+      billerLabel: "data bundle",
       providerCall: () => paymentProvider.buyData(phone, planCode, network.toUpperCase(), reference),
     });
 
@@ -383,6 +546,15 @@ router.post("/bill", blockDuringMaintenance, async (req, res) => {
       res.status(403).json({ error: billRule.reason, decision: billRule.decision });
       return;
     }
+    if (billRule.requiresManualReview) {
+      const holdBillLabel = billType.replace("_", " ").replace(/\b\w/g, (l: string) => l.toUpperCase());
+      await holdUtilityPaymentForReview({
+        res, userId: req.userId, amount, operationType: "bill", billerLabel: holdBillLabel,
+        reason: billRule.reason, idempotencyKey,
+        metadata: { billType, customerId, customerName: customerName ?? null, account_id: account.id },
+      });
+      return;
+    }
 
     if (account.balance < amount) {
       res.status(400).json({ error: "Insufficient funds" });
@@ -425,6 +597,7 @@ router.post("/bill", blockDuringMaintenance, async (req, res) => {
       amount,
       description,
       operationType: "bill",
+      billerLabel: billLabel,
       providerCall: () => paymentProvider.payBill(billType, customerId, amount, reference),
     });
 

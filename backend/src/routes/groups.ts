@@ -12,11 +12,13 @@ import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { generateCycleSchedule, openCycle, awardMilestone } from "../lib/groupCycles";
+import { classifyContributionTiming } from "../lib/groupCalendar";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { blockIfInvitationsDisabled } from "../middleware/groupInvitationGate";
 import { blockIfPaidEarlyAccessDisabled } from "../middleware/paidEarlyAccessGate";
 import { earlyAccessLimiter } from "../middleware/rateLimiter";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
+import { creditReferralRewardIfEligible } from "../lib/referrals";
 
 const router = Router();
 router.use(authMiddleware);
@@ -210,6 +212,26 @@ router.post("/join", async (req, res) => {
       source: "groups",
     });
 
+    // GS-31 — fan out to existing active members that someone new joined.
+    // Same "one event per member" pattern as GS-28 above.
+    const { data: existingMembersOnJoin } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", group.id)
+      .eq("status", "active")
+      .neq("user_id", req.userId);
+
+    for (const existing of existingMembersOnJoin ?? []) {
+      await emitEvent({
+        eventType: "group_member_joined",
+        aggregateId: existing.user_id,
+        aggregateType: "user",
+        payload: { groupId: group.id, groupName: group.name, newMemberUserId: req.userId },
+        initiatedBy: req.userId,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] group_member_joined failed:", (err as Error).message));
+    }
+
     // Recompute health whenever membership composition changes
     triggerGroupHealth(group.id).catch(err => {
       console.error("[GROUP_HEALTH] join trigger failed:", (err as Error).message);
@@ -334,31 +356,34 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       .maybeSingle();
 
     // Timing classification against the real schedule — replaces the old
-    // hardcoded "always on time" behavior. A missing cycleRow (pre-existing
-    // groups activated before this schedule existed) falls back to "on
-    // time" rather than guessing — never invent a due date after the fact.
+    // hardcoded "always on time" behavior. Delegated to groupCalendar.ts
+    // (the shared date-interpretation layer) rather than reimplemented
+    // inline — see the Group Savings Scheduling Architecture audit
+    // (2026-07-30). A missing cycleRow (pre-existing groups activated
+    // before this schedule existed) falls back to "on time" rather than
+    // guessing — never invent a due date after the fact.
     const now = new Date();
-    let contributionStatus: "paid_early" | "paid_on_time" | "paid_late" | "recovered" = "paid_on_time";
-    let eventType: "contribution_paid_early" | "contribution_paid_on_time" | "contribution_paid_late" | "contribution_recovered" = "contribution_paid_on_time";
-
-    if (cycleRow?.due_date) {
-      const dueDate = new Date(cycleRow.due_date);
-      const wasMissed = cycleContribution?.status === "missed";
-      if (wasMissed) {
-        contributionStatus = "recovered";
-        eventType = "contribution_recovered";
-      } else if (now < dueDate) {
-        contributionStatus = "paid_early";
-        eventType = "contribution_paid_early";
-      } else if (now.toDateString() === dueDate.toDateString()) {
-        contributionStatus = "paid_on_time";
-        eventType = "contribution_paid_on_time";
-      } else {
-        contributionStatus = "paid_late";
-        eventType = "contribution_paid_late";
-      }
-    }
+    const contributionStatus = classifyContributionTiming({
+      dueDate: cycleRow?.due_date ?? null,
+      wasMissed: cycleContribution?.status === "missed",
+      now,
+    });
+    const eventType: "contribution_paid_early" | "contribution_paid_on_time" | "contribution_paid_late" | "contribution_recovered" =
+      contributionStatus === "paid_early" ? "contribution_paid_early"
+      : contributionStatus === "paid_late" ? "contribution_paid_late"
+      : contributionStatus === "recovered" ? "contribution_recovered"
+      : "contribution_paid_on_time";
     const isOnTimeOrEarly = contributionStatus === "paid_early" || contributionStatus === "paid_on_time";
+
+    // GS-41 first-contribution detection — same pre-insert count pattern as
+    // MM-15/MM-28 (wallet.ts), checked before this contribution is recorded.
+    const { count: priorContributionCount } = await supabase
+      .from("transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("initiated_by", req.userId)
+      .eq("transaction_type", "contribution")
+      .eq("status", "success");
+    const isFirstContribution = (priorContributionCount ?? 0) === 0;
 
     const transactionId = uuidv4();
     const reference = `CON-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
@@ -403,16 +428,40 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
     }
 
     // 2. Atomic split transfer: user wallet → group pool (97%) + emergency fund (3%)
-    const result = await creditAccountsSplit({
-      senderAccountId: userAccount.id,
-      poolAccountId: poolAccount.id,
-      emergencyFundAccountId: emergencyFundAccount.id,
-      transactionId,
-      totalAmount: amount,
-      poolAmount,
-      emergencyFundAmount: efAmount,
-      description: `Contribution to ${group.name}`,
-    });
+    // GS-09 — contribution failed. Targeted try/catch around only the real
+    // money-movement attempt (not the whole route — a 404/403 earlier in
+    // this handler is a preflight rejection, not a genuine payment-attempt
+    // failure, same distinction wallet.ts's transfer_failed already draws).
+    // Re-throws so the outer catch below keeps producing the exact same
+    // response it always has — this only adds the missing event + a clean
+    // "failed" transaction status, never changes what the caller sees.
+    let result;
+    try {
+      result = await creditAccountsSplit({
+        senderAccountId: userAccount.id,
+        poolAccountId: poolAccount.id,
+        emergencyFundAccountId: emergencyFundAccount.id,
+        transactionId,
+        totalAmount: amount,
+        poolAmount,
+        emergencyFundAmount: efAmount,
+        description: `Contribution to ${group.name}`,
+      });
+    } catch (err) {
+      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      await emitEvent({
+        eventType: "contribution_failed",
+        aggregateId: groupId,
+        aggregateType: "group",
+        payload: { groupId, userId: req.userId, groupName: group.name, date: cycleRow?.due_date ?? null, reason: (err as Error).message },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        destinationId: req.userId,
+        source: "groups",
+      }).catch(emitErr => console.error("[EVENTS] contribution_failed failed:", (emitErr as Error).message));
+      throw err;
+    }
 
     // 3. Mark success + update contribution tracking
     await Promise.all([
@@ -465,7 +514,7 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       aggregateId: groupId,
       aggregateType: "group",
       payload: {
-        groupId, userId: req.userId, transactionId, amount,
+        groupId, userId: req.userId, groupName: group.name, transactionId, amount,
         newPoolBalance: result.poolBalanceAfter,
         memberContributionsTotal: (member.total_contributions_made ?? 0) + 1,
       },
@@ -487,6 +536,85 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       destinationId: groupId,
       source: "groups",
     });
+
+    // GS-41 — first contribution made. Same "additional event alongside the
+    // regular confirmation" shape as MM-15/MM-28, not a replacement for
+    // GS-04/05/06/08 above.
+    if (isFirstContribution) {
+      await emitEvent({
+        eventType: "first_contribution_completed",
+        aggregateId: req.userId,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name, amount },
+        amount,
+        transactionId,
+        initiatedBy: req.userId,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] first_contribution_completed failed:", (err as Error).message));
+
+      // RW-05/RL-07/RW-07 — a referred user's first real contribution, not
+      // signup alone, is ONE of the possible reward triggers (avoids
+      // rewarding a fake/dormant referral either way). No-ops instantly for
+      // the overwhelming majority of contributors (never referred), AND
+      // no-ops if the active referral_reward_policies row is configured for
+      // a different trigger (kyc_verified/first_payout) — see
+      // referralRewardPolicy.ts.
+      creditReferralRewardIfEligible(req.userId, "first_contribution", { baseAmount: amount }).catch(err =>
+        console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
+      );
+    }
+
+    // GS-28 — fan out to other active members that someone contributed.
+    // Same "one event per member" pattern already used for group_activated/
+    // group_frozen/group_leadership_changed etc.
+    const { data: otherActiveMembers } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("status", "active")
+      .neq("user_id", req.userId);
+
+    for (const other of otherActiveMembers ?? []) {
+      await emitEvent({
+        eventType: "group_member_contributed",
+        aggregateId: other.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name, contributorUserId: req.userId },
+        initiatedBy: req.userId,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] group_member_contributed failed:", (err as Error).message));
+    }
+
+    // GS-29 — group fully funded this cycle (Roadmap continuation, Feature
+    // 4/9). Checked right here — the moment the real last unpaid
+    // contribution for the cycle clears — not at payout time (payoutEngine.ts
+    // used to re-check the same condition post-payout, which would have
+    // double-fired this for the same cycle; removed in favor of this single
+    // source of truth). cycleRow is only set for groups with a real schedule
+    // (see the timing-classification comment above) — no schedule, no
+    // "fully funded" concept to detect.
+    if (cycleRow) {
+      const { data: unpaidRows } = await supabase
+        .from("group_cycle_contributions")
+        .select("id")
+        .eq("group_id", groupId)
+        .eq("cycle_number", currentCycle)
+        .in("status", ["pending", "missed"]);
+      if (!unpaidRows || unpaidRows.length === 0) {
+        const { data: fundedMembers } = await supabase
+          .from("group_members").select("user_id").eq("group_id", groupId).eq("status", "active");
+        for (const m of fundedMembers ?? []) {
+          await emitEvent({
+            eventType: "group_fully_funded",
+            aggregateId: m.user_id,
+            aggregateType: "user",
+            payload: { groupId, groupName: group.name, cycle: currentCycle },
+            initiatedBy: req.userId,
+            source: "groups",
+          }).catch(err => console.error("[EVENTS] group_fully_funded failed:", (err as Error).message));
+        }
+      }
+    }
 
     // contribution_consistency_rate: how many of the expected cycles this member has paid
     const totalPaidNow    = (member.total_contributions_made ?? 0) + 1;
@@ -1455,6 +1583,25 @@ router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, async (req,
       source: "groups",
     });
 
+    // GS-31 — fan out to existing active members, same as the invite-code join path.
+    const { data: existingMembersOnAccept } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", group.id)
+      .eq("status", "active")
+      .neq("user_id", req.userId);
+
+    for (const existing of existingMembersOnAccept ?? []) {
+      await emitEvent({
+        eventType: "group_member_joined",
+        aggregateId: existing.user_id,
+        aggregateType: "user",
+        payload: { groupId: group.id, groupName: group.name, newMemberUserId: req.userId },
+        initiatedBy: req.userId,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] group_member_joined failed:", (err as Error).message));
+    }
+
     triggerGroupHealth(group.id).catch(err => {
       console.error("[GROUP_HEALTH] invite-accept trigger failed:", (err as Error).message);
     });
@@ -1494,6 +1641,282 @@ router.post("/invites/:memberId/decline", blockIfInvitationsDisabled, async (req
     res.json({ success: true, message: "Invitation declined" });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to decline invitation" });
+  }
+});
+
+// ─── Group Join Request workflow (GS-39/GS-40) ────────────────────────────────
+// Same invite-code discovery mechanism as POST /join — the difference is
+// this path doesn't join immediately, it waits for the leader to approve.
+// Mirrors the leader-invite/accept/decline routes above exactly (same
+// leader-only check shape, same "delete the row" on decline), just with the
+// approval direction reversed: here the LEADER is the one who must act, so
+// group_members gets a distinct 'requested' status rather than reusing
+// 'invited' (see 20260901_group_join_requests.sql for why that would have
+// been ambiguous).
+
+// ─── POST /groups/join-request ────────────────────────────────────────────────
+router.post("/join-request", async (req, res) => {
+  const { inviteCode } = req.body;
+
+  if (!inviteCode) {
+    res.status(400).json({ error: "inviteCode is required" });
+    return;
+  }
+
+  try {
+    const { data: group, error: groupError } = await supabase
+      .from("groups")
+      .select("id, name, status, current_member_count, max_members")
+      .eq("invite_code", inviteCode)
+      .single();
+
+    if (groupError || !group) {
+      res.status(404).json({ error: "Invalid invite code" });
+      return;
+    }
+    if (group.status !== "forming" && group.status !== "active") {
+      res.status(400).json({ error: "This group is not accepting new members" });
+      return;
+    }
+    if ((group.current_member_count ?? 0) >= group.max_members) {
+      res.status(400).json({ error: "Group is full" });
+      return;
+    }
+
+    const joinRule = await enforceRules(req.userId, "group_join", { groupId: group.id });
+    if (!joinRule.allowed) {
+      res.status(403).json({ error: joinRule.reason, decision: joinRule.decision });
+      return;
+    }
+
+    const { data: existingMember } = await supabase
+      .from("group_members")
+      .select("id, status")
+      .eq("group_id", group.id)
+      .eq("user_id", req.userId)
+      .maybeSingle();
+
+    if (existingMember && existingMember.status !== "left" && existingMember.status !== "removed") {
+      res.status(400).json({ error: "You already have a pending request, invitation, or membership in this group" });
+      return;
+    }
+
+    const memberId = uuidv4();
+    const { error: insertError } = await supabase.from("group_members").insert({
+      id: memberId,
+      group_id: group.id,
+      user_id: req.userId,
+      role: "member",
+      status: "requested",
+    });
+    if (insertError) {
+      res.status(500).json({ error: `Failed to submit join request: ${insertError.message}` });
+      return;
+    }
+
+    await emitEvent({
+      eventType: "group_join_requested",
+      aggregateId: req.userId,
+      aggregateType: "user",
+      payload: { groupId: group.id, groupName: group.name },
+      initiatedBy: req.userId,
+      source: "groups",
+    });
+
+    res.status(201).json({ success: true, groupId: group.id, groupName: group.name, memberId, message: "Join request sent to the group leader" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to submit join request" });
+  }
+});
+
+// ─── GET /groups/:groupId/join-requests ───────────────────────────────────────
+// Leader-only. No notification exists for "a request just arrived" (the
+// Canonical Registry has no such event for the leader) — this list is how
+// they actually find out.
+router.get("/:groupId/join-requests", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", groupId)
+      .eq("user_id", req.userId)
+      .single();
+
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can view join requests" });
+      return;
+    }
+
+    const { data: requests, error } = await supabase
+      .from("group_members")
+      .select("id, user_id, created_at")
+      .eq("group_id", groupId)
+      .eq("status", "requested");
+    if (error) throw error;
+
+    const userIds = (requests ?? []).map(r => r.user_id);
+    const { data: profiles } = userIds.length
+      ? await supabase.from("profiles").select("user_id, full_name, profile_image_url").in("user_id", userIds)
+      : { data: [] as { user_id: string; full_name: string | null; profile_image_url: string | null }[] };
+    const profileById = new Map((profiles ?? []).map(p => [p.user_id, p]));
+
+    res.json({
+      success: true,
+      requests: (requests ?? []).map(r => ({
+        memberId: r.id,
+        userId: r.user_id,
+        fullName: profileById.get(r.user_id)?.full_name ?? "A CHiUBA user",
+        avatarUrl: profileById.get(r.user_id)?.profile_image_url ?? null,
+        requestedAt: r.created_at,
+      })),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch join requests" });
+  }
+});
+
+// ─── POST /groups/join-requests/:memberId/approve ─────────────────────────────
+router.post("/join-requests/:memberId/approve", async (req, res) => {
+  const { memberId } = req.params;
+
+  try {
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, group_id, user_id, status")
+      .eq("id", memberId)
+      .single();
+
+    if (!member || member.status !== "requested") {
+      res.status(404).json({ error: "Join request not found or no longer pending" });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", member.group_id)
+      .eq("user_id", req.userId)
+      .single();
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can approve join requests" });
+      return;
+    }
+
+    const { data: group } = await supabase
+      .from("groups")
+      .select("id, name, current_member_count, max_members")
+      .eq("id", member.group_id)
+      .single();
+    if (!group) {
+      res.status(404).json({ error: "Group not found" });
+      return;
+    }
+    if ((group.current_member_count ?? 0) >= group.max_members) {
+      res.status(400).json({ error: "Group is full" });
+      return;
+    }
+
+    const joinedAt = new Date().toISOString();
+    await supabase.from("group_members").update({ status: "active", joined_at: joinedAt }).eq("id", memberId);
+    await supabase.from("groups").update({ current_member_count: (group.current_member_count ?? 0) + 1 }).eq("id", group.id);
+
+    await emitEvent({
+      eventType: "group_joined",
+      aggregateId: group.id,
+      aggregateType: "group",
+      payload: { groupId: group.id, userId: member.user_id, memberId, groupName: group.name },
+      initiatedBy: req.userId,
+      source: "groups",
+    });
+
+    // GS-40 — resolved (approved), to the requester.
+    await emitEvent({
+      eventType: "group_join_request_resolved",
+      aggregateId: member.user_id,
+      aggregateType: "user",
+      payload: { groupId: group.id, groupName: group.name, decision: "approved", followUp: "Welcome to the group!" },
+      initiatedBy: req.userId,
+      source: "groups",
+    }).catch(err => console.error("[EVENTS] group_join_request_resolved failed:", (err as Error).message));
+
+    // GS-31 — fan out to existing active members, same as the invite-accept path.
+    const { data: existingMembersOnApprove } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", group.id)
+      .eq("status", "active")
+      .neq("user_id", member.user_id);
+
+    for (const existing of existingMembersOnApprove ?? []) {
+      await emitEvent({
+        eventType: "group_member_joined",
+        aggregateId: existing.user_id,
+        aggregateType: "user",
+        payload: { groupId: group.id, groupName: group.name, newMemberUserId: member.user_id },
+        initiatedBy: req.userId,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] group_member_joined failed:", (err as Error).message));
+    }
+
+    triggerGroupHealth(group.id).catch(err => {
+      console.error("[GROUP_HEALTH] join-request-approve trigger failed:", (err as Error).message);
+    });
+    triggerGroupBehavior(member.user_id).catch(err => {
+      console.error("[GROUP_BEHAVIOR] join-request-approve trigger failed:", (err as Error).message);
+    });
+
+    res.json({ success: true, groupId: group.id, groupName: group.name, message: "Join request approved" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to approve join request" });
+  }
+});
+
+// ─── POST /groups/join-requests/:memberId/reject ──────────────────────────────
+router.post("/join-requests/:memberId/reject", async (req, res) => {
+  const { memberId } = req.params;
+
+  try {
+    const { data: member } = await supabase
+      .from("group_members")
+      .select("id, group_id, user_id, status")
+      .eq("id", memberId)
+      .single();
+
+    if (!member || member.status !== "requested") {
+      res.status(404).json({ error: "Join request not found or no longer pending" });
+      return;
+    }
+
+    const { data: callerMember } = await supabase
+      .from("group_members")
+      .select("role")
+      .eq("group_id", member.group_id)
+      .eq("user_id", req.userId)
+      .single();
+    if (!callerMember || callerMember.role !== "leader") {
+      res.status(403).json({ error: "Only the group leader can reject join requests" });
+      return;
+    }
+
+    const { data: group } = await supabase.from("groups").select("id, name").eq("id", member.group_id).single();
+
+    await supabase.from("group_members").delete().eq("id", memberId);
+
+    // GS-40 — resolved (declined), to the requester.
+    await emitEvent({
+      eventType: "group_join_request_resolved",
+      aggregateId: member.user_id,
+      aggregateType: "user",
+      payload: { groupId: member.group_id, groupName: group?.name ?? "the group", decision: "declined", followUp: "Feel free to look for another group that's a good fit." },
+      initiatedBy: req.userId,
+      source: "groups",
+    }).catch(err => console.error("[EVENTS] group_join_request_resolved failed:", (err as Error).message));
+
+    res.json({ success: true, message: "Join request rejected" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to reject join request" });
   }
 });
 

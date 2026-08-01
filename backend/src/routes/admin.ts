@@ -14,10 +14,12 @@ import { writeAuditLog } from "../lib/compliance";
 import { reverseFee } from "../lib/feeReversal";
 import { listFeeRules, createFeeRule, setFeeRuleActive } from "../lib/fees";
 import { listRiskPolicies, createRiskPolicy, setRiskPolicyActive } from "../lib/riskPolicy";
+import { listReferralRewardPolicies, createReferralRewardPolicy, setReferralRewardPolicyActive, type ReferralRewardPolicyConfig } from "../lib/referralRewardPolicy";
 import { releaseHeldWithdrawal, rejectHeldWithdrawal } from "../lib/withdrawalRelease";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { recordOutcome, type OperationType } from "../lib/outcomes";
+import { sendPlatformBroadcast, type BroadcastType } from "../lib/broadcasts";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -79,6 +81,10 @@ import { recordOutcome, type OperationType } from "../lib/outcomes";
 //                          the most consequential single action in the
 //                          admin surface, since it gates every real
 //                          money-movement route platform-wide.
+//   manage_broadcasts     — Notification Roadmap Phase 2.3: send a
+//                          platform-wide broadcast (incident/outage notice,
+//                          feature announcement, or policy/terms update) to
+//                          every active user — the /admin/broadcasts route.
 // Read-only (GET) routes are deliberately left ungated beyond requireAdmin —
 // broad visibility across roles is normal (a support_admin should be able to
 // see a user's KYC status even if they can't approve it); it's mutation that
@@ -512,6 +518,82 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
     res.json({ success: true, message: "KYC rejected." });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "KYC rejection failed" });
+  }
+});
+
+// GET /admin/kyc/:userId/documents — IG-07's review side. identity_documents
+// (status default 'pending', reviewed_at) existed live long before any route
+// used it (see 20260822_identity_documents_hardening.sql) — those two columns
+// only mean something once an admin can actually see and act on a submission.
+router.get("/kyc/:userId/documents", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_kyc")) {
+    res.status(403).json({ error: "Missing permission: review_kyc" });
+    return;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from("identity_documents")
+      .select("id, document_type, document_number, document_url, status, uploaded_at, reviewed_at")
+      .eq("user_id", req.params.userId)
+      .order("uploaded_at", { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, documents: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity documents" });
+  }
+});
+
+// PATCH /admin/kyc/documents/:documentId/review — approve/reject one uploaded
+// document. Deliberately does not touch kyc_profiles/kyc_tier or emit any
+// notification event — no canonical event exists for a per-document review
+// outcome (only IG-07 "uploaded" is in the registry); the KYC tier decision
+// itself stays on POST /kyc/:kycUserId/approve|reject above, which already
+// has its own real evidence trail (kyc_actions, IG-02/tier-changed events).
+// This is audit bookkeeping for the document itself, logged the same way.
+router.patch("/kyc/documents/:documentId/review", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_kyc")) {
+    res.status(403).json({ error: "Missing permission: review_kyc" });
+    return;
+  }
+
+  const { documentId } = req.params;
+  const { status, notes } = req.body as { status?: string; notes?: string };
+  if (!status || !["approved", "rejected"].includes(status)) {
+    res.status(400).json({ error: "status must be 'approved' or 'rejected'" });
+    return;
+  }
+
+  try {
+    const { data: existing } = await supabase
+      .from("identity_documents")
+      .select("status, user_id")
+      .eq("id", documentId)
+      .maybeSingle();
+    if (!existing) {
+      res.status(404).json({ error: "Identity document not found" });
+      return;
+    }
+
+    const { error } = await supabase
+      .from("identity_documents")
+      .update({ status, reviewed_at: new Date().toISOString() })
+      .eq("id", documentId);
+    if (error) throw error;
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "identity_document_reviewed",
+      targetEntityType: "identity_document",
+      targetEntityId:   documentId,
+      beforeState:      { status: existing.status },
+      afterState:       { status },
+      reason:           notes,
+    });
+
+    res.json({ success: true, message: `Document ${status}.` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Document review failed" });
   }
 });
 
@@ -1621,6 +1703,92 @@ router.patch("/risk-policies/:policyId", async (req, res) => {
   }
 });
 
+// GET   /admin/referral-reward-policies         — list all referral reward policies
+// POST  /admin/referral-reward-policies         — create + activate a new policy
+//                                                  (deactivates any existing active
+//                                                  policy — at most one active at a time)
+// PATCH /admin/referral-reward-policies/:policyId — activate/deactivate a policy
+// Configurable referral reward policy engine — see backend/src/lib/
+// referralRewardPolicy.ts. Exists because the reward rules (which milestone
+// qualifies, ₦ amount vs percentage) are commercial decisions not yet
+// finalized with VFD; referrals.ts's real trigger call sites (first
+// contribution, KYC verified, first payout) all defer to whichever policy
+// is active here. config accepts triggerType ("first_contribution" |
+// "kyc_verified" | "first_payout"), rewardType ("fixed" | "percentage"),
+// rewardValue (₦ if fixed, 0-100 if percentage).
+router.get("/referral-reward-policies", async (_req, res) => {
+  try {
+    const policies = await listReferralRewardPolicies();
+    res.json({ success: true, count: policies.length, policies });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch referral reward policies" });
+  }
+});
+
+router.post("/referral-reward-policies", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_referral_policies")) {
+    res.status(403).json({ error: "Missing permission: manage_referral_policies" });
+    return;
+  }
+
+  const { name, config } = req.body as { name?: string; config?: ReferralRewardPolicyConfig };
+  if (!name || !config || !config.triggerType || !config.rewardType || config.rewardValue === undefined) {
+    res.status(400).json({ error: "name and config (triggerType, rewardType, rewardValue) are required" });
+    return;
+  }
+  if (!["first_contribution", "kyc_verified", "first_payout"].includes(config.triggerType)) {
+    res.status(400).json({ error: "config.triggerType must be first_contribution, kyc_verified, or first_payout" });
+    return;
+  }
+  if (!["fixed", "percentage"].includes(config.rewardType)) {
+    res.status(400).json({ error: "config.rewardType must be fixed or percentage" });
+    return;
+  }
+
+  try {
+    const policy = await createReferralRewardPolicy({ name, config, createdBy: req.userId });
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "create_referral_reward_policy",
+      targetEntityType: "referral_reward_policy", targetEntityId: policy.id,
+      afterState: { name, config, isActive: true },
+    });
+
+    res.status(201).json({ success: true, policy });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create referral reward policy" });
+  }
+});
+
+router.patch("/referral-reward-policies/:policyId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_referral_policies")) {
+    res.status(403).json({ error: "Missing permission: manage_referral_policies" });
+    return;
+  }
+
+  const { policyId } = req.params;
+  const { isActive } = req.body as { isActive?: boolean };
+
+  if (typeof isActive !== "boolean") {
+    res.status(400).json({ error: "isActive (boolean) is required" });
+    return;
+  }
+
+  try {
+    await setReferralRewardPolicyActive(policyId, isActive);
+
+    await logAdminAction({
+      actorId: req.userId, actionType: isActive ? "activate_referral_reward_policy" : "deactivate_referral_reward_policy",
+      targetEntityType: "referral_reward_policy", targetEntityId: policyId,
+      afterState: { isActive },
+    });
+
+    res.json({ success: true, message: `Referral reward policy ${isActive ? "activated" : "deactivated"}` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update referral reward policy" });
+  }
+});
+
 // ── SETTLEMENT BATCHES ─────────────────────────────────────────────────────────
 // GET /admin/settlement/batches — finance/ops/banking-partner reconciliation view.
 // Existed with zero code reading or writing it until the Transaction Engine
@@ -2468,6 +2636,41 @@ router.get("/audit/system", async (req, res) => {
     res.json({ success: true, logs: data ?? [], total: count ?? 0, page, limit });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch system audit logs" });
+  }
+});
+
+// ── PLATFORM BROADCASTS ────────────────────────────────────────────────────────
+// POST /admin/broadcasts — Notification Roadmap Phase 2.3: RT-02 (proactive
+// incident/outage notice), RL-10 (new feature announcement), RL-11
+// (policy/terms update notice). Sends a real notification to every active
+// user; gated by manage_broadcasts.
+router.post("/broadcasts", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_broadcasts")) {
+    return res.status(403).json({ error: "Insufficient permissions" });
+  }
+
+  const { broadcast_type, feature } = req.body as { broadcast_type?: string; feature?: string };
+  const validTypes = ["incident", "feature_announcement", "policy_update"];
+  if (!broadcast_type || !validTypes.includes(broadcast_type)) {
+    return res.status(400).json({ error: `broadcast_type must be one of: ${validTypes.join(", ")}` });
+  }
+  if ((broadcast_type === "incident" || broadcast_type === "feature_announcement") && !feature) {
+    return res.status(400).json({ error: "feature is required for this broadcast_type" });
+  }
+
+  try {
+    const { recipientCount } = await sendPlatformBroadcast({ broadcastType: broadcast_type as BroadcastType, feature });
+
+    await logAdminAction({
+      actorId:          req.userId,
+      actionType:       "platform_broadcast_sent",
+      targetEntityType: "system",
+      afterState:       { broadcastType: broadcast_type, feature: feature ?? null, recipientCount },
+    });
+
+    res.json({ success: true, recipientCount });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send broadcast" });
   }
 });
 

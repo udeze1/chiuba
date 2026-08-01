@@ -133,7 +133,7 @@ async function dispatchOne(
     );
   }
 
-  const sendResult = await sendViaChannel(delivery.channel, target);
+  const sendResult = await sendViaChannel(delivery.channel, target, context.renderedCopy);
 
   if (sendResult.success) {
     await supabase
@@ -212,13 +212,31 @@ async function handleUnrecoverable(
 // out of — mirrors the same preference gate generateNotification() applies
 // at creation time (Section 8's Preference Gate isn't a one-time check).
 // Returns false once the plan is exhausted (nothing left to escalate to).
+//
+// Real bug found and fixed here while wiring email into the Decision Engine
+// (RL-01/SR-13): the lookup below used to match on `role` alone. Email is a
+// genuinely supplementary channel (see generateNotification()'s
+// EMAIL_ENABLED_EVENTS block) — it was never part of any tier's own
+// primary/secondary/escalation plan, but it still gets assigned one of
+// those three role values (there's no fourth). Matching on role alone meant
+// an email delivery's exhausted retries could be misread as "this tier's
+// own secondary channel failed," walking buildChannelPlan() to fabricate an
+// escalation for a channel (e.g. whatsapp) that was never actually involved
+// — for SR-13 specifically, a real critical/ladder tier. Matching on
+// channel too means email (never present in any tier's plan) correctly
+// finds no match and never triggers escalation, exactly as a one-shot
+// supplementary channel should — it retries on its own tier-based backoff
+// and simply terminates (or contributes to dead-letter accounting) like
+// any other exhausted channel, without dragging unrelated channels into it.
 async function escalateToNextRole(
   delivery: QueuedDelivery,
   context: NotificationContext
 ): Promise<boolean> {
   const tier = PRIORITY_TIER_DEFAULTS[context.priority];
   const plan = buildChannelPlan(tier);
-  let nextIndex = plan.findIndex((p) => p.role === delivery.channel_role) + 1;
+  const currentIndex = plan.findIndex((p) => p.role === delivery.channel_role && p.channel === delivery.channel);
+  if (currentIndex === -1) return false; // not part of this tier's own ladder — nothing to escalate to
+  let nextIndex = currentIndex + 1;
 
   while (nextIndex < plan.length) {
     const next = plan[nextIndex];
@@ -251,26 +269,33 @@ async function escalateToNextRole(
   return false;
 }
 
+// Real bug found and fixed here (Step 2, notification provider wiring):
+// every branch below used to send an empty string as the message/body,
+// regardless of channel — meaning even with a real provider wired in, every
+// live SMS/push/email would have gone out blank. `message` is the
+// notification's actual rendered_copy (Stage 9's template output),
+// threaded through from dispatchOne() via fetchNotificationContext().
 async function sendViaChannel(
   channel: string,
-  target: string
+  target: string,
+  message: string
 ): Promise<{ success: boolean; failedReason: string | null }> {
   try {
     switch (channel) {
       case "push": {
-        const result = await notificationProviders.sendPush({ deviceToken: target, title: "CHiUBA", body: "" });
+        const result = await notificationProviders.sendPush({ deviceToken: target, title: "CHiUBA", body: message });
         return { success: result.success, failedReason: result.failedReason };
       }
       case "sms": {
-        const result = await notificationProviders.sendSMS({ phoneNumber: target, message: "" });
+        const result = await notificationProviders.sendSMS({ phoneNumber: target, message });
         return { success: result.success, failedReason: result.failedReason };
       }
       case "whatsapp": {
-        const result = await notificationProviders.sendWhatsApp({ phoneNumber: target, message: "" });
+        const result = await notificationProviders.sendWhatsApp({ phoneNumber: target, message });
         return { success: result.success, failedReason: result.failedReason };
       }
       case "email": {
-        const result = await notificationProviders.sendEmail({ emailAddress: target, subject: "CHiUBA", body: "" });
+        const result = await notificationProviders.sendEmail({ emailAddress: target, subject: "CHiUBA", body: message });
         return { success: result.success, failedReason: result.failedReason };
       }
       default:
@@ -282,8 +307,7 @@ async function sendViaChannel(
 }
 
 // Resolves a delivery target (device token / phone / email) for the channel.
-// push → device_tokens, sms/whatsapp → profiles.phone_number, email → still
-// a placeholder (no email column on profiles; see the comment below).
+// push → device_tokens, sms/whatsapp → profiles.phone_number, email → users.email.
 async function fetchDeliveryTarget(userId: string, channel: string): Promise<string | null> {
   if (channel === "push") {
     const { data } = await supabase
@@ -308,27 +332,38 @@ async function fetchDeliveryTarget(userId: string, channel: string): Promise<str
     return data?.phone_number ?? null;
   }
 
-  // email: no email column exists on profiles (confirmed via schema check) —
-  // Supabase auth stores it on auth.users, which service-role code can read
-  // via the admin API but isn't wired here yet. Section 11 already flags
-  // email as the lowest-priority channel to integrate (one use case, RL-11).
-  // Placeholder kept so the mock-mode path stays exercisable until then.
-  if (channel === "email") return "MOCK-TARGET";
+  if (channel === "email") {
+    // Real production source, not a new column: users.email is already
+    // populated at registration (createUserAccount's create_user_onboarding
+    // RPC call) and already read/written throughout auth.ts's own profile
+    // and change-email flows — reused here, not duplicated. Previously a
+    // hardcoded "MOCK-TARGET" placeholder (real bug — every email channel
+    // send would have gone to that literal string, not a real address);
+    // fixed as part of wiring email into the Decision Engine for
+    // RL-01/SR-13.
+    const { data } = await supabase
+      .from("users")
+      .select("email")
+      .eq("id", userId)
+      .maybeSingle();
+    return data?.email ?? null;
+  }
 
   return null;
 }
 
 type NotificationContext = {
-  userId:    string;
-  priority:  NotificationPriority;
-  category:  string;
-  createdAt: string;
+  userId:      string;
+  priority:    NotificationPriority;
+  category:    string;
+  createdAt:   string;
+  renderedCopy: string;
 };
 
 async function fetchNotificationContext(notificationId: string): Promise<NotificationContext | null> {
   const { data } = await supabase
     .from("notifications")
-    .select("user_id, priority, category, created_at")
+    .select("user_id, priority, category, created_at, rendered_copy")
     .eq("id", notificationId)
     .maybeSingle();
   if (!data) return null;
@@ -337,6 +372,7 @@ async function fetchNotificationContext(notificationId: string): Promise<Notific
     priority: data.priority as NotificationPriority,
     category: data.category as string,
     createdAt: data.created_at as string,
+    renderedCopy: data.rendered_copy as string,
   };
 }
 

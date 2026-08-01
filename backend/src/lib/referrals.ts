@@ -1,0 +1,189 @@
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "./supabase";
+import { emitEvent } from "./events";
+import { creditAccount } from "./ledger";
+import { insertIdempotentTransaction } from "./idempotency";
+import { getUserAccount } from "./groupAccounts";
+import { notificationProviders } from "./notificationProviders";
+import { getActiveReferralRewardPolicy, computeReferralRewardAmount, type ReferralRewardTriggerType } from "./referralRewardPolicy";
+
+// ── Referral Program (RW-04/RW-05/RL-07/RW-07) ──────────────────────────────
+//
+// Built on two columns that already existed and were already correctly
+// designed for this — profiles.referral_code (generated at signup,
+// auth.ts's createUserAccount) and profiles.referred_by (uuid, FK to
+// auth.users, nullable) — but nothing ever wrote to referred_by; no
+// registration flow accepted an entered code. Same "pre-provisioned, never
+// finished" pattern as several earlier features this pass.
+//
+// This file is infrastructure only — attribution, invitation, status
+// tracking, notification hooks. It does NOT decide the reward amount or
+// which milestone qualifies; that's referralRewardPolicy.ts, deliberately
+// kept out of code because the commercial terms aren't finalized with VFD.
+
+export async function sendReferralInvitation(referrerUserId: string, phone: string): Promise<{ success: boolean; error?: string }> {
+  const { data: referrer } = await supabase
+    .from("profiles")
+    .select("referral_code, full_name")
+    .eq("user_id", referrerUserId)
+    .maybeSingle();
+  if (!referrer?.referral_code) return { success: false, error: "Referral code not found for this account" };
+
+  const inviterName = referrer.full_name?.split(" ")[0] ?? "A friend";
+  const message = `${inviterName} invited you to CHiUBA. Use code ${referrer.referral_code} when you sign up.`;
+
+  await notificationProviders.sendSMS({ phoneNumber: phone, message }).catch(err =>
+    console.error("[REFERRALS] invitation SMS failed:", (err as Error).message)
+  );
+
+  const { error } = await supabase.from("referrals").insert({ referrer_user_id: referrerUserId, referred_phone: phone });
+  if (error) return { success: false, error: error.message };
+
+  await emitEvent({
+    eventType: "invitation_sent",
+    aggregateId: referrerUserId,
+    aggregateType: "user",
+    payload: { inviteePhone: phone },
+    source: "referrals",
+  }).catch(err => console.error("[EVENTS] invitation_sent failed:", (err as Error).message));
+
+  return { success: true };
+}
+
+// Called from registration (auth.ts) once a new account is fully created.
+// Never blocks or fails signup — an invalid/unknown code is silently
+// ignored, same fire-and-forget posture as consent recording.
+export async function linkReferralOnSignup(newUserId: string, newUserPhone: string, referredByCode: string | undefined | null): Promise<void> {
+  if (!referredByCode) return;
+
+  const { data: referrer } = await supabase
+    .from("profiles")
+    .select("user_id")
+    .eq("referral_code", referredByCode)
+    .maybeSingle();
+  if (!referrer || referrer.user_id === newUserId) return; // unknown code, or self-referral
+
+  await supabase.from("profiles").update({ referred_by: referrer.user_id }).eq("user_id", newUserId);
+
+  // Reconcile with a real prior in-app invite if one exists (matched by
+  // phone) — otherwise this is organic code-sharing with no tracked invite
+  // to reconcile, so a fresh 'joined' row is the real record.
+  const { data: existingInvite } = await supabase
+    .from("referrals")
+    .select("id")
+    .eq("referrer_user_id", referrer.user_id)
+    .eq("referred_phone", newUserPhone)
+    .eq("status", "invited")
+    .maybeSingle();
+
+  if (existingInvite) {
+    await supabase.from("referrals").update({
+      status: "joined", referred_user_id: newUserId, joined_at: new Date().toISOString(),
+    }).eq("id", existingInvite.id);
+  } else {
+    await supabase.from("referrals").insert({
+      referrer_user_id: referrer.user_id, referred_phone: newUserPhone,
+      referred_user_id: newUserId, status: "joined", joined_at: new Date().toISOString(),
+    });
+  }
+}
+
+// Called from every real milestone a referred user can hit — first
+// contribution (routes/groups.ts), KYC verified (routes/auth.ts), first
+// payout (payoutEngine.ts). Which one actually credits a reward is entirely
+// down to the active referral_reward_policies row's triggerType — the other
+// two call sites no-op for that same referral. Never signup alone,
+// deliberately, so a fake/dormant referred account never earns its referrer
+// a reward regardless of which trigger is configured active.
+//
+// Idempotent: only ever finds a 'joined' row (never re-matches one already
+// 'rewarded'), so calling this twice for the same user/trigger is safe, and
+// calling it for a different trigger after another already rewarded is
+// also safe (status is already 'rewarded' by then).
+export async function creditReferralRewardIfEligible(
+  referredUserId: string,
+  triggerType: ReferralRewardTriggerType,
+  context: { baseAmount?: number } = {}
+): Promise<void> {
+  const policy = await getActiveReferralRewardPolicy();
+  if (!policy || policy.config.triggerType !== triggerType) return;
+
+  const { data: referral } = await supabase
+    .from("referrals")
+    .select("id, referrer_user_id")
+    .eq("referred_user_id", referredUserId)
+    .eq("status", "joined")
+    .maybeSingle();
+  if (!referral) return;
+
+  const referrerAccount = await getUserAccount(referral.referrer_user_id);
+  if (!referrerAccount) return;
+
+  const rewardAmount = computeReferralRewardAmount(policy.config, context.baseAmount);
+  if (rewardAmount <= 0) return;
+
+  const transactionId = uuidv4();
+  const reference = `RWD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+
+  try {
+    await insertIdempotentTransaction({
+      id: transactionId,
+      reference,
+      transaction_type: "reward",
+      status: "success",
+      total_amount: rewardAmount,
+      currency: "NGN",
+      initiated_by: referral.referrer_user_id,
+      metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
+    });
+    await creditAccount({
+      accountId: referrerAccount.id,
+      transactionId,
+      amount: rewardAmount,
+      description: "Referral reward",
+      referenceId: referral.id,
+      referenceType: "referral",
+    });
+  } catch (err) {
+    console.error("[REFERRALS] reward crediting failed:", (err as Error).message);
+    return;
+  }
+
+  await supabase.from("referrals").update({
+    status: "rewarded", reward_amount: rewardAmount, rewarded_at: new Date().toISOString(),
+  }).eq("id", referral.id);
+
+  const { data: referredProfile } = await supabase.from("profiles").select("full_name").eq("user_id", referredUserId).maybeSingle();
+  const referredName = referredProfile?.full_name?.split(" ")[0] ?? "your referral";
+
+  await Promise.all([
+    emitEvent({
+      eventType: "referral_reward_earned",
+      aggregateId: referral.referrer_user_id,
+      aggregateType: "user",
+      payload: { referredName },
+      amount: rewardAmount,
+      transactionId,
+      initiatedBy: referral.referrer_user_id,
+      source: "referrals",
+    }),
+    emitEvent({
+      eventType: "referral_milestone_achieved",
+      aggregateId: referral.referrer_user_id,
+      aggregateType: "user",
+      payload: { referredName },
+      initiatedBy: referral.referrer_user_id,
+      source: "referrals",
+    }),
+    emitEvent({
+      eventType: "reward_earned",
+      aggregateId: referral.referrer_user_id,
+      aggregateType: "user",
+      payload: { rewardName: "Referral Bonus" },
+      amount: rewardAmount,
+      transactionId,
+      initiatedBy: referral.referrer_user_id,
+      source: "referrals",
+    }),
+  ]).catch(err => console.error("[EVENTS] referral reward events failed:", (err as Error).message));
+}

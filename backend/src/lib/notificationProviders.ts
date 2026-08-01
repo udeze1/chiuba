@@ -3,13 +3,17 @@
 // discipline as vfd.ts: one interface, swappable implementation, never called
 // directly from route or worker code (Section 3, Provider Abstraction).
 //
-// Provider plan (Section 11's gap analysis): Expo push service for push,
-// a Nigeria-focused SMS provider (Termii or Africa's Talking) for SMS,
-// WhatsApp Business API, and an email provider for the single
-// compliance-driven use case (RL-11, policy updates). None are integrated
-// yet — set each channel's *_MOCK_MODE=false and fill in the real call when
-// its credentials arrive, exactly the same pattern VFD_MOCK_MODE already
-// uses.
+// Fixed provider decisions (Step 2 of the notification roadmap):
+//   SMS   -> Termii
+//   Email -> Termii (transactional email API)
+//   Push  -> Expo push service
+// WhatsApp has no provider decision yet and stays mock-only — Push+SMS
+// already carry the Critical tier per the original architecture notes.
+//
+// Every real call below reads its credentials from process.env only — see
+// .env.example for the full variable list and env.ts for the opt-in
+// production boot checks (a channel's credentials are only required once
+// that channel's own *_MOCK_MODE is explicitly set to "false").
 
 const PUSH_MOCK_MODE = process.env.PUSH_MOCK_MODE !== "false";
 const SMS_MOCK_MODE = process.env.SMS_MOCK_MODE !== "false";
@@ -46,6 +50,15 @@ export type EmailSendPayload = {
   body:          string;
 };
 
+// Nigerian local format (0XXXXXXXXXX, the shape validated everywhere else in
+// this codebase — see auth.ts's PHONE_REGEX) -> international without a
+// leading '+' (234XXXXXXXXXX), the shape Termii's API documents.
+function toTermiiPhoneFormat(phone: string): string {
+  if (phone.startsWith("0") && phone.length === 11) return `234${phone.slice(1)}`;
+  if (phone.startsWith("+")) return phone.slice(1);
+  return phone;
+}
+
 // Matches the `vfd` alias convention used elsewhere in the codebase.
 export const notificationProviders = {
   // Push — Expo push service
@@ -60,11 +73,47 @@ export const notificationProviders = {
       };
     }
 
-    // TODO: Replace with real Expo push service call when expo-server-sdk is configured
-    throw new Error("Push live mode not yet configured");
+    try {
+      // EXPO_ACCESS_TOKEN is optional — only needed if this Expo project has
+      // "Enhanced Security" (access-token-gated push) turned on. Most
+      // projects don't, so its absence is never treated as a config error.
+      const accessToken = process.env.EXPO_ACCESS_TOKEN;
+
+      const response = await fetch("https://exp.host/--/api/v2/push/send", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Accept": "application/json",
+          "Accept-Encoding": "gzip, deflate",
+          ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+        },
+        body: JSON.stringify({
+          to: payload.deviceToken,
+          title: payload.title,
+          body: payload.body,
+          data: payload.data ?? {},
+        }),
+      });
+
+      const json = await response.json().catch(() => null) as { data?: { status?: string; id?: string; message?: string } } | null;
+      const ticket = json?.data;
+
+      if (!response.ok || !ticket || ticket.status !== "ok") {
+        return {
+          success: false,
+          providerReference: null,
+          status: "failed",
+          failedReason: ticket?.message ?? `Expo push send failed (HTTP ${response.status})`,
+        };
+      }
+
+      return { success: true, providerReference: ticket.id ?? null, status: "sent", failedReason: null };
+    } catch (err) {
+      return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
+    }
   },
 
-  // SMS — Termii / Africa's Talking (provider TBD, Section 11 P0 gap)
+  // SMS — Termii
   async sendSMS(payload: SMSSendPayload): Promise<ChannelSendResult> {
     if (SMS_MOCK_MODE) {
       await delay(300);
@@ -76,12 +125,61 @@ export const notificationProviders = {
       };
     }
 
-    // TODO: Replace with real SMS provider call when a provider account exists
-    throw new Error("SMS live mode not yet configured");
+    const apiKey = process.env.TERMII_API_KEY;
+    const senderId = process.env.TERMII_SENDER_ID;
+
+    if (!apiKey) throw new Error("TERMII_API_KEY is not set");
+    if (!senderId) {
+      // Sender ID is still pending approval as of this writing — fail
+      // closed with a specific, actionable reason instead of attempting a
+      // call Termii would reject anyway. Once approved, only this env var
+      // needs to be filled in; nothing else here changes.
+      return {
+        success: false,
+        providerReference: null,
+        status: "failed",
+        failedReason: "TERMII_SENDER_ID not configured — Sender ID approval pending",
+      };
+    }
+
+    try {
+      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const response = await fetch(`${baseUrl}/api/sms/send`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_key: apiKey,
+          to: toTermiiPhoneFormat(payload.phoneNumber),
+          from: senderId,
+          sms: payload.message,
+          type: "plain",
+          // "generic" is Termii's recommended channel for transactional SMS
+          // (bypasses Nigerian DND filtering once the Sender ID is approved
+          // for transactional use) — overridable, not hardcoded as a secret.
+          channel: process.env.TERMII_SMS_CHANNEL || "generic",
+        }),
+      });
+
+      const data = await response.json().catch(() => null) as { code?: string; message_id?: string; message?: string } | null;
+
+      if (!response.ok || !data || data.code !== "ok") {
+        return {
+          success: false,
+          providerReference: null,
+          status: "failed",
+          failedReason: data?.message ?? `Termii SMS send failed (HTTP ${response.status})`,
+        };
+      }
+
+      return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
+    } catch (err) {
+      return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
+    }
   },
 
-  // WhatsApp — WhatsApp Business API (Section 11 P1 gap — Critical tier's
-  // third rung; Push+SMS alone can carry launch while this is set up)
+  // WhatsApp — no provider decision made yet (Step 2 of the notification
+  // roadmap only fixed SMS/Email/Push). Stays mock-only; Push+SMS already
+  // carry the Critical tier per the original architecture notes.
   async sendWhatsApp(payload: WhatsAppSendPayload): Promise<ChannelSendResult> {
     if (WHATSAPP_MOCK_MODE) {
       await delay(300);
@@ -93,12 +191,20 @@ export const notificationProviders = {
       };
     }
 
-    // TODO: Replace with real WhatsApp Business API call when approved/configured
-    throw new Error("WhatsApp live mode not yet configured");
+    throw new Error("WhatsApp live mode not yet configured — no provider decision has been made for this channel");
   },
 
-  // Email — single compliance-driven use case today (RL-11, policy updates).
-  // Section 11 P1 gap — lowest priority of the four channels to integrate.
+  // Email — Termii (transactional email API). Documented as a
+  // template-driven API: Termii's own dashboard-created template supplies
+  // the merge fields, referenced here by TERMII_EMAIL_TEMPLATE_ID +
+  // TERMII_EMAIL_CONFIGURATION_ID. This codebase's own template rendering
+  // (notificationTemplates.ts) already produced the final text before this
+  // function is ever called — the Termii-side template only needs to be a
+  // thin wrapper with a single merge field for that already-rendered
+  // content (see the Step 2 summary for the exact dashboard setup needed;
+  // it can't be done from here, and the merge-field name below ("content")
+  // is a placeholder that must match whatever the real dashboard template
+  // defines).
   async sendEmail(payload: EmailSendPayload): Promise<ChannelSendResult> {
     if (EMAIL_MOCK_MODE) {
       await delay(300);
@@ -110,8 +216,50 @@ export const notificationProviders = {
       };
     }
 
-    // TODO: Replace with real email provider call when one is chosen
-    throw new Error("Email live mode not yet configured");
+    const apiKey = process.env.TERMII_API_KEY;
+    const configurationId = process.env.TERMII_EMAIL_CONFIGURATION_ID;
+    const templateId = process.env.TERMII_EMAIL_TEMPLATE_ID;
+
+    if (!apiKey) throw new Error("TERMII_API_KEY is not set");
+    if (!configurationId || !templateId) {
+      return {
+        success: false,
+        providerReference: null,
+        status: "failed",
+        failedReason: "Termii email configuration incomplete — TERMII_EMAIL_CONFIGURATION_ID and TERMII_EMAIL_TEMPLATE_ID must both be set",
+      };
+    }
+
+    try {
+      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const response = await fetch(`${baseUrl}/api/templates/send-email`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          api_key: apiKey,
+          email_configuration_id: configurationId,
+          template_id: templateId,
+          email: payload.emailAddress,
+          subject: payload.subject,
+          variables: { content: payload.body },
+        }),
+      });
+
+      const data = await response.json().catch(() => null) as { code?: string; message_id?: string; message?: string } | null;
+
+      if (!response.ok || !data || data.code !== "ok") {
+        return {
+          success: false,
+          providerReference: null,
+          status: "failed",
+          failedReason: data?.message ?? `Termii email send failed (HTTP ${response.status})`,
+        };
+      }
+
+      return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
+    } catch (err) {
+      return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
+    }
   },
 };
 

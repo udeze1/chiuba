@@ -18,7 +18,10 @@ type EventType =
   | "transfer_provider_timeout" | "transfer_provider_rejected" | "transfer_provider_switched"
   | "transfer_manual_review_required"
   | "first_transfer_completed"  | "large_deposit_received" | "first_transaction_completed"
-  | "stuck_pending_transaction"
+  | "stuck_pending_transaction" | "money_summary_generated"
+  | "low_balance_warning" | "utility_low_balance_predicted"
+  | "incident_notice" | "feature_announced" | "policy_update_notice"
+  | "kyc_incomplete_reminder"
   // Withdrawals (wallet → external bank account via VFD)
   | "withdrawal_completed" | "withdrawal_reversed" | "withdrawal_initiated"
   | "withdrawal_manual_review_required"
@@ -36,17 +39,34 @@ type EventType =
   | "payout_manual_review_required"
   // Group lifecycle
   | "group_created" | "group_joined" | "group_left" | "group_dissolved"
+  | "group_join_requested" | "group_join_request_resolved"
+  | "birthday_reached"
   | "group_activated" | "group_health_degraded"
   | "group_frozen" | "group_unfrozen"
   | "member_invited" | "member_removed" | "group_leadership_changed"
   | "group_cycle_completed" | "group_fully_funded" | "group_milestone_earned"
   | "payout_turn_approaching" | "early_access_purchased"
+  | "payout_pool_insufficient" | "group_anniversary"
+  | "contribution_recovery_encouragement" | "payout_delayed"
+  // First-time milestones (Notification Audit Phase 2 — Needs Wiring)
+  | "first_contribution_completed" | "first_payout_completed" | "first_savings_cycle_completed"
+  // Fan-out to other members (Notification Audit Phase 2 — Needs Wiring)
+  | "group_member_contributed" | "group_member_joined"
   // Behavioral milestones
   | "streak_milestone" | "trust_band_changed" | "trust_score_declining"
   // Account & KYC
   | "account_created" | "tier_upgraded" | "tier_downgraded"
   | "kyc_submitted"   | "kyc_approved"  | "kyc_rejected"
+  | "identity_verification_completed" | "phone_verified"
+  | "identity_documents_uploaded"
+  | "device_registered" | "device_removed" | "new_device_login" | "login_new_location"
+  | "reauth_required" | "account_restricted_pending_review" | "additional_verification_required"
+  | "scheduled_payment_executed" | "scheduled_payment_failed"
+  | "emergency_fund_eligible"
+  | "invitation_sent" | "referral_reward_earned" | "referral_milestone_achieved" | "reward_earned"
+  | "account_reengagement_nudge" | "membership_milestone_reached"
   | "account_frozen"  | "account_unfrozen" | "fraud_flag_resolved"
+  | "pin_changed" | "biometric_setting_changed" | "security_setup_incomplete"
   // Admin decisions that change compliance/risk/dispute standing (Layer 16)
   | "aml_case_resolved" | "dispute_resolved"
   | "risk_flag_created" | "risk_flag_resolved"
@@ -55,6 +75,8 @@ type EventType =
   | "support_ticket_status_updated" | "support_ticket_resolved"
   | "support_ticket_assigned" | "support_ticket_escalated"
   | "support_ticket_reopened" | "support_ticket_sla_breached"
+  | "support_ticket_taking_longer"
+  | "chargeback_opened" | "chargeback_resolved"
   // Fees & emergency fund
   | "fee_deducted" | "fee_reversed"
   | "emergency_fund_requested" | "emergency_fund_approved"  | "emergency_fund_rejected"

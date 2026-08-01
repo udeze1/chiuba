@@ -90,6 +90,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "GS-40": { copy: "Your request to join {group_name} was {decision}. {follow_up}", variables: ["group_name", "decision", "follow_up"] },
   "GS-41": { copy: "That’s your first contribution to {group_name} — ₦{amount}, logged. You’re officially in the cycle.", variables: ["group_name", "amount"] },
   "GS-42": { copy: "Your first payout just landed — ₦{amount}. Thank you for trusting the circle enough to see it through.", variables: ["amount"] },
+  "GS-43": { copy: "New badge in {group_name}: {milestone}. Keep it up.", variables: ["group_name", "milestone"] },
 
   // ── C · Identity, Trust & Growth (IG) ────────────────────────────────────
   "IG-01": { copy: "Your verification details are in — we’re reviewing them now.", variables: [] },
@@ -153,11 +154,17 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "RW-07": { copy: "You just earned {reward_name} — a thank-you for sticking with CHiUBA.", variables: ["reward_name"] },
 };
 
-// Sanity check, run at import time — 131 total − 14 Internal = 117 expected.
+// Sanity check, run at import time — 132 total (131 frozen + GS-43) − 14
+// Internal = 118 expected. Was hardcoded to 117 until GS-43's template was
+// added here (2026-07-29) — eventRegistry.ts's own count moved 131→132 when
+// GS-43 was added, but this file's assertion was never updated to match,
+// which is exactly how its template went missing unnoticed: nothing here
+// ever caught the drift, because 117 was still "correct" by this file's own
+// (stale) check.
 const TEMPLATE_COUNT = Object.keys(NOTIFICATION_TEMPLATES).length;
-if (TEMPLATE_COUNT !== 117) {
+if (TEMPLATE_COUNT !== 118) {
   throw new Error(
-    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 117 (131 events − 14 Internal). ` +
+    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 118 (132 events − 14 Internal). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

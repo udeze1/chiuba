@@ -103,3 +103,40 @@ export const adminLimiter = rateLimit({
   legacyHeaders:   false,
   message: { error: "Admin rate limit exceeded." },
 });
+
+// ── OTP request/verify — per IDENTIFIER (phone or email), not per IP ─────────
+// The blanket authLimiter above (10/15min per IP, applied to all of /auth)
+// already guards IP-level brute force and enumeration. This adds the
+// protection IP-based limiting can't: it stops a single phone number or
+// email address from being bombed with OTP requests from many different
+// IPs, and doubles as the resend cooldown — after 3 requests for the same
+// identifier, further attempts are blocked until the window rolls over, so
+// tapping "resend" repeatedly can't become a spam/cost vector even from one
+// legitimate device. Falls back to IP if the body has neither (shouldn't
+// happen — the route handler validates phone/email presence first).
+const otpIdentifierKey = (req: Request): string => {
+  const body = req.body as { phone?: string; email?: string } | undefined;
+  return body?.phone || body?.email || ipKeyGenerator(req.ip ?? "") || "anonymous";
+};
+
+export const otpRequestLimiter = rateLimit({
+  windowMs:     10 * 60 * 1000,
+  max:          3,
+  keyGenerator: otpIdentifierKey,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Too many verification code requests. Try again in a few minutes." },
+});
+
+// Separate, slightly looser limit on the verify step — a real user mistyping
+// a 6-digit code a couple of times shouldn't get locked out of resending, but
+// unlimited verify attempts against one pending code is a brute-force vector
+// (1,000,000 possible 6-digit codes, and a code can live for several minutes).
+export const otpVerifyLimiter = rateLimit({
+  windowMs:     10 * 60 * 1000,
+  max:          5,
+  keyGenerator: otpIdentifierKey,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Too many verification attempts. Try again in a few minutes." },
+});

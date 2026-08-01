@@ -60,6 +60,33 @@ export function validateEnv(): void {
     process.exit(1);
   }
 
+  // Notification providers (Termii SMS/Email, Expo push) — deliberately
+  // OPT-IN, unlike VFD's REQUIRED_IN_PRODUCTION above. VFD assumes
+  // production always means live payments; that assumption doesn't hold
+  // here, because Termii's Sender ID is still pending approval as of this
+  // writing and production must be able to boot with SMS/EMAIL_MOCK_MODE
+  // still "true" indefinitely. So: only demand real credentials for a
+  // channel the moment someone actually flips that channel's own
+  // *_MOCK_MODE to "false" — never just because NODE_ENV=production.
+  if (process.env.SMS_MOCK_MODE === "false") {
+    if (!process.env.TERMII_API_KEY)   missing.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");
+    if (!process.env.TERMII_SENDER_ID) missing.push("TERMII_SENDER_ID (required because SMS_MOCK_MODE=false)");
+  }
+  if (process.env.EMAIL_MOCK_MODE === "false") {
+    if (!process.env.TERMII_API_KEY)                  missing.push("TERMII_API_KEY (required because EMAIL_MOCK_MODE=false)");
+    if (!process.env.TERMII_EMAIL_CONFIGURATION_ID)    missing.push("TERMII_EMAIL_CONFIGURATION_ID (required because EMAIL_MOCK_MODE=false)");
+    if (!process.env.TERMII_EMAIL_TEMPLATE_ID)         missing.push("TERMII_EMAIL_TEMPLATE_ID (required because EMAIL_MOCK_MODE=false)");
+  }
+  // EXPO_ACCESS_TOKEN is deliberately not required even when PUSH_MOCK_MODE=false —
+  // it's only needed if this Expo project has "Enhanced Security" (access-token-gated
+  // push) turned on, which most projects don't. See notificationProviders.ts.
+  if (missing.length > 0) {
+    console.error("\n[ENV] ❌ Missing required environment variables:");
+    missing.forEach(k => console.error(`       ${k}`));
+    console.error("\n  Add these to your .env file and restart.\n");
+    process.exit(1);
+  }
+
   // Apply defaults for optional vars not set
   for (const [key, defaultValue] of Object.entries(OPTIONAL_WITH_DEFAULTS)) {
     if (!process.env[key]) process.env[key] = defaultValue;

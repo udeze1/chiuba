@@ -12,9 +12,30 @@ async function makeDue(deliveryId: string) {
 describe("Retry logic, multi-channel escalation, and dead-letter", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.useRealTimers();
   });
 
   it("schedules same-channel backoff on a real send failure, then succeeds on the retried attempt", async () => {
+    // createTestUser() derives its phone number from Date.now(), and the
+    // occurrenceKey below feeds the dedup_key unique constraint — both need
+    // a real, advancing clock for uniqueness across repeated runs. Captured
+    // before time gets pinned, so the fake instant used for quiet-hours
+    // purposes below never collides two runs against each other.
+    const user = await createTestUser("retry", { withPhone: true, withDeviceToken: true });
+    const uniqueSuffix = Date.now();
+
+    // MM-01 is High tier — it does NOT bypass quiet hours (only Critical
+    // does, see quiet-hours.test.ts), so generating it during a real
+    // 9pm-7am WAT window would defer its delivery instead of dispatching it
+    // immediately, which is what this test actually wants to exercise.
+    // Pinned to a known daytime WAT instant (same technique and reference
+    // instant as quiet-hours.test.ts's own "does not defer during the day"
+    // case) so this test's outcome never depends on when the suite runs.
+    // toFake: ["Date"] only — real timers stay real, so Supabase network
+    // calls and the mocked provider promise still resolve normally.
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(new Date("2026-07-10T10:00:00.000Z")); // 11:00 WAT — daytime
+
     // Mocking the provider's send function is exercising the Provider
     // Abstraction seam itself (Section 3 — "one interface, swappable
     // implementation"), not implementing a real integration.
@@ -25,11 +46,10 @@ describe("Retry logic, multi-channel escalation, and dead-letter", () => {
       failedReason: "mock provider failure (retry-logic test)",
     });
 
-    const user = await createTestUser("retry", { withPhone: true, withDeviceToken: true });
     const result = await generateNotification({
       userId: user.userId,
       canonicalEventId: "MM-01", // high tier — push primary, retryDelaysSeconds: [300, 1800]
-      occurrenceKey: `retry-backoff-${Date.now()}`,
+      occurrenceKey: `retry-backoff-${uniqueSuffix}`,
       templateVariables: { amount: "60" },
     });
     expect(result.outcome).toBe("generated");

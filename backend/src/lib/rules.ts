@@ -31,6 +31,7 @@ export const ENFORCEMENT_RULES = {
   GROUP_CONTRIBUTION_CEILING: "b1c2d3e4-0014-0000-0000-000000000014",
   MAX_ACTIVE_GROUPS_EXCEEDED: "b1c2d3e4-0015-0000-0000-000000000015",
   MAX_GROUPS_LED_EXCEEDED:    "b1c2d3e4-0016-0000-0000-000000000016",
+  UTILITY_MANUAL_REVIEW:      "b1c2d3e4-0017-0000-0000-000000000017",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -308,6 +309,40 @@ export async function enforceRules(
           decision: "flag",
           reason: "Your withdrawal is being held for a quick review before it's sent. We'll update you shortly.",
           ruleId: ENFORCEMENT_RULES.WITHDRAWAL_MANUAL_REVIEW,
+          riskSeverity: "high",
+          requiresManualReview: true,
+        };
+      }
+    }
+
+    // ── Rule 1.6: Utility manual-review hold (policy-driven, MM-13) ───────────
+    // Same shape as Rule 1.5 above, same evaluateRiskPolicy() engine, just a
+    // separate policy_type ('utility_manual_review') so ops can tune
+    // utilities independently of withdrawals. Covers airtime/data/bill —
+    // the three RuleAction values utilities.ts already calls this with.
+    if ((action === "airtime" || action === "data" || action === "bill") && amount > 0) {
+      const riskState = await getUserRiskState(userId);
+      const policyEvaluation = await evaluateRiskPolicy("utility_manual_review", { amount, riskState });
+
+      if (policyEvaluation.requiresReview) {
+        await supabase.from("rule_execution_log").insert({
+          rule_id:        ENFORCEMENT_RULES.UTILITY_MANUAL_REVIEW,
+          user_id:        userId,
+          event_id:       eventId ?? null,
+          group_id:       groupId ?? null,
+          decision:       "flag",
+          risk_severity:  "high",
+          execution_note: policyEvaluation.reason,
+          executed_at:    new Date().toISOString(),
+        }).then(({ error }) => {
+          if (error) console.error("[RULES] Failed to write execution log:", error.message);
+        });
+
+        return {
+          allowed: true,
+          decision: "flag",
+          reason: "Your payment is being held for a quick review before it's sent. We'll update you shortly.",
+          ruleId: ENFORCEMENT_RULES.UTILITY_MANUAL_REVIEW,
           riskSeverity: "high",
           requiresManualReview: true,
         };

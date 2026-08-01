@@ -1,0 +1,23 @@
+-- Reverts 20260830_savings_goals.sql. Personal Savings Goals (RW-01/RW-02/
+-- RW-03) was explicitly ruled out mid-build by the user: outside CHiUBA's
+-- MVP scope, requires an entirely new product concept, not to be
+-- implemented. Deferred by product scope, same treatment as RW-06
+-- (Cashback) — see docs/WHAT_NOT_DONE_YET.md.
+--
+-- The table had 0 rows and zero application code ever referenced it
+-- (reverted in the same pass it was added, before any route/lib code was
+-- wired in) — safe to drop outright, unlike the several pre-existing
+-- pre-provisioned tables discovered elsewhere this pass (identity_documents,
+-- devices, sessions), which were kept and hardened because they predated
+-- this session and their removal wasn't this session's call to make.
+--
+-- The three event_type enum values added alongside it
+-- (savings_goal_created, savings_goal_progress_milestone,
+-- savings_goal_completed) CANNOT be removed — Postgres has no
+-- ALTER TYPE ... DROP VALUE. They remain as declared-but-never-emitted
+-- values, the same class of "dead enum value" already documented elsewhere
+-- in this codebase (transfer_failed/payout_failed/payout_rejected per
+-- WHAT_NOT_DONE_YET.md's 2026-07-10 hardening pass) — harmless, and
+-- reusable if this feature is ever explicitly greenlit as its own product.
+
+DROP TABLE IF EXISTS savings_goals;

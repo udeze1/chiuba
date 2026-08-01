@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { supabase } from "../../src/lib/supabase";
 import { mapEventToNotification, safeStatusWord } from "../../src/lib/notificationEventMapping";
+import { generateNotification } from "../../src/lib/notificationDecisionEngine";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 
 // Covers the two real fixes made in this pass to the raw-event → canonical
@@ -397,5 +398,79 @@ describe("Event mapping — group management (leave/invite/removal/leadership/di
     });
     expect(mapped?.canonicalEventId).toBe("GS-16");
     expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+  });
+});
+
+// Regression coverage for the Notification Audit's GS-43 finding (2026-07-29):
+// group_milestone_earned was genuinely emitted (groupCycles.ts's
+// awardMilestone(), called from payoutEngine.ts and groups.ts) and had a real
+// mapping case, but NOTIFICATION_TEMPLATES had no "GS-43" entry at all —
+// generateNotification("GS-43", ...) would have thrown the first time a real
+// user crossed a streak/completion threshold. Covers both layers: the mapping
+// humanizes the raw milestone_type slug (never leak "contribution_streak_5"
+// or similar straight into user-facing copy, same principle as
+// safeStatusWord()), and the decision engine proves the full path — registry
+// lookup, template lookup, and rendering — no longer throws.
+describe("Event mapping — group_milestone_earned (GS-43)", () => {
+  let user: TestUser;
+
+  beforeAll(async () => {
+    user = await createTestUser("mapping-milestone");
+  });
+
+  it("maps group_milestone_earned to GS-43 and humanizes a contribution-streak slug", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-milestone-streak", event_type: "group_milestone_earned", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle", milestoneType: "contribution_streak_5" },
+      amount: null, initiated_by: null,
+    });
+    expect(mapped?.canonicalEventId).toBe("GS-43");
+    expect(mapped?.templateVariables.group_name).toBe("Test Circle");
+    expect(mapped?.templateVariables.milestone).toBe("a 5-contribution streak");
+  });
+
+  it("humanizes group_completed and perfect_record the same way", async () => {
+    const completed = await mapEventToNotification({
+      id: "zz-test-milestone-completed", event_type: "group_milestone_earned", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle", milestoneType: "group_completed" },
+      amount: null, initiated_by: null,
+    });
+    expect(completed?.templateVariables.milestone).toBe("completing this group's full cycle");
+
+    const perfect = await mapEventToNotification({
+      id: "zz-test-milestone-perfect", event_type: "group_milestone_earned", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle", milestoneType: "perfect_record" },
+      amount: null, initiated_by: null,
+    });
+    expect(perfect?.templateVariables.milestone).toBe("a perfect contribution record");
+  });
+
+  it("never leaks an unrecognized raw milestone slug into user-facing copy", async () => {
+    const mapped = await mapEventToNotification({
+      id: "zz-test-milestone-unknown", event_type: "group_milestone_earned", aggregate_id: user.userId,
+      payload: { groupId: "zz-group-id", groupName: "Test Circle", milestoneType: "some_future_badge_type" },
+      amount: null, initiated_by: null,
+    });
+    expect(mapped?.templateVariables.milestone).toBe("a new milestone");
+  });
+
+  it("generates a real GS-43 notification end-to-end without throwing — the exact path that was broken", async () => {
+    const result = await generateNotification({
+      userId: user.userId,
+      canonicalEventId: "GS-43",
+      occurrenceKey: `gs43-e2e-${Date.now()}`,
+      templateVariables: { group_name: "Test Circle", milestone: "a 5-contribution streak" },
+    });
+
+    expect(result.outcome).toBe("generated");
+    if (result.outcome !== "generated") return;
+
+    const { data: row } = await supabase
+      .from("notifications")
+      .select("rendered_copy")
+      .eq("id", result.notificationId)
+      .maybeSingle();
+
+    expect(row?.rendered_copy).toBe("New badge in Test Circle: a 5-contribution streak. Keep it up.");
   });
 });

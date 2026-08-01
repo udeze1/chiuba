@@ -273,7 +273,7 @@ export async function triggerTrust(userId: string): Promise<void> {
   // 10. Previous trust score (for velocity cap and delta)
   const { data: prevRow } = await supabase
     .from("trust_engine")
-    .select("chiuba_trust_score, severe_violation, clean_cycles_after_failure, in_recovery_mode, recovery_cap, score_trend")
+    .select("chiuba_trust_score, severe_violation, clean_cycles_after_failure, in_recovery_mode, recovery_cap, score_trend, emergency_access")
     .eq("user_id", userId)
     .eq("window_type", windowType)
     .maybeSingle();
@@ -521,6 +521,25 @@ export async function triggerTrust(userId: string): Promise<void> {
         source: "trust",
       }).catch(err => {
         console.error("[TRUST] trust_score_declining emit failed:", { userId, error: (err as Error).message });
+      });
+    }
+    // RL-05 (Roadmap continuation, Feature 7/9) — reuses emergency_access,
+    // already computed by every trust recompute (respected/elder bands
+    // only, see the band-limits table above) but never read by anything
+    // until now. Fires only on the actual crossing into eligibility, never
+    // while already eligible or on a temporary dip back out (losing access
+    // is a band-change fact, covered by trust_band_changed above, not a
+    // second "you're no longer eligible" alert of its own — no such event
+    // exists in the registry).
+    if (limits.emergencyAccess && !prevRow?.emergency_access) {
+      emitEvent({
+        eventType: "emergency_fund_eligible",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: {},
+        source: "trust",
+      }).catch(err => {
+        console.error("[TRUST] emergency_fund_eligible emit failed:", { userId, error: (err as Error).message });
       });
     }
   }

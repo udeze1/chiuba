@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { generateStr } from "./compliance";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { emitEvent } from "./events";
 
 // Fraud detection's own severity scale is numeric (1=low..4=critical, see
 // FraudEvidence below) — Layer 20's system_events_aggregated uses the
@@ -413,10 +414,17 @@ async function computeIdentityRisk(userId: string): Promise<number> {
   return 0.1;                   // Tier 2+ — low
 }
 
+// normal < watch < review < restricted — only an escalation past the user's
+// own prior state is notification-worthy (SR-17/18/19, Roadmap continuation
+// Feature 3/9); a downgrade (recovering from restricted back to review, say)
+// is good news with no event of its own in the registry, same "only fire on
+// the actual crossing" discipline as IG-08/IG-09/GS-14.
+const RISK_STATE_RANK: Record<string, number> = { normal: 0, watch: 1, review: 2, restricted: 3 };
+
 export async function recomputeRiskProfile(userId: string): Promise<void> {
   const { decay_30d, decay_90d, decay_old } = FRAUD_CONFIG.risk_profile;
 
-  const [{ data: signals }, identityRisk] = await Promise.all([
+  const [{ data: signals }, identityRisk, { data: prevProfile }] = await Promise.all([
     supabase
       .from("risk_signals")
       .select("severity, confidence, created_at")
@@ -424,6 +432,7 @@ export async function recomputeRiskProfile(userId: string): Promise<void> {
       .order("created_at", { ascending: false })
       .limit(FRAUD_CONFIG.risk_profile.signal_lookback),
     computeIdentityRisk(userId),
+    supabase.from("risk_profiles").select("risk_state").eq("user_id", userId).maybeSingle(),
   ]);
 
   const now = Date.now();
@@ -462,4 +471,22 @@ export async function recomputeRiskProfile(userId: string): Promise<void> {
   }, { onConflict: "user_id" });
 
   if (error) console.error("[FRAUD] risk_profiles recompute failed:", error.message);
+
+  // SR-17/SR-18/SR-19 — never on a user's first-ever computation (no prior
+  // state to have crossed from, same rule IG-08 uses), and never on a
+  // downgrade. `review` already carries a real, live consequence today
+  // (riskPolicy's manual-review hold on withdrawals/utility payments) — this
+  // is that same signal finally reaching the user, not a new policy.
+  const prevState = prevProfile?.risk_state ?? null;
+  if (!error && prevState !== null && RISK_STATE_RANK[riskState] > RISK_STATE_RANK[prevState]) {
+    if (riskState === "restricted") {
+      await Promise.all([
+        emitEvent({ eventType: "reauth_required", aggregateId: userId, aggregateType: "user", payload: {}, source: "fraud" }),
+        emitEvent({ eventType: "account_restricted_pending_review", aggregateId: userId, aggregateType: "user", payload: {}, source: "fraud" }),
+      ]).catch(err => console.error("[EVENTS] SR-17/18 (risk_state -> restricted) failed:", (err as Error).message));
+    } else if (riskState === "review") {
+      await emitEvent({ eventType: "additional_verification_required", aggregateId: userId, aggregateType: "user", payload: {}, source: "fraud" })
+        .catch(err => console.error("[EVENTS] SR-19 (risk_state -> review) failed:", (err as Error).message));
+    }
+  }
 }

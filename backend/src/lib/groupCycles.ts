@@ -1,8 +1,16 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 import { removeDefaultingMember } from "./groupMembership";
+import { getUserAccount } from "./groupAccounts";
 import { triggerGroupHealth } from "./groupHealth";
 import { triggerGroupBehavior } from "./groupBehavior";
+import {
+  GRACE_PERIOD_DAYS,
+  CONSECUTIVE_MISSES_BEFORE_REMOVAL,
+  OVERDUE_NUDGE_OFFSET_DAYS,
+  isWithinGracePeriod,
+  isSameCalendarDayOffset,
+} from "./groupCalendar";
 
 // ── Group Savings — cycle schedule ────────────────────────────────────────────
 // The calendar/schedule backbone. group_cycles rows are generated in full at
@@ -11,15 +19,15 @@ import { triggerGroupBehavior } from "./groupBehavior";
 // group_cycle_contributions rows are opened one cycle at a time — at
 // activation for cycle 1, and again after each payout completes — so they
 // always reflect who's actually active at the moment a cycle opens.
-
-// Grace period after a due date before a contribution is considered missed.
-// A documented, tunable constant — same treatment as CBN_LIMITS in rules.ts.
-export const GRACE_PERIOD_DAYS = 3;
-
-// How many consecutive missed cycles (after the grace period) trigger
-// automatic removal via removeDefaultingMember() — see
-// docs/GROUP_MANAGEMENT_MODEL.md §2's decided flow.
-export const CONSECUTIVE_MISSES_BEFORE_REMOVAL = 2;
+//
+// Schedule generation (this file) and date interpretation (groupCalendar.ts)
+// are deliberately split: this file is the only place a due_date or
+// grace_ends_at is ever computed and written; groupCalendar.ts is the only
+// place those stored values are read and interpreted (is this overdue, is
+// today the day to remind). GRACE_PERIOD_DAYS and
+// CONSECUTIVE_MISSES_BEFORE_REMOVAL are re-exported here for backward
+// compatibility — groupCalendar.ts is their real owner.
+export { GRACE_PERIOD_DAYS, CONSECUTIVE_MISSES_BEFORE_REMOVAL };
 
 const FREQUENCY_DAYS: Record<string, number> = {
   daily:    1,
@@ -173,7 +181,7 @@ export async function runMissedContributionDetection(): Promise<{ success: boole
         .eq("cycle_number", currentCycle)
         .maybeSingle();
 
-      if (!cycleRow || new Date(cycleRow.grace_ends_at) > now) continue; // still within grace — nothing to do yet
+      if (!cycleRow || isWithinGracePeriod(cycleRow.grace_ends_at, now)) continue; // still within grace — nothing to do yet
 
       const { data: pendingRows } = await supabase
         .from("group_cycle_contributions")
@@ -216,6 +224,22 @@ export async function runMissedContributionDetection(): Promise<{ success: boole
           source: "groupCycles",
         });
 
+        // GS-34 — recovery encouragement (Notification Roadmap Phase 1.9).
+        // Fires only on the FIRST miss (newMissCount === 1) — a member at
+        // CONSECUTIVE_MISSES_BEFORE_REMOVAL is being removed in this same
+        // loop iteration below, so encouraging them to "catch up" at that
+        // point would be actively misleading. This is the one real moment
+        // where "you still have a chance" is both true and meaningful.
+        if (newMissCount === 1) {
+          await emitEvent({
+            eventType: "contribution_recovery_encouragement",
+            aggregateId: row.user_id,
+            aggregateType: "user",
+            payload: { groupId: group.id, groupName: group.name },
+            source: "groupCycles",
+          }).catch(err => console.error("[EVENTS] contribution_recovery_encouragement failed:", (err as Error).message));
+        }
+
         // Immediate Trust Engine recalculation (Item 5) — a miss shouldn't
         // sit stale until the nightly batch; the nightly run stays as a
         // reconciliation pass on top of this.
@@ -253,23 +277,16 @@ export async function runMissedContributionDetection(): Promise<{ success: boole
 // GS-35/36/37/27. All four are pure date-window queries against the
 // schedule this pass built — no new detection logic, just reading
 // group_cycles/group_cycle_contributions. Each fires on exactly one
-// calendar day per cycle (matched by day-offset, not a range), so a daily
-// job run never re-sends the same reminder twice.
-function isSameCalendarDayOffset(target: Date, now: Date, daysOffset: number): boolean {
-  const compare = new Date(now);
-  compare.setDate(compare.getDate() + daysOffset);
-  return target.toDateString() === compare.toDateString();
-}
-
-const OVERDUE_NUDGE_OFFSET_DAYS = Math.ceil(GRACE_PERIOD_DAYS / 2);
-
+// calendar day per cycle (matched by day-offset, via groupCalendar.ts's
+// WAT-anchored isSameCalendarDayOffset, not a range), so a daily job run
+// never re-sends the same reminder twice.
 export async function runGroupReminders(): Promise<{ success: boolean; errors: string[] }> {
   const errors: string[] = [];
   const now = new Date();
 
   const { data: activeGroups } = await supabase
     .from("groups")
-    .select("id, name, current_cycle")
+    .select("id, name, current_cycle, contribution_amount")
     .eq("status", "active");
 
   for (const group of activeGroups ?? []) {
@@ -305,15 +322,39 @@ export async function runGroupReminders(): Promise<{ success: boolean; errors: s
         .eq("status", "pending");
 
       for (const row of pendingRows ?? []) {
-        // GS-35 — due soon, 2 days before due_date.
+        // GS-26 (cycle 1) / GS-35 (later cycles) — due soon, 2 days before
+        // due_date. Same job, same trigger point — cycle 1 is framed as
+        // "the group is starting" rather than an ongoing "due soon" nudge,
+        // per the Canonical Registry's own distinct copy for GS-26.
         if (isSameCalendarDayOffset(dueDate, now, 2)) {
           await emitEvent({
             eventType: "contribution_due",
             aggregateId: row.user_id,
             aggregateType: "user",
-            payload: { groupId: group.id, groupName: group.name, cycle: currentCycle, reminderType: "due_soon" },
+            payload: {
+              groupId: group.id, groupName: group.name, cycle: currentCycle,
+              reminderType: currentCycle === 1 ? "group_starting" : "due_soon",
+              amount: group.contribution_amount, date: cycleRow.due_date,
+            },
             source: "groupCycles",
           });
+
+          // MM-14 (Notification Roadmap Phase 2.2) — proactive low-balance
+          // warning, fired alongside the "due soon" reminder above only when
+          // the member's real wallet balance can't currently cover this
+          // cycle's known contribution amount. Same trigger point, no
+          // separate detection job: the amount/date are already computed
+          // here for GS-26/35.
+          const account = await getUserAccount(row.user_id);
+          if (account && account.balance < group.contribution_amount) {
+            await emitEvent({
+              eventType: "low_balance_warning",
+              aggregateId: row.user_id,
+              aggregateType: "user",
+              payload: { groupId: group.id, groupName: group.name, cycle: currentCycle, balance: account.balance, amount: group.contribution_amount, date: cycleRow.due_date },
+              source: "groupCycles",
+            });
+          }
         }
         // GS-37 — grace-period notice, the day after due_date.
         if (isSameCalendarDayOffset(dueDate, now, -1)) {
@@ -321,7 +362,7 @@ export async function runGroupReminders(): Promise<{ success: boolean; errors: s
             eventType: "contribution_due",
             aggregateId: row.user_id,
             aggregateType: "user",
-            payload: { groupId: group.id, groupName: group.name, cycle: currentCycle, reminderType: "grace_period" },
+            payload: { groupId: group.id, groupName: group.name, cycle: currentCycle, reminderType: "grace_period", date: cycleRow.due_date },
             source: "groupCycles",
           });
         }
@@ -331,7 +372,7 @@ export async function runGroupReminders(): Promise<{ success: boolean; errors: s
             eventType: "contribution_due",
             aggregateId: row.user_id,
             aggregateType: "user",
-            payload: { groupId: group.id, groupName: group.name, cycle: currentCycle, reminderType: "overdue_nudge" },
+            payload: { groupId: group.id, groupName: group.name, cycle: currentCycle, reminderType: "overdue_nudge", date: cycleRow.due_date },
             source: "groupCycles",
           });
         }

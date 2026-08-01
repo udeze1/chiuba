@@ -23,6 +23,14 @@ import { runExperimentAnalytics } from "./experiments";
 import { runSLABreachDetection } from "./supportIntelligence";
 import { processPendingEvents } from "./eventProcessor";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { runSecuritySetupReminders } from "./securitySetup";
+import { runDormantAccountReengagement } from "./reengagement";
+import { runAnniversaryTracking } from "./anniversaryTracking";
+import { runMonthlyMoneySummary } from "./moneySummary";
+import { runUsagePrediction } from "./usagePrediction";
+import { runKycIncompleteReminders } from "./kycReminder";
+import { runScheduledPayments } from "./scheduledPayments";
+import { runBirthdayTracking } from "./birthdayTracking";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -261,6 +269,70 @@ const JOBS: JobDef[] = [
     description: "Group Savings: contribution due-soon / overdue / grace-period reminders (GS-35/36/37) and payout-turn-approaching (GS-27) — pure date-window queries against the schedule, no new detection logic",
     timeoutMs:   5 * 60 * 1000,
     run:         () => runGroupReminders(),
+  },
+  {
+    name:        "security_setup_reminders",
+    schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention as group_reminders
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Phase 1.4: SR-10 — reminds users who completed onboarding but never set a PIN (their real Supabase Auth credential), gated by a 7-day grace period and a 30-day per-user cooldown",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runSecuritySetupReminders(),
+  },
+  {
+    name:        "dormant_account_reengagement",
+    schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Phase 1.7: RL-03 — nudges users with no login in 30 days (or, for a user who never returned, 30 days since account creation), gated by a 30-day per-user cooldown",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runDormantAccountReengagement(),
+  },
+  {
+    name:        "anniversary_tracking",
+    schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Phase 1.8: GS-33 (group anniversary, yearly) and RL-04 (membership milestone, 1/3/6 months then yearly) — pure date-comparison against groups.created_at / users.created_at, no new tables",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runAnniversaryTracking(),
+  },
+  {
+    name:        "monthly_money_summary",
+    schedule:    "0 9 1 * *",        // 9am WAT on the 1st of each month — reports the calendar month that just ended
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Phase 2.1: MM-18 — per-user weekly/monthly money summary (total in/out/net) computed from ledger_entries, skipped for users with no activity that month, deduped per (user, month, year)",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runMonthlyMoneySummary(),
+  },
+  {
+    name:        "usage_prediction",
+    schedule:    "0 10 * * *",       // 10am WAT daily — after the 9am reminder batch
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Phase 2.2: MM-17 — predicts an airtime/data top-up is coming due from the user's own purchase-interval history, gated by a 14-day per-user cooldown",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runUsagePrediction(),
+  },
+  {
+    name:        "scheduled_payments",
+    schedule:    "*/15 * * * *",     // every 15 minutes — payments should execute reasonably promptly once due, same cadence as support_sla_breach_detection
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Feature 6/9: MM-25/MM-26 — executes due scheduled airtime top-ups through the same primitives POST /utilities/airtime uses",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runScheduledPayments(),
+  },
+  {
+    name:        "birthday_tracking",
+    schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention as anniversary_tracking
+    timezone:    "Africa/Lagos",
+    description: "RL-12: celebrates a user's birthday — pure month/day comparison against profiles.date_of_birth (optional, already fully wired since the Profile & Settings Production Pass), deduped per calendar year",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runBirthdayTracking(),
+  },
+  {
+    name:        "kyc_incomplete_reminders",
+    schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention
+    timezone:    "Africa/Lagos",
+    description: "Notification Roadmap Phase 2.4: RL-02 — reminds users who onboarded but never submitted KYC at all (kyc_status still 'pending', kyc_tier still 0), gated by a 3-day grace period and a 30-day per-user cooldown",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runKycIncompleteReminders(),
   },
   {
     name:        "settlement_batch_processing",

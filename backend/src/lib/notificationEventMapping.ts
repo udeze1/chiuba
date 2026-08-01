@@ -52,6 +52,13 @@ async function getAccountHolderName(userId: string): Promise<string> {
   return data?.full_name ?? "Someone";
 }
 
+// Shared by RL-01 and RL-03 (Notification Roadmap) — both templates need
+// just the first name, not the full name getAccountHolderName() resolves.
+async function firstNameOf(userId: string): Promise<string> {
+  const fullName = await getAccountHolderName(userId);
+  return fullName.split(" ")[0] || fullName;
+}
+
 // Fix (2026-07-09, caught during end-to-end smoke testing): the "sent"
 // branch below was passing an account NUMBER to getAccountHolderName(),
 // which looks up by profiles.id — never a match, always fell back to
@@ -97,6 +104,22 @@ const KNOWN_STATUS_WORDS: Record<string, string> = {
 
 export function safeStatusWord(raw: string): string {
   return KNOWN_STATUS_WORDS[raw.toLowerCase().trim()] ?? "updated";
+}
+
+// Same safety principle as safeStatusWord() — groupCycles.ts's awardMilestone()
+// writes milestone_type as a raw internal slug (verified against its 3 real
+// call sites: payoutEngine.ts's "group_completed"/"perfect_record", and
+// groups.ts's dynamic `contribution_streak_${n}`). None of these are fit to
+// interpolate straight into user-facing copy — a raw "contribution_streak_5"
+// is exactly the kind of system jargon the Writing Rules exist to keep out.
+// Unrecognized values fall back to a safe generic label rather than leaking
+// the raw slug, same contract as safeStatusWord()'s fallback.
+function humanizeMilestone(raw: string): string {
+  if (raw === "group_completed") return "completing this group's full cycle";
+  if (raw === "perfect_record") return "a perfect contribution record";
+  const streakMatch = raw.match(/^contribution_streak_(\d+)$/);
+  if (streakMatch) return `a ${streakMatch[1]}-contribution streak`;
+  return "a new milestone";
 }
 
 function fmtAmount(amount: number | null): string {
@@ -164,6 +187,42 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "stuck_pending_transaction":
       return { userId: event.aggregate_id, canonicalEventId: "MM-22", templateVariables: { amount: fmtAmount(event.amount) } };
 
+    // RL-02 — KYC-incomplete gentle reminder (Notification Roadmap Phase
+    // 2.4), emitted by kycReminder.ts's runKycIncompleteReminders. No
+    // template variables.
+    case "kyc_incomplete_reminder":
+      return { userId: event.aggregate_id, canonicalEventId: "RL-02", templateVariables: {} };
+
+    // RT-02/RL-10/RL-11 — Platform Broadcast System (Notification Roadmap
+    // Phase 2.3), emitted by broadcasts.ts's sendPlatformBroadcast directly
+    // to each active user (aggregateId is already the user).
+    case "incident_notice":
+      return { userId: event.aggregate_id, canonicalEventId: "RT-02", templateVariables: { feature: String(payload.feature ?? "") } };
+    case "feature_announced":
+      return { userId: event.aggregate_id, canonicalEventId: "RL-10", templateVariables: { feature_name: String(payload.feature ?? "") } };
+    case "policy_update_notice":
+      return { userId: event.aggregate_id, canonicalEventId: "RL-11", templateVariables: {} };
+
+    // MM-14 — proactive low-balance warning (Notification Roadmap Phase
+    // 2.2), emitted by groupCycles.ts's runGroupReminders alongside GS-26/35
+    // ("due soon") only when the member's real wallet balance can't cover
+    // this cycle's known contribution amount yet.
+    case "low_balance_warning":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-14", templateVariables: { balance: fmtAmount(payload.balance as number | null), amount: fmtAmount(payload.amount as number | null), date: fmtDate(payload.date as string | undefined) } };
+
+    // MM-17 — airtime/data predicted to run low (Notification Roadmap Phase
+    // 2.2), emitted by usagePrediction.ts's runUsagePrediction from the
+    // user's own purchase-interval history. No numeric variables in the
+    // canonical copy itself.
+    case "utility_low_balance_predicted":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-17", templateVariables: {} };
+
+    // MM-18 — weekly/monthly money summary (Notification Roadmap Phase 2.1),
+    // emitted by moneySummary.ts's runMonthlyMoneySummary once per user per
+    // calendar month, only when real ledger activity occurred.
+    case "money_summary_generated":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-18", templateVariables: { month: String(payload.month ?? ""), total_in: fmtAmount(payload.totalIn as number | null), total_out: fmtAmount(payload.totalOut as number | null), net: fmtAmount(payload.net as number | null) } };
+
     // ── Withdrawals (VERIFIED event names against events.ts's EventType enum) ──
     case "withdrawal_completed": // INFERRED payload shape
       return { userId: event.aggregate_id, canonicalEventId: "MM-06", templateVariables: { amount: fmtAmount(event.amount) } };
@@ -198,6 +257,11 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "MM-27", templateVariables: { biller_name: String(payload.biller_name ?? "your biller"), amount: fmtAmount(event.amount) } };
     case "utility_reversed": // INFERRED
       return { userId: event.aggregate_id, canonicalEventId: "MM-12", templateVariables: { biller_name: String(payload.biller_name ?? "your biller"), amount: fmtAmount(event.amount) } };
+    // MM-13 — utility payment pending review (Notification Roadmap Phase 1.1).
+    // Real emit added in utilities.ts's holdUtilityPaymentForReview(), mirroring
+    // withdrawal_manual_review_required -> MM-08's existing shape.
+    case "utility_manual_review_required":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-13", templateVariables: { biller_name: String(payload.biller_name ?? "your biller") } };
 
     // ── Group payouts (VERIFIED against groups.ts). Fix (2026-07-10, caught
     // during this pass, not by running it live): these are group-aggregate
@@ -281,34 +345,98 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "SC-04", templateVariables: { ticket_id: String(payload.ticketRef ?? ""), status: safeStatusWord(String(payload.status ?? "")) } };
     case "support_ticket_resolved":
       return { userId: event.aggregate_id, canonicalEventId: "SC-05", templateVariables: { ticket_id: String(payload.ticketRef ?? "") } };
+    // SC-09 — ticket taking longer than expected (Notification Roadmap
+    // Phase 1.5), emitted alongside the existing internal SC-08 signal.
+    case "support_ticket_taking_longer":
+      return { userId: event.aggregate_id, canonicalEventId: "SC-09", templateVariables: { ticket_id: String(payload.ticketRef ?? ""), date: fmtDate(payload.expectedUpdateBy as string | undefined) } };
 
-    // ── Group contributions (INFERRED) ──
+    // ── Group contributions ──
+    // Real bug found and fixed (Notification Audit Phase 2, 2026-07-29):
+    // contribution_paid_early/on_time/late/recovered are emitted with
+    // aggregateType "group" (aggregate_id = the group's id, confirmed
+    // against groups.ts's /contribute) — these four cases previously used
+    // event.aggregate_id directly as userId, the exact GS-01/GS-02 bug class
+    // already fixed elsewhere in this file, just never caught here. Every
+    // real occurrence of GS-04/05/06/08 has been silently failing the
+    // notifications.user_id FK (a group's id essentially never matches a
+    // real auth.users.id) since these were built. Fixed by resolving from
+    // payload.userId, and group_name from payload.groupName (camelCase,
+    // matching the field the real emit actually sets — the old snake_case
+    // `group_name` read was never populated by any real call site either,
+    // so these always rendered "your group" even on the rare path that did
+    // resolve a real user). contribution_missed (GS-07) is untouched — its
+    // real emit (groupCycles.ts) already uses aggregateType "user", so
+    // event.aggregate_id is already correct there.
     case "contribution_paid_early":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-04", templateVariables: { group_name: String(payload.group_name ?? "your group"), amount: fmtAmount(event.amount) } };
+      return { userId: String(payload.userId ?? event.aggregate_id), canonicalEventId: "GS-04", templateVariables: { group_name: String(payload.groupName ?? "your group"), amount: fmtAmount(event.amount) } };
     case "contribution_paid_on_time":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-05", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.group_name ?? "your group") } };
+      return { userId: String(payload.userId ?? event.aggregate_id), canonicalEventId: "GS-05", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.groupName ?? "your group") } };
     case "contribution_paid_late":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-06", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.group_name ?? "your group") } };
+      return { userId: String(payload.userId ?? event.aggregate_id), canonicalEventId: "GS-06", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.groupName ?? "your group") } };
+    // Real bug found and fixed alongside GS-34 (Notification Roadmap Phase
+    // 1.9): the real emit (groupCycles.ts's runMissedContributionDetection)
+    // sets payload.groupName (camelCase), never payload.group_name — this
+    // has been rendering "your group" (and a blank date) on every real
+    // contribution_missed since GS-07 was built. date isn't set by the real
+    // emit either (the grace period that just expired isn't a meaningful
+    // "contribute by" deadline); fmtDate's own undefined-fallback ("soon")
+    // is honest rather than inventing a specific date this code can't back up.
     case "contribution_missed":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-07", templateVariables: { group_name: String(payload.group_name ?? "your group"), date: String(payload.date ?? "") } };
+      return { userId: event.aggregate_id, canonicalEventId: "GS-07", templateVariables: { group_name: String(payload.groupName ?? "your group"), date: fmtDate(payload.date as string | undefined) } };
     case "contribution_recovered":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-08", templateVariables: { group_name: String(payload.group_name ?? "your group"), amount: fmtAmount(event.amount) } };
-    case "contribution_failed":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-09", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.group_name ?? "your group"), date: String(payload.date ?? "") } };
+      return { userId: String(payload.userId ?? event.aggregate_id), canonicalEventId: "GS-08", templateVariables: { group_name: String(payload.groupName ?? "your group"), amount: fmtAmount(event.amount) } };
+
+    // GS-34 — missed-contribution recovery encouragement (Notification
+    // Roadmap Phase 1.9), emitted alongside GS-07 above on a member's first
+    // miss only.
+    case "contribution_recovery_encouragement":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-34", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+
+    // GS-38 — payout delayed (Notification Roadmap Phase 1.10). Emitted
+    // directly to the stuck recipient (aggregateId is already the user, not
+    // the group) from payoutEngine.ts's runAutomaticGroupPayouts, once a
+    // scheduled payout has stayed unpaid for more than 24h past its grace
+    // period. expectedBy is an operational commitment (48h out from
+    // detection), not a hard promise — Emergency Fund/retries usually resolve
+    // it well before then.
+    case "payout_delayed":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-38", templateVariables: { group_name: String(payload.groupName ?? "your group"), date: fmtDate(payload.expectedBy as string | undefined) } };
+    // GS-09 — contribution failed. Same group-aggregate shape as the four
+    // above, correctly resolved from payload.userId from the start.
+    case "contribution_failed": {
+      const userId = String(payload.userId ?? "");
+      if (!userId) return null;
+      return { userId, canonicalEventId: "GS-09", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.groupName ?? "your group"), date: fmtDate(payload.date as string | undefined) } };
+    }
 
     // ── Group reminders (VERIFIED against groupCycles.ts's runGroupReminders —
     // one event_type shared across three reminders, differentiated by
     // payload.reminderType at the emit site) ──
     case "contribution_due": {
-      const canonicalEventId = payload.reminderType === "overdue_nudge" ? "GS-36"
-        : payload.reminderType === "grace_period" ? "GS-37"
-        : "GS-35";
-      return { userId: event.aggregate_id, canonicalEventId, templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+      // GS-26 real bug found and fixed alongside this addition (Notification
+      // Audit Phase 2): GS-35/36/37's templates need `date` (GS-35 also
+      // needs `amount`) but the mapping only ever passed group_name — these
+      // have been rendering with a missing-variable "—" fallback since they
+      // were built. groupCycles.ts's real emit now carries date/amount
+      // (added for GS-26); reused here to fix the other three too, not
+      // duplicated.
+      const groupName = String(payload.groupName ?? "your group");
+      const date = fmtDate(payload.date as string | undefined);
+      if (payload.reminderType === "group_starting") {
+        return { userId: event.aggregate_id, canonicalEventId: "GS-26", templateVariables: { group_name: groupName, date, amount: fmtAmount(payload.amount as number ?? null) } };
+      }
+      if (payload.reminderType === "overdue_nudge") {
+        return { userId: event.aggregate_id, canonicalEventId: "GS-36", templateVariables: { group_name: groupName, date } };
+      }
+      if (payload.reminderType === "grace_period") {
+        return { userId: event.aggregate_id, canonicalEventId: "GS-37", templateVariables: { group_name: groupName, date } };
+      }
+      return { userId: event.aggregate_id, canonicalEventId: "GS-35", templateVariables: { group_name: groupName, date, amount: fmtAmount(payload.amount as number ?? null) } };
     }
     case "payout_turn_approaching":
       return { userId: event.aggregate_id, canonicalEventId: "GS-27", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
     case "group_milestone_earned":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-43", templateVariables: { group_name: String(payload.groupName ?? "your group"), milestone: String(payload.milestoneType ?? "") } };
+      return { userId: event.aggregate_id, canonicalEventId: "GS-43", templateVariables: { group_name: String(payload.groupName ?? "your group"), milestone: humanizeMilestone(String(payload.milestoneType ?? "")) } };
 
     // ── Group lifecycle ──
     // Fix (2026-07-12, found while wiring the group-management events below):
@@ -331,6 +459,14 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
     case "member_invited":
       return { userId: event.aggregate_id, canonicalEventId: "GS-25", templateVariables: { group_name: String(payload.groupName ?? "a CHiUBA group") } };
+    // GS-39/GS-40 — Group Join Request workflow. Both go to the requesting
+    // member (registry recipient: "Requesting member") — there is no
+    // canonical event for notifying the leader a request arrived; they see
+    // pending requests via GET /groups/:groupId/join-requests instead.
+    case "group_join_requested":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-39", templateVariables: { group_name: String(payload.groupName ?? "the group") } };
+    case "group_join_request_resolved":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-40", templateVariables: { group_name: String(payload.groupName ?? "the group"), decision: String(payload.decision ?? ""), follow_up: String(payload.followUp ?? "") } };
     case "group_leadership_changed":
       return { userId: event.aggregate_id, canonicalEventId: "GS-32", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
     case "group_dissolved":
@@ -361,12 +497,179 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "GS-20", templateVariables: { amount: fmtAmount(event.amount) } };
     case "emergency_fund_rejected":
       return { userId: event.aggregate_id, canonicalEventId: "GS-21", templateVariables: {} };
-    case "emergency_fund_credited":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-22", templateVariables: { amount: fmtAmount(event.amount) } };
-    case "emergency_fund_disbursed":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-23", templateVariables: { amount: fmtAmount(event.amount) } };
+    // Real bug found and fixed (Notification Audit Phase 2, 2026-07-29): both
+    // are emitted with aggregateType "group" (confirmed against groups.ts's
+    // /contribute and payoutEngine.ts) — same GS-01/GS-02 bug class as the
+    // contribution cases above, just never caught here either. Fixed by
+    // resolving from payload.userId / payload.recipientUserId.
+    case "emergency_fund_credited": {
+      const userId = String(payload.userId ?? "");
+      if (!userId) return null;
+      return { userId, canonicalEventId: "GS-22", templateVariables: { amount: fmtAmount(event.amount) } };
+    }
+    case "emergency_fund_disbursed": {
+      const userId = String(payload.recipientUserId ?? "");
+      if (!userId) return null;
+      return { userId, canonicalEventId: "GS-23", templateVariables: { amount: fmtAmount(event.amount) } };
+    }
     case "emergency_fund_reversed":
       return { userId: event.aggregate_id, canonicalEventId: "GS-24", templateVariables: { amount: fmtAmount(event.amount), reason: String(payload.reason ?? "a processing issue") } };
+
+    // RL-01 — welcome message. account_created already fires reliably on
+    // every real registration (auth.ts's /register and /verify-identity) —
+    // aggregate_id is already the correct user (aggregateType "user" at both
+    // real call sites). Only a mapping case was missing; nothing else to
+    // wire. first_name resolved the same way agent_name is for SC-02 —
+    // reused, not duplicated.
+    case "account_created": {
+      const firstName = await firstNameOf(event.aggregate_id);
+      return { userId: event.aggregate_id, canonicalEventId: "RL-01", templateVariables: { first_name: firstName } };
+    }
+
+    // RL-12 — birthday celebration. Emitted by birthdayTracking.ts.
+    case "birthday_reached": {
+      const firstName = await firstNameOf(event.aggregate_id);
+      return { userId: event.aggregate_id, canonicalEventId: "RL-12", templateVariables: { first_name: firstName } };
+    }
+
+    // RL-03 — dormant account re-engagement (Notification Roadmap Phase 1.7).
+    case "account_reengagement_nudge": {
+      const firstName = await firstNameOf(event.aggregate_id);
+      return { userId: event.aggregate_id, canonicalEventId: "RL-03", templateVariables: { first_name: firstName } };
+    }
+
+    // RL-04 — membership milestone reached (Notification Roadmap Phase 1.8).
+    case "membership_milestone_reached":
+      return { userId: event.aggregate_id, canonicalEventId: "RL-04", templateVariables: { milestone_label: String(payload.label ?? "") } };
+
+    // GS-33 — group anniversary (Notification Roadmap Phase 1.8). Emitted
+    // once per active member (aggregate_id is already the recipient). The
+    // template is "It's been {years} since..." with no surrounding "year(s)"
+    // text of its own, so `years` must carry the full phrase, not a bare
+    // number — same reasoning as RL-04's milestone_label.
+    case "group_anniversary": {
+      const yearsNum = Number(payload.years ?? 0);
+      const yearsPhrase = yearsNum === 1 ? "1 year" : `${yearsNum} years`;
+      return { userId: event.aggregate_id, canonicalEventId: "GS-33", templateVariables: { years: yearsPhrase, group_name: String(payload.groupName ?? "your group") } };
+    }
+
+    // IG-01 — KYC submitted.
+    case "kyc_submitted":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-01", templateVariables: {} };
+
+    // IG-06 — Identity verification completed.
+    case "identity_verification_completed":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-06", templateVariables: {} };
+
+    // IG-07 — Identity documents uploaded (Roadmap continuation, Feature 1
+    // of 9). Emitted by POST /auth/identity-documents.
+    case "identity_documents_uploaded":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-07", templateVariables: {} };
+
+    // SR-11/SR-09 — Device registered / new-device login (Roadmap
+    // continuation, Feature 2 of 9). Both fire from the same real moment
+    // (a device's first-ever successful login) — genuinely two distinct
+    // facts per the registry (a device was added to the account vs. a login
+    // just happened from it), not a duplicate.
+    case "device_registered":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-11", templateVariables: {} };
+    case "new_device_login":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-09", templateVariables: {} };
+    // SR-12 — Device removed.
+    case "device_removed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-12", templateVariables: {} };
+    // SR-16 — Login from new location.
+    case "login_new_location":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-16", templateVariables: { location: String(payload.location ?? "") } };
+
+    // SR-17/SR-18/SR-19 (Roadmap continuation, Feature 3 of 9) — all three
+    // emitted by fraud.ts's recomputeRiskProfile() on a real risk_state
+    // escalation crossing.
+    case "reauth_required":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-17", templateVariables: {} };
+    case "account_restricted_pending_review":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-18", templateVariables: {} };
+    case "additional_verification_required":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-19", templateVariables: {} };
+
+    // MM-25/MM-26 (Roadmap continuation, Feature 6/9) — scheduled airtime
+    // top-ups, emitted by scheduledPayments.ts's runScheduledPayments().
+    case "scheduled_payment_executed":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-25", templateVariables: { amount: fmtAmount(event.amount), biller_name: String(payload.biller_name ?? "airtime") } };
+    case "scheduled_payment_failed":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-26", templateVariables: { amount: fmtAmount(event.amount), biller_name: String(payload.biller_name ?? "airtime") } };
+
+    // RL-05 (Roadmap continuation, Feature 7/9) — emitted by trust.ts's
+    // triggerTrust() on the real crossing into emergency_access eligibility.
+    case "emergency_fund_eligible":
+      return { userId: event.aggregate_id, canonicalEventId: "RL-05", templateVariables: {} };
+
+    // RW-04/RW-05/RL-07/RW-07 (Roadmap continuation, Feature 8/9) — emitted
+    // by referrals.ts.
+    case "invitation_sent":
+      return { userId: event.aggregate_id, canonicalEventId: "RW-04", templateVariables: { invitee_name: String(payload.inviteePhone ?? "your friend") } };
+    case "referral_reward_earned":
+      return { userId: event.aggregate_id, canonicalEventId: "RW-05", templateVariables: { amount: fmtAmount(event.amount), referred_name: String(payload.referredName ?? "your referral") } };
+    case "referral_milestone_achieved":
+      return { userId: event.aggregate_id, canonicalEventId: "RL-07", templateVariables: { referred_name: String(payload.referredName ?? "your referral") } };
+    case "reward_earned":
+      return { userId: event.aggregate_id, canonicalEventId: "RW-07", templateVariables: { reward_name: String(payload.rewardName ?? "a reward") } };
+
+    // IG-04 — phone verified (Notification Roadmap Phase 1.6). Emitted from
+    // /auth/verify-otp's real success path.
+    case "phone_verified":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-04", templateVariables: {} };
+
+    // SR-13 — PIN changed.
+    case "pin_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-13", templateVariables: {} };
+
+    // SR-15 — biometric setting changed (Notification Roadmap Phase 1.3).
+    case "biometric_setting_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-15", templateVariables: { status: String(payload.status ?? "updated") } };
+
+    // SR-10 — security setup incomplete (Notification Roadmap Phase 1.4).
+    case "security_setup_incomplete":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-10", templateVariables: {} };
+
+    // GS-41 — first contribution made.
+    case "first_contribution_completed":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-41", templateVariables: { group_name: String(payload.groupName ?? "your group"), amount: fmtAmount(event.amount) } };
+
+    // GS-42 — first payout received.
+    case "first_payout_completed":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-42", templateVariables: { amount: fmtAmount(event.amount) } };
+
+    // IG-11 — first savings cycle completed.
+    case "first_savings_cycle_completed":
+      return { userId: event.aggregate_id, canonicalEventId: "IG-11", templateVariables: {} };
+
+    // GS-28 — fan-out: someone else in your group just contributed.
+    case "group_member_contributed": {
+      const contributorName = await getAccountHolderName(String(payload.contributorUserId ?? ""));
+      return { userId: event.aggregate_id, canonicalEventId: "GS-28", templateVariables: { member_name: contributorName, group_name: String(payload.groupName ?? "your group") } };
+    }
+
+    // GS-31 — fan-out: a new member joined your group.
+    case "group_member_joined": {
+      const newMemberName = await getAccountHolderName(String(payload.newMemberUserId ?? ""));
+      return { userId: event.aggregate_id, canonicalEventId: "GS-31", templateVariables: { member_name: newMemberName, group_name: String(payload.groupName ?? "your group") } };
+    }
+
+    // GS-13 — group pool insufficient, payout blocked. Emitted once per
+    // recipient (recipient + leader, per the Canonical Registry) — aggregate_id
+    // is already the correct recipient at each of those individual emits.
+    case "payout_pool_insufficient":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-13", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+
+    // MM-23 — chargeback opened.
+    case "chargeback_opened":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-23", templateVariables: { transaction_description: String(payload.transactionDescription ?? "transaction") } };
+
+    // MM-24 — chargeback resolved (Notification Roadmap Phase 1.2). Real
+    // refund-crediting logic added in support.ts's resolve endpoint.
+    case "chargeback_resolved":
+      return { userId: event.aggregate_id, canonicalEventId: "MM-24", templateVariables: { amount: fmtAmount(event.amount) } };
 
     default:
       return null; // no mapping yet — safe no-op, not an error

@@ -2,6 +2,7 @@ import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
+import { sendReferralInvitation } from "../lib/referrals";
 
 const router = Router();
 router.use(authMiddleware);
@@ -46,6 +47,43 @@ router.get("/me", async (req, res) => {
     res.json({ success: true, referralCode });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch referral code" });
+  }
+});
+
+// POST /referrals/invite (RW-04, Roadmap continuation Feature 8/9)
+// Body: { phone }
+router.post("/invite", async (req, res) => {
+  const { phone } = req.body as { phone?: string };
+  if (!phone) {
+    res.status(400).json({ error: "phone is required" });
+    return;
+  }
+
+  try {
+    const result = await sendReferralInvitation(req.userId!, phone);
+    if (!result.success) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ success: true, message: "Invitation sent" });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send invitation" });
+  }
+});
+
+// GET /referrals — the current user's own sent invitations/referrals and
+// what's been earned from them.
+router.get("/", async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("referrals")
+      .select("id, referred_phone, status, reward_amount, invited_at, joined_at, rewarded_at")
+      .eq("referrer_user_id", req.userId)
+      .order("invited_at", { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, referrals: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch referrals" });
   }
 });
 

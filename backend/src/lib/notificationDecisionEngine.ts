@@ -49,6 +49,16 @@ export type GenerateNotificationResult =
 // rather than keeping an independent copy that could drift.
 export const PREFERENCE_GATED_CHANNELS: NotificationChannel[] = ["push", "sms", "email"];
 
+// Email — deliberately NOT part of any tier's primary/secondary/escalation
+// plan (PRIORITY_TIER_DEFAULTS has no email anywhere; push stays every
+// tier's primary channel, unchanged). Reserved for a narrow allowlist of
+// high-value moments where a durable, inbox-sitting copy is worth having
+// alongside whatever push/sms/in_app already does — added as a genuinely
+// supplementary delivery, never a replacement. Do not add to this set for
+// any other event without a real product decision — every other
+// notification's channel behavior is unchanged by this.
+const EMAIL_ENABLED_EVENTS = new Set(["RL-01", "SR-13"]);
+
 // Sensible per-channel defaults for the sparse-override preference model
 // (Section 3: row absence = this default applies).
 const CHANNEL_DEFAULT_ENABLED: Record<NotificationChannel, boolean> = {
@@ -228,6 +238,40 @@ export async function generateNotification(
     deliveryIds.push(deliveryId);
 
     if (ladder) break; // only the first enabled role starts immediately for ladder tiers
+  }
+
+  // Email — supplementary only, for the narrow EMAIL_ENABLED_EVENTS
+  // allowlist. Deliberately independent of the tier loop above: it never
+  // participates in the Preference Gate suppression check (push/in_app
+  // already decided whether this notification exists at all), never
+  // affects `ladder`/escalation (notificationQueue.ts's escalateToNextRole
+  // only walks buildChannelPlan(tier), which never contains email — see its
+  // own comment), and is never quiet-hours-deferred: unlike push/sms/
+  // whatsapp, an email doesn't buzz a phone at night, so there's nothing
+  // for quiet hours to protect against here — same reasoning already
+  // applied to in_app. channel_role is "secondary" only as a label (the
+  // notification_deliveries_unique_attempt constraint is keyed on
+  // (notification_id, channel, attempt_number), not role, so this can never
+  // collide with the tier's own secondary channel).
+  if (EMAIL_ENABLED_EVENTS.has(input.canonicalEventId)) {
+    const emailEnabled = await isChannelEnabled(input.userId, category, "email");
+    if (emailEnabled) {
+      const emailDeliveryId = randomUUID();
+      const { error: emailError } = await supabase.from("notification_deliveries").insert({
+        id: emailDeliveryId,
+        notification_id: notificationId,
+        channel: "email",
+        channel_role: "secondary",
+        attempt_number: 1,
+        status: "queued",
+        next_retry_at: null,
+      });
+      if (emailError) {
+        console.error(`[notification] Failed to insert email delivery for ${notificationId}:`, emailError.message);
+      } else {
+        deliveryIds.push(emailDeliveryId);
+      }
+    }
   }
 
   // Mark the decision as queued now that at least one delivery attempt exists.

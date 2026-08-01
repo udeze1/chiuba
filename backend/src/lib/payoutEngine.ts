@@ -10,6 +10,7 @@ import { enforceRules } from "./rules";
 import { triggerLiquidityEvent } from "./treasury";
 import { findIdempotentReplay, insertIdempotentTransaction } from "./idempotency";
 import { openCycle, awardMilestone } from "./groupCycles";
+import { isWithinGracePeriod, isOverdueByMoreThan } from "./groupCalendar";
 import {
   getUserAccount,
   getGroupPoolAccount,
@@ -19,6 +20,7 @@ import {
 import { scoreToBand } from "./trust";
 import { rankByCriteria, payoutRankCriteria } from "./payoutRanking";
 import { ENABLE_PAID_EARLY_ACCESS } from "../config/groupSavingsConfig";
+import { creditReferralRewardIfEligible } from "./referrals";
 
 // The single payout-execution path — always system-triggered (Payout System
 // item 1: a leader never chooses, approves, executes, or triggers a
@@ -59,6 +61,10 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
   // transactions.initiated_by needs one concrete real user id — events,
   // below, still correctly omit initiatedBy for system runs.
   const actorId = initiatedBy ?? recipientUserId;
+  // Populated once computed inside the try block below — GS-12's failure
+  // notification needs the real attempted amount, not a blank/zero one, but
+  // `payoutAmount` itself is block-scoped to try and unreachable from catch.
+  let payoutAmountForFailureReport: number | undefined;
 
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
@@ -120,6 +126,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
     const netPerMemberContribution = group.contribution_amount - Math.round(group.contribution_amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
     const payoutAmount = netPerMemberContribution * (group.current_member_count ?? 0);
+    payoutAmountForFailureReport = payoutAmount;
 
     // AML risk-state check on the recipient — payout moves money into their
     // control. CBN daily/balance limits deliberately don't apply — internal
@@ -167,17 +174,44 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
           eventType: "emergency_fund_disbursed",
           aggregateId: groupId,
           aggregateType: "group",
-          payload: { groupId, groupName: group.name, cycle: currentCycle, amount: topUpAmount, fullyCovered: topUpAmount >= shortfall },
+          // recipientUserId — the cycle's payout recipient is who this
+          // shortfall-cover actually benefits; the mapping resolves userId
+          // from here, not from aggregate_id (that's the group's id).
+          payload: { groupId, groupName: group.name, cycle: currentCycle, amount: topUpAmount, fullyCovered: topUpAmount >= shortfall, recipientUserId },
           amount: topUpAmount,
           transactionId: efTransactionId,
           initiatedBy: initiatedBy ?? undefined,
-          destinationId: groupId,
+          destinationId: recipientUserId,
           source: "groups",
         });
       }
     }
 
     if (poolAccount.balance < payoutAmount) {
+      // GS-13 — pool insufficient, payout blocked. Distinct from GS-12
+      // (generic payout failure below): this is a specific, named business
+      // condition with its own recipient shape (recipient + leader, per the
+      // Canonical Registry), not a catch-all error.
+      const { data: leaderForBlock } = await supabase
+        .from("group_members")
+        .select("user_id")
+        .eq("group_id", groupId)
+        .eq("role", "leader")
+        .eq("status", "active")
+        .maybeSingle();
+
+      const blockRecipients = [recipientUserId, ...(leaderForBlock?.user_id && leaderForBlock.user_id !== recipientUserId ? [leaderForBlock.user_id] : [])];
+      for (const uid of blockRecipients) {
+        await emitEvent({
+          eventType: "payout_pool_insufficient",
+          aggregateId: uid,
+          aggregateType: "user",
+          payload: { groupId, groupName: group.name, cycle: currentCycle },
+          initiatedBy: initiatedBy ?? undefined,
+          source: "groups",
+        }).catch(err => console.error("[EVENTS] payout_pool_insufficient failed:", (err as Error).message));
+      }
+
       return {
         ok: false, httpStatus: 400,
         error: `Insufficient pool balance even after Emergency Fund cover. Pool has ₦${poolAccount.balance}, payout requires ₦${payoutAmount}.`,
@@ -188,6 +222,16 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     if (!recipientAccount) {
       return { ok: false, httpStatus: 404, error: "Recipient wallet not found" };
     }
+
+    // GS-42 first-payout detection — same pre-insert count pattern as
+    // MM-15/MM-28/GS-41, checked before this payout is recorded.
+    const { count: priorPayoutCount } = await supabase
+      .from("transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("initiated_by", recipientUserId)
+      .eq("transaction_type", "payout")
+      .eq("status", "success");
+    const isFirstPayout = (priorPayoutCount ?? 0) === 0;
 
     const transactionId = uuidv4();
     const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
@@ -280,6 +324,18 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       await supabase.from("group_members").update({ status: "completed" }).eq("group_id", groupId).eq("status", "active");
 
       for (const m of allMembersForCompletion ?? []) {
+        // IG-11 first-cycle-completion detection — checked before this
+        // member's own group_cycle_completed is emitted below, against the
+        // events table (completing a cycle isn't a transaction_type, so the
+        // transactions-table count pattern GS-41/GS-42 use doesn't apply
+        // here; events is the equivalent source of truth).
+        const { count: priorCycleCompletions } = await supabase
+          .from("events")
+          .select("id", { count: "exact", head: true })
+          .eq("aggregate_id", m.user_id)
+          .eq("event_type", "group_cycle_completed");
+        const isFirstCycleCompletion = (priorCycleCompletions ?? 0) === 0;
+
         await emitEvent({
           eventType: "group_cycle_completed",
           aggregateId: m.user_id,
@@ -288,6 +344,17 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
           initiatedBy: initiatedBy ?? undefined,
           source: "groups",
         });
+
+        if (isFirstCycleCompletion) {
+          await emitEvent({
+            eventType: "first_savings_cycle_completed",
+            aggregateId: m.user_id,
+            aggregateType: "user",
+            payload: { groupId, groupName: group.name },
+            initiatedBy: initiatedBy ?? undefined,
+            source: "groups",
+          }).catch(err => console.error("[EVENTS] first_savings_cycle_completed failed:", (err as Error).message));
+        }
 
         await awardMilestone({ userId: m.user_id, groupId, milestoneType: "group_completed", groupName: group.name });
         if ((m.total_contributions_missed ?? 0) === 0) {
@@ -299,28 +366,12 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       await openCycle(groupId, nextCycle);
     }
 
-    if (cycleRow) {
-      const { data: unpaidRows } = await supabase
-        .from("group_cycle_contributions")
-        .select("id")
-        .eq("group_id", groupId)
-        .eq("cycle_number", currentCycle)
-        .in("status", ["pending", "missed"]);
-      if (!unpaidRows || unpaidRows.length === 0) {
-        const { data: fundedMembers } = await supabase
-          .from("group_members").select("user_id").eq("group_id", groupId).eq("status", "active");
-        for (const m of fundedMembers ?? []) {
-          await emitEvent({
-            eventType: "group_fully_funded",
-            aggregateId: m.user_id,
-            aggregateType: "user",
-            payload: { groupId, groupName: group.name, cycle: currentCycle },
-            initiatedBy: initiatedBy ?? undefined,
-            source: "groups",
-          });
-        }
-      }
-    }
+    // GS-29 (group_fully_funded) deliberately NOT checked here — moved to
+    // POST /groups/contribute (Roadmap continuation, Feature 4/9), the
+    // moment the actual last unpaid contribution clears, not here where a
+    // payout has already executed (by which point "fully funded" is stale
+    // news, and re-checking the same "no unpaid rows" condition here would
+    // just re-fire the same fact a second time for the same cycle).
 
     const payoutEvent = await emitEvent({
       eventType: "payout_completed",
@@ -347,6 +398,28 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       destinationId: recipientUserId,
       source: "groups",
     });
+
+    // GS-42 — first payout received. Additional event alongside GS-11 above,
+    // same "additional, not replacing" shape as GS-41/MM-15/MM-28.
+    if (isFirstPayout) {
+      await emitEvent({
+        eventType: "first_payout_completed",
+        aggregateId: recipientUserId,
+        aggregateType: "user",
+        payload: { groupId, groupName: group.name, amount: payoutAmount },
+        amount: payoutAmount,
+        transactionId,
+        initiatedBy: initiatedBy ?? undefined,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] first_payout_completed failed:", (err as Error).message));
+
+      // RW-05/RL-07/RW-07 — first_payout is one of the possible reward
+      // triggers (see referralRewardPolicy.ts). No-ops unless the active
+      // policy is configured for this exact trigger.
+      creditReferralRewardIfEligible(recipientUserId, "first_payout", { baseAmount: payoutAmount }).catch(err =>
+        console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
+      );
+    }
 
     await Promise.all([
       recordOutcome({
@@ -396,6 +469,23 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Payout failed";
     const httpStatus = message === "Insufficient funds" ? 400 : 500;
+
+    // GS-12 — payout failed. Same group-aggregate shape the existing
+    // mapping case for payout_failed already expects (verified in
+    // notificationEventMapping.ts): aggregateType "group", real recipient
+    // resolved from payload.recipientUserId, not aggregate_id directly —
+    // matches payout_completed/payout_requested above exactly.
+    await emitEvent({
+      eventType: "payout_failed",
+      aggregateId: groupId,
+      aggregateType: "group",
+      payload: { groupId, recipientUserId, reason: message },
+      amount: payoutAmountForFailureReport,
+      initiatedBy: initiatedBy ?? undefined,
+      destinationId: recipientUserId,
+      source: "groups",
+    }).catch(emitErr => console.error("[EVENTS] payout_failed failed:", (emitErr as Error).message));
+
     return { ok: false, httpStatus, error: message };
   }
 }
@@ -629,7 +719,7 @@ export async function runAutomaticGroupPayouts(): Promise<{ success: boolean; er
   // longer changes execution behavior at all (Payout System item 3).
   const { data: activeGroups } = await supabase
     .from("groups")
-    .select("id, current_cycle")
+    .select("id, name, current_cycle")
     .eq("status", "active");
 
   for (const group of activeGroups ?? []) {
@@ -644,7 +734,7 @@ export async function runAutomaticGroupPayouts(): Promise<{ success: boolean; er
         .maybeSingle();
 
       if (!cycleRow?.payout_recipient_user_id) continue; // no schedule row yet for this cycle — nothing to pay out
-      if (new Date(cycleRow.grace_ends_at) > now) continue; // not this cycle's turn yet
+      if (isWithinGracePeriod(cycleRow.grace_ends_at, now)) continue; // not this cycle's turn yet
 
       const { data: recipientMember } = await supabase
         .from("group_members")
@@ -720,6 +810,36 @@ export async function runAutomaticGroupPayouts(): Promise<{ success: boolean; er
         // cover" for a badly-defaulting cycle — not an error, just not ready
         // yet. Retried automatically on the next run.
         console.warn(`[PAYOUT_ENGINE] group ${group.id} cycle ${currentCycle} not yet payable: ${result.error}`);
+
+        // GS-38: a payout is "delayed" (distinct from simply not-yet-due) once
+        // it has stayed unpaid for a full day past its grace period ending —
+        // i.e. it has already survived at least one retry on a prior run and
+        // is still stuck. Dedup by cycle so the recipient is told once per
+        // stuck cycle, not once per daily retry.
+        if (isOverdueByMoreThan(cycleRow.grace_ends_at, 24 * 60 * 60 * 1000, now)) {
+          const { data: alreadyFlagged } = await supabase
+            .from("events")
+            .select("id")
+            .eq("event_type", "payout_delayed")
+            .eq("aggregate_id", effectiveRecipientUserId)
+            .contains("payload", { groupId: group.id, cycle: currentCycle })
+            .maybeSingle();
+
+          if (!alreadyFlagged) {
+            await emitEvent({
+              eventType: "payout_delayed",
+              aggregateId: effectiveRecipientUserId,
+              aggregateType: "user",
+              payload: {
+                groupId: group.id,
+                groupName: group.name,
+                cycle: currentCycle,
+                expectedBy: new Date(now.getTime() + 48 * 60 * 60 * 1000).toISOString(),
+              },
+              source: "groups",
+            }).catch(err => console.error("[EVENTS] payout_delayed failed:", (err as Error).message));
+          }
+        }
       }
     } catch (err) {
       errors.push(`${group.id}: ${(err as Error).message}`);

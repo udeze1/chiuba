@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterEach, vi } from "vitest";
 import { supabase } from "../../src/lib/supabase";
 import { generateNotification } from "../../src/lib/notificationDecisionEngine";
 import { processNotificationQueue } from "../../src/lib/notificationQueue";
@@ -16,11 +16,31 @@ describe("Expiry", () => {
     user = await createTestUser("expiry", { withPhone: true, withDeviceToken: true });
   });
 
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("marks a Normal-tier notification's deliveries expired and closes it out as completed once its 12h window has passed", async () => {
+    // MM-03 is Normal tier — it does NOT bypass quiet hours (only Critical
+    // does, see quiet-hours.test.ts), so generating it during a real 9pm-7am
+    // WAT window would defer its deliveries (next_retry_at set to next 7am
+    // WAT) and processNotificationQueue() below would correctly refuse to
+    // pick them up — a real, deterministic behavior this test isn't
+    // exercising, just colliding with. Pinned to a known daytime WAT instant
+    // (same technique and same reference instant as quiet-hours.test.ts's
+    // own "does not defer during the day" case) so this test's outcome
+    // never depends on when the suite happens to run.
+    // Captured before time gets pinned — occurrenceKey feeds the dedup_key
+    // unique constraint, so it needs a real, advancing value or a repeated
+    // run against the same fake instant would collide with itself.
+    const uniqueSuffix = Date.now();
+    vi.useFakeTimers({ toFake: ["Date"] }); // real timers stay real, so Supabase network calls still resolve
+    vi.setSystemTime(new Date("2026-07-10T10:00:00.000Z")); // 11:00 WAT — daytime
+
     const result = await generateNotification({
       userId: user.userId,
       canonicalEventId: "MM-03", // normal tier, mirrored: in_app + push, expiryHours: 12
-      occurrenceKey: `expiry-normal-${Date.now()}`,
+      occurrenceKey: `expiry-normal-${uniqueSuffix}`,
       templateVariables: { amount: "50", recipient_name: "Test" },
     });
     expect(result.outcome).toBe("generated");

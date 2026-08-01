@@ -1,0 +1,143 @@
+import { supabase } from "./supabase";
+import { emitEvent } from "./events";
+import { geoLocationProvider } from "./geoLocation";
+
+// ── Roadmap continuation, Feature 2 of 9 — SR-09/SR-11/SR-12/SR-16 ──────────
+//
+// `devices`/`sessions` were pre-provisioned (see
+// 20260823_devices_sessions_hardening.sql) but never wired to any code. This
+// is the one real call site: auth.ts's POST /login, after a successful
+// signInWithPassword. Kept as a lib function (not inline in the route) so it
+// can be exercised directly by tests the same way every other roadmap
+// feature's real logic has been — this app's test suite has no HTTP layer.
+
+export type TrackLoginParams = {
+  userId: string;
+  ip: string | null;
+  deviceFingerprint?: string;
+  deviceType?: "ios" | "android";
+  osVersion?: string;
+  sessionExpiresAt?: string | null;
+};
+
+export async function trackLoginDeviceAndSession(params: TrackLoginParams): Promise<void> {
+  const { userId, ip, deviceFingerprint, deviceType, osVersion, sessionExpiresAt } = params;
+
+  let deviceId: string | null = null;
+  let isNewDevice = false;
+
+  // No fingerprint sent (older client, or not yet wired on the frontend) —
+  // device tracking simply doesn't apply to this login, same as
+  // withPhone:false skipping SMS elsewhere. Never blocks login either way.
+  if (deviceFingerprint) {
+    const { data: existingDevice } = await supabase
+      .from("devices")
+      .select("device_id")
+      .eq("user_id", userId)
+      .eq("device_fingerprint", deviceFingerprint)
+      .maybeSingle();
+
+    if (existingDevice) {
+      deviceId = existingDevice.device_id;
+      await supabase.from("devices").update({ last_seen: new Date().toISOString() }).eq("device_id", deviceId);
+    } else {
+      isNewDevice = true;
+      const { data: newDevice, error } = await supabase
+        .from("devices")
+        .insert({
+          user_id: userId,
+          device_fingerprint: deviceFingerprint,
+          device_type: deviceType ?? null,
+          os_version: osVersion ?? null,
+          trusted: true, // a device that just completed a real password login is, by definition, recognized from here on
+        })
+        .select("device_id")
+        .single();
+      if (!error) deviceId = newDevice.device_id;
+    }
+  }
+
+  const { location } = ip ? await geoLocationProvider.resolve(ip) : { location: null };
+
+  // Compare against the most recent PRIOR session (before this one is
+  // inserted) — same "only fire on the actual crossing" discipline as
+  // GS-14/IG-08/IG-05. A brand-new user's first-ever login has no prior
+  // session to compare against, so it never fires — there's no baseline yet,
+  // not a "new" location relative to nothing.
+  const { data: priorSession } = await supabase
+    .from("sessions")
+    .select("location")
+    .eq("user_id", userId)
+    .order("login_time", { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const isNewLocation = !!location && !!priorSession?.location && priorSession.location !== location;
+
+  await supabase.from("sessions").insert({
+    user_id: userId,
+    device_id: deviceId,
+    ip_address: ip,
+    location,
+    expiry_time: sessionExpiresAt ?? null,
+    is_active: true,
+  });
+
+  if (isNewDevice) {
+    await Promise.all([
+      emitEvent({ eventType: "device_registered", aggregateId: userId, aggregateType: "user", payload: {}, source: "auth" }),
+      emitEvent({ eventType: "new_device_login", aggregateId: userId, aggregateType: "user", payload: {}, source: "auth" }),
+    ]);
+  }
+
+  if (isNewLocation) {
+    await emitEvent({
+      eventType: "login_new_location",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { location },
+      source: "auth",
+    });
+  }
+}
+
+// DELETE /auth/devices/:deviceId's real logic. Marks the device's own
+// sessions inactive as a bookkeeping fact (an accurate audit record of "this
+// device's sessions ended when it was removed") — this does not, on its
+// own, invalidate that device's still-live Supabase JWT; enforcing
+// is_active at the authMiddleware layer (real per-request session kill) is
+// a separate, larger change, tracked in docs/RECOMMENDATIONS.md rather than
+// folded in here.
+export async function removeDevice(userId: string, deviceId: string): Promise<{ success: boolean; error?: string }> {
+  const { data: device } = await supabase
+    .from("devices")
+    .select("device_id")
+    .eq("device_id", deviceId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (!device) {
+    return { success: false, error: "Device not found" };
+  }
+
+  // sessions.device_id -> devices.device_id has no ON DELETE action (plain
+  // NO ACTION, not CASCADE/SET NULL) — a session row referencing this device
+  // would block the DELETE below outright. Null the link (never delete the
+  // session row itself; ip/location/login_time stay as the real historical
+  // record, just no longer tied to a specific now-gone device) before
+  // removing the device.
+  await supabase.from("sessions").update({ is_active: false, device_id: null }).eq("device_id", deviceId);
+
+  const { error } = await supabase.from("devices").delete().eq("device_id", deviceId);
+  if (error) return { success: false, error: error.message };
+
+  await emitEvent({
+    eventType: "device_removed",
+    aggregateId: userId,
+    aggregateType: "user",
+    payload: {},
+    source: "auth",
+  });
+
+  return { success: true };
+}

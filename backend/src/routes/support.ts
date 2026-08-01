@@ -1,15 +1,20 @@
 import { Router } from "express";
+import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
 import { logAdminAction, hasPermission } from "../lib/security";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
+import { creditAccount } from "../lib/ledger";
+import { insertIdempotentTransaction } from "../lib/idempotency";
+import { getUserAccount } from "../lib/groupAccounts";
 import {
   isValidTransition, getValidNextStatuses,
   scorePriority, routeToTeam,
   computeTicketSLA, getSLADashboard,
   checkFraudAutoEscalation, getAgentWorkload,
   validateAttachmentOwnership, signAttachmentUrls,
+  generateTicketRef,
 } from "../lib/supportIntelligence";
 
 // ── Layer 17 — Customer Support System ────────────────────────────────────────
@@ -43,12 +48,6 @@ const CHARGEBACK_ISSUES = new Set([
 ]);
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-
-function generateTicketRef(id: string, createdAt: string): string {
-  const year = new Date(createdAt).getFullYear();
-  const shortId = id.replace(/-/g, "").slice(-6).toUpperCase();
-  return `TK-${year}-${shortId}`;
-}
 
 function formatDisplayStatus(dbStatus: string): string {
   const map: Record<string, string> = {
@@ -173,6 +172,23 @@ router.post("/tickets", async (req, res) => {
         .single();
 
       chargebackId = chargeback?.id ?? null;
+
+      // MM-23 — chargeback opened. Real case-tracking, wired at the actual
+      // creation point. `issue` (e.g. "Double debit") is the short label
+      // CHARGEBACK_ISSUES already recognizes — reused as the template's
+      // transaction_description rather than inventing separate copy.
+      if (chargebackId) {
+        await emitEvent({
+          eventType: "chargeback_opened",
+          aggregateId: req.userId!,
+          aggregateType: "user",
+          payload: { chargebackId, transactionId, transactionDescription: issue },
+          amount: tx?.total_amount ?? undefined,
+          transactionId,
+          initiatedBy: req.userId,
+          source: "support",
+        }).catch(err => console.error("[EVENTS] chargeback_opened failed:", (err as Error).message));
+      }
     }
 
     // Intelligence: fraud auto-escalation (runs in background, doesn't block response)
@@ -977,6 +993,73 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
       resolved_at:      new Date().toISOString(),
       resolved_by:      req.userId,
     }).eq("id", caseId);
+
+    // MM-24 real bug found and fixed (Notification Roadmap Phase 1.2, per
+    // docs/WHAT_NOT_DONE_YET.md's own note): resolving a case as "refunded"
+    // previously only relabeled chargeback_cases.status — it never actually
+    // credited anyone. Confirmed live before this change: 0 "refund"
+    // transactions ever created by this endpoint. Fixed using the already-
+    // provisioned `refund` transaction type and the same creditAccount()
+    // primitive every other money-in path uses — no new ledger mechanism.
+    if (resolution === "refunded" && chargeback.transaction_id && chargeback.amount) {
+      const { data: disputedTx } = await supabase
+        .from("transactions")
+        .select("initiated_by")
+        .eq("id", chargeback.transaction_id)
+        .maybeSingle();
+
+      const refundOwnerId = disputedTx?.initiated_by;
+      const refundAccount = refundOwnerId ? await getUserAccount(refundOwnerId) : null;
+
+      if (refundOwnerId && refundAccount) {
+        const refundTransactionId = uuidv4();
+        try {
+          await insertIdempotentTransaction({
+            id: refundTransactionId,
+            reference: `REF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+            transaction_type: "refund",
+            status: "success",
+            total_amount: chargeback.amount,
+            currency: "NGN",
+            initiated_by: req.userId,
+            metadata: { chargebackCaseId: caseId, originalTransactionId: chargeback.transaction_id, notes },
+          });
+          await creditAccount({
+            accountId: refundAccount.id,
+            transactionId: refundTransactionId,
+            amount: chargeback.amount,
+            description: `Chargeback refund: ${notes}`,
+            referenceId: chargeback.transaction_id,
+            referenceType: "chargeback_refund",
+          });
+
+          // No recordOutcome() call here, deliberately — this is the same
+          // class of admin-driven credit as feeReversal.ts's fee reversal,
+          // which also doesn't call it. OperationType has no "refund" value,
+          // and neither of its closest fits (deposit/transfer) honestly
+          // describes an admin-issued chargeback refund.
+          await emitEvent({
+            eventType: "chargeback_resolved",
+            aggregateId: refundOwnerId,
+            aggregateType: "user",
+            payload: { chargebackCaseId: caseId },
+            amount: chargeback.amount,
+            transactionId: refundTransactionId,
+            initiatedBy: req.userId,
+            source: "support",
+          });
+        } catch (refundErr) {
+          // Never let a refund-crediting failure block the resolve response
+          // itself — the case status change (already committed above) and
+          // the admin's own action log are the source of truth for "this
+          // was resolved"; a credit failure here needs human follow-up, not
+          // a silently-lost user-facing error on an otherwise-successful call.
+          console.error("[support/chargeback-resolve] refund crediting failed:", (refundErr as Error).message, { caseId, refundTransactionId });
+        }
+      } else {
+        console.error("[support/chargeback-resolve] could not resolve a refund recipient/account", { caseId, transactionId: chargeback.transaction_id });
+      }
+    }
 
     // If ticket is linked, also resolve the ticket. Previously this cascaded
     // via a raw update() that bypassed PATCH /admin/tickets/:id/status

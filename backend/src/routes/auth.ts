@@ -8,6 +8,14 @@ import { generateUniqueCode } from "../lib/codes";
 import { getKYCProvider } from "../lib/kyc";
 import { runSanctionsScreening } from "../lib/sanctionsScreening";
 import { paymentProvider } from "../lib/payments";
+import { otpProvider } from "../lib/otpProvider";
+import { otpRequestLimiter, otpVerifyLimiter } from "../middleware/rateLimiter";
+import { trackLoginDeviceAndSession, removeDevice } from "../lib/deviceTracking";
+import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
+
+const PHONE_REGEX = /^0[7-9]\d{9}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const OTP_CODE_REGEX = /^\d{6}$/;
 
 const router = Router();
 
@@ -111,7 +119,7 @@ async function createUserAccount(input: {
 // POST /auth/register
 // Creates auth user + all application records atomically, returns session token
 router.post("/register", async (req, res) => {
-  const { phone, email, password, fullName, consents } = req.body;
+  const { phone, email, password, fullName, consents, referredByCode } = req.body;
 
   if (!phone || !password) {
     res.status(400).json({ error: "Phone and password are required" });
@@ -125,6 +133,12 @@ router.post("/register", async (req, res) => {
       return;
     }
     const { userId, accountNumber, referralCode } = result;
+
+    // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
+    // fails registration; an invalid/unknown code is silently ignored.
+    linkReferralOnSignup(userId, phone, referredByCode).catch(err =>
+      console.error("[REFERRALS] linkReferralOnSignup failed:", (err as Error).message)
+    );
 
     // Sign in immediately to return a session token
     // Phone+password may require explicit Supabase config, so we use email+password (reliable in all configs)
@@ -184,8 +198,8 @@ router.post("/register", async (req, res) => {
 // only on success, creates the account using the provider-verified legal name —
 // the app never asks the user to type a name, and nothing is created on failure.
 router.post("/verify-identity", async (req, res) => {
-  const { type, value, phoneNumber, email } = req.body as {
-    type?: "BVN" | "NIN"; value?: string; phoneNumber?: string; email?: string;
+  const { type, value, phoneNumber, email, referredByCode } = req.body as {
+    type?: "BVN" | "NIN"; value?: string; phoneNumber?: string; email?: string; referredByCode?: string;
   };
 
   if (!phoneNumber || !type || (type !== "BVN" && type !== "NIN")) {
@@ -224,6 +238,12 @@ router.post("/verify-identity", async (req, res) => {
     }
     const { userId, accountNumber, referralCode } = accountResult;
 
+    // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
+    // fails verification; an invalid/unknown code is silently ignored.
+    linkReferralOnSignup(userId, phoneNumber, referredByCode).catch(err =>
+      console.error("[REFERRALS] linkReferralOnSignup failed:", (err as Error).message)
+    );
+
     const valueHash = crypto.createHash("sha256").update(value).digest("hex");
 
     await supabase.from("identity_verification").upsert({
@@ -248,6 +268,19 @@ router.post("/verify-identity", async (req, res) => {
     });
 
     await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
+
+    // IG-01 — KYC submitted. This is the real submission moment: the
+    // provider has confirmed the BVN/NIN and identity_verification just got
+    // its row. Fires regardless of whether sanctions screening below clears
+    // or holds — "submitted" describes this step, not the outcome.
+    await emitEvent({
+      eventType: "kyc_submitted",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { type },
+      initiatedBy: userId,
+      source: "onboarding",
+    }).catch(err => console.error("[EVENTS] kyc_submitted failed:", (err as Error).message));
 
     // Sanctions/watchlist screening — must run before any tier is granted,
     // on the provider-verified legal name (never a user-typed one). A match
@@ -281,6 +314,25 @@ router.post("/verify-identity", async (req, res) => {
         }),
         supabase.from("profiles").update({ kyc_tier: 1, kyc_status: "tier1_verified" }).eq("user_id", userId),
       ]);
+
+      // IG-06 — Identity verification completed. Only here, inside the
+      // genuinely-cleared branch — the sanctions-review-held branch below is
+      // explicitly NOT complete, it's pending, so it must not also fire this.
+      await emitEvent({
+        eventType: "identity_verification_completed",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { type },
+        initiatedBy: userId,
+        source: "onboarding",
+      }).catch(err => console.error("[EVENTS] identity_verification_completed failed:", (err as Error).message));
+
+      // RW-05/RL-07/RW-07 — kyc_verified is one of the possible reward
+      // triggers (see referralRewardPolicy.ts). No-ops unless the active
+      // policy is configured for this exact trigger.
+      creditReferralRewardIfEligible(userId, "kyc_verified").catch(err =>
+        console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
+      );
     } else if (!screening.cleared) {
       // Held for compliance review — kyc_tier deliberately left untouched
       // (never silently granted, never silently downgraded). Visible to
@@ -418,6 +470,21 @@ router.post("/login", async (req, res) => {
       }),
     ]);
 
+    // SR-09/SR-11/SR-16 (Roadmap continuation, Feature 2 of 9) — never blocks
+    // or fails login; deviceFingerprint is optional until the frontend sends
+    // one (device_type/os_version are informational only, ignored without it).
+    const { deviceFingerprint, deviceType, osVersion } = req.body as {
+      deviceFingerprint?: string; deviceType?: "ios" | "android"; osVersion?: string;
+    };
+    trackLoginDeviceAndSession({
+      userId: data.user.id,
+      ip: req.ip ?? null,
+      deviceFingerprint,
+      deviceType,
+      osVersion,
+      sessionExpiresAt: data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null,
+    }).catch(err => console.error("[DEVICE_TRACKING] login tracking failed:", (err as Error).message));
+
     res.json({
       success: true,
       token: data.session.access_token,
@@ -462,58 +529,57 @@ router.post("/refresh", async (req, res) => {
 });
 
 // POST /auth/request-otp
-// Sends OTP to phone for verification (mock: returns OTP in response for dev)
-router.post("/request-otp", async (req, res) => {
-  const { phone } = req.body;
+// Sends a phone verification code (mock: returns a predictable code for dev).
+// Routed through otpProvider, not Supabase directly — swapping the provider
+// later doesn't touch this handler. Rate limited per-phone (otpRequestLimiter,
+// also serves as the resend cooldown) on top of the blanket per-IP
+// authLimiter already applied to all of /auth.
+router.post("/request-otp", otpRequestLimiter, async (req, res) => {
+  const { phone } = req.body as { phone?: string };
 
-  if (!phone) {
-    res.status(400).json({ error: "Phone number is required" });
+  if (!phone || !PHONE_REGEX.test(phone)) {
+    res.status(400).json({ error: "A valid Nigerian phone number is required" });
     return;
   }
 
-  const isMockMode =
-    process.env.VFD_MOCK_MODE === "true" || process.env.NODE_ENV !== "production";
-
   try {
-    if (isMockMode) {
+    if (isMockMode()) {
       // Mock mode: return a predictable OTP for testing
-      res.json({
-        success: true,
-        message: "OTP sent (mock mode)",
-        ...(isMockMode && { mockOtp: "000000" }),
-      });
+      res.json({ success: true, message: "OTP sent (mock mode)", mockOtp: "000000" });
       return;
     }
 
-    // Production: trigger real SMS OTP via Supabase + SMS provider
-    const { error } = await createAuthClient().auth.signInWithOtp({ phone });
-    if (error) {
-      res.status(500).json({ error: "Failed to send OTP" });
+    const result = await otpProvider.sendPhoneOtp(phone);
+    if (!result.success) {
+      res.status(500).json({ error: "Failed to send verification code" });
       return;
     }
 
-    res.json({ success: true, message: "OTP sent" });
+    res.json({ success: true, message: "Verification code sent" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to send OTP";
+    const message = err instanceof Error ? err.message : "Failed to send verification code";
     res.status(500).json({ error: message });
   }
 });
 
 // POST /auth/verify-otp
-// Verifies OTP and returns session token (mock: accepts "000000")
-router.post("/verify-otp", async (req, res) => {
-  const { phone, otp } = req.body;
+// Verifies a phone code and returns a session token (mock: accepts "000000").
+// Rate limited per-phone (otpVerifyLimiter) — bounds brute-forcing the
+// 6-digit code independent of the IP it's attempted from.
+router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
+  const { phone, otp } = req.body as { phone?: string; otp?: string };
 
-  if (!phone || !otp) {
-    res.status(400).json({ error: "Phone and OTP are required" });
+  if (!phone || !PHONE_REGEX.test(phone)) {
+    res.status(400).json({ error: "A valid Nigerian phone number is required" });
+    return;
+  }
+  if (!otp || !OTP_CODE_REGEX.test(otp)) {
+    res.status(400).json({ error: "A valid 6-digit code is required" });
     return;
   }
 
-  const isMockMode =
-    process.env.VFD_MOCK_MODE === "true" || process.env.NODE_ENV !== "production";
-
   try {
-    if (isMockMode && otp === "000000") {
+    if (isMockMode() && otp === "000000") {
       // Mock: look up user by phone and issue a session via email+password exchange
       // The dev user must have been registered with an email
       const { data: userData } = await supabase
@@ -541,31 +607,125 @@ router.post("/verify-otp", async (req, res) => {
       return;
     }
 
-    // Production: verify real OTP with Supabase
-    const { data, error } = await createAuthClient().auth.verifyOtp({
-      phone,
-      token: otp,
-      type: "sms",
-    });
-
-    if (error || !data.user) {
-      res.status(400).json({ error: "Invalid or expired OTP" });
+    const result = await otpProvider.verifyPhoneOtp(phone, otp);
+    if (!result.success || !result.userId) {
+      res.status(400).json({ error: "Invalid or expired code" });
       return;
     }
 
     await supabase
       .from("identity_verification")
       .update({ phone_verified: true, updated_at: new Date().toISOString() })
-      .eq("user_id", data.user.id);
+      .eq("user_id", result.userId);
 
+    // IG-04 — phone verified (Notification Roadmap Phase 1.6). This route
+    // was already production-ready (Step 2 OTP hardening); the only real
+    // gap was that nothing emitted for it — same "orphaned real capability"
+    // shape as several other Phase 1 wins.
+    await emitEvent({
+      eventType: "phone_verified",
+      aggregateId: result.userId,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: result.userId,
+      source: "auth",
+    }).catch(err => console.error("[EVENTS] phone_verified failed:", (err as Error).message));
 
     res.json({
       success: true,
-      token: data.session?.access_token ?? null,
-      userId: data.user.id,
+      token: result.token ?? null,
+      refreshToken: result.refreshToken ?? null,
+      userId: result.userId,
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "OTP verification failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /auth/request-email-otp
+// Sends an email verification code. Symmetric to /request-otp — same
+// validation/rate-limit/mock-mode conventions, different channel and
+// identifier. shouldCreateUser is forced off inside otpProvider — this is a
+// verification step for an existing flow (e.g. confirming a new email before
+// /auth/change-email commits it), never an implicit signup path.
+router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
+  const { email } = req.body as { email?: string };
+
+  if (!email || !EMAIL_REGEX.test(email)) {
+    res.status(400).json({ error: "A valid email address is required" });
+    return;
+  }
+
+  try {
+    if (isMockMode()) {
+      res.json({ success: true, message: "OTP sent (mock mode)", mockOtp: "000000" });
+      return;
+    }
+
+    const result = await otpProvider.sendEmailOtp(email);
+    if (!result.success) {
+      res.status(500).json({ error: "Failed to send verification code" });
+      return;
+    }
+
+    res.json({ success: true, message: "Verification code sent" });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Failed to send verification code";
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /auth/verify-email-otp
+// Verifies an email code and returns a session token (mock: accepts "000000").
+// Unlike phone verification, this does not flip any "email_verified" column
+// on its own — no such column exists today (identity_verification tracks
+// phone, not email). The caller decides what a verified email is used for;
+// nothing currently calls this from change-email — see the summary for why
+// that's a flagged gap, not a silent fix made here.
+router.post("/verify-email-otp", otpVerifyLimiter, async (req, res) => {
+  const { email, otp } = req.body as { email?: string; otp?: string };
+
+  if (!email || !EMAIL_REGEX.test(email)) {
+    res.status(400).json({ error: "A valid email address is required" });
+    return;
+  }
+  if (!otp || !OTP_CODE_REGEX.test(otp)) {
+    res.status(400).json({ error: "A valid 6-digit code is required" });
+    return;
+  }
+
+  try {
+    if (isMockMode() && otp === "000000") {
+      const { data: userData } = await supabase
+        .from("users")
+        .select("id")
+        .eq("email", email)
+        .maybeSingle();
+
+      if (!userData) {
+        res.status(404).json({ error: "No account found for this email address" });
+        return;
+      }
+
+      res.json({ success: true, userId: userData.id, message: "Email verified (mock mode)" });
+      return;
+    }
+
+    const result = await otpProvider.verifyEmailOtp(email, otp);
+    if (!result.success || !result.userId) {
+      res.status(400).json({ error: "Invalid or expired code" });
+      return;
+    }
+
+    res.json({
+      success: true,
+      token: result.token ?? null,
+      refreshToken: result.refreshToken ?? null,
+      userId: result.userId,
+    });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Verification failed";
     res.status(500).json({ error: message });
   }
 });
@@ -777,6 +937,133 @@ router.delete("/avatar", authMiddleware, async (req, res) => {
   }
 });
 
+// ── Identity Documents (IG-07) ───────────────────────────────────────────────
+// Roadmap continuation, Feature 1 of 9. `identity_documents` already existed
+// live (pre-provisioned, named in CHIUBA_ARCHITECTURE.md's Layer 2 core
+// systems and in the compliance retention-policy seed) but had never been
+// wired to any route — same "provisioned but unfinished" pattern as
+// groups.emergency_fund_balance before it. Distinct from the real BVN/NIN
+// check above (/kyc/verify): that's an automated provider lookup against a
+// government database, never an uploaded image. This is for evidentiary
+// documents a provider check can't produce — a photo ID, proof of address —
+// same signed-upload-URL pattern as avatars/ticket-attachments, private
+// bucket (matches ticket-attachments, not avatars — these are sensitive PII,
+// never a public URL).
+const IDENTITY_DOCUMENT_ALLOWED_TYPES = ["image/png", "image/jpeg", "image/jpg", "application/pdf"];
+const IDENTITY_DOCUMENT_TYPES = ["national_id", "passport", "drivers_license", "proof_of_address", "other"] as const;
+
+router.get("/identity-document-upload-url", authMiddleware, async (req, res) => {
+  const { contentType, documentType } = req.query as { contentType?: string; documentType?: string };
+  if (!contentType || !IDENTITY_DOCUMENT_ALLOWED_TYPES.includes(contentType)) {
+    res.status(400).json({ error: "Content type must be PNG, JPG, or PDF" });
+    return;
+  }
+  if (!documentType || !IDENTITY_DOCUMENT_TYPES.includes(documentType as typeof IDENTITY_DOCUMENT_TYPES[number])) {
+    res.status(400).json({ error: `documentType must be one of: ${IDENTITY_DOCUMENT_TYPES.join(", ")}` });
+    return;
+  }
+
+  const ext = contentType === "application/pdf" ? "pdf" : contentType === "image/png" ? "png" : "jpg";
+  const path = `${req.userId}/${documentType}/${Date.now()}.${ext}`;
+
+  try {
+    const { data, error } = await supabase.storage.from("identity-documents").createSignedUploadUrl(path);
+    if (error) throw error;
+    res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+  }
+});
+
+// POST /auth/identity-documents — call after the client has PUT the file to
+// uploadUrl. Records the evidentiary row (status defaults 'pending', an
+// admin reviews it separately — see PATCH /admin/kyc/documents/:id/review)
+// and fires IG-07. Confirmation-tier, low-priority per the registry — this
+// is "we received it," not a KYC decision.
+router.post("/identity-documents", authMiddleware, async (req, res) => {
+  const { path, documentType, documentNumber } = req.body as { path?: string; documentType?: string; documentNumber?: string };
+  if (!path || !path.startsWith(`${req.userId}/`)) {
+    res.status(403).json({ error: "File path does not belong to this user" });
+    return;
+  }
+  if (!documentType || !IDENTITY_DOCUMENT_TYPES.includes(documentType as typeof IDENTITY_DOCUMENT_TYPES[number])) {
+    res.status(400).json({ error: `documentType must be one of: ${IDENTITY_DOCUMENT_TYPES.join(", ")}` });
+    return;
+  }
+
+  try {
+    const { data: doc, error } = await supabase
+      .from("identity_documents")
+      .insert({
+        user_id:         req.userId,
+        document_type:   documentType,
+        document_number: documentNumber ?? null,
+        document_url:    path,
+      })
+      .select("id, document_type, status, uploaded_at")
+      .single();
+    if (error) throw error;
+
+    await emitEvent({
+      eventType: "identity_documents_uploaded",
+      aggregateId: req.userId!,
+      aggregateType: "user",
+      payload: {},
+      source: "auth",
+    }).catch(err => console.error("[EVENTS] identity_documents_uploaded failed:", (err as Error).message));
+
+    res.json({ success: true, document: doc });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record identity document" });
+  }
+});
+
+// GET /auth/identity-documents — the current user's own upload history/status.
+router.get("/identity-documents", authMiddleware, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("identity_documents")
+      .select("id, document_type, status, uploaded_at, reviewed_at")
+      .eq("user_id", req.userId)
+      .order("uploaded_at", { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, documents: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity documents" });
+  }
+});
+
+// ── Devices (SR-09/SR-11/SR-12/SR-16) ────────────────────────────────────────
+// Real logic lives in deviceTracking.ts; POST /login is the actual writer
+// (via trackLoginDeviceAndSession). These are the self-service "Security
+// settings > devices" list + remove actions.
+router.get("/devices", authMiddleware, async (req, res) => {
+  try {
+    const { data, error } = await supabase
+      .from("devices")
+      .select("device_id, device_type, os_version, last_seen, trusted, created_at")
+      .eq("user_id", req.userId)
+      .order("last_seen", { ascending: false });
+    if (error) throw error;
+    res.json({ success: true, devices: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch devices" });
+  }
+});
+
+router.delete("/devices/:deviceId", authMiddleware, async (req, res) => {
+  try {
+    const result = await removeDevice(req.userId!, String(req.params.deviceId));
+    if (!result.success) {
+      res.status(404).json({ error: result.error ?? "Device not found" });
+      return;
+    }
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove device" });
+  }
+});
+
 // POST /auth/change-email
 // Authenticated, immediate (no separate double-opt-in confirmation link —
 // this app has no real email-sending infrastructure yet, same "mock-mode
@@ -881,9 +1168,54 @@ router.post("/change-pin", authMiddleware, async (req, res) => {
   try {
     const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, { password: newPassword });
     if (authErr) throw authErr;
+
+    // SR-13 — PIN changed. Security alert; never blocks the response.
+    await emitEvent({
+      eventType: "pin_changed",
+      aggregateId: req.userId!,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: req.userId!,
+      source: "auth",
+    }).catch(err => console.error("[EVENTS] pin_changed failed:", (err as Error).message));
+
     res.json({ success: true });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update PIN" });
+  }
+});
+
+// PATCH /auth/biometric
+// Toggles fingerprint/face login. authentication.biometric_enabled has
+// existed since onboarding (create_user_onboarding always inserts it false)
+// but nothing has ever read or written it until now (Notification Roadmap
+// Phase 1.3, SR-15) — this is a real, previously-dead column, not a new one.
+router.patch("/biometric", authMiddleware, async (req, res) => {
+  const { enabled } = req.body as { enabled?: boolean };
+  if (typeof enabled !== "boolean") {
+    res.status(400).json({ error: "enabled (boolean) is required" });
+    return;
+  }
+
+  try {
+    const { error: updateErr } = await supabase
+      .from("authentication")
+      .update({ biometric_enabled: enabled })
+      .eq("user_id", req.userId!);
+    if (updateErr) throw updateErr;
+
+    await emitEvent({
+      eventType: "biometric_setting_changed",
+      aggregateId: req.userId!,
+      aggregateType: "user",
+      payload: { status: enabled ? "enabled" : "disabled" },
+      initiatedBy: req.userId!,
+      source: "auth",
+    }).catch(err => console.error("[EVENTS] biometric_setting_changed failed:", (err as Error).message));
+
+    res.json({ success: true, biometricEnabled: enabled });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update biometric setting" });
   }
 });
 

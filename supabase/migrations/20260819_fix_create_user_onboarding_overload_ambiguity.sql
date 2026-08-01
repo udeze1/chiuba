@@ -1,0 +1,32 @@
+-- Verified production bug (found running the notification test suite,
+-- 2026-07-29): migration 20260731_account_provider_fields.sql's
+-- `CREATE OR REPLACE FUNCTION create_user_onboarding(..., p_provider DEFAULT
+-- NULL, p_provider_reference DEFAULT NULL)` did NOT replace the original
+-- 6-parameter function — Postgres identifies functions by name + parameter
+-- type signature, and a different parameter list is a distinct function, not
+-- a replacement. Both overloads have been live simultaneously since that
+-- migration: (uuid,text,text,text,text,text) and
+-- (uuid,text,text,text,text,text,text,text). Confirmed live via
+-- pg_proc/pg_get_function_identity_arguments before writing this fix.
+--
+-- Any RPC call using exactly the original 6 named parameters (p_user_id,
+-- p_phone, p_email, p_full_name, p_account_number, p_referral_code) has been
+-- ambiguous ever since — Postgres refuses to pick between "the 6-param
+-- function, exact match" and "the 8-param function, with its 2 new params
+-- defaulted" and errors with 42725 ("could not choose the best candidate
+-- function"). tests/helpers/testUser.ts calls with exactly those 6 params,
+-- which is how this was caught: every real test relying on createTestUser()
+-- has been failing since 2026-07-31's migration shipped.
+--
+-- Confirmed via a full backend grep before this fix: the ONLY real
+-- application call site is auth.ts's createUserAccount(), which already
+-- passes all 8 params (p_provider/p_provider_reference included) — so
+-- dropping the old 6-param overload changes zero real application behavior.
+-- The fix is to remove the redundant overload, not add a third one: with
+-- only the 8-param function left, a 6-named-param call is no longer
+-- ambiguous — it resolves to the one remaining function, with
+-- p_provider/p_provider_reference defaulting to NULL, which is byte-for-byte
+-- what the old 6-param function's body already did. Fully backward
+-- compatible for every existing caller, real or test.
+
+DROP FUNCTION public.create_user_onboarding(uuid, text, text, text, text, text);

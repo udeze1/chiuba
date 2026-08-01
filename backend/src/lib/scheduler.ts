@@ -11,7 +11,8 @@ import { runCapacityPipeline } from "./capacity";
 import { runGroupBehaviorPipeline } from "./groupBehavior";
 import { runMissedContributionDetection, runGroupReminders } from "./groupCycles";
 import { runAutomaticGroupPayouts } from "./payoutEngine";
-import { checkAndFlagFreeRiders } from "./rules";
+import { checkAndFlagFreeRiders, checkAndFlagEfReliantMembers } from "./rules";
+import { runEmergencyFundDebtReminders } from "./emergencyFundDebt";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
@@ -148,6 +149,25 @@ const JOBS: JobDef[] = [
       const result = await checkAndFlagFreeRiders();
       return { success: result.errors.length === 0, errors: result.errors };
     },
+  },
+  {
+    name:        "emergency_fund_reliance_check",
+    schedule:    "59 1 * * *",       // 1:59am WAT — right after group_free_rider_check, same conservative flag+notify shape
+    timezone:    "Africa/Lagos",
+    description: "Emergency Fund Debt Attribution & Recovery: flags a member with 3+ lifetime Emergency Fund debt events and notifies the group leader — never an automatic block",
+    timeoutMs:   5 * 60 * 1000,
+    run:         async () => {
+      const result = await checkAndFlagEfReliantMembers();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
+  },
+  {
+    name:        "emergency_fund_debt_reminders",
+    schedule:    "0 8 * * 0",        // Sunday 8am WAT — weekly, not daily, to avoid nagging a debtor every day
+    timezone:    "Africa/Lagos",
+    description: "GS-46: outstanding Emergency Fund balance reminder, 7-day per-debt cooldown",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runEmergencyFundDebtReminders(),
   },
   {
     name:        "signal_enrichment",

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
 
 export type TrustBand = "emerging" | "known" | "trusted" | "respected" | "elder";
 type DisplayBand     = "Emerging" | "Known" | "Trusted" | "Respected" | "Elder";
@@ -273,7 +274,7 @@ export async function triggerTrust(userId: string): Promise<void> {
   // 10. Previous trust score (for velocity cap and delta)
   const { data: prevRow } = await supabase
     .from("trust_engine")
-    .select("chiuba_trust_score, severe_violation, clean_cycles_after_failure, in_recovery_mode, recovery_cap, score_trend, emergency_access")
+    .select("chiuba_trust_score, severe_violation, clean_cycles_after_failure, in_recovery_mode, recovery_cap, score_trend, emergency_access, ef_debt_penalty_events_applied, ef_debt_penalty_total")
     .eq("user_id", userId)
     .eq("window_type", windowType)
     .maybeSingle();
@@ -284,13 +285,39 @@ export async function triggerTrust(userId: string): Promise<void> {
   const cleanCycles       = prevRow?.clean_cycles_after_failure ?? 0;
   const existingRecoveryCap = prevRow?.recovery_cap ?? RECOVERY_CAP;
 
+  // 10b. Emergency Fund debt — a distinct, explicit, one-time-per-event
+  // penalty ("the group safety reserve was consumed"), separate from the
+  // ordinary missed-contribution dampening already flowing through
+  // behavioralScore above. Counts ALL-TIME debt events (any status) — a
+  // repayment never un-counts a usage event, which is what structurally
+  // guarantees repaying debt does not restore Trust: ef_debt_penalty_total
+  // only ever grows, nothing anywhere decrements it.
+  const previouslyPenalizedEvents  = prevRow?.ef_debt_penalty_events_applied ?? 0;
+  const previousEfDebtPenaltyTotal = prevRow?.ef_debt_penalty_total ?? 0;
+
+  const { count: totalEfDebtEvents } = await supabase
+    .from("group_emergency_fund_debts")
+    .select("id", { count: "exact", head: true })
+    .eq("user_id", userId);
+
+  const newlyPenalizedEvents = Math.max(0, (totalEfDebtEvents ?? 0) - previouslyPenalizedEvents);
+  const efDebtPenaltyThisRun = Math.max(0, Math.min(
+    EMERGENCY_FUND_DEBT_CONFIG.TRUST_PENALTY_MAX_CUMULATIVE - previousEfDebtPenaltyTotal,
+    newlyPenalizedEvents * EMERGENCY_FUND_DEBT_CONFIG.TRUST_PENALTY_PER_EVENT
+  ));
+  const efDebtPenaltyEventsApplied = previouslyPenalizedEvents + newlyPenalizedEvents;
+  const efDebtPenaltyTotal         = previousEfDebtPenaltyTotal + efDebtPenaltyThisRun;
+  const scoreAfterEfPenalty        = Math.max(0, confidenceAdjustedScore - efDebtPenaltyThisRun);
+
   // 11. Velocity cap — score cannot rise faster than VELOCITY_CAP per computation.
-  // Applied to confidence-adjusted score so both the data quality and the rate of
-  // change are controlled. Previous score was also confidence-adjusted, so comparison
-  // is consistent across computations.
-  let cappedScore = confidenceAdjustedScore;
+  // Applied to the EF-penalty-adjusted score so both the data quality and the
+  // rate of change are controlled, and the existing velocity/max-drop rails
+  // also bound how fast an Emergency Fund penalty can visibly move the score
+  // — no separate, uncapped mechanism. Previous score was also adjusted the
+  // same way, so comparison is consistent across computations.
+  let cappedScore = scoreAfterEfPenalty;
   let velocityCapHit = false;
-  if (previousScore !== null && confidenceAdjustedScore > previousScore + VELOCITY_CAP) {
+  if (previousScore !== null && scoreAfterEfPenalty > previousScore + VELOCITY_CAP) {
     cappedScore = previousScore + VELOCITY_CAP;
     velocityCapHit = true;
   }
@@ -361,6 +388,7 @@ export async function triggerTrust(userId: string): Promise<void> {
     cross_context_bonus: crossContextBonus,
     behavioral_weight: behavioralWeight,
     capacity_weight: capacityWeight,
+    input_ef_debt_penalty: efDebtPenaltyThisRun,
     computed_at: now.toISOString(),
   };
 
@@ -428,6 +456,10 @@ export async function triggerTrust(userId: string): Promise<void> {
     recovery_cap:              inRecoveryMode ? existingRecoveryCap : RECOVERY_CAP,
     clean_cycles_after_failure: cleanCycles,
     severe_violation:          severeViolation,
+
+    // ── Emergency Fund debt (one-time, never reversed) ────────────────────────
+    ef_debt_penalty_events_applied: efDebtPenaltyEventsApplied,
+    ef_debt_penalty_total:          efDebtPenaltyTotal,
 
     // ── Final score output ────────────────────────────────────────────────────
     chiuba_trust_score:  chiubaTrustScore,

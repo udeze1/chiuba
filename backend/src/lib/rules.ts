@@ -10,7 +10,9 @@ import {
   GROUP_HEALTH_CONFIG,
   GROUP_LIMITS,
   MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT,
+  EMERGENCY_FUND_DEBT_CONFIG,
 } from "../config/groupSavingsConfig";
+import { getOutstandingDebtSummary } from "./emergencyFundDebt";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -32,6 +34,8 @@ export const ENFORCEMENT_RULES = {
   MAX_ACTIVE_GROUPS_EXCEEDED: "b1c2d3e4-0015-0000-0000-000000000015",
   MAX_GROUPS_LED_EXCEEDED:    "b1c2d3e4-0016-0000-0000-000000000016",
   UTILITY_MANUAL_REVIEW:      "b1c2d3e4-0017-0000-0000-000000000017",
+  EMERGENCY_FUND_DEBT_BLOCK:  "b1c2d3e4-0018-0000-0000-000000000018",
+  EF_RELIANCE_FLAG:           "b1c2d3e4-0019-0000-0000-000000000019",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -78,7 +82,7 @@ const MAX_HIGH_RISK_MEMBERS = 3;   // no more than 3 Emerging/Known (score < 0.4
 export type RuleAction =
   | "deposit" | "transfer" | "withdraw"
   | "contribution" | "payout" | "early_payout"
-  | "group_create" | "group_activate" | "group_join"
+  | "group_create" | "group_activate" | "group_join" | "group_lead_transfer"
   | "airtime" | "bill" | "data";
 
 export type RuleResult = {
@@ -390,6 +394,24 @@ export async function enforceRules(
         };
       }
 
+      // Emergency Fund Debt Attribution & Recovery — a user with outstanding
+      // debt in ANY group (this one or another) cannot create a new one
+      // until it's fully settled. Creating a group makes them its leader, so
+      // this belongs here alongside the MAX_GROUPS_LED_BY_USER check below,
+      // not just at group_join.
+      const createDebtSummary = await getOutstandingDebtSummary(userId);
+      if (createDebtSummary.hasOutstanding) {
+        logBlock(userId, action, ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK, "medium", eventId, groupId,
+          `Outstanding Emergency Fund debt ₦${createDebtSummary.totalOutstanding} across ${createDebtSummary.debtCount} debt(s)`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: "You have an outstanding Emergency Fund balance in another group. Settle it before creating a new group.",
+          ruleId: ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK,
+          riskSeverity: "medium",
+        };
+      }
+
       if (amount > 0) {
         // Safe cast — the allowedBands.includes(band) check above already
         // guarantees band is one of GROUP_CONTRIBUTION_LIMITS's keys at
@@ -515,6 +537,22 @@ export async function enforceRules(
     // beta groups, not an automatic block at join time (see
     // GROUP_HEALTH_CONFIG.ENFORCE_ON_ACTIVATION).
     if (action === "group_join") {
+      // Emergency Fund Debt Attribution & Recovery — same debt gate as
+      // group_create, covers both the direct join route and the
+      // join-request flow, since both funnel through this one action.
+      const joinDebtSummary = await getOutstandingDebtSummary(userId);
+      if (joinDebtSummary.hasOutstanding) {
+        logBlock(userId, action, ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK, "medium", eventId, groupId,
+          `Outstanding Emergency Fund debt ₦${joinDebtSummary.totalOutstanding} across ${joinDebtSummary.debtCount} debt(s)`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: "You have an outstanding Emergency Fund balance in another group. Settle it before joining another group.",
+          ruleId: ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK,
+          riskSeverity: "medium",
+        };
+      }
+
       const { count: activeCount } = await supabase
         .from("group_members")
         .select("id", { count: "exact", head: true })
@@ -551,6 +589,25 @@ export async function enforceRules(
           reason: check.reason,
           ruleId: ENFORCEMENT_RULES.GROUP_COMPOSITION,
           riskSeverity: "high",
+        };
+      }
+    }
+
+    // ── Rule 6: Becoming a group's leader (transfer-leadership target) —
+    // same Emergency Fund debt gate as group_create/group_join. `userId`
+    // here is the incoming leader (the caller in routes/groups.ts passes the
+    // target member's id, not the outgoing leader initiating the transfer).
+    if (action === "group_lead_transfer") {
+      const leadDebtSummary = await getOutstandingDebtSummary(userId);
+      if (leadDebtSummary.hasOutstanding) {
+        logBlock(userId, action, ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK, "medium", eventId, groupId,
+          `Outstanding Emergency Fund debt ₦${leadDebtSummary.totalOutstanding} across ${leadDebtSummary.debtCount} debt(s)`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: "This member has an outstanding Emergency Fund balance in another group. They need to settle it before becoming a group leader.",
+          ruleId: ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK,
+          riskSeverity: "medium",
         };
       }
     }
@@ -763,6 +820,81 @@ export async function checkAndFlagFreeRiders(): Promise<{ flagged: number; error
           predictedValue:   "will_default_or_be_removed",
           confidenceScore:  latestScoreByUser.get(userId) ?? undefined,
         }).catch(err => console.error("[PREDICTIONS] free_rider_risk log failed:", (err as Error).message));
+
+        flagged++;
+      }
+    } catch (err) {
+      errors.push(`${userId}: ${(err as Error).message}`);
+    }
+  }
+
+  return { flagged, errors };
+}
+
+// ── Repeated Emergency Fund reliance detection ────────────────────────────────
+// Same conservative shape as checkAndFlagFreeRiders() immediately above: flag
+// + notify the leader only, never an automatic block — rules.ts remains the
+// only place a signal becomes a decision, this loop never acts on its own
+// output beyond logging it. This is the only single-user "abuse" signal this
+// feature adds; true cross-account/coordinated-default detection has no
+// existing pattern anywhere in this codebase to extend and is deliberately
+// out of scope here (see the Emergency Fund Debt Attribution & Recovery
+// plan's Risk & Abuse Detection section).
+export async function checkAndFlagEfReliantMembers(): Promise<{ flagged: number; errors: string[] }> {
+  const errors: string[] = [];
+  let flagged = 0;
+
+  const { data: debtRows } = await supabase
+    .from("group_emergency_fund_debts")
+    .select("user_id");
+
+  const countByUser = new Map<string, number>();
+  for (const row of debtRows ?? []) {
+    countByUser.set(row.user_id, (countByUser.get(row.user_id) ?? 0) + 1);
+  }
+
+  const candidateUserIds = [...countByUser.entries()]
+    .filter(([, count]) => count >= EMERGENCY_FUND_DEBT_CONFIG.EF_RELIANCE_FLAG_THRESHOLD)
+    .map(([userId]) => userId);
+
+  for (const userId of candidateUserIds) {
+    try {
+      const { data: memberships } = await supabase
+        .from("group_members")
+        .select("id, group_id")
+        .eq("user_id", userId)
+        .eq("status", "active");
+
+      for (const membership of memberships ?? []) {
+        const { data: existingFlag } = await supabase
+          .from("rule_execution_log")
+          .select("id")
+          .eq("user_id", userId)
+          .eq("group_id", membership.group_id)
+          .eq("decision", "flag_as_ef_reliant")
+          .order("executed_at", { ascending: false })
+          .limit(1)
+          .maybeSingle();
+
+        if (existingFlag) continue;
+
+        await supabase.from("rule_execution_log").insert({
+          rule_id:               ENFORCEMENT_RULES.EF_RELIANCE_FLAG,
+          user_id:               userId,
+          group_id:              membership.group_id,
+          decision:              "flag_as_ef_reliant",
+          risk_severity:         "medium",
+          group_leader_notified: true,
+          execution_note:        `lifetime_ef_debt_events=${countByUser.get(userId)}`,
+          executed_at:           new Date().toISOString(),
+        });
+
+        logPrediction({
+          predictionType:  "ef_reliance_risk",
+          entityType:      "user",
+          entityId:        userId,
+          predictedValue:  "will_default_again",
+        }).catch(err => console.error("[PREDICTIONS] ef_reliance_risk log failed:", (err as Error).message));
 
         flagged++;
       }

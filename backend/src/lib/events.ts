@@ -81,6 +81,10 @@ type EventType =
   | "fee_deducted" | "fee_reversed"
   | "emergency_fund_requested" | "emergency_fund_approved"  | "emergency_fund_rejected"
   | "emergency_fund_credited"  | "emergency_fund_disbursed" | "emergency_fund_reversed"
+  // Emergency Fund debt attribution & recovery
+  | "emergency_fund_debt_created" | "emergency_fund_covered_default"
+  | "emergency_fund_debt_outstanding_reminder" | "emergency_fund_debt_repaid"
+  | "emergency_fund_reserve_low"
   // Historical — valid DB enum values, retained for existing records
   | "contribution_initiated" | "contribution_completed"
   | "payout_triggered"

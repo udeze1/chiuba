@@ -7,7 +7,8 @@ import { emitSignal, RULES } from "../lib/signals";
 import { logAdminAction, hasPermission } from "../lib/security";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
-import { getUserAccount, getGroupPoolAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
+import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
+import { getEmergencyFundDebtSummary } from "../lib/analytics";
 import { MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 import { recomputeRiskProfile } from "../lib/fraud";
 import { writeAuditLog } from "../lib/compliance";
@@ -965,7 +966,7 @@ router.get("/groups/:groupId", async (req, res) => {
     const members = membersRes.data ?? [];
     const memberUserIds = members.map(m => m.user_id);
 
-    const [composition, behaviorRes, poolAccount] = await Promise.all([
+    const [composition, behaviorRes, poolAccount, efAccount, efDebtSummary, memberDebtRows] = await Promise.all([
       getGroupComposition(groupId),
       memberUserIds.length > 0
         ? supabase.from("group_behavior_metrics")
@@ -974,19 +975,31 @@ router.get("/groups/:groupId", async (req, res) => {
             .eq("window_type", "lifetime")
         : Promise.resolve({ data: [] as { user_id: string }[] }),
       getGroupPoolAccount(groupId),
+      getGroupEmergencyFundAccount(groupId),
+      getEmergencyFundDebtSummary(groupId),
+      supabase.from("group_emergency_fund_debts").select("user_id, remaining_amount").eq("group_id", groupId).neq("status", "repaid"),
     ]);
 
     const behaviorByUserId = new Map((behaviorRes.data ?? []).map(b => [b.user_id, b]));
-    const membersWithBehavior = members.map(m => ({ ...m, behavior: behaviorByUserId.get(m.user_id) ?? null }));
+    const efDebtByUserId = new Map<string, number>();
+    for (const d of memberDebtRows.data ?? []) {
+      efDebtByUserId.set(d.user_id, (efDebtByUserId.get(d.user_id) ?? 0) + (d.remaining_amount ?? 0));
+    }
+    const membersWithBehavior = members.map(m => ({
+      ...m,
+      behavior: behaviorByUserId.get(m.user_id) ?? null,
+      outstandingEfDebt: efDebtByUserId.get(m.user_id) ?? 0,
+    }));
 
     res.json({
       success:      true,
-      group:        { ...groupRes.data, band: healthBand(groupRes.data.group_health_score ?? 0), poolBalance: poolAccount?.balance ?? 0 },
+      group:        { ...groupRes.data, band: healthBand(groupRes.data.group_health_score ?? 0), poolBalance: poolAccount?.balance ?? 0, efBalance: efAccount?.balance ?? 0 },
       members:      membersWithBehavior,
       composition:  composition ?? null,
       healthTrend:  (snapshotsRes.data ?? []).reverse(),
       adminState:   adminStateRes.data ?? null,
       adminHistory: adminActionsRes.data ?? [],
+      emergencyFundDebt: efDebtSummary,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group" });

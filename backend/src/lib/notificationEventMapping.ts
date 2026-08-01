@@ -515,6 +515,29 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "emergency_fund_reversed":
       return { userId: event.aggregate_id, canonicalEventId: "GS-24", templateVariables: { amount: fmtAmount(event.amount), reason: String(payload.reason ?? "a processing issue") } };
 
+    // Emergency Fund Debt Attribution & Recovery (GS-44..48). GS-44/46/47
+    // are debtor-facing and use event.aggregate_id directly (emitted with
+    // aggregateType "user" in emergencyFundDebt.ts) — GS-45/48 are
+    // leader-facing but emitted with aggregateType "group" (same reasoning
+    // as emergency_fund_credited/disbursed above), so the real recipient is
+    // resolved from payload.leaderUserId instead of aggregate_id.
+    case "emergency_fund_debt_created":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-44", templateVariables: { amount: fmtAmount(event.amount) } };
+    case "emergency_fund_covered_default": {
+      const userId = String(payload.leaderUserId ?? "");
+      if (!userId) return null;
+      return { userId, canonicalEventId: "GS-45", templateVariables: { group_name: String(payload.groupName ?? "your group"), count: String(payload.count ?? 1), amount: fmtAmount(event.amount) } };
+    }
+    case "emergency_fund_debt_outstanding_reminder":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-46", templateVariables: { amount: fmtAmount(event.amount) } };
+    case "emergency_fund_debt_repaid":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-47", templateVariables: { amount: fmtAmount(event.amount), group_name: String(payload.groupName ?? "your group") } };
+    case "emergency_fund_reserve_low": {
+      const userId = String(payload.leaderUserId ?? "");
+      if (!userId) return null;
+      return { userId, canonicalEventId: "GS-48", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    }
+
     // RL-01 — welcome message. account_created already fires reliably on
     // every real registration (auth.ts's /register and /verify-identity) —
     // aggregate_id is already the correct user (aggregateType "user" at both

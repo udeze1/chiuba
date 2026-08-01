@@ -77,3 +77,22 @@ export const MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT = 2;
 // charges real money while this is false; the ranking/data-model pieces
 // exist so payment can be plugged in later with no redesign.
 export const ENABLE_PAID_EARLY_ACCESS = false;
+
+// Emergency Fund Debt Attribution & Recovery — every tunable number for the
+// EF-usage penalties/reminders/reliance threshold lives here, one place to
+// retune without touching trust.ts/groupBehavior.ts/groupHealth.ts/
+// emergencyFundDebt.ts's own logic. Trust's penalty is a one-time,
+// never-reversed cost (see trust.ts); Group Behaviour's is window-scoped
+// permanent history; Group Health's is the only one of the three that lifts
+// once the underlying debt is actually repaid (it reflects the group's live
+// risk exposure, not personal history — a confirmed, deliberate product
+// decision, not an oversight).
+export const EMERGENCY_FUND_DEBT_CONFIG = {
+  TRUST_PENALTY_PER_EVENT: 0.05,
+  TRUST_PENALTY_MAX_CUMULATIVE: 0.20,
+  GROUP_BEHAVIOR_PENALTY_PER_EVENT: 0.05,
+  GROUP_BEHAVIOR_PENALTY_CAP: 0.15,
+  GROUP_HEALTH_PENALTY_CAP: 0.15,
+  RISK_REMINDER_COOLDOWN_DAYS: 7,
+  EF_RELIANCE_FLAG_THRESHOLD: 3, // lifetime EF-debt events before the repeated-reliance flag fires
+};

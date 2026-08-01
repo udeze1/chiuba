@@ -1,6 +1,6 @@
 # What's Not Done Yet — Notification Events Checklist
 
-**This is the single, complete tracking file** for every one of the real (non-internal) notification events that isn't fully working yet. **118 total as of 2026-07-18** (117 original + GS-43, a real new event added that day for Group Savings badges — see the 2026-07-18 note below). Of 118 total: **38 work today, 80 don't** (updated 2026-07-20 — IG-02/IG-05 done). Of those 80, 74 need real work (a whole feature built) and 6 need no further work at all (already resolved a different way, or intentionally excluded).
+**This is the single, complete tracking file** for every one of the real (non-internal) notification events that isn't fully working yet. **123 total as of 2026-08-01** (118 as of 2026-07-18 + GS-44 through GS-48, 5 real new events added that day for Emergency Fund Debt Attribution & Recovery — see the 2026-08-01 note below). Of 118 as of 2026-07-18: **38 work today, 80 don't** (updated 2026-07-20 — IG-02/IG-05 done). Of those 80, 74 need real work (a whole feature built) and 6 need no further work at all (already resolved a different way, or intentionally excluded). All 5 of GS-44–48 work today, live-verified — see below.
 
 **How to use this file:**
 - When an event gets implemented, change its status from `- [ ] Not started` to `- [x] Done (YYYY-MM-DD)` — **do not delete the row.** This file is the historical record of what was missing and when it got fixed, not just a live TODO list.
@@ -123,6 +123,11 @@ None of these 11 have been fixed yet — this is a documentation correction only
 - [ ] Not started — **GS-41** — First contribution made — Same first-time-detection gap as MM-15. — **Type 1**
 - [ ] Not started — **GS-42** — First payout received — Same first-time-detection gap as MM-15. — **Type 1**
 - [ ] Not started — **GS-43 (new, 2026-07-18)** — Group Savings milestone/badge earned — New canonical event, non-monetary rewards (streak badges, `group_completed`, `perfect_record`) — `EVENT_REGISTRY`'s frozen count moved 131→132 to accommodate it. Real code exists and is wired (`group_milestones` table, `awardMilestone()`), but no live test has ever crossed a streak or full-rotation threshold to confirm a badge is actually awarded. See 2026-07-18 note above. — **Type 1**
+- [x] Done (2026-08-01) — **GS-44 (new)** — Emergency Fund debt created — Emergency Fund Debt Attribution & Recovery: fires per debt row from `reconcileEmergencyFundDebtsForCycle()` (`emergencyFundDebt.ts`), the moment a missed contribution's shortfall-cover is attributed to the specific member who caused it. `EVENT_REGISTRY`'s frozen count moved 132→137 to accommodate GS-44–48. **Live-verified**: 10/10 real-job test scenarios passing, including this exact creation path. — **Type 2**
+- [x] Done (2026-08-01) — **GS-45 (new)** — Emergency Fund covered a member default — Same pass, same trigger, fired once per cycle to the group leader (batched count across however many members defaulted together), not once per defaulting member. **Live-verified**: real two-defaulter scenario confirms exactly one leader-facing event, not two. — **Type 2**
+- [x] Done (2026-08-01) — **GS-46 (new)** — Emergency Fund debt outstanding reminder — New weekly scheduled job (`runEmergencyFundDebtReminders()`, Sunday 8am WAT, 7-day per-debt cooldown via `last_reminder_sent_at`). — **Type 2**
+- [x] Done (2026-08-01) — **GS-47 (new)** — Emergency Fund debt repaid — Fires from either repayment path (voluntary or automatic payout-deduction) the moment a debt's status transitions to `repaid`, not on every partial repayment. **Live-verified**: both repayment mechanisms confirmed to fire this correctly, and only on full settlement. — **Type 2**
+- [x] Done (2026-08-01) — **GS-48 (new)** — Emergency Fund reserve running low — `groupHealth.ts`'s existing GS-14 crossing-detection pattern applied to a new, separate signal (`groups.ef_risk_band`: safe/elevated/critical, from the group's outstanding-debt-to-EF-balance ratio) — fires to the leader only on a worsening crossing. — **Type 2**
 
 ## Identity, Trust & Growth (IG) — 10 events
 
@@ -259,3 +264,9 @@ Cross-check against the 118 real notification events (117 original + GS-43, adde
 - Scheduler: 33 registered jobs, all unique names, no duplicates.
 
 **Needs Wiring: 0.**
+
+---
+
+**2026-08-01 — Emergency Fund Debt Attribution & Recovery built: GS-44 through GS-48, 5 real new events.** Extends the existing automatic Emergency Fund (frozen 2026-07-18) with member-level shortfall attribution and recovery — see `CLAUDE.md`'s frozen-baseline entry and `docs/archive/BACKEND_REVIEW_EMERGENCY_FUND_DEBT.md` for the full build record. `EVENT_REGISTRY`/`NOTIFICATION_TEMPLATES` counts moved 132→137 / 118→123. All 5 live-verified via a dedicated 10-scenario real-Supabase test suite (`backend/tests/groupSavings/emergency-fund-debt.test.ts`), not just wired.
+
+These are new rows, not modifications of the existing GS-19/20/21/24/RL-06 Emergency Fund rows above — those remain correctly "Not applicable" for the old member-request/approval model this pass doesn't change; debt attribution/repayment is a different concept layered on top of the automatic model, not a reintroduction of a request flow.

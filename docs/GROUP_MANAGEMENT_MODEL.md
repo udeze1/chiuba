@@ -195,6 +195,49 @@ to the open, public-group join model, which is fully designed in
   complete) already has its own `"completed"` status — that's not
   "dissolve," that's just success, and isn't part of this feature.
 
+## 7. Emergency Fund debt and member-lifecycle exits (added 2026-08-01)
+
+Emergency Fund Debt Attribution & Recovery (see `CLAUDE.md`'s frozen-baseline
+entry) introduced a new interaction with every lifecycle exit path above:
+what happens to a member's Emergency Fund debt when they leave this doc's
+territory (removed, left, group dissolved)?
+
+- **Removal (§2)** — a removed member's outstanding debt is untouched by
+  `removeDefaultingMember()`. The `group_emergency_fund_debts` row stays
+  exactly as it was (still `outstanding`/`partially_repaid`, same
+  `remaining_amount`) — removal is a `group_members.status` change, not a
+  debt-forgiveness event, and nothing in the removal path touches the debt
+  table at all. The member can still voluntarily repay afterward (their
+  wallet account and `group_members` row both still exist), but they no
+  longer have a future payout *in this group* to auto-deduct from — the
+  automatic-recovery path only exists for a still-active member scheduled
+  for a future cycle.
+- **Enforcement mechanism**: a removed (or left) member with any outstanding
+  Emergency Fund debt, in any group, is still blocked platform-wide from
+  creating a new group, joining another group, or becoming a leader
+  (`enforceRules()`'s `group_create`/`group_join`/`group_lead_transfer`
+  actions) until it's fully settled — this is what actually prevents
+  "escape by removal," not anything in the removal path itself.
+- **Leaving (self-service, forming groups only)** — a member can only
+  self-leave while a group is `"forming"` (no money has moved yet, per this
+  doc's existing rule), which means no cycle has been collected against and
+  no Emergency Fund debt could exist yet for that member in that group.
+  No new interaction needed.
+- **Dissolving an active group (§6)** — dissolving a group with live funds
+  is already an admin/Ops action, not leader self-service, specifically
+  because someone has to decide how the remaining pool balance gets
+  distributed. The same reasoning extends to any outstanding Emergency Fund
+  debt in that group: dissolution does not erase it — the debt rows are
+  group-scoped, not deleted by a group-status change, and remain fully
+  enforceable via the cross-group eligibility gate above regardless of the
+  group's own `status`.
+- **Deliberately not built**: a sitting leader who separately defaults and
+  accrues Emergency Fund debt in a *different* group is not retroactively
+  demoted from a group they already lead — no mechanism for involuntary
+  leader removal exists anywhere in this codebase, and this pass didn't
+  invent one. Confirmed acceptable scope; see the Emergency Fund Debt
+  Attribution & Recovery review notes for the full reasoning.
+
 ## Confirmed 2026-07-12 — both open decisions resolved
 
 1. `MIN_SCORE_GROUP_CREATE` raised to 0.4 (Trusted), one permanent rule,

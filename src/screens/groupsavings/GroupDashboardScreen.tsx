@@ -36,6 +36,7 @@ type ScheduleEntry = {
   payoutRecipientName: string | null;
   status: string;
   isCurrentUser: boolean;
+  efCovered: boolean;
 };
 
 type GroupMember = {
@@ -46,6 +47,7 @@ type GroupMember = {
   avatarUrl: string | null;
   total_contributions_made: number;
   payout_collected: boolean;
+  outstandingEfDebt: number;
 };
 
 type ActivityEntry = {
@@ -218,6 +220,11 @@ function PayoutScheduleSection({ schedule, tokens }: { schedule: ScheduleEntry[]
               </Text>
             </Text>
           </View>
+          {item.efCovered && (
+            <View className="flex-row items-center" style={{ marginLeft: 8 }}>
+              <Ionicons name="shield-checkmark" size={14} color={tokens.warning} />
+            </View>
+          )}
         </View>
       ))}
 
@@ -257,7 +264,12 @@ function MembersSection({ members, maxMembers, tokens }: { members: GroupMember[
             <UserAvatar name={member.fullName} seed={member.user_id} photoUrl={member.avatarUrl} size={36} />
           </View>
           <View className="h-3 w-3 rounded-full mr-2" style={{ backgroundColor: statusColor(member.status, member.payout_collected, tokens) }} />
-          <Text style={[typography.cardTitle, { flex: 1, color: tokens.textPrimary }]}>{member.fullName}{member.role === "leader" ? " (Leader)" : ""}</Text>
+          <View className="flex-1">
+            <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{member.fullName}{member.role === "leader" ? " (Leader)" : ""}</Text>
+            {member.outstandingEfDebt > 0 && (
+              <Text style={[typography.secondaryBody, { color: tokens.error, marginTop: 1 }]}>Owes ₦{member.outstandingEfDebt.toLocaleString()} to EF</Text>
+            )}
+          </View>
           <Text style={[typography.label, { color: statusColor(member.status, member.payout_collected, tokens) }]}>
             {statusLabel(member.status, member.payout_collected, member.total_contributions_made)}
           </Text>

@@ -1,0 +1,16 @@
+-- Emergency Fund Debt Attribution & Recovery — production-readiness fix,
+-- found during final audit before freeze.
+--
+-- transactions has NO index on transaction_type (confirmed live: only the
+-- primary key, idempotency_key, and settlement_batch_id are indexed).
+-- Three real call sites filter by transaction_type first, then a JSONB
+-- metadata containment check — reconciliation.ts's checkGroupPools()
+-- (nightly, frozen), admin.ts's dashboard reads (on-demand), and this
+-- feature's reconcileEmergencyFundDebtsForCycle() (now on the DAILY payout
+-- path, not a background job). Without this index, every one of those
+-- queries is a full sequential scan of the entire transactions table —
+-- every contribution/transfer/deposit/withdrawal/utility/payout across the
+-- whole platform, not just this group's own rows — and it gets slower with
+-- total platform transaction volume, not just group count. Purely
+-- additive; helps all three existing consumers of this exact filter shape.
+CREATE INDEX IF NOT EXISTS idx_transactions_type ON transactions(transaction_type);

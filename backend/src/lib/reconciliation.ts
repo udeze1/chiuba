@@ -55,7 +55,8 @@ export type RunType =
   | "group_pool"
   | "provider_settlement"
   | "unbalanced_transaction"
-  | "hash_chain_integrity";
+  | "hash_chain_integrity"
+  | "emergency_fund_debt";
 
 type Severity = "low" | "medium" | "high" | "critical";
 type FinalState = "reconciled" | "unreconciled" | "dispute";
@@ -128,6 +129,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       ["provider_settlement",   () => checkProviderSettlement(runId)],
       ["unbalanced_transaction", () => checkUnbalancedTransactions(runId)],
       ["hash_chain_integrity",  () => checkHashChainIntegrity(runId)],
+      ["emergency_fund_debt",   () => checkEmergencyFundDebt(runId)],
     ];
 
     const checksToRun = runType === "full"
@@ -724,7 +726,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     // than assuming a flat percentage, so per-transaction rounding
     // (Math.round(amount * 0.03) in groups.ts) can never drift the expected
     // total away from what was actually credited.
-    const [contribResult, payoutResult, efDisbursementResult] = await Promise.all([
+    const [contribResult, payoutResult, efDisbursementResult, efRepaymentResult] = await Promise.all([
       supabase
         .from("transactions")
         .select("total_amount, metadata")
@@ -733,7 +735,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
         .contains("metadata", { group_id: group.id }),
       supabase
         .from("transactions")
-        .select("total_amount")
+        .select("total_amount, metadata")
         .eq("transaction_type", "payout")
         .eq("status", "success")
         .contains("metadata", { group_id: group.id }),
@@ -741,6 +743,18 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
         .from("transactions")
         .select("total_amount")
         .eq("transaction_type", "emergency_fund_disbursement")
+        .eq("status", "success")
+        .contains("metadata", { group_id: group.id }),
+      // Emergency Fund Debt Attribution & Recovery — voluntary repayments
+      // are their own transaction_type; automatic payout-deduction
+      // repayments are recorded inline on the SAME payout transaction
+      // (metadata.deducted_for_debt), read from payoutResult below instead
+      // of a separate query, since the pool debit for that transaction is
+      // still the full gross payout amount either way.
+      supabase
+        .from("transactions")
+        .select("total_amount")
+        .eq("transaction_type", "emergency_fund_repayment")
         .eq("status", "success")
         .contains("metadata", { group_id: group.id }),
     ]);
@@ -752,11 +766,17 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     }, 0);
     const poolInTotal = contributions.reduce((s, t) => s + (t.total_amount ?? 0), 0) - efInTotal;
 
-    const totalOut       = (payoutResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
-    const efDisbursedOut = (efDisbursementResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    const payouts         = payoutResult.data ?? [];
+    const totalOut        = payouts.reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    const efDisbursedOut  = (efDisbursementResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    const efFromVoluntaryRepayment = (efRepaymentResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    const efFromPayoutDeduction = payouts.reduce((s, t) => {
+      const meta = (t.metadata ?? {}) as Record<string, unknown>;
+      return s + (typeof meta.deducted_for_debt === "number" ? meta.deducted_for_debt : 0);
+    }, 0);
 
     const poolExpected = poolInTotal - totalOut + efDisbursedOut; // EF top-ups flow into the pool
-    const efExpected   = efInTotal - efDisbursedOut;
+    const efExpected   = efInTotal - efDisbursedOut + efFromVoluntaryRepayment + efFromPayoutDeduction;
 
     const poolVariance = Math.abs(poolAccount.balance - poolExpected);
     const efVariance    = Math.abs(efAccount.balance - efExpected);
@@ -812,6 +832,94 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
       });
       mismatchCount++;
       if (severity === "critical") criticalCount++;
+    }
+  }
+
+  return { itemsChecked, mismatchCount, criticalCount };
+}
+
+// Emergency Fund Debt Attribution & Recovery — a 7th check, same
+// writeItem/writeMismatch mechanism as every check above (inherits the run
+// summary, exception-suppression, and query API for free). Two things worth
+// checking here specifically:
+//   1. Repayment-log agreement — SUM(group_emergency_fund_debt_repayments.
+//      amount) per debt must exactly equal that debt's own repaid_amount.
+//      remaining_amount/repaid_amount's arithmetic relationship to
+//      original_amount is already enforced by a DB CHECK constraint and a
+//      GENERATED column, so it can never actually drift — the real risk is
+//      the child repayment LOG falling out of sync with the parent's
+//      running total (e.g. a bug that updates one but not the other).
+//   2. Referential integrity — every debt row's disbursement_transaction_id
+//      and group_cycle_contribution_id must point to a real row of the
+//      expected type/status. Nothing may become orphaned.
+async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
+  let itemsChecked  = 0;
+  let mismatchCount = 0;
+  let criticalCount = 0;
+
+  const { data: debts } = await supabase
+    .from("group_emergency_fund_debts")
+    .select("id, group_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note");
+
+  if (!debts || debts.length === 0) return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+
+  // Batched, not per-row — found during final audit before freeze: the
+  // original version awaited 2 separate queries INSIDE the debt loop below,
+  // an O(N) round-trip pattern that scales with total platform debt-row
+  // count. Every reference this check needs is fetched once, up front, in
+  // 3 total round-trips regardless of how many debt rows exist.
+  const debtIds = debts.map(d => d.id);
+  const disbursementTxIds = [...new Set(debts.map(d => d.disbursement_transaction_id))];
+  const contributionIds   = [...new Set(debts.map(d => d.group_cycle_contribution_id))];
+
+  const [repaymentRowsRes, txRes, contribRes] = await Promise.all([
+    supabase.from("group_emergency_fund_debt_repayments").select("debt_id, amount").in("debt_id", debtIds),
+    supabase.from("transactions").select("id, transaction_type").in("id", disbursementTxIds),
+    supabase.from("group_cycle_contributions").select("id, status").in("id", contributionIds),
+  ]);
+
+  const repaidSumByDebt = new Map<string, number>();
+  for (const r of repaymentRowsRes.data ?? []) {
+    repaidSumByDebt.set(r.debt_id, (repaidSumByDebt.get(r.debt_id) ?? 0) + (r.amount ?? 0));
+  }
+  const txTypeById = new Map((txRes.data ?? []).map(t => [t.id, t.transaction_type]));
+  const contribStatusById = new Map((contribRes.data ?? []).map(c => [c.id, c.status]));
+
+  for (const debt of debts) {
+    // Check 1: repayment-log agreement.
+    const loggedSum = repaidSumByDebt.get(debt.id) ?? 0;
+    const variance = Math.abs(loggedSum - (debt.repaid_amount ?? 0));
+    itemsChecked++;
+
+    if (variance >= 0.01) {
+      await writeMismatch(runId, {
+        transactionId: null,
+        issueType:    "emergency_fund_debt_repayment_log_mismatch",
+        severity:     "critical",
+        description:  `Debt ${debt.id}: repaid_amount ₦${debt.repaid_amount} ≠ sum of logged repayments ₦${loggedSum.toFixed(2)} — variance ₦${variance.toFixed(2)}`,
+      });
+      mismatchCount++;
+      criticalCount++;
+    }
+
+    // Check 2: referential integrity — never orphaned.
+    itemsChecked++;
+
+    const txOk = txTypeById.get(debt.disbursement_transaction_id) === "emergency_fund_disbursement";
+    const contribStatus = contribStatusById.get(debt.group_cycle_contribution_id);
+    const contribOk = contribStatus === "missed" || contribStatus === "recovered";
+
+    if (!txOk || !contribOk) {
+      await writeMismatch(runId, {
+        transactionId: debt.disbursement_transaction_id,
+        issueType:    "emergency_fund_debt_orphaned_reference",
+        severity:     "critical",
+        description:  `Debt ${debt.id} (group ${debt.group_id}): ` +
+                      `${!txOk ? `disbursement_transaction_id does not resolve to a real emergency_fund_disbursement transaction. ` : ""}` +
+                      `${!contribOk ? `group_cycle_contribution_id does not resolve to a missed/recovered contribution row.` : ""}`,
+      });
+      mismatchCount++;
+      criticalCount++;
     }
   }
 

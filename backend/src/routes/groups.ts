@@ -19,6 +19,7 @@ import { blockIfPaidEarlyAccessDisabled } from "../middleware/paidEarlyAccessGat
 import { earlyAccessLimiter } from "../middleware/rateLimiter";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 import { creditReferralRewardIfEligible } from "../lib/referrals";
+import { voluntarilyRepayDebt } from "../lib/emergencyFundDebt";
 
 const router = Router();
 router.use(authMiddleware);
@@ -1971,6 +1972,14 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
       return;
     }
 
+    // Emergency Fund Debt Attribution & Recovery — the incoming leader
+    // cannot have outstanding Emergency Fund debt anywhere.
+    const leadDebtRule = await enforceRules(newLeaderUserId, "group_lead_transfer", { groupId });
+    if (!leadDebtRule.allowed) {
+      res.status(403).json({ error: leadDebtRule.reason });
+      return;
+    }
+
     // Atomic — closes a real gap: the old two-separate-UPDATE version could
     // leave a group with zero leaders if a failure landed between them.
     const { data: transferStatus, error: transferRpcError } = await (supabase as any).rpc(
@@ -2248,6 +2257,15 @@ router.get("/:groupId/schedule", async (req, res) => {
       .in("user_id", recipientIds.length > 0 ? recipientIds : ["00000000-0000-0000-0000-000000000000"]);
     const nameByUserId = new Map((profiles ?? []).map(p => [p.user_id, p.full_name]));
 
+    // Emergency Fund Debt Attribution & Recovery — a cycle is "EF covered"
+    // iff at least one debt row was attributed to it (the same real
+    // condition reconcileEmergencyFundDebtsForCycle uses to create debt).
+    const { data: coveredCycles } = await supabase
+      .from("group_emergency_fund_debts")
+      .select("cycle_number")
+      .eq("group_id", groupId);
+    const coveredCycleNumbers = new Set((coveredCycles ?? []).map(d => d.cycle_number));
+
     res.json({
       success: true,
       groupId,
@@ -2260,6 +2278,7 @@ router.get("/:groupId/schedule", async (req, res) => {
         payoutPosition: c.payout_position,
         status: c.status,
         isCurrentUser: c.payout_recipient_user_id === req.userId,
+        efCovered: coveredCycleNumbers.has(c.cycle_number),
       })),
     });
   } catch (err: unknown) {
@@ -2443,6 +2462,35 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
     const credits = (entries ?? []).filter(e => e.entry_type === "credit");
     const debits = (entries ?? []).filter(e => e.entry_type === "debit");
 
+    // Emergency Fund Debt Attribution & Recovery — additive fields only,
+    // everything above this line is unchanged. Every member's debt in this
+    // group (leader/all-members view, same "flat aggregate" convention this
+    // route already uses for contributions/disbursements), plus the
+    // caller's own for a one-round-trip repay flow.
+    const { data: debtRows } = await supabase
+      .from("group_emergency_fund_debts")
+      .select("id, user_id, cycle_number, original_amount, remaining_amount, status, created_at, repaid_at")
+      .eq("group_id", groupId)
+      .order("created_at", { ascending: false });
+
+    const debtorIds = [...new Set((debtRows ?? []).map(d => d.user_id))];
+    const { data: debtorProfiles } = debtorIds.length > 0
+      ? await supabase.from("profiles").select("user_id, full_name").in("user_id", debtorIds)
+      : { data: [] as { user_id: string; full_name: string | null }[] };
+    const nameByUser = new Map((debtorProfiles ?? []).map(p => [p.user_id, p.full_name ?? "Member"]));
+
+    const debts = (debtRows ?? []).map(d => ({
+      debtId: d.id,
+      userId: d.user_id,
+      memberName: nameByUser.get(d.user_id) ?? "Member",
+      cycleNumber: d.cycle_number,
+      originalAmount: d.original_amount,
+      remainingAmount: d.remaining_amount,
+      status: d.status,
+      createdAt: d.created_at,
+      repaidAt: d.repaid_at,
+    }));
+
     res.json({
       success: true,
       groupId,
@@ -2451,10 +2499,41 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
       totalDisbursed: debits.reduce((sum, e) => sum + e.amount, 0),
       contributions: credits.map(e => ({ amount: e.amount, description: e.description, createdAt: e.created_at })),
       disbursements: debits.map(e => ({ amount: e.amount, description: e.description, createdAt: e.created_at })),
+      debts,
+      myOutstandingDebts: debts.filter(d => d.userId === req.userId && d.status !== "repaid"),
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch emergency fund" });
   }
+});
+
+// ─── POST /groups/:groupId/emergency-fund/repay ──────────────────────────────
+// Member-initiated only, never automatic — settling Emergency Fund debt
+// early, before it would otherwise be deducted from a future payout.
+router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, async (req, res) => {
+  const { debtId, amount, idempotencyKey } = req.body;
+
+  if (!debtId || !amount || typeof amount !== "number" || amount <= 0) {
+    res.status(400).json({ error: "debtId and a valid amount are required" });
+    return;
+  }
+
+  const result = await voluntarilyRepayDebt({ userId: req.userId, debtId, amount, idempotencyKey });
+
+  if (!result.ok) {
+    res.status(result.httpStatus).json({ error: result.error });
+    return;
+  }
+
+  res.json({
+    success: true,
+    transactionId: result.transactionId,
+    reference: result.reference,
+    idempotentReplay: result.idempotentReplay,
+    appliedAmount: result.appliedAmount,
+    remainingAmount: result.remainingAmount,
+    status: result.status,
+  });
 });
 
 // ─── GET /groups/:groupId ─────────────────────────────────────────────────────
@@ -2500,17 +2579,34 @@ router.get("/:groupId", async (req, res) => {
     const profileByUserId = new Map((memberProfiles ?? []).map(p => [p.user_id, p]));
 
     const poolAccount = await getGroupPoolAccount(groupId);
+    const efAccountForBalance = await getGroupEmergencyFundAccount(groupId);
+
+    // Emergency Fund Debt Attribution & Recovery — per-member outstanding
+    // debt in this group, the direct parallel to poolBalance above.
+    const { data: memberDebtRows } = await supabase
+      .from("group_emergency_fund_debts")
+      .select("user_id, remaining_amount")
+      .eq("group_id", groupId)
+      .neq("status", "repaid");
+    const outstandingByUser = new Map<string, number>();
+    for (const d of memberDebtRows ?? []) {
+      outstandingByUser.set(d.user_id, (outstandingByUser.get(d.user_id) ?? 0) + (d.remaining_amount ?? 0));
+    }
+    const totalOutstandingEfDebt = [...outstandingByUser.values()].reduce((sum, v) => sum + v, 0);
 
     res.json({
       success: true,
       group: {
         ...group,
         poolBalance: poolAccount?.balance ?? 0,
+        efBalance: efAccountForBalance?.balance ?? 0,
+        efOutstandingDebt: totalOutstandingEfDebt,
       },
       members: (members ?? []).map(m => ({
         ...m,
         fullName: profileByUserId.get(m.user_id)?.full_name ?? "CHiUBA member",
         avatarUrl: profileByUserId.get(m.user_id)?.profile_image_url ?? null,
+        outstandingEfDebt: outstandingByUser.get(m.user_id) ?? 0,
       })),
       yourRole: callerMember.role,
     });

@@ -1,7 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
-import { transferBetweenAccounts } from "./ledger";
+import { transferBetweenAccounts, processGroupPayoutWithDebtRepayment } from "./ledger";
 import { recordOutcome } from "./outcomes";
 import { emitSignal, RULES } from "./signals";
 import { triggerGroupHealth } from "./groupHealth";
@@ -21,6 +21,7 @@ import { scoreToBand } from "./trust";
 import { rankByCriteria, payoutRankCriteria } from "./payoutRanking";
 import { ENABLE_PAID_EARLY_ACCESS } from "../config/groupSavingsConfig";
 import { creditReferralRewardIfEligible } from "./referrals";
+import { reconcileEmergencyFundDebtsForCycle, getOutstandingDebtsForMemberInGroup } from "./emergencyFundDebt";
 
 // The single payout-execution path — always system-triggered (Payout System
 // item 1: a leader never chooses, approves, executes, or triggers a
@@ -187,6 +188,22 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       }
     }
 
+    // Emergency Fund Debt Attribution & Recovery — attributes whatever real
+    // shortfall-cover disbursement(s) exist for this cycle to the specific
+    // member(s) who missed their contribution. Runs on every attempt for
+    // this cycle (not gated on the top-up block above having just fired),
+    // so a crash between the top-up committing and this running is
+    // self-healing on the very next retry. A reconciliation failure must
+    // never block the payout itself — fire-and-forget-with-await, same
+    // posture as triggerGroupHealth/triggerGroupBehavior below.
+    try {
+      await reconcileEmergencyFundDebtsForCycle({
+        groupId, groupName: group.name, cycleNumber: currentCycle, contributionAmount: group.contribution_amount,
+      });
+    } catch (err) {
+      console.error("[EMERGENCY_FUND_DEBT] reconciliation failed:", (err as Error).message);
+    }
+
     if (poolAccount.balance < payoutAmount) {
       // GS-13 — pool insufficient, payout blocked. Distinct from GS-12
       // (generic payout failure below): this is a specific, named business
@@ -290,13 +307,79 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       source: "groups",
     });
 
-    const result = await transferBetweenAccounts({
-      senderAccountId: poolAccount.id,
-      recipientAccountId: recipientAccount.id,
-      transactionId,
-      amount: payoutAmount,
-      description: `Payout from ${group.name}`,
-    });
+    // Emergency Fund Debt Attribution & Recovery — the default repayment
+    // path: if the recipient has outstanding EF debt in THIS group, it's
+    // deducted atomically from this payout before it reaches them, in the
+    // same Postgres transaction that closes the debt row(s). Scoped to this
+    // group's own debt only (Emergency Fund belongs to the group that
+    // covered it) — debt owed to a different group is untouched here. When
+    // there's no debt, this is byte-for-byte the same transferBetweenAccounts
+    // call as before — zero behavior change for the common case.
+    const outstandingDebts = await getOutstandingDebtsForMemberInGroup(recipientUserId, groupId);
+
+    let result: { senderBalanceBefore: number; senderBalanceAfter: number; recipientBalanceBefore: number; recipientBalanceAfter: number };
+    let debtIdsRepaid: string[] = [];
+    let deductedForDebt = 0;
+
+    if (outstandingDebts.length > 0) {
+      const rpcResult = await processGroupPayoutWithDebtRepayment({
+        poolAccountId: poolAccount.id,
+        recipientAccountId: recipientAccount.id,
+        efAccountId: (await getGroupEmergencyFundAccount(groupId))!.id,
+        transactionId,
+        payoutAmount,
+        debtIds: outstandingDebts.map(d => d.id),
+        description: `Payout from ${group.name}`,
+      });
+      result = {
+        senderBalanceBefore: rpcResult.poolBalanceBefore,
+        senderBalanceAfter: rpcResult.poolBalanceAfter,
+        recipientBalanceBefore: rpcResult.recipientBalanceBefore,
+        recipientBalanceAfter: rpcResult.recipientBalanceAfter,
+      };
+      debtIdsRepaid = outstandingDebts.map(d => d.id);
+      deductedForDebt = rpcResult.totalDeducted;
+
+      if (deductedForDebt > 0) {
+        await supabase.from("transactions").update({
+          metadata: { group_id: groupId, group_name: group.name, recipient_user_id: recipientUserId, recipient_member_id: recipientMember.id, pool_account_id: poolAccount.id, recipient_account_id: recipientAccount.id, triggered_by: "system", deducted_for_debt: deductedForDebt, debt_ids_repaid: debtIdsRepaid },
+        }).eq("id", transactionId);
+
+        recordOutcome({
+          transactionId, operationType: "emergency_fund_repayment", product: "group_savings",
+          status: "success", amount: deductedForDebt,
+          happyPath: true, recoveryType: "self_recovered",
+          metadata: { debtIds: debtIdsRepaid, repaymentType: "payout_deduction" },
+        }).catch(err => console.error("[EMERGENCY_FUND_DEBT] recordOutcome failed:", (err as Error).message));
+
+        // GS-47 — only for the debts this deduction actually closed out.
+        const { data: nowRepaid } = await supabase
+          .from("group_emergency_fund_debts")
+          .select("id")
+          .in("id", debtIdsRepaid)
+          .eq("status", "repaid");
+
+        for (const debt of nowRepaid ?? []) {
+          emitEvent({
+            eventType: "emergency_fund_debt_repaid",
+            aggregateId: recipientUserId,
+            aggregateType: "user",
+            payload: { groupId, groupName: group.name, debtId: debt.id },
+            amount: deductedForDebt,
+            transactionId,
+            source: "emergencyFundDebt",
+          }).catch(err => console.error("[EMERGENCY_FUND_DEBT] GS-47 emit failed:", (err as Error).message));
+        }
+      }
+    } else {
+      result = await transferBetweenAccounts({
+        senderAccountId: poolAccount.id,
+        recipientAccountId: recipientAccount.id,
+        transactionId,
+        amount: payoutAmount,
+        description: `Payout from ${group.name}`,
+      });
+    }
 
     await Promise.all([
       supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),

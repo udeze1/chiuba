@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { triggerTrust } from "./trust";
+import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -30,6 +31,8 @@ type GroupRow = {
   status: "forming" | "active" | "paused" | "completed" | "dissolved";
   current_cycle: number | null;
 };
+
+type EfDebtRow = { created_at: string; status: string; remaining_amount: number };
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -67,6 +70,7 @@ async function computeForWindow(
   memberships: MemberRow[],
   groupMap: Map<string, GroupRow>,
   peerTrustScores: number[],
+  efDebtRows: EfDebtRow[],
   wStart: Date,
   wEnd: Date,
   windowType: string
@@ -213,6 +217,24 @@ async function computeForWindow(
   const cycleMultiplier        = computeCycleMultiplier(cyclesCompleted);
   const diminishingReturnsActive = cyclesCompleted >= 6;
 
+  // ── Emergency Fund debt (window-scoped, permanent once stored) ─────────────
+  // Counts EF-debt events CREATED within this specific window — lifetime
+  // and 30_day are computed independently, each from its own window slice.
+  // A later repayment does not remove the row or retroactively rewrite an
+  // already-computed window's score (permanent behavioral history) — only
+  // the debt row's own status changes, which this count doesn't read at all.
+  const efDebtEventsInWindow = efDebtRows.filter(d => {
+    const createdAt = new Date(d.created_at);
+    return createdAt >= wStart && createdAt <= wEnd;
+  }).length;
+  const efDebtOutstandingAmount = efDebtRows
+    .filter(d => d.status !== "repaid")
+    .reduce((sum, d) => sum + (d.remaining_amount ?? 0), 0);
+  const efDebtPenalty = Math.min(
+    EMERGENCY_FUND_DEBT_CONFIG.GROUP_BEHAVIOR_PENALTY_CAP,
+    efDebtEventsInWindow * EMERGENCY_FUND_DEBT_CONFIG.GROUP_BEHAVIOR_PENALTY_PER_EVENT
+  );
+
   // ── Composite scores ────────────────────────────────────────────────────────
   const commitmentScore = Math.min(1,
     contributionTimingScore * 0.40 +
@@ -223,14 +245,15 @@ async function computeForWindow(
   const positionSignal      = earlyPositionRate !== null ? (1 - earlyPositionRate) * 0.10 : 0;
   const recoveryContribution = recoveryEvents > 0 ? recoveryProactivityScore * 0.15 : 0;
 
-  const groupBehaviorScore = Math.min(1,
+  const groupBehaviorScore = Math.max(0, Math.min(1,
     commitmentScore         * 0.35 +
     consistencyAcrossGroups * 0.20 +
     socialCapitalScore      * 0.15 +
     recoveryContribution          +
     positionSignal                +
     avgPeerTrustScore       * 0.05
-  );
+    - efDebtPenalty
+  ));
 
   // ── Cold start ──────────────────────────────────────────────────────────────
   const isColdStart              = groupsJoined === 0;
@@ -320,6 +343,11 @@ async function computeForWindow(
     cycle_multiplier:          cycleMultiplier,
     diminishing_returns_active: diminishingReturnsActive,
 
+    // Emergency Fund debt
+    emergency_fund_debt_events:             efDebtEventsInWindow,
+    emergency_fund_debt_outstanding_amount: efDebtOutstandingAmount,
+    emergency_fund_debt_penalty:            efDebtPenalty,
+
     // Composite scores
     commitment_score:     commitmentScore,
     group_behavior_score: groupBehaviorScore,
@@ -368,14 +396,24 @@ async function computeGroupBehaviorForUser(userId: string): Promise<void> {
 
   const now = new Date();
 
+  // Fetched once, shared by both window computations below — EF debt rows
+  // for this user across every group, regardless of membership status
+  // (matches the plan's "debt survives removal" rule; a removed member's
+  // past debt events must still count toward their behavioral history).
+  const { data: efDebtRowsRaw } = await supabase
+    .from("group_emergency_fund_debts")
+    .select("created_at, status, remaining_amount")
+    .eq("user_id", userId) as { data: EfDebtRow[] | null };
+  const efDebtRows: EfDebtRow[] = efDebtRowsRaw ?? [];
+
   // 2. Cold start: no memberships found — write cold-start rows for both windows
   if (memErr || !memberships || memberships.length === 0) {
     const lifetimeStart = new Date(0);
     const thirtyDayStart = new Date(now);
     thirtyDayStart.setDate(thirtyDayStart.getDate() - 30);
 
-    await computeForWindow(userId, [], new Map(), [], lifetimeStart, now, "lifetime");
-    await computeForWindow(userId, [], new Map(), [], thirtyDayStart, now, "30_day");
+    await computeForWindow(userId, [], new Map(), [], efDebtRows, lifetimeStart, now, "lifetime");
+    await computeForWindow(userId, [], new Map(), [], efDebtRows, thirtyDayStart, now, "30_day");
     return;
   }
 
@@ -419,12 +457,12 @@ async function computeGroupBehaviorForUser(userId: string): Promise<void> {
 
   // 7. Lifetime window
   const lifetimeStart = new Date(0);
-  await computeForWindow(userId, memberships, groupMap, peerTrustScores, lifetimeStart, now, "lifetime");
+  await computeForWindow(userId, memberships, groupMap, peerTrustScores, efDebtRows, lifetimeStart, now, "lifetime");
 
   // 8. 30-day window
   const thirtyDayStart = new Date(now);
   thirtyDayStart.setDate(thirtyDayStart.getDate() - 30);
-  await computeForWindow(userId, memberships, groupMap, peerTrustScores, thirtyDayStart, now, "30_day");
+  await computeForWindow(userId, memberships, groupMap, peerTrustScores, efDebtRows, thirtyDayStart, now, "30_day");
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────

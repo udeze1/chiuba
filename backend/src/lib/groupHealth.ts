@@ -1,5 +1,7 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { getGroupEmergencyFundAccount } from "./groupAccounts";
+import { computeGroupEfUsagePenalty } from "./emergencyFundDebt";
 
 // chiuba_trust_score is 0-1. Map to risk category for group composition —
 // the one shared bucketing function (Contribution & Group Rules item 8):
@@ -77,7 +79,7 @@ async function computeGroupHealth(groupId: string): Promise<void> {
   // ── 1. Group performance data ───────────────────────────────────────────────
   const { data: group, error: groupError } = await supabase
     .from("groups")
-    .select("id, name, current_cycle, total_cycles_planned, total_contributions_made, total_contributions_missed, total_defaults, total_payouts_completed, current_member_count, group_health_score")
+    .select("id, name, current_cycle, total_cycles_planned, total_contributions_made, total_contributions_missed, total_defaults, total_payouts_completed, current_member_count, group_health_score, ef_risk_band")
     .eq("id", groupId)
     .single();
 
@@ -124,7 +126,15 @@ async function computeGroupHealth(groupId: string): Promise<void> {
     cycleMaturity            * 0.10;
 
   // ── 6. Combined health score (0–100) ───────────────────────────────────────
-  const rawScore = (performanceScore * 0.60) + (compositionScore * 0.40);
+  // Emergency Fund debt — a live snapshot of this group's current safety-net
+  // exposure (currently-outstanding debt only, re-derived fresh every run —
+  // unlike Trust's permanent penalty, this one lifts once a debt is actually
+  // repaid, a deliberate, confirmed difference: it reflects present-day group
+  // risk, not personal history). Purely subtractive — can only reduce health,
+  // never increase it — and existing composition/performance scoring is
+  // otherwise completely untouched.
+  const efUsagePenalty = await computeGroupEfUsagePenalty(groupId, total);
+  const rawScore = (performanceScore * 0.60) + (compositionScore * 0.40) - efUsagePenalty;
   const groupHealthScore = Math.round(Math.min(100, Math.max(0, rawScore * 100)));
   const band = healthBand(groupHealthScore);
 
@@ -149,6 +159,7 @@ async function computeGroupHealth(groupId: string): Promise<void> {
     high_risk_members: highCount,
     performance_score: performanceScore,
     composition_score: compositionScore,
+    ef_usage_penalty: efUsagePenalty,
   });
 
   // GS-14 — notify the leader only on the moment a group first crosses into
@@ -180,6 +191,50 @@ async function computeGroupHealth(groupId: string): Promise<void> {
         });
       }
     }
+  }
+
+  // GS-48 — Emergency Fund reserve running low, relative to what members
+  // currently owe it. Same "read the old value before this recompute,
+  // compare to the freshly computed one, fire only on a worsening crossing"
+  // pattern as GS-14 above, applied to a separate signal (EF risk, not
+  // overall health) with its own persisted band column (groups.ef_risk_band
+  // plays the same role group_health_score already plays for GS-14).
+  const oldEfRiskBand = group.ef_risk_band ?? "safe";
+  const efAccountForRisk = await getGroupEmergencyFundAccount(groupId);
+  const { data: outstandingDebtRows } = await supabase
+    .from("group_emergency_fund_debts")
+    .select("remaining_amount")
+    .eq("group_id", groupId)
+    .neq("status", "repaid");
+  const totalOutstandingDebt = (outstandingDebtRows ?? []).reduce((sum, d) => sum + (d.remaining_amount ?? 0), 0);
+  const efBalance = efAccountForRisk?.balance ?? 0;
+  const debtToEfRatio = efBalance > 0 ? totalOutstandingDebt / efBalance : (totalOutstandingDebt > 0 ? Infinity : 0);
+  const newEfRiskBand: "safe" | "elevated" | "critical" =
+    debtToEfRatio >= 1 ? "critical" : debtToEfRatio >= 0.5 ? "elevated" : "safe";
+
+  const efRiskRank = { safe: 0, elevated: 1, critical: 2 };
+  if (efRiskRank[newEfRiskBand] > efRiskRank[oldEfRiskBand as keyof typeof efRiskRank]) {
+    const { data: leaderForEfRisk } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("group_id", groupId)
+      .eq("role", "leader")
+      .eq("status", "active")
+      .maybeSingle();
+
+    if (leaderForEfRisk?.user_id) {
+      await emitEvent({
+        eventType: "emergency_fund_reserve_low",
+        aggregateId: groupId,
+        aggregateType: "group",
+        payload: { leaderUserId: leaderForEfRisk.user_id, groupName: group.name, riskBand: newEfRiskBand },
+        source: "groupHealth",
+      }).catch(err => console.error("[EMERGENCY_FUND_DEBT] GS-48 emit failed:", (err as Error).message));
+    }
+  }
+
+  if (newEfRiskBand !== oldEfRiskBand) {
+    await supabase.from("groups").update({ ef_risk_band: newEfRiskBand }).eq("id", groupId);
   }
 
   console.log(

@@ -1989,33 +1989,33 @@ export type Database = {
       devices: {
         Row: {
           created_at: string | null
-          device_fingerprint: string | null
+          device_fingerprint: string
           device_id: string
           device_type: string | null
           last_seen: string | null
           os_version: string | null
           trusted: boolean | null
-          user_id: string | null
+          user_id: string
         }
         Insert: {
           created_at?: string | null
-          device_fingerprint?: string | null
+          device_fingerprint: string
           device_id?: string
           device_type?: string | null
           last_seen?: string | null
           os_version?: string | null
           trusted?: boolean | null
-          user_id?: string | null
+          user_id: string
         }
         Update: {
           created_at?: string | null
-          device_fingerprint?: string | null
+          device_fingerprint?: string
           device_id?: string
           device_type?: string | null
           last_seen?: string | null
           os_version?: string | null
           trusted?: boolean | null
-          user_id?: string | null
+          user_id?: string
         }
         Relationships: [
           {
@@ -2868,6 +2868,9 @@ export type Database = {
           diminishing_returns_active: boolean
           early_position_rate: number | null
           early_positions_taken: number
+          emergency_fund_debt_events: number
+          emergency_fund_debt_outstanding_amount: number
+          emergency_fund_debt_penalty: number
           group_behavior_score: number
           group_trust_band: Database["public"]["Enums"]["group_trust_band_type"]
           groups_abandoned_count: number
@@ -2924,6 +2927,9 @@ export type Database = {
           diminishing_returns_active?: boolean
           early_position_rate?: number | null
           early_positions_taken?: number
+          emergency_fund_debt_events?: number
+          emergency_fund_debt_outstanding_amount?: number
+          emergency_fund_debt_penalty?: number
           group_behavior_score?: number
           group_trust_band?: Database["public"]["Enums"]["group_trust_band_type"]
           groups_abandoned_count?: number
@@ -2980,6 +2986,9 @@ export type Database = {
           diminishing_returns_active?: boolean
           early_position_rate?: number | null
           early_positions_taken?: number
+          emergency_fund_debt_events?: number
+          emergency_fund_debt_outstanding_amount?: number
+          emergency_fund_debt_penalty?: number
           group_behavior_score?: number
           group_trust_band?: Database["public"]["Enums"]["group_trust_band_type"]
           groups_abandoned_count?: number
@@ -3362,11 +3371,140 @@ export type Database = {
           },
         ]
       }
+      group_emergency_fund_debt_repayments: {
+        Row: {
+          amount: number
+          created_at: string
+          debt_id: string
+          id: string
+          repayment_type: string
+          transaction_id: string
+        }
+        Insert: {
+          amount: number
+          created_at?: string
+          debt_id: string
+          id?: string
+          repayment_type: string
+          transaction_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          debt_id?: string
+          id?: string
+          repayment_type?: string
+          transaction_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_emergency_fund_debt_repayments_debt_id_fkey"
+            columns: ["debt_id"]
+            isOneToOne: false
+            referencedRelation: "group_emergency_fund_debts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_emergency_fund_debt_repayments_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_emergency_fund_debts: {
+        Row: {
+          created_at: string
+          cycle_number: number
+          disbursement_transaction_id: string
+          group_cycle_contribution_id: string
+          group_id: string
+          id: string
+          last_reminder_sent_at: string | null
+          member_id: string
+          original_amount: number
+          reconciliation_note: Json
+          remaining_amount: number | null
+          repaid_amount: number
+          repaid_at: string | null
+          status: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          cycle_number: number
+          disbursement_transaction_id: string
+          group_cycle_contribution_id: string
+          group_id: string
+          id?: string
+          last_reminder_sent_at?: string | null
+          member_id: string
+          original_amount: number
+          reconciliation_note?: Json
+          remaining_amount?: number | null
+          repaid_amount?: number
+          repaid_at?: string | null
+          status?: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          cycle_number?: number
+          disbursement_transaction_id?: string
+          group_cycle_contribution_id?: string
+          group_id?: string
+          id?: string
+          last_reminder_sent_at?: string | null
+          member_id?: string
+          original_amount?: number
+          reconciliation_note?: Json
+          remaining_amount?: number | null
+          repaid_amount?: number
+          repaid_at?: string | null
+          status?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_emergency_fund_debts_disbursement_transaction_id_fkey"
+            columns: ["disbursement_transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_emergency_fund_debts_group_cycle_contribution_id_fkey"
+            columns: ["group_cycle_contribution_id"]
+            isOneToOne: true
+            referencedRelation: "group_cycle_contributions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_emergency_fund_debts_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: false
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_emergency_fund_debts_member_id_fkey"
+            columns: ["member_id"]
+            isOneToOne: false
+            referencedRelation: "group_members"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       group_health_snapshots: {
         Row: {
           band: string
           composition_score: number | null
           created_at: string
+          ef_usage_penalty: number
           group_id: string
           high_risk_members: number
           id: string
@@ -3379,6 +3517,7 @@ export type Database = {
           band: string
           composition_score?: number | null
           created_at?: string
+          ef_usage_penalty?: number
           group_id: string
           high_risk_members: number
           id?: string
@@ -3391,6 +3530,7 @@ export type Database = {
           band?: string
           composition_score?: number | null
           created_at?: string
+          ef_usage_penalty?: number
           group_id?: string
           high_risk_members?: number
           id?: string
@@ -3552,6 +3692,7 @@ export type Database = {
           current_member_count: number | null
           cycle_ends_at: string | null
           cycle_started_at: string | null
+          ef_risk_band: string
           emergency_fund_balance: number | null
           group_health_score: number | null
           id: string
@@ -3579,6 +3720,7 @@ export type Database = {
           current_member_count?: number | null
           cycle_ends_at?: string | null
           cycle_started_at?: string | null
+          ef_risk_band?: string
           emergency_fund_balance?: number | null
           group_health_score?: number | null
           id?: string
@@ -3606,6 +3748,7 @@ export type Database = {
           current_member_count?: number | null
           cycle_ends_at?: string | null
           cycle_started_at?: string | null
+          ef_risk_band?: string
           emergency_fund_balance?: number | null
           group_health_score?: number | null
           id?: string
@@ -3664,33 +3807,33 @@ export type Database = {
       identity_documents: {
         Row: {
           document_number: string | null
-          document_type: string | null
-          document_url: string | null
+          document_type: string
+          document_url: string
           id: string
           reviewed_at: string | null
           status: string | null
           uploaded_at: string | null
-          user_id: string | null
+          user_id: string
         }
         Insert: {
           document_number?: string | null
-          document_type?: string | null
-          document_url?: string | null
+          document_type: string
+          document_url: string
           id?: string
           reviewed_at?: string | null
           status?: string | null
           uploaded_at?: string | null
-          user_id?: string | null
+          user_id: string
         }
         Update: {
           document_number?: string | null
-          document_type?: string | null
-          document_url?: string | null
+          document_type?: string
+          document_url?: string
           id?: string
           reviewed_at?: string | null
           status?: string | null
           uploaded_at?: string | null
-          user_id?: string | null
+          user_id?: string
         }
         Relationships: [
           {
@@ -4762,6 +4905,7 @@ export type Database = {
       }
       profiles: {
         Row: {
+          account_status: Database["public"]["Enums"]["account_status"]
           address: string | null
           bvn_hash: string | null
           created_at: string | null
@@ -4784,6 +4928,7 @@ export type Database = {
           wallet_id: string | null
         }
         Insert: {
+          account_status?: Database["public"]["Enums"]["account_status"]
           address?: string | null
           bvn_hash?: string | null
           created_at?: string | null
@@ -4806,6 +4951,7 @@ export type Database = {
           wallet_id?: string | null
         }
         Update: {
+          account_status?: Database["public"]["Enums"]["account_status"]
           address?: string | null
           bvn_hash?: string | null
           created_at?: string | null
@@ -4976,6 +5122,90 @@ export type Database = {
           status?: string
         }
         Relationships: []
+      }
+      referral_reward_policies: {
+        Row: {
+          config: Json
+          created_at: string
+          created_by: string | null
+          id: string
+          is_active: boolean
+          name: string
+          policy_type: string
+          updated_at: string
+        }
+        Insert: {
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          name: string
+          policy_type?: string
+          updated_at?: string
+        }
+        Update: {
+          config?: Json
+          created_at?: string
+          created_by?: string | null
+          id?: string
+          is_active?: boolean
+          name?: string
+          policy_type?: string
+          updated_at?: string
+        }
+        Relationships: []
+      }
+      referrals: {
+        Row: {
+          id: string
+          invited_at: string
+          joined_at: string | null
+          referred_phone: string | null
+          referred_user_id: string | null
+          referrer_user_id: string
+          reward_amount: number | null
+          rewarded_at: string | null
+          status: string
+        }
+        Insert: {
+          id?: string
+          invited_at?: string
+          joined_at?: string | null
+          referred_phone?: string | null
+          referred_user_id?: string | null
+          referrer_user_id: string
+          reward_amount?: number | null
+          rewarded_at?: string | null
+          status?: string
+        }
+        Update: {
+          id?: string
+          invited_at?: string
+          joined_at?: string | null
+          referred_phone?: string | null
+          referred_user_id?: string | null
+          referrer_user_id?: string
+          reward_amount?: number | null
+          rewarded_at?: string | null
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "referrals_referred_user_id_fkey"
+            columns: ["referred_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "referrals_referrer_user_id_fkey"
+            columns: ["referrer_user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       risk_flags: {
         Row: {
@@ -5508,6 +5738,69 @@ export type Database = {
           },
         ]
       }
+      scheduled_payments: {
+        Row: {
+          amount: number
+          created_at: string
+          description: string | null
+          executed_at: string | null
+          failure_reason: string | null
+          id: string
+          network: string
+          payment_type: string
+          phone: string
+          scheduled_for: string
+          status: string
+          transaction_id: string | null
+          user_id: string
+        }
+        Insert: {
+          amount: number
+          created_at?: string
+          description?: string | null
+          executed_at?: string | null
+          failure_reason?: string | null
+          id?: string
+          network: string
+          payment_type: string
+          phone: string
+          scheduled_for: string
+          status?: string
+          transaction_id?: string | null
+          user_id: string
+        }
+        Update: {
+          amount?: number
+          created_at?: string
+          description?: string | null
+          executed_at?: string | null
+          failure_reason?: string | null
+          id?: string
+          network?: string
+          payment_type?: string
+          phone?: string
+          scheduled_for?: string
+          status?: string
+          transaction_id?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "scheduled_payments_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "scheduled_payments_user_id_fkey"
+            columns: ["user_id"]
+            isOneToOne: false
+            referencedRelation: "users"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       scheduler_runs: {
         Row: {
           completed_at: string | null
@@ -5550,7 +5843,7 @@ export type Database = {
           location: string | null
           login_time: string | null
           session_id: string
-          user_id: string | null
+          user_id: string
         }
         Insert: {
           device_id?: string | null
@@ -5560,7 +5853,7 @@ export type Database = {
           location?: string | null
           login_time?: string | null
           session_id?: string
-          user_id?: string | null
+          user_id: string
         }
         Update: {
           device_id?: string | null
@@ -5570,7 +5863,7 @@ export type Database = {
           location?: string | null
           login_time?: string | null
           session_id?: string
-          user_id?: string | null
+          user_id?: string
         }
         Relationships: [
           {
@@ -6478,6 +6771,8 @@ export type Database = {
           display_message: string | null
           display_score: number | null
           early_payout: boolean | null
+          ef_debt_penalty_events_applied: number
+          ef_debt_penalty_total: number
           emergency_access: boolean | null
           emergency_loan_limit: number | null
           fraud_review_reason: string | null
@@ -6572,6 +6867,8 @@ export type Database = {
           display_message?: string | null
           display_score?: number | null
           early_payout?: boolean | null
+          ef_debt_penalty_events_applied?: number
+          ef_debt_penalty_total?: number
           emergency_access?: boolean | null
           emergency_loan_limit?: number | null
           fraud_review_reason?: string | null
@@ -6666,6 +6963,8 @@ export type Database = {
           display_message?: string | null
           display_score?: number | null
           early_payout?: boolean | null
+          ef_debt_penalty_events_applied?: number
+          ef_debt_penalty_total?: number
           emergency_access?: boolean | null
           emergency_loan_limit?: number | null
           fraud_review_reason?: string | null
@@ -7334,31 +7633,19 @@ export type Database = {
             }
             Returns: undefined
           }
-      create_user_onboarding:
-        | {
-            Args: {
-              p_account_number: string
-              p_email: string
-              p_full_name: string
-              p_phone: string
-              p_referral_code: string
-              p_user_id: string
-            }
-            Returns: undefined
-          }
-        | {
-            Args: {
-              p_account_number: string
-              p_email: string
-              p_full_name: string
-              p_phone: string
-              p_provider?: string
-              p_provider_reference?: string
-              p_referral_code: string
-              p_user_id: string
-            }
-            Returns: undefined
-          }
+      create_user_onboarding: {
+        Args: {
+          p_account_number: string
+          p_email: string
+          p_full_name: string
+          p_phone: string
+          p_provider?: string
+          p_provider_reference?: string
+          p_referral_code: string
+          p_user_id: string
+        }
+        Returns: undefined
+      }
       delete_user_account: {
         Args: { p_tombstone_phone: string; p_user_id: string }
         Returns: undefined
@@ -7374,6 +7661,25 @@ export type Database = {
           p_successor_member_id: string
         }
         Returns: string
+      }
+      process_emergency_fund_debt_voluntary_repayment: {
+        Args: {
+          p_amount: number
+          p_debt_id: string
+          p_description?: string
+          p_ef_account_id: string
+          p_member_account_id: string
+          p_transaction_id: string
+        }
+        Returns: {
+          applied_amount: number
+          debt_remaining_after: number
+          debt_status_after: string
+          ef_balance_after: number
+          ef_balance_before: number
+          member_balance_after: number
+          member_balance_before: number
+        }[]
       }
       process_group_contribution_split: {
         Args: {
@@ -7393,6 +7699,27 @@ export type Database = {
           pool_balance_before: number
           sender_balance_after: number
           sender_balance_before: number
+        }[]
+      }
+      process_group_payout_with_debt_repayment: {
+        Args: {
+          p_debt_ids: string[]
+          p_description?: string
+          p_ef_account_id: string
+          p_payout_amount: number
+          p_pool_account_id: string
+          p_recipient_account_id: string
+          p_transaction_id: string
+        }
+        Returns: {
+          ef_balance_after: number
+          ef_balance_before: number
+          pool_balance_after: number
+          pool_balance_before: number
+          recipient_balance_after: number
+          recipient_balance_before: number
+          recipient_net_amount: number
+          total_deducted: number
         }[]
       }
       process_ledger_credit: {
@@ -7605,6 +7932,58 @@ export type Database = {
         | "support_ticket_reopened"
         | "support_ticket_sla_breached"
         | "early_access_purchased"
+        | "pin_changed"
+        | "first_contribution_completed"
+        | "first_payout_completed"
+        | "first_savings_cycle_completed"
+        | "identity_verification_completed"
+        | "group_member_contributed"
+        | "group_member_joined"
+        | "chargeback_opened"
+        | "payout_pool_insufficient"
+        | "chargeback_resolved"
+        | "biometric_setting_changed"
+        | "security_setup_incomplete"
+        | "support_ticket_taking_longer"
+        | "phone_verified"
+        | "account_reengagement_nudge"
+        | "group_anniversary"
+        | "membership_milestone_reached"
+        | "contribution_recovery_encouragement"
+        | "payout_delayed"
+        | "money_summary_generated"
+        | "low_balance_warning"
+        | "utility_low_balance_predicted"
+        | "incident_notice"
+        | "feature_announced"
+        | "policy_update_notice"
+        | "kyc_incomplete_reminder"
+        | "identity_documents_uploaded"
+        | "device_registered"
+        | "device_removed"
+        | "new_device_login"
+        | "login_new_location"
+        | "reauth_required"
+        | "account_restricted_pending_review"
+        | "additional_verification_required"
+        | "scheduled_payment_executed"
+        | "scheduled_payment_failed"
+        | "emergency_fund_eligible"
+        | "invitation_sent"
+        | "referral_reward_earned"
+        | "referral_milestone_achieved"
+        | "reward_earned"
+        | "savings_goal_created"
+        | "savings_goal_progress_milestone"
+        | "savings_goal_completed"
+        | "group_join_requested"
+        | "group_join_request_resolved"
+        | "birthday_reached"
+        | "emergency_fund_debt_created"
+        | "emergency_fund_covered_default"
+        | "emergency_fund_debt_outstanding_reminder"
+        | "emergency_fund_debt_repaid"
+        | "emergency_fund_reserve_low"
       evidence_type:
         | "contribution_pattern"
         | "payout_behavior"
@@ -7670,6 +8049,7 @@ export type Database = {
         | "removed"
         | "left"
         | "completed"
+        | "requested"
       notification_category_type:
         | "group_contributions"
         | "payouts"
@@ -7712,6 +8092,7 @@ export type Database = {
         | "airtime"
         | "bill"
         | "data"
+        | "emergency_fund_repayment"
       outcome_status:
         | "success"
         | "failed"
@@ -7750,6 +8131,7 @@ export type Database = {
         | "downgrade_trust"
         | "restrict_action"
         | "no_action"
+        | "flag_as_ef_reliant"
       rule_scope:
         | "group_savings"
         | "daily_utilities"
@@ -8078,6 +8460,58 @@ export const Constants = {
         "support_ticket_reopened",
         "support_ticket_sla_breached",
         "early_access_purchased",
+        "pin_changed",
+        "first_contribution_completed",
+        "first_payout_completed",
+        "first_savings_cycle_completed",
+        "identity_verification_completed",
+        "group_member_contributed",
+        "group_member_joined",
+        "chargeback_opened",
+        "payout_pool_insufficient",
+        "chargeback_resolved",
+        "biometric_setting_changed",
+        "security_setup_incomplete",
+        "support_ticket_taking_longer",
+        "phone_verified",
+        "account_reengagement_nudge",
+        "group_anniversary",
+        "membership_milestone_reached",
+        "contribution_recovery_encouragement",
+        "payout_delayed",
+        "money_summary_generated",
+        "low_balance_warning",
+        "utility_low_balance_predicted",
+        "incident_notice",
+        "feature_announced",
+        "policy_update_notice",
+        "kyc_incomplete_reminder",
+        "identity_documents_uploaded",
+        "device_registered",
+        "device_removed",
+        "new_device_login",
+        "login_new_location",
+        "reauth_required",
+        "account_restricted_pending_review",
+        "additional_verification_required",
+        "scheduled_payment_executed",
+        "scheduled_payment_failed",
+        "emergency_fund_eligible",
+        "invitation_sent",
+        "referral_reward_earned",
+        "referral_milestone_achieved",
+        "reward_earned",
+        "savings_goal_created",
+        "savings_goal_progress_milestone",
+        "savings_goal_completed",
+        "group_join_requested",
+        "group_join_request_resolved",
+        "birthday_reached",
+        "emergency_fund_debt_created",
+        "emergency_fund_covered_default",
+        "emergency_fund_debt_outstanding_reminder",
+        "emergency_fund_debt_repaid",
+        "emergency_fund_reserve_low",
       ],
       evidence_type: [
         "contribution_pattern",
@@ -8151,6 +8585,7 @@ export const Constants = {
         "removed",
         "left",
         "completed",
+        "requested",
       ],
       notification_category_type: [
         "group_contributions",
@@ -8192,6 +8627,7 @@ export const Constants = {
         "airtime",
         "bill",
         "data",
+        "emergency_fund_repayment",
       ],
       outcome_status: [
         "success",
@@ -8234,6 +8670,7 @@ export const Constants = {
         "downgrade_trust",
         "restrict_action",
         "no_action",
+        "flag_as_ef_reliant",
       ],
       rule_scope: [
         "group_savings",

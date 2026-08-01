@@ -558,6 +558,50 @@ export async function getGroupHealthKPIs(groupId: string): Promise<{
   return { defaultRate, contributionSuccessRate, recoveryRate, payoutSuccessRate, cycleCompletionRate };
 }
 
+// Emergency Fund Debt Attribution & Recovery — read-only, same pattern as
+// getGroupHealthKPIs above: a pure query helper, no new metric table, always
+// derived live from group_emergency_fund_debts (Layer 15 reads, never writes,
+// a layer this table doesn't itself own). Platform-wide when groupId is
+// omitted, scoped to one group otherwise.
+export async function getEmergencyFundDebtSummary(groupId?: string): Promise<{
+  totalOutstanding:    number;
+  totalRepaid:         number;
+  debtorCount:         number;
+  outstandingDebtCount: number;
+  avgDaysOutstanding:  number;
+  repaymentRate:       number; // repaid / (outstanding + repaid), by amount
+}> {
+  let query = supabase
+    .from("group_emergency_fund_debts")
+    .select("user_id, original_amount, repaid_amount, remaining_amount, status, created_at");
+  if (groupId) query = query.eq("group_id", groupId);
+
+  const { data: debts } = await query;
+  const rows = debts ?? [];
+
+  const outstandingRows = rows.filter(d => d.status !== "repaid");
+  const totalOutstanding = outstandingRows.reduce((sum, d) => sum + (d.remaining_amount ?? 0), 0);
+  const totalRepaid = rows.reduce((sum, d) => sum + (d.repaid_amount ?? 0), 0);
+  const totalOriginal = rows.reduce((sum, d) => sum + (d.original_amount ?? 0), 0);
+  const debtorCount = new Set(outstandingRows.map(d => d.user_id)).size;
+
+  const now = Date.now();
+  const avgDaysOutstanding = outstandingRows.length > 0
+    ? Math.round(outstandingRows.reduce((sum, d) => sum + (now - new Date(d.created_at).getTime()) / (24 * 60 * 60 * 1000), 0) / outstandingRows.length)
+    : 0;
+
+  const repaymentRate = totalOriginal > 0 ? Math.round((totalRepaid / totalOriginal) * 10000) / 10000 : 1;
+
+  return {
+    totalOutstanding,
+    totalRepaid,
+    debtorCount,
+    outstandingDebtCount: outstandingRows.length,
+    avgDaysOutstanding,
+    repaymentRate,
+  };
+}
+
 // ── Four-trade breakdown per group ─────────────────────────────────────────────
 
 export async function getGroupFourTrades(groupId: string, date?: string): Promise<{
@@ -906,13 +950,14 @@ export async function runDailyAnalytics(date?: string): Promise<{ success: boole
 export async function getPlatformKPIs(days = 30) {
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-  const [financial, users, liquidity, liquidityHealth, recovery] = await Promise.all([
+  const [financial, users, liquidity, liquidityHealth, recovery, emergencyFundDebt] = await Promise.all([
     supabase.from("financial_metrics").select("*").eq("org_id", ORG_ID).gte("date_bucket", since).order("date_bucket", { ascending: false }),
     supabase.from("user_metrics").select("*").eq("org_id", ORG_ID).gte("date_bucket", since).order("date_bucket", { ascending: false }),
     // Read liquidity_metrics from Layer 12 — do not write to it here
     supabase.from("liquidity_metrics").select("*").eq("org_id", ORG_ID).gte("date_bucket", since).order("date_bucket", { ascending: false }),
     supabase.from("liquidity_health_snapshots").select("*").order("created_at", { ascending: false }).limit(1).maybeSingle(),
     getPlatformRecoveryRate(days),
+    getEmergencyFundDebtSummary(),
   ]);
 
   return {
@@ -921,13 +966,14 @@ export async function getPlatformKPIs(days = 30) {
     liquidityMetrics:      liquidity.data ?? [],
     currentLiquidityHealth: liquidityHealth.data ?? null,
     recoveryRate:          recovery,
+    emergencyFundDebt,
   };
 }
 
 export async function getGroupKPIs(groupId: string) {
   const dateBucket = watDateBucket();
 
-  const [groupRes, metricsRes, trades, healthKPIs] = await Promise.all([
+  const [groupRes, metricsRes, trades, healthKPIs, emergencyFundDebt] = await Promise.all([
     supabase.from("groups")
       .select("id, name, status, contribution_amount, current_cycle, total_cycles_planned, max_members, current_member_count, group_health_score, total_contributions_made, total_contributions_missed, total_payouts_completed, total_defaults")
       .eq("id", groupId)
@@ -935,6 +981,7 @@ export async function getGroupKPIs(groupId: string) {
     supabase.from("community_metrics").select("*").eq("group_id", groupId).order("date_bucket", { ascending: false }).limit(30),
     getGroupFourTrades(groupId, dateBucket),
     getGroupHealthKPIs(groupId),
+    getEmergencyFundDebtSummary(groupId),
   ]);
 
   return {
@@ -942,6 +989,7 @@ export async function getGroupKPIs(groupId: string) {
     communityMetrics: metricsRes.data ?? [],
     todayFourTrades:  trades,
     healthKPIs,
+    emergencyFundDebt,
   };
 }
 

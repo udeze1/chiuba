@@ -183,6 +183,124 @@ export async function creditAccountsSplit(params: SplitTransferParams): Promise<
   };
 }
 
+export type PayoutWithDebtRepaymentParams = {
+  poolAccountId: string;
+  recipientAccountId: string;
+  efAccountId: string;
+  transactionId: string;
+  payoutAmount: number;
+  debtIds: string[]; // FIFO order (oldest cycle first) — decided by the caller
+  description?: string;
+};
+
+export type PayoutWithDebtRepaymentResult = {
+  poolBalanceBefore: number;
+  poolBalanceAfter: number;
+  recipientBalanceBefore: number;
+  recipientBalanceAfter: number;
+  efBalanceBefore: number;
+  efBalanceAfter: number;
+  recipientNetAmount: number;
+  totalDeducted: number;
+};
+
+// Used only when a payout recipient has outstanding Emergency Fund debt in
+// this group — one debit (pool) split into two credits (recipient's net
+// amount + the deducted debt to the group's EF account), and the touched
+// debt rows are updated atomically in the same Postgres transaction, so
+// money moved and debt closed can never diverge. When there's no debt,
+// callers keep using transferBetweenAccounts() exactly as before — this is
+// additive, not a replacement.
+export async function processGroupPayoutWithDebtRepayment(params: PayoutWithDebtRepaymentParams): Promise<PayoutWithDebtRepaymentResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_group_payout_with_debt_repayment", {
+    p_pool_account_id: params.poolAccountId,
+    p_recipient_account_id: params.recipientAccountId,
+    p_ef_account_id: params.efAccountId,
+    p_transaction_id: params.transactionId,
+    p_payout_amount: params.payoutAmount,
+    p_debt_ids: params.debtIds,
+    p_description: params.description ?? "Group payout",
+  });
+
+  if (error) {
+    if (error.message?.includes("Insufficient funds")) {
+      throw new Error("Insufficient funds");
+    }
+    throw new Error(`Payout with debt repayment failed: ${error.message}`);
+  }
+  if (!data || data.length === 0) throw new Error("Payout with debt repayment returned no result");
+
+  const row = data[0];
+  return {
+    poolBalanceBefore: row.pool_balance_before,
+    poolBalanceAfter: row.pool_balance_after,
+    recipientBalanceBefore: row.recipient_balance_before,
+    recipientBalanceAfter: row.recipient_balance_after,
+    efBalanceBefore: row.ef_balance_before,
+    efBalanceAfter: row.ef_balance_after,
+    recipientNetAmount: row.recipient_net_amount,
+    totalDeducted: row.total_deducted,
+  };
+}
+
+export type VoluntaryDebtRepaymentParams = {
+  memberAccountId: string;
+  efAccountId: string;
+  transactionId: string;
+  debtId: string;
+  amount: number;
+  description?: string;
+};
+
+export type VoluntaryDebtRepaymentResult = {
+  memberBalanceBefore: number;
+  memberBalanceAfter: number;
+  efBalanceBefore: number;
+  efBalanceAfter: number;
+  appliedAmount: number; // may be less than the requested amount if the debt needed less
+  debtRemainingAfter: number;
+  debtStatusAfter: "partially_repaid" | "repaid";
+};
+
+// Member wallet -> this group's EF account, member-initiated only. Applies
+// at most the debt's remaining balance even if the member offers more —
+// callers surface appliedAmount back to the UI so it can show "we only
+// needed ₦X of the ₦Y offered."
+export async function processVoluntaryDebtRepayment(params: VoluntaryDebtRepaymentParams): Promise<VoluntaryDebtRepaymentResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_emergency_fund_debt_voluntary_repayment", {
+    p_member_account_id: params.memberAccountId,
+    p_ef_account_id: params.efAccountId,
+    p_transaction_id: params.transactionId,
+    p_debt_id: params.debtId,
+    p_amount: params.amount,
+    p_description: params.description ?? "Emergency Fund debt repayment",
+  });
+
+  if (error) {
+    if (error.message?.includes("Insufficient funds")) {
+      throw new Error("Insufficient funds");
+    }
+    if (error.message?.includes("Debt already fully repaid")) {
+      throw new Error("Debt already fully repaid");
+    }
+    throw new Error(`Voluntary debt repayment failed: ${error.message}`);
+  }
+  if (!data || data.length === 0) throw new Error("Voluntary debt repayment returned no result");
+
+  const row = data[0];
+  return {
+    memberBalanceBefore: row.member_balance_before,
+    memberBalanceAfter: row.member_balance_after,
+    efBalanceBefore: row.ef_balance_before,
+    efBalanceAfter: row.ef_balance_after,
+    appliedAmount: row.applied_amount,
+    debtRemainingAfter: row.debt_remaining_after,
+    debtStatusAfter: row.debt_status_after,
+  };
+}
+
 export type LedgerChainEntryResult = {
   entryId: string;
   createdAt: string;

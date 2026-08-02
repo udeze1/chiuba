@@ -453,10 +453,14 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     // transfer-leadership endpoints — leave and removal both fan out GS-15
     // to remaining active members; invite is single-recipient; leadership
     // transfer fans out GS-32 to all active members) ──
-    case "group_left":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
-    case "member_removed":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "group_left": {
+      const leavingMemberName = await getAccountHolderName(String(payload.leavingMemberUserId ?? event.aggregate_id));
+      return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { member_name: leavingMemberName, group_name: String(payload.groupName ?? "your group") } };
+    }
+    case "member_removed": {
+      const removedMemberName = await getAccountHolderName(String(payload.removedMemberUserId ?? event.aggregate_id));
+      return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { member_name: removedMemberName, group_name: String(payload.groupName ?? "your group") } };
+    }
     case "member_invited":
       return { userId: event.aggregate_id, canonicalEventId: "GS-25", templateVariables: { group_name: String(payload.groupName ?? "a CHiUBA group") } };
     // GS-39/GS-40 — Group Join Request workflow. Both go to the requesting

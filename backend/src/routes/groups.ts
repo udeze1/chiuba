@@ -1065,7 +1065,7 @@ router.post("/:groupId/leave", async (req, res) => {
           eventType: "group_left",
           aggregateId: m.user_id,
           aggregateType: "user",
-          payload: { groupId, groupName: group.name },
+          payload: { groupId, groupName: group.name, leavingMemberUserId: req.userId },
           initiatedBy: req.userId,
           source: "groups",
         });
@@ -1115,7 +1115,7 @@ router.post("/:groupId/leave", async (req, res) => {
         eventType: "group_left",
         aggregateId: m.user_id,
         aggregateType: "user",
-        payload: { groupId, groupName: group.name },
+        payload: { groupId, groupName: group.name, leavingMemberUserId: req.userId },
         initiatedBy: req.userId,
         source: "groups",
       });

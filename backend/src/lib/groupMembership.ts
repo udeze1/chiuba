@@ -107,7 +107,7 @@ export async function removeDefaultingMember(params: {
       eventType: "member_removed",
       aggregateId: m.user_id,
       aggregateType: "user",
-      payload: { groupId, groupName: group.name },
+      payload: { groupId, groupName: group.name, removedMemberUserId: removedMember?.user_id },
       source: "groups",
     });
   }

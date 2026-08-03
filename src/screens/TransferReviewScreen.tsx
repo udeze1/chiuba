@@ -174,7 +174,7 @@ export function TransferReviewScreen({
         <View className="rounded-2xl p-5" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
           <DetailRow label="To" value={accountName} tokens={tokens} />
           <DetailRow
-            label={type === "chiuba" ? "CHiUBA ID" : "Account Number"}
+            label={type === "chiuba" ? "Chiuba ID" : "Account Number"}
             value={accountNumber}
             tokens={tokens}
           />

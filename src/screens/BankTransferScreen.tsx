@@ -60,7 +60,7 @@ export function BankTransferScreen({ navigation }: RootStackScreenProps<"BankTra
     if (!data) return;
     try {
       await Share.share({
-        message: `My CHiUBA account number is ${data.accountNumber}${bankName ? ` (${bankName})` : ""}${data.fullName ? ` — ${data.fullName}` : ""}. Transfer here to fund my wallet.`,
+        message: `My Chiuba account number is ${data.accountNumber}${bankName ? ` (${bankName})` : ""}${data.fullName ? ` — ${data.fullName}` : ""}. Transfer here to fund my wallet.`,
       });
     } catch {
       // User cancelled the share sheet — nothing to do
@@ -146,7 +146,7 @@ export function BankTransferScreen({ navigation }: RootStackScreenProps<"BankTra
               <View className="flex-1">
                 <Text style={[typography.caption, { color: tokens.textSecondary }]}>Name</Text>
                 <Text style={[typography.cardTitle, { fontSize: 16, color: tokens.textPrimary, marginTop: 2 }]}>
-                  {data.fullName ?? "Verified CHiUBA User"}
+                  {data.fullName ?? "Verified Chiuba User"}
                 </Text>
               </View>
             </View>
@@ -183,9 +183,9 @@ export function BankTransferScreen({ navigation }: RootStackScreenProps<"BankTra
               Add money via bank transfer in 3 steps
             </Text>
             {[
-              `Copy the account number above — ${data.accountNumber} is your CHiUBA account number.`,
+              `Copy the account number above — ${data.accountNumber} is your Chiuba account number.`,
               "Open the bank app you want to transfer money from.",
-              `Transfer any amount to this account${bankName ? ` at ${bankName}` : ""} — it lands in your CHiUBA wallet automatically.`,
+              `Transfer any amount to this account${bankName ? ` at ${bankName}` : ""} — it lands in your Chiuba wallet automatically.`,
             ].map((step, i) => (
               <View key={i} className="flex-row items-start mb-3" style={i === 2 ? { marginBottom: 0 } : undefined}>
                 <View className="w-6 h-6 rounded-full items-center justify-center mr-3 mt-0.5" style={{ backgroundColor: tokens.primary }}>

@@ -10,7 +10,7 @@ import { verifyPin, clearSession } from "../../lib/session";
 
 const CONSEQUENCES = [
   "Your account is permanently deactivated and cannot be recovered",
-  "You will be signed out of CHiUBA on all devices",
+  "You will be signed out of Chiuba on all devices",
   "Your transaction and group history is retained for legal and audit purposes, but no longer tied to a usable account",
   "This action cannot be undone",
 ];

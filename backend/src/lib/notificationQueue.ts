@@ -283,7 +283,7 @@ async function sendViaChannel(
   try {
     switch (channel) {
       case "push": {
-        const result = await notificationProviders.sendPush({ deviceToken: target, title: "CHiUBA", body: message });
+        const result = await notificationProviders.sendPush({ deviceToken: target, title: "Chiuba", body: message });
         return { success: result.success, failedReason: result.failedReason };
       }
       case "sms": {
@@ -295,7 +295,7 @@ async function sendViaChannel(
         return { success: result.success, failedReason: result.failedReason };
       }
       case "email": {
-        const result = await notificationProviders.sendEmail({ emailAddress: target, subject: "CHiUBA", body: message });
+        const result = await notificationProviders.sendEmail({ emailAddress: target, subject: "Chiuba", body: message });
         return { success: result.success, failedReason: result.failedReason };
       }
       default:

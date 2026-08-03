@@ -45,7 +45,7 @@ export function useAvatarActions(opts: { hasPhoto: boolean; onUpdated: (url: str
       buttons.push({ text: "Remove Photo", style: "destructive", onPress: remove });
     }
     buttons.push({ text: "Cancel", style: "cancel" });
-    Alert.alert("Profile Photo", "Update how you appear across CHiUBA.", buttons);
+    Alert.alert("Profile Photo", "Update how you appear across Chiuba.", buttons);
   }, [opts.hasPhoto, upload, remove]);
 
   return { uploading, promptChange };

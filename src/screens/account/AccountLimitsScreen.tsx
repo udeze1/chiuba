@@ -112,7 +112,7 @@ export function AccountLimitsScreen({ navigation }: RootStackScreenProps<"Accoun
                     </TouchableOpacity>
                   </View>
                   <Text style={[typography.body, { color: tokens.textPrimary, marginTop: 10 }]}>
-                    {data.fullName ?? "Verified CHiUBA User"}
+                    {data.fullName ?? "Verified Chiuba User"}
                   </Text>
                 </View>
 

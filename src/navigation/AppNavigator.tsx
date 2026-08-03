@@ -12,6 +12,7 @@ import { ChiubaTransferScreen } from "../screens/ChiubaTransferScreen";
 import { RecipientsScreen } from "../screens/RecipientsScreen";
 import { TransferReviewScreen } from "../screens/TransferReviewScreen";
 import { TransferSuccessScreen } from "../screens/TransferSuccessScreen";
+import { LegalDocumentScreen } from "../screens/LegalDocumentScreen";
 import { WelcomeScreen } from "../screens/onboarding/WelcomeScreen";
 import { LoginScreen } from "../screens/onboarding/LoginScreen";
 import { GetStartedScreen } from "../screens/onboarding/GetStartedScreen";
@@ -173,6 +174,11 @@ export function AppNavigator({
   return (
     <Stack.Navigator screenOptions={{ headerShown: false }} initialRouteName={initialRouteName ?? "Welcome"}>
       <Stack.Screen name="Welcome" component={WelcomeScreen} />
+      <Stack.Screen
+        name="LegalDocument"
+        component={LegalDocumentScreen}
+        options={{ animation: "slide_from_right" }}
+      />
       <Stack.Screen
         name="Login"
         component={LoginScreen}

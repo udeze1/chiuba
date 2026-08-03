@@ -335,7 +335,7 @@ export function ChiubaTransferScreen({
               but a full FIELD_GAP down to Amount when nothing renders there. */}
           <View style={{ marginBottom: hasRecipientFeedback ? spacing.xs : FIELD_GAP }}>
             <LabeledInputCard
-              label="CHiUBA Account Number"
+              label="Chiuba Account Number"
               value={recipient}
               onChangeText={handleRecipientChange}
               placeholder="Enter 10-digit account no."
@@ -412,7 +412,7 @@ export function ChiubaTransferScreen({
               <ResolvedRecipientCard
                 initials={initialsOf(recipientName)}
                 name={recipientName}
-                subtitle={`CHiUBA · ${recipient}`}
+                subtitle={`Chiuba · ${recipient}`}
               />
             </View>
           ) : null}

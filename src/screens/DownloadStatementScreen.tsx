@@ -140,7 +140,7 @@ export function DownloadStatementScreen({ navigation }: RootStackScreenProps<"Do
     try {
       const session = await getSession();
       if (!session) throw new Error("Not signed in");
-      const filename = `CHiUBA-Statement.${format}`;
+      const filename = `Chiuba-Statement.${format}`;
       const localUri = FileSystem.documentDirectory + filename;
       const result = await FileSystem.downloadAsync(`${API_BASE_URL}${downloadUrl}`, localUri, {
         headers: { Authorization: `Bearer ${session.accessToken}` },

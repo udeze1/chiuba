@@ -40,6 +40,6 @@ export function describePaymentError(err: unknown): { tone: "warning" | "error";
   }
   return {
     tone: "error",
-    message: "Couldn't reach CHiUBA. Check your connection and try again.",
+    message: "Couldn't reach Chiuba. Check your connection and try again.",
   };
 }

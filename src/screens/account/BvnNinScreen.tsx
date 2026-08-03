@@ -170,7 +170,7 @@ export function BvnNinScreen({
               { flex: 1, color: tokens.textPrimary, marginLeft: 10 },
             ]}
           >
-            For your security, CHiUBA never stores or displays your actual BVN or NIN — only whether each has been verified.
+            For your security, Chiuba never stores or displays your actual BVN or NIN — only whether each has been verified.
           </Text>
         </View>
 

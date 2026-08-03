@@ -61,7 +61,7 @@ type ActivityEntry = {
 function BalanceCard({ balance, poolBalance, onAdd, onHistory, tokens }: { balance: number; poolBalance: number; onAdd: () => void; onHistory: () => void; tokens: ThemeTokens }) {
   return (
     <View className="rounded-3xl p-6" style={{ backgroundColor: tokens.primary }}>
-      <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.75 }]}>CHiUBA Wallet Balance</Text>
+      <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.75 }]}>Chiuba Wallet Balance</Text>
       <Text style={[typography.display, { fontSize: 36, lineHeight: 40, marginTop: 8, color: tokens.onPrimary }]}>
         ₦{balance.toLocaleString()}
       </Text>

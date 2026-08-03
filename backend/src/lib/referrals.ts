@@ -30,7 +30,7 @@ export async function sendReferralInvitation(referrerUserId: string, phone: stri
   if (!referrer?.referral_code) return { success: false, error: "Referral code not found for this account" };
 
   const inviterName = referrer.full_name?.split(" ")[0] ?? "A friend";
-  const message = `${inviterName} invited you to CHiUBA. Use code ${referrer.referral_code} when you sign up.`;
+  const message = `${inviterName} invited you to Chiuba. Use code ${referrer.referral_code} when you sign up.`;
 
   await notificationProviders.sendSMS({ phoneNumber: phone, message }).catch(err =>
     console.error("[REFERRALS] invitation SMS failed:", (err as Error).message)

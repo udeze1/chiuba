@@ -74,7 +74,7 @@ export function AppearanceScreen({ navigation }: RootStackScreenProps<"Appearanc
       <ScrollView className="flex-1" showsVerticalScrollIndicator={false} contentContainerStyle={{ paddingBottom: 40 }}>
         <View className="px-5">
           <Text style={[typography.secondaryBody, { marginBottom: 20, color: tokens.textSecondary }]}>
-            Choose how CHiUBA looks. This changes backgrounds, cards, and text across the whole app — it's separate from your accent color.
+            Choose how Chiuba looks. This changes backgrounds, cards, and text across the whole app — it's separate from your accent color.
           </Text>
 
           {APPEARANCE_ORDER.map((m) => (

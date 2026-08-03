@@ -74,7 +74,7 @@ export function LinkedAccountsScreen({
           <Text
             style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: 12 }]}
           >
-            Your CHiUBA Account
+            Your Chiuba Account
           </Text>
 
           {account?.provider ? (
@@ -95,7 +95,7 @@ export function LinkedAccountsScreen({
                   {account.accountNumber}
                 </Text>
                 <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>
-                  Share this to receive money into CHiUBA
+                  Share this to receive money into Chiuba
                 </Text>
               </View>
               <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
@@ -106,7 +106,7 @@ export function LinkedAccountsScreen({
               style={{ borderWidth: 1, borderColor: tokens.border, backgroundColor: tokens.card }}
             >
               <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
-                Complete identity verification to get your dedicated CHiUBA account number.
+                Complete identity verification to get your dedicated Chiuba account number.
               </Text>
             </View>
           )}
@@ -124,7 +124,7 @@ export function LinkedAccountsScreen({
             Recent Withdrawal Accounts
           </Text>
           <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 16 }]}>
-            For your safety, CHiUBA verifies your bank details fresh every time you withdraw — accounts aren't saved for one-tap reuse.
+            For your safety, Chiuba verifies your bank details fresh every time you withdraw — accounts aren't saved for one-tap reuse.
           </Text>
 
           {recentAccounts.length === 0 ? (

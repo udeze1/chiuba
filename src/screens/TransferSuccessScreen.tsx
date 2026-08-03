@@ -35,7 +35,7 @@ export function TransferSuccessScreen({
           <DetailRow label="Recipient" value={accountName} tokens={tokens} />
           <DetailRow
             label="Transfer Type"
-            value={type === "chiuba" ? "CHiUBA Transfer" : "Bank Transfer"}
+            value={type === "chiuba" ? "Chiuba Transfer" : "Bank Transfer"}
             tokens={tokens}
           />
           <DetailRow label="Reference" value={reference} tokens={tokens} />
@@ -60,7 +60,7 @@ export function TransferSuccessScreen({
           activeOpacity={0.7}
           onPress={() =>
             navigation.navigate("Receipt", {
-              transactionType: type === "chiuba" ? "CHiUBA Transfer" : "Bank Transfer",
+              transactionType: type === "chiuba" ? "Chiuba Transfer" : "Bank Transfer",
               amount: formattedAmount,
               isCredit: false,
               status: "successful",
@@ -69,7 +69,7 @@ export function TransferSuccessScreen({
               iconColor: "#07B33B",
               fields: [
                 { label: "Recipient", value: accountName },
-                { label: "Transfer type", value: type === "chiuba" ? "CHiUBA Transfer" : "Bank Transfer" },
+                { label: "Transfer type", value: type === "chiuba" ? "Chiuba Transfer" : "Bank Transfer" },
                 { label: "Amount sent", value: formattedAmount },
                 { label: "Fee", value: "₦0.00", valueColor: "#07B33B" },
               ],

@@ -21,7 +21,7 @@ export function QuickActions() {
   const actions: Action[] = [
     {
       icon: "send",
-      label: "To CHiUBA",
+      label: "To Chiuba",
       iconColor: tokens.primary,
       onPress: () => navigation.navigate("ChiubaTransfer", {}),
     },

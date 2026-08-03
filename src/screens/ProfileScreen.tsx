@@ -302,7 +302,7 @@ export function ProfileScreen() {
             icon="settings-outline"
             title="Preferences"
             subtitle="Language, currency"
-            onPress={() => Alert.alert("Coming Soon", "Language and currency preferences aren't available yet — CHiUBA currently supports English and Naira only.")}
+            onPress={() => Alert.alert("Coming Soon", "Language and currency preferences aren't available yet — Chiuba currently supports English and Naira only.")}
           />
         </View>
 
@@ -328,13 +328,29 @@ export function ProfileScreen() {
           />
           <SettingsItem
             icon="document-text-outline"
-            title="Terms & Conditions"
-            onPress={() => Alert.alert("Not Yet Published", "CHiUBA's Terms & Conditions aren't published in-app yet. Contact Support if you need a copy.")}
+            title="Terms of Service"
+            onPress={() => navigation.navigate("LegalDocument", { doc: "terms" })}
           />
           <SettingsItem
             icon="lock-closed-outline"
             title="Privacy Policy"
-            onPress={() => Alert.alert("Not Yet Published", "CHiUBA's Privacy Policy isn't published in-app yet. Contact Support if you need a copy.")}
+            onPress={() => navigation.navigate("LegalDocument", { doc: "privacy" })}
+          />
+          <SettingsItem
+            icon="people-outline"
+            title="Group Savings Terms"
+            onPress={() => navigation.navigate("LegalDocument", { doc: "group-savings" })}
+          />
+          <SettingsItem
+            icon="shield-checkmark-outline"
+            title="Your Rights"
+            subtitle="Consumer rights, plain and simple"
+            onPress={() => navigation.navigate("LegalDocument", { doc: "consumer-rights" })}
+          />
+          <SettingsItem
+            icon="information-circle-outline"
+            title="Cookie Policy"
+            onPress={() => navigation.navigate("LegalDocument", { doc: "cookies" })}
           />
         </View>
 

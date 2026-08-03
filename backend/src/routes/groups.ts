@@ -1011,7 +1011,7 @@ router.post("/:groupId/leave", async (req, res) => {
 
     if (member.role === "leader") {
       if (group.status !== "forming" && group.status !== "active") {
-        res.status(400).json({ error: "This group has no active rotation to leave — contact CHiUBA support." });
+        res.status(400).json({ error: "This group has no active rotation to leave — contact Chiuba support." });
         return;
       }
 
@@ -1163,7 +1163,7 @@ router.post("/:groupId/dissolve", async (req, res) => {
     }
     if (group.status !== "forming") {
       res.status(400).json({
-        error: "This group has active contributions and can't be dissolved from the app. Contact CHiUBA support to close it down safely.",
+        error: "This group has active contributions and can't be dissolved from the app. Contact Chiuba support to close it down safely.",
       });
       return;
     }
@@ -1341,7 +1341,7 @@ router.post("/:groupId/invite", blockIfInvitationsDisabled, async (req, res) => 
       .single();
 
     if (!invitee) {
-      res.status(404).json({ error: "No CHiUBA user found with that phone number" });
+      res.status(404).json({ error: "No Chiuba user found with that phone number" });
       return;
     }
 
@@ -1451,7 +1451,7 @@ router.get("/invite/:code/preview", async (req, res) => {
       .eq("status", "active")
       .maybeSingle();
 
-    let leaderName = "CHiUBA group leader";
+    let leaderName = "Chiuba group leader";
     let leaderAvatarUrl: string | null = null;
     if (leaderMember) {
       const { data: leaderProfile } = await supabase
@@ -1519,7 +1519,7 @@ router.get("/invites/mine", blockIfInvitationsDisabled, async (req, res) => {
         return {
           id: invite.id,
           groupId: invite.group_id,
-          groupName: group?.name ?? "A CHiUBA group",
+          groupName: group?.name ?? "A Chiuba group",
           location: group?.location ?? "",
           contributionAmount: group?.contribution_amount ?? 0,
           frequency: group?.contribution_frequency ?? "",
@@ -1768,7 +1768,7 @@ router.get("/:groupId/join-requests", async (req, res) => {
       requests: (requests ?? []).map(r => ({
         memberId: r.id,
         userId: r.user_id,
-        fullName: profileById.get(r.user_id)?.full_name ?? "A CHiUBA user",
+        fullName: profileById.get(r.user_id)?.full_name ?? "A Chiuba user",
         avatarUrl: profileById.get(r.user_id)?.profile_image_url ?? null,
         requestedAt: r.created_at,
       })),
@@ -2062,7 +2062,7 @@ router.get("/mine", async (req, res) => {
           groupId: m.group_id,
           role: m.role,
           membershipStatus: m.status,
-          name: g?.name ?? "CHiUBA group",
+          name: g?.name ?? "Chiuba group",
           status: g?.status ?? "unknown",
           contributionAmount: g?.contribution_amount ?? 0,
           frequency: g?.contribution_frequency ?? "",
@@ -2209,7 +2209,7 @@ router.get("/:groupId/public-preview", async (req, res) => {
       members: (members ?? []).map(m => ({
         userId: m.user_id,
         role: m.role,
-        fullName: profileByUserId.get(m.user_id)?.full_name ?? "CHiUBA member",
+        fullName: profileByUserId.get(m.user_id)?.full_name ?? "Chiuba member",
         avatarUrl: profileByUserId.get(m.user_id)?.profile_image_url ?? null,
         contributionsMade: m.total_contributions_made ?? 0,
       })),
@@ -2274,7 +2274,7 @@ router.get("/:groupId/schedule", async (req, res) => {
         dueDate: c.due_date,
         graceEndsAt: c.grace_ends_at,
         payoutRecipientUserId: c.payout_recipient_user_id,
-        payoutRecipientName: c.payout_recipient_user_id ? (nameByUserId.get(c.payout_recipient_user_id) ?? "CHiUBA member") : null,
+        payoutRecipientName: c.payout_recipient_user_id ? (nameByUserId.get(c.payout_recipient_user_id) ?? "Chiuba member") : null,
         payoutPosition: c.payout_position,
         status: c.status,
         isCurrentUser: c.payout_recipient_user_id === req.userId,
@@ -2351,7 +2351,7 @@ router.get("/:groupId/follow-ups", async (req, res) => {
         return {
           memberId: m.id,
           userId: m.user_id,
-          name: profile?.full_name ?? "CHiUBA member",
+          name: profile?.full_name ?? "Chiuba member",
           avatarUrl: profile?.profile_image_url ?? null,
           phoneNumber: profile?.phone_number ?? null,
           consecutiveMissed: m.consecutive_missed_cycles,
@@ -2604,7 +2604,7 @@ router.get("/:groupId", async (req, res) => {
       },
       members: (members ?? []).map(m => ({
         ...m,
-        fullName: profileByUserId.get(m.user_id)?.full_name ?? "CHiUBA member",
+        fullName: profileByUserId.get(m.user_id)?.full_name ?? "Chiuba member",
         avatarUrl: profileByUserId.get(m.user_id)?.profile_image_url ?? null,
         outstandingEfDebt: outstandingByUser.get(m.user_id) ?? 0,
       })),

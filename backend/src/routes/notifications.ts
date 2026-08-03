@@ -217,8 +217,16 @@ const ALL_CATEGORIES: NotificationCategory[] = [
   "promotions", "account_verification", "support_updates",
 ];
 
-// GET /notifications/preferences — one row per category, defaulted true
-// unless every gated channel has an explicit disabling override.
+// Marketing categories are opt-IN under NDPA — the only category this
+// applies to is `promotions` (see docs/legal/CONSENT_LANGUAGE.md, Section 4).
+// Every other category is essential/transactional and stays opt-out, as it
+// already was.
+const MARKETING_CATEGORIES: NotificationCategory[] = ["promotions"];
+
+// GET /notifications/preferences — non-marketing categories default true
+// unless every gated channel has an explicit disabling override; marketing
+// categories default false unless every gated channel has an explicit
+// enabling override.
 router.get("/preferences", async (req, res) => {
   try {
     const { data, error } = await supabase
@@ -228,17 +236,20 @@ router.get("/preferences", async (req, res) => {
       .in("channel", PREFERENCE_GATED_CHANNELS);
     if (error) throw error;
 
-    const disabledCategories = new Set<string>();
-    for (const category of ALL_CATEGORIES) {
-      const rowsForCategory = (data ?? []).filter(r => r.category === category);
-      const allGatedChannelsDisabled =
-        PREFERENCE_GATED_CHANNELS.length > 0 &&
-        PREFERENCE_GATED_CHANNELS.every(ch => rowsForCategory.some(r => r.channel === ch && r.enabled === false));
-      if (allGatedChannelsDisabled) disabledCategories.add(category);
-    }
-
     const preferences = Object.fromEntries(
-      ALL_CATEGORIES.map(c => [c, !disabledCategories.has(c)])
+      ALL_CATEGORIES.map(category => {
+        const rowsForCategory = (data ?? []).filter(r => r.category === category);
+        if (MARKETING_CATEGORIES.includes(category)) {
+          const allGatedChannelsEnabled =
+            PREFERENCE_GATED_CHANNELS.length > 0 &&
+            PREFERENCE_GATED_CHANNELS.every(ch => rowsForCategory.some(r => r.channel === ch && r.enabled === true));
+          return [category, allGatedChannelsEnabled];
+        }
+        const allGatedChannelsDisabled =
+          PREFERENCE_GATED_CHANNELS.length > 0 &&
+          PREFERENCE_GATED_CHANNELS.every(ch => rowsForCategory.some(r => r.channel === ch && r.enabled === false));
+        return [category, !allGatedChannelsDisabled];
+      })
     );
 
     res.json({ success: true, preferences });
@@ -259,10 +270,16 @@ router.patch("/preferences", async (req, res) => {
     return;
   }
 
+  // Marketing categories are opt-in (default off) — writing an override row
+  // is how the user records wanting them, not how they decline them. Every
+  // other category stays opt-out (default on), unchanged from before.
+  const isMarketing = MARKETING_CATEGORIES.includes(category as NotificationCategory);
+  const revertToDefault = isMarketing ? !enabled : enabled;
+
   try {
-    if (enabled) {
+    if (revertToDefault) {
       // Reverting to the default is "no override row" — simpler than
-      // writing enabled:true rows that would need cleaning up later.
+      // writing rows that would need cleaning up later.
       const { error } = await supabase
         .from("notification_preferences")
         .delete()
@@ -272,7 +289,7 @@ router.patch("/preferences", async (req, res) => {
       if (error) throw error;
     } else {
       const rows = PREFERENCE_GATED_CHANNELS.map(channel => ({
-        user_id: req.userId, category, channel, enabled: false, updated_at: new Date().toISOString(),
+        user_id: req.userId, category, channel, enabled, updated_at: new Date().toISOString(),
       }));
       const { error } = await supabase
         .from("notification_preferences")

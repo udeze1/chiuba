@@ -137,7 +137,15 @@ export function JoinGroupScreen({
 
             <TouchableOpacity className="flex-row items-start" onPress={() => setAgreeTerms(!agreeTerms)} activeOpacity={0.7}>
               <Checkbox checked={agreeTerms} tokens={tokens} />
-              <Text style={[typography.body, { marginLeft: 12, flex: 1, color: tokens.textPrimary }]}>I agree to the Group Saving terms and conditions</Text>
+              <Text style={[typography.body, { marginLeft: 12, flex: 1, color: tokens.textPrimary }]}>
+                I agree to the{" "}
+                <Text
+                  style={{ color: tokens.primary, fontWeight: "600" }}
+                  onPress={() => navigation.navigate("LegalDocument", { doc: "group-savings" })}
+                >
+                  Group Savings Terms
+                </Text>
+              </Text>
             </TouchableOpacity>
           </View>
         </View>

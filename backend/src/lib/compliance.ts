@@ -63,7 +63,11 @@ export async function recordConsents(input: ConsentInput): Promise<void> {
 
   if (error) {
     console.error("[COMPLIANCE] Failed to record consents:", { userId, error: error.message });
-    return;
+    // Thrown, not swallowed — a caller that needs consent recording to
+    // actually succeed (e.g. account creation) must be able to detect this
+    // failure. The one pre-existing caller already wraps this call in
+    // .catch(), so this is not a behavior change for it.
+    throw new Error(`Failed to record consents: ${error.message}`);
   }
 
   // Audit log — consent grant is a compliance event

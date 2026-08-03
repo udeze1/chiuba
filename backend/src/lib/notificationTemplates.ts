@@ -34,7 +34,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "MM-12": { copy: "Your {biller_name} payment didn’t complete, so your ₦{amount} is back in your wallet.", variables: ["biller_name", "amount"] },
   "MM-13": { copy: "Your {biller_name} payment is taking a little longer. We’re on it, and your money is safe.", variables: ["biller_name"] },
   "MM-14": { copy: "Your balance is ₦{balance} — your next contribution of ₦{amount} is due {date}. Top up whenever works for you.", variables: ["balance", "amount", "date"] },
-  "MM-15": { copy: "That’s your first move on CHiUBA — ₦{amount}, done cleanly.", variables: ["amount"] },
+  "MM-15": { copy: "That’s your first move on Chiuba — ₦{amount}, done cleanly.", variables: ["amount"] },
   "MM-16": { copy: "₦{amount} just came in — your biggest deposit yet.", variables: ["amount"] },
   "MM-17": { copy: "Your data usually runs low around this time — a quick top-up now means no interruptions later.", variables: [] },
   "MM-18": { copy: "Your {month} at a glance: ₦{total_in} in, ₦{total_out} out, ₦{net} saved — steady work.", variables: ["month", "total_in", "total_out", "net"] },
@@ -45,7 +45,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "MM-25": { copy: "Your scheduled ₦{amount} payment to {biller_name} went through, right on time.", variables: ["amount", "biller_name"] },
   "MM-26": { copy: "Your scheduled ₦{amount} payment to {biller_name} didn’t quite make it — top up and we’ll retry it for you.", variables: ["amount", "biller_name"] },
   "MM-27": { copy: "Your {biller_name} payment of ₦{amount} didn’t go through. Nothing left your wallet — try again whenever you’re ready.", variables: ["biller_name", "amount"] },
-  "MM-28": { copy: "That’s your first transfer on CHiUBA — ₦{amount} to {recipient_name}, sent cleanly.", variables: ["amount", "recipient_name"] },
+  "MM-28": { copy: "That’s your first transfer on Chiuba — ₦{amount} to {recipient_name}, sent cleanly.", variables: ["amount", "recipient_name"] },
 
   // ── B · Group Savings & Belonging (GS) ───────────────────────────────────
   "GS-01": { copy: "{group_name} is live — you built this. Invite your circle to join.", variables: ["group_name"] },
@@ -108,7 +108,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "IG-08": { copy: "Your trust standing just moved to {band} — your history here is paying off.", variables: ["band"] },
   "IG-09": { copy: "A few things to tidy up to keep your standing strong — small, steady contributions do the most.", variables: [] },
   "IG-10": { copy: "{count} on-time contributions in a row — that’s a real streak.", variables: ["count"] },
-  "IG-11": { copy: "You just completed your first full savings cycle on CHiUBA. That’s proof this works for you.", variables: [] },
+  "IG-11": { copy: "You just completed your first full savings cycle on Chiuba. That’s proof this works for you.", variables: [] },
 
   // ── D · Safety & Reassurance (SR) ────────────────────────────────────────
   "SR-05": { copy: "We’ve paused your account for review. Your money is safe, and you can reach us anytime to ask about it.", variables: [] },
@@ -134,29 +134,29 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "SC-09": { copy: "Your ticket #{ticket_id} is taking a bit longer than usual — you haven’t been forgotten. Expect an update by {date}.", variables: ["ticket_id", "date"] },
 
   // ── F · Reliability & Trust — system-level (RT) ──────────────────────────
-  "RT-01": { copy: "CHiUBA is undergoing scheduled maintenance until {time}. Some features may be temporarily unavailable.", variables: ["time"] },
+  "RT-01": { copy: "Chiuba is undergoing scheduled maintenance until {time}. Some features may be temporarily unavailable.", variables: ["time"] },
   "RT-02": { copy: "We’re aware of an issue affecting {feature} and are working on it. We’ll update everyone once it’s resolved.", variables: ["feature"] },
 
   // ── G · Relationship & Lifecycle (RL) ────────────────────────────────────
-  "RL-01": { copy: "Welcome to CHiUBA, {first_name}. Your money, your groups, your community — all in one place.", variables: ["first_name"] },
+  "RL-01": { copy: "Welcome to Chiuba, {first_name}. Your money, your groups, your community — all in one place.", variables: ["first_name"] },
   "RL-02": { copy: "Finish verifying your account to unlock transfers, group savings, and higher limits — it only takes a few minutes.", variables: [] },
   "RL-03": { copy: "We haven’t seen you in a while, {first_name}. Your wallet and groups are exactly as you left them, whenever you’re ready.", variables: ["first_name"] },
-  "RL-04": { copy: "It’s been {milestone_label} since you joined CHiUBA — here’s to the next one.", variables: ["milestone_label"] },
+  "RL-04": { copy: "It’s been {milestone_label} since you joined Chiuba — here’s to the next one.", variables: ["milestone_label"] },
   "RL-05": { copy: "Based on your savings history, you’re eligible for the Emergency Fund if you ever need it.", variables: [] },
   "RL-06": { copy: "We’re reviewing your Emergency Fund request now — we’ll update you as soon as we can.", variables: [] },
   "RL-07": { copy: "{referred_name} just made their first contribution after joining through you. Thank you for bringing them in.", variables: ["referred_name"] },
-  "RL-10": { copy: "There’s something new on CHiUBA: {feature_name}. Here’s what it does.", variables: ["feature_name"] },
+  "RL-10": { copy: "There’s something new on Chiuba: {feature_name}. Here’s what it does.", variables: ["feature_name"] },
   "RL-11": { copy: "We’ve updated our terms. Here’s what’s changing and what it means for you.", variables: [] },
-  "RL-12": { copy: "Happy birthday, {first_name}! Wishing you a year as good as your CHiUBA journey has been.", variables: ["first_name"] },
+  "RL-12": { copy: "Happy birthday, {first_name}! Wishing you a year as good as your Chiuba journey has been.", variables: ["first_name"] },
 
   // ── H · Savings Goals, Rewards & Referrals (RW) ──────────────────────────
   "RW-01": { copy: "You’re {percent}% of the way to your {goal_name} goal — ₦{amount} to go.", variables: ["percent", "goal_name", "amount"] },
   "RW-02": { copy: "You just hit your {goal_name} goal — ₦{amount} saved, exactly as planned.", variables: ["goal_name", "amount"] },
   "RW-03": { copy: "Your {goal_name} goal is set — ₦{amount} by {date}. Let’s get there.", variables: ["goal_name", "amount", "date"] },
   "RW-04": { copy: "Your invitation to {invitee_name} is on its way.", variables: ["invitee_name"] },
-  "RW-05": { copy: "You just earned ₦{amount} for bringing {referred_name} to CHiUBA. Thank you for spreading the word.", variables: ["amount", "referred_name"] },
+  "RW-05": { copy: "You just earned ₦{amount} for bringing {referred_name} to Chiuba. Thank you for spreading the word.", variables: ["amount", "referred_name"] },
   "RW-06": { copy: "You earned ₦{amount} cashback on your {biller_name} payment.", variables: ["amount", "biller_name"] },
-  "RW-07": { copy: "You just earned {reward_name} — a thank-you for sticking with CHiUBA.", variables: ["reward_name"] },
+  "RW-07": { copy: "You just earned {reward_name} — a thank-you for sticking with Chiuba.", variables: ["reward_name"] },
 };
 
 // Sanity check, run at import time — 137 total (131 frozen + GS-43 +

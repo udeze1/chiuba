@@ -36,5 +36,5 @@ export type OtpMessageOptions = {
 };
 
 export function buildOtpMessage({ code, expiryMinutes }: OtpMessageOptions): string {
-  return `Your CHiUBA verification code is ${code}. It expires in ${expiryMinutes} minutes. Never share this code with anyone - not even CHiUBA staff.`;
+  return `Your Chiuba verification code is ${code}. It expires in ${expiryMinutes} minutes. Never share this code with anyone - not even Chiuba staff.`;
 }

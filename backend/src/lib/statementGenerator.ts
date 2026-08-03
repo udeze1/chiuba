@@ -35,7 +35,7 @@ async function buildPdf(params: {
     doc.on("end", () => resolve(Buffer.concat(chunks)));
     doc.on("error", reject);
 
-    doc.fillColor("#07B33B").fontSize(20).font("Helvetica-Bold").text("CHiUBA", { continued: false });
+    doc.fillColor("#07B33B").fontSize(20).font("Helvetica-Bold").text("Chiuba", { continued: false });
     doc.fillColor("#1F2937").fontSize(14).font("Helvetica-Bold").text("Account Statement", { paragraphGap: 8 });
     doc.fontSize(10).font("Helvetica").fillColor("#6B7280");
     doc.text(`Account Holder: ${params.fullName}`);
@@ -136,7 +136,7 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
   const fileBuffer = request.format === "pdf"
     ? await buildPdf({
         accountNumber: account.account_number,
-        fullName: profile?.full_name ?? "CHiUBA User",
+        fullName: profile?.full_name ?? "Chiuba User",
         address: request.include_address ? (profile?.address ?? null) : null,
         balance: request.include_balance ? account.balance : null,
         periodLabel,

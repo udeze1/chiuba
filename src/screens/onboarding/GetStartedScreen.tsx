@@ -43,7 +43,7 @@ export function GetStartedScreen({
       });
       navigation.navigate("VerifyNumber", { phoneNumber: e164Phone });
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't reach CHiUBA. Check your connection and try again.";
+      const message = err instanceof ApiError ? err.message : "Couldn't reach Chiuba. Check your connection and try again.";
       Alert.alert("Couldn't send code", message);
     } finally {
       setSending(false);

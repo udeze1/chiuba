@@ -14,8 +14,8 @@ async function pickImage(source: AvatarPickSource): Promise<ImagePicker.ImagePic
   if (!permission.granted) {
     throw new AvatarUploadError(
       source === "camera"
-        ? "Camera access is off for CHiUBA. Enable it in your device Settings to take a photo."
-        : "Photo library access is off for CHiUBA. Enable it in your device Settings to choose a photo."
+        ? "Camera access is off for Chiuba. Enable it in your device Settings to take a photo."
+        : "Photo library access is off for Chiuba. Enable it in your device Settings to choose a photo."
     );
   }
 

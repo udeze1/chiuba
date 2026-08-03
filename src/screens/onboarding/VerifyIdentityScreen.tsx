@@ -29,9 +29,11 @@ export function VerifyIdentityScreen({
   const [nin, setNin] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [agreedToTerms, setAgreedToTerms] = useState(false);
 
   const currentValue = activeTab === "BVN" ? bvn : nin;
   const isValid = currentValue.replace(/\D/g, "").length === 11;
+  const canContinue = isValid && agreedToTerms;
 
   function handleInput(text: string) {
     const digits = text.replace(/\D/g, "").slice(0, 11);
@@ -41,7 +43,7 @@ export function VerifyIdentityScreen({
   }
 
   async function handleContinue() {
-    if (!isValid || submitting) return;
+    if (!canContinue || submitting) return;
     setSubmitting(true);
     setError("");
     try {
@@ -57,6 +59,7 @@ export function VerifyIdentityScreen({
           value: currentValue,
           phoneNumber,
           email: syntheticEmail(phoneNumber),
+          consents: { policyVersion: "1.0.0" },
         },
       });
 
@@ -170,11 +173,49 @@ export function VerifyIdentityScreen({
 
         <View className="px-6 pb-8">
           <TouchableOpacity
+            className="flex-row items-start mb-5"
+            activeOpacity={0.7}
+            onPress={() => setAgreedToTerms((prev) => !prev)}
+          >
+            <View
+              className="items-center justify-center"
+              style={{
+                width: 22,
+                height: 22,
+                borderRadius: 6,
+                borderWidth: 2,
+                borderColor: agreedToTerms ? tokens.primary : tokens.border,
+                backgroundColor: agreedToTerms ? tokens.primary : "transparent",
+                marginTop: 2,
+              }}
+            >
+              {agreedToTerms ? <Ionicons name="checkmark" size={16} color={tokens.onPrimary} /> : null}
+            </View>
+            <Text style={[typography.secondaryBody, { color: tokens.textPrimary, marginLeft: 10, flex: 1 }]}>
+              I have read and agree to Chiuba's{" "}
+              <Text
+                style={{ color: tokens.primary, fontWeight: "600" }}
+                onPress={() => navigation.navigate("LegalDocument", { doc: "terms" })}
+              >
+                Terms of Service
+              </Text>{" "}
+              and{" "}
+              <Text
+                style={{ color: tokens.primary, fontWeight: "600" }}
+                onPress={() => navigation.navigate("LegalDocument", { doc: "privacy" })}
+              >
+                Privacy Policy
+              </Text>
+              .
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
             className="rounded-full py-5 items-center"
             style={{
-              backgroundColor: isValid ? tokens.primary : tokens.disabled,
+              backgroundColor: canContinue ? tokens.primary : tokens.disabled,
               opacity: submitting ? 0.7 : 1,
-              ...(isValid
+              ...(canContinue
                 ? {
                     shadowColor: tokens.primary,
                     shadowOpacity: 0.4,
@@ -185,14 +226,14 @@ export function VerifyIdentityScreen({
                 : {}),
             }}
             onPress={handleContinue}
-            activeOpacity={isValid ? 0.8 : 1}
-            disabled={!isValid || submitting}
+            activeOpacity={canContinue ? 0.8 : 1}
+            disabled={!canContinue || submitting}
           >
             {submitting ? (
               <ActivityIndicator color={tokens.onPrimary} />
             ) : (
               <Text
-                style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
+                style={[typography.button, { color: canContinue ? tokens.onPrimary : tokens.textSecondary }]}
               >
                 Continue
               </Text>

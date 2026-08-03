@@ -89,9 +89,9 @@ function displayMessage(band: TrustBand, trend: ScoreTrend): string {
   const messages: Record<TrustBand, Record<ScoreTrend, string>> = {
     emerging:  { improving: "You're building trust. Keep going.", stable: "You're getting started.", declining: "Complete your first transactions to build trust." },
     known:     { improving: "Your trust is growing steadily.", stable: "You're a recognized member.", declining: "Stay consistent to maintain your standing." },
-    trusted:   { improving: "Your reliability is earning you more access.", stable: "You're a trusted member of CHiUBA.", declining: "A few hiccups — stay consistent to hold your position." },
+    trusted:   { improving: "Your reliability is earning you more access.", stable: "You're a trusted member of Chiuba.", declining: "A few hiccups — stay consistent to hold your position." },
     respected: { improving: "You're approaching the highest trust level.", stable: "You're a respected and reliable user.", declining: "Your record speaks for itself — keep it clean." },
-    elder:     { improving: "You've earned the highest trust in CHiUBA.", stable: "You're an Elder — your word carries weight.", declining: "Even Elders have rough patches. Your history protects you." },
+    elder:     { improving: "You've earned the highest trust in Chiuba.", stable: "You're an Elder — your word carries weight.", declining: "Even Elders have rough patches. Your history protects you." },
   };
   return messages[band][trend];
 }

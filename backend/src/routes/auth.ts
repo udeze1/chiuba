@@ -238,6 +238,44 @@ router.post("/verify-identity", async (req, res) => {
     }
     const { userId, accountNumber, referralCode } = accountResult;
 
+    // Legal consent — required before this account can be treated as
+    // registered, not a best-effort side effect. Placed immediately after
+    // account creation succeeds (recordConsents() needs a real userId) and
+    // before every other side effect below, so a failure here has the
+    // smallest possible blast radius. If it fails, revoke the just-created
+    // auth user so this account can never be logged into without a consent
+    // record on file — the same guarantee createUserAccount()'s own
+    // rollback above relies on, and the same "access revoked is the
+    // guarantee that matters, log the rest for investigation" posture this
+    // codebase already uses in DELETE /auth/account's PII-scrub failure
+    // handling. This does not clean up the profiles/accounts/kyc rows the
+    // onboarding RPC already committed — there is no cascade delete from
+    // auth.users to those tables (confirmed against the live schema), and
+    // building one is a larger change than this fix calls for. Expected to
+    // be rare (the RPC just succeeded, so the database is reachable); any
+    // occurrence needs human investigation, which the log below is for.
+    const consents = req.body?.consents as { policyVersion?: string; deviceId?: string } | undefined;
+    try {
+      await recordConsents({
+        userId,
+        policyVersion: consents?.policyVersion ?? "1.0.0",
+        ipAddress: req.ip ?? undefined,
+        deviceId: consents?.deviceId ?? undefined,
+        // Marketing consent is never bundled with required legal consent —
+        // it defaults false here and is opted into separately, later, from
+        // Settings → Notifications.
+        marketingCommunications: false,
+      });
+    } catch (consentError) {
+      await supabase.auth.admin.deleteUser(userId);
+      console.error("[AUDIT FAILURE] Account created but consent recording failed — requires investigation:", {
+        userId,
+        error: (consentError as Error).message,
+      });
+      res.status(500).json({ error: "We couldn't complete your registration. Please try again." });
+      return;
+    }
+
     // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
     // fails verification; an invalid/unknown code is silently ignored.
     linkReferralOnSignup(userId, phoneNumber, referredByCode).catch(err =>

@@ -1044,7 +1044,7 @@ router.post("/groups/create-seeded", async (req, res) => {
   try {
     const { data: leader } = await supabase.from("profiles").select("user_id").eq("user_id", leaderUserId).maybeSingle();
     if (!leader) {
-      res.status(404).json({ error: "No CHiUBA user found for leaderUserId" });
+      res.status(404).json({ error: "No Chiuba user found for leaderUserId" });
       return;
     }
 

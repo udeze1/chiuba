@@ -26,7 +26,7 @@ export type StatementEntry = {
   createdAt: string;
 };
 
-const CHANNEL = "CHiUBA Mobile App";
+const CHANNEL = "Chiuba Mobile App";
 
 function classifyCategory(transactionType: string | null): StatementCategory {
   switch (transactionType) {

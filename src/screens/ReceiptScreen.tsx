@@ -34,7 +34,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
 
   const handleShare = async () => {
     const fieldLines = fields.map((f) => `${f.label}: ${f.value}`).join("\n");
-    const message = `CHiUBA Receipt\n\n${transactionType}\nAmount: ${amount}\nStatus: ${statusConfig.label}\n\n${fieldLines}\n\nReference: ${reference}\n${timestamp}`;
+    const message = `Chiuba Receipt\n\n${transactionType}\nAmount: ${amount}\nStatus: ${statusConfig.label}\n\n${fieldLines}\n\nReference: ${reference}\n${timestamp}`;
     try {
       await Share.share({ message });
     } catch {}
@@ -234,7 +234,7 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
                 <Ionicons name="shield-checkmark" size={11} color={tokens.onPrimary} />
               </View>
               <Text style={[typography.smallLabel, { fontSize: 12, color: tokens.primary }]}>
-                CHiUBA · Secured & Verified
+                Chiuba · Secured & Verified
               </Text>
             </View>
           </View>

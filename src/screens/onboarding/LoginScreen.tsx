@@ -69,7 +69,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
       if (!session) return; // no saved session on this device — fall back to the PIN pad
 
       const result = await LocalAuthentication.authenticateAsync({
-        promptMessage: "Log in to CHiUBA",
+        promptMessage: "Log in to Chiuba",
         fallbackLabel: "Use PIN",
         cancelLabel: "Cancel",
         disableDeviceFallback: false,

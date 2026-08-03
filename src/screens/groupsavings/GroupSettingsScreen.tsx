@@ -247,7 +247,7 @@ export function GroupSettingsScreen({
     if (!group.invite_code) return;
     try {
       await Share.share({
-        message: `Join "${group.name}" on CHiUBA: ${buildGroupInviteLink(group.invite_code)}`,
+        message: `Join "${group.name}" on Chiuba: ${buildGroupInviteLink(group.invite_code)}`,
       });
     } catch {
       // User cancelled the share sheet — nothing to do
@@ -316,7 +316,7 @@ export function GroupSettingsScreen({
     if (isActive) {
       Alert.alert(
         "Can't dissolve from the app",
-        "This group has active contributions. Contact CHiUBA support to close it down safely."
+        "This group has active contributions. Contact Chiuba support to close it down safely."
       );
       return;
     }

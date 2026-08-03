@@ -44,7 +44,7 @@ export function ReferralScreen({ navigation }: RootStackScreenProps<"Referral">)
   async function handleShare() {
     try {
       await Share.share({
-        message: `Join me on CHiUBA — sign up with my link and let's save together: ${referralLink}`,
+        message: `Join me on Chiuba — sign up with my link and let's save together: ${referralLink}`,
       });
     } catch {
       // User cancelled the share sheet — nothing to do
@@ -94,7 +94,7 @@ export function ReferralScreen({ navigation }: RootStackScreenProps<"Referral">)
                 <Ionicons name="gift-outline" size={26} color={tokens.onPrimary} />
               </View>
               <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary, marginBottom: 6, textAlign: "center" }]}>
-                Invite friends to CHiUBA
+                Invite friends to Chiuba
               </Text>
               <Text style={[typography.secondaryBody, { color: tokens.textSecondary, textAlign: "center", marginBottom: 20 }]}>
                 Share your link — every friend who joins helps grow the community.

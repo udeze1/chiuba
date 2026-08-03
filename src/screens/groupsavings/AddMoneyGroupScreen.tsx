@@ -158,7 +158,7 @@ export function AddMoneyGroupScreen({
         ) : (
           <>
             <View style={{ backgroundColor: tokens.primary, borderRadius: 20, padding: 20, marginBottom: 16 }}>
-              <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.8 }]}>CHiUBA Wallet Balance</Text>
+              <Text style={[typography.label, { color: tokens.onPrimary, opacity: 0.8 }]}>Chiuba Wallet Balance</Text>
               <Text style={[typography.display, { fontSize: 36, lineHeight: 40, color: tokens.onPrimary, marginTop: 4 }]}>
                 ₦{walletBalance.toLocaleString()}
               </Text>

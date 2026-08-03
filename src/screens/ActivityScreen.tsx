@@ -158,7 +158,7 @@ function EmptyState({ reason, onRetry, onClearFilters, tokens }: { reason: Empty
     "none-ever": { icon: "receipt-outline", title: "No transactions yet", body: "Once you send, receive, or pay for something, it'll show up here." },
     "no-results": { icon: "filter-outline", title: "No matching transactions", body: "Try a different category, status, or time range.", action: { label: "Clear filters", onPress: onClearFilters } },
     network: { icon: "cloud-offline-outline", title: "No internet connection", body: "Check your connection and try again.", action: { label: "Try Again", onPress: onRetry } },
-    server: { icon: "server-outline", title: "CHiUBA is having trouble", body: "Our servers are temporarily unavailable. Please try again shortly.", action: { label: "Try Again", onPress: onRetry } },
+    server: { icon: "server-outline", title: "Chiuba is having trouble", body: "Our servers are temporarily unavailable. Please try again shortly.", action: { label: "Try Again", onPress: onRetry } },
   };
   if (!reason) return null;
   const c = config[reason];

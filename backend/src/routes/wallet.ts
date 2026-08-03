@@ -127,7 +127,7 @@ router.get("/resolve-recipient", async (req, res) => {
       .maybeSingle();
 
     if (!account || account.account_status !== "active") {
-      res.status(404).json({ success: false, error: "No CHiUBA account found for this number" });
+      res.status(404).json({ success: false, error: "No Chiuba account found for this number" });
       return;
     }
 
@@ -144,7 +144,7 @@ router.get("/resolve-recipient", async (req, res) => {
 
     res.json({
       success: true,
-      accountName: profile?.full_name ?? "CHiUBA member",
+      accountName: profile?.full_name ?? "Chiuba member",
       profileImageUrl: profile?.profile_image_url ?? null,
     });
   } catch (err: unknown) {
@@ -224,7 +224,7 @@ router.get("/recent-recipients", async (req, res) => {
       const profile = ownerId ? profileByOwnerId.get(ownerId) : undefined;
       return {
         accountNumber: accNum,
-        name: profile?.full_name ?? "CHiUBA member",
+        name: profile?.full_name ?? "Chiuba member",
         profileImageUrl: profile?.profile_image_url ?? null,
       };
     });
@@ -581,7 +581,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
       metadata: { format: request.format },
     });
 
-    const filename = `CHiUBA-Statement-${request.start_date}-to-${request.end_date}.${request.format}`;
+    const filename = `Chiuba-Statement-${request.start_date}-to-${request.end_date}.${request.format}`;
     res.setHeader("Content-Type", request.format === "pdf" ? "application/pdf" : "text/csv");
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(decrypted);

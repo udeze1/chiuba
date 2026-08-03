@@ -38,7 +38,7 @@ export function TransactionDetailsScreen({ navigation, route }: RootStackScreenP
 
   const receiptText = () => {
     const lines = fields.map((f) => `${f.label}: ${f.value}`).join("\n");
-    return `CHiUBA Transaction\n\n${visual.title}\n${isCredit ? "+" : "-"}${formatNaira(amount)}\nStatus: ${statusVisual.label}\n\n${lines}`;
+    return `Chiuba Transaction\n\n${visual.title}\n${isCredit ? "+" : "-"}${formatNaira(amount)}\nStatus: ${statusVisual.label}\n\n${lines}`;
   };
 
   const handleShare = async () => {
@@ -52,7 +52,7 @@ export function TransactionDetailsScreen({ navigation, route }: RootStackScreenP
     try {
       const html = `
         <html><body style="font-family: -apple-system, sans-serif; padding: 24px;">
-          <h2 style="color:#07B33B;">CHiUBA Transaction Receipt</h2>
+          <h2 style="color:#07B33B;">Chiuba Transaction Receipt</h2>
           <p style="font-size:22px; font-weight:700; color:${isCredit ? "#07B33B" : "#1F2937"};">
             ${isCredit ? "+" : "-"}${formatNaira(amount)}
           </p>

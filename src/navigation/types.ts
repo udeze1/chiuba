@@ -1,6 +1,7 @@
 import type { NativeStackScreenProps } from "@react-navigation/native-stack";
 import type { BottomTabScreenProps } from "@react-navigation/bottom-tabs";
 import type { CompositeScreenProps, NavigatorScreenParams } from "@react-navigation/native";
+import type { LegalDocKey } from "../content/legal";
 
 export type StatementCategoryKey =
   | "all" | "transfers" | "group_savings" | "bills_utilities" | "airtime_data"
@@ -17,6 +18,7 @@ export type TabParamList = {
 export type RootStackParamList = {
   Welcome: undefined;
   Login: undefined;
+  LegalDocument: { doc: LegalDocKey };
   GetStarted: undefined;
   VerifyNumber: { phoneNumber: string };
   VerifyIdentity: { phoneNumber: string };

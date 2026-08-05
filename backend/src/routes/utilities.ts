@@ -9,7 +9,7 @@ import { enforceRules } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
 import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
-import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
@@ -119,7 +119,23 @@ export async function executeUtilityPayment(params: {
       await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
     } catch (reversalErr) {
       console.error("CRITICAL: utility debit succeeded but reversal failed", { transactionId, userId, amount, error: reversalErr });
-      await supabase.from("transactions").update({ status: "failed", metadata: { requiresManualReview: true } }).eq("id", transactionId);
+      // Real defect found on re-audit (2026-08-05), approved fix: two issues
+      // in this single update. (1) It omitted manualReviewReason from
+      // transactions.metadata — recordOutcome below carries it into
+      // operational_outcomes, but strandedTransactionRecovery.ts's own
+      // scheduled job queries transactions.metadata for exactly this key,
+      // so it could never actually find a stranded row this branch
+      // produces. (2) A jsonb column update replaces the whole value, not a
+      // merge — writing a bare {requiresManualReview:true} object wiped out
+      // this transaction's original metadata (account_id among it), and
+      // strandedTransactionRecovery.ts needs account_id to know which
+      // account to credit. Both fixed by fetching and spreading the
+      // existing metadata first.
+      const { data: strandedTx } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
+      await supabase.from("transactions").update({
+        status: "failed",
+        metadata: { ...(strandedTx?.metadata as Record<string, unknown> ?? {}), requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" },
+      }).eq("id", transactionId);
       await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" });
     }
     throw new Error("Payment provider failed. Your funds have been reversed.");
@@ -228,7 +244,7 @@ async function holdUtilityPaymentForReview(params: {
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
 router.post("/airtime", blockDuringMaintenance, async (req, res) => {
-  const { phone, amount, network, idempotencyKey } = req.body;
+  const { phone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!phone || !amount || !network) {
     res.status(400).json({ error: "phone, amount, and network are required" });
@@ -243,10 +259,13 @@ router.post("/airtime", blockDuringMaintenance, async (req, res) => {
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "utilities.airtime", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This purchase was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "purchase");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -297,7 +316,8 @@ router.post("/airtime", blockDuringMaintenance, async (req, res) => {
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This purchase was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "purchase");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -392,7 +412,7 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
 router.post("/data", blockDuringMaintenance, async (req, res) => {
-  const { phone, planCode, planName, amount, network, idempotencyKey } = req.body;
+  const { phone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!phone || !planCode || !amount || !network) {
     res.status(400).json({ error: "phone, planCode, amount, and network are required" });
@@ -407,10 +427,13 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "utilities.data", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This purchase was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "purchase");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -462,7 +485,8 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This purchase was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "purchase");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -513,7 +537,7 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
 // Body: { billType, customerId, amount, customerName? }
 // billType: "electricity" | "cable_tv" | "water" | "internet"
 router.post("/bill", blockDuringMaintenance, async (req, res) => {
-  const { billType, customerId, amount, customerName, idempotencyKey } = req.body;
+  const { billType, customerId, amount, customerName, idempotencyKey: clientIdempotencyKey } = req.body;
 
   const validBillTypes = ["electricity", "cable_tv", "water", "internet", "betting"];
   if (!billType || !customerId || !amount) {
@@ -529,10 +553,13 @@ router.post("/bill", blockDuringMaintenance, async (req, res) => {
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "utilities.bill", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This payment was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "payment");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -585,7 +612,8 @@ router.post("/bill", blockDuringMaintenance, async (req, res) => {
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This payment was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "payment");
+      res.status(statusCode).json(body);
       return;
     }
 

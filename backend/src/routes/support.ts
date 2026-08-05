@@ -5,7 +5,8 @@ import { requireAdmin } from "../middleware/auth";
 import { logAdminAction, hasPermission } from "../lib/security";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
-import { creditAccount } from "../lib/ledger";
+import { chargePlatformExpense } from "../lib/ledger";
+import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { insertIdempotentTransaction } from "../lib/idempotency";
 import { getUserAccount } from "../lib/groupAccounts";
 import {
@@ -999,8 +1000,8 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
     // previously only relabeled chargeback_cases.status — it never actually
     // credited anyone. Confirmed live before this change: 0 "refund"
     // transactions ever created by this endpoint. Fixed using the already-
-    // provisioned `refund` transaction type and the same creditAccount()
-    // primitive every other money-in path uses — no new ledger mechanism.
+    // provisioned `refund` transaction type, funded from chiuba_operating
+    // via chargePlatformExpense() rather than a one-sided credit.
     if (resolution === "refunded" && chargeback.transaction_id && chargeback.amount) {
       const { data: disputedTx } = await supabase
         .from("transactions")
@@ -1013,8 +1014,15 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
 
       if (refundOwnerId && refundAccount) {
         const refundTransactionId = uuidv4();
+        // Deterministic key — a chargeback case can only ever be resolved
+        // once (the status guard above already rejects a second resolve
+        // call), but the case's own id is still the natural idempotency key
+        // for the money movement itself: closes the race window between
+        // that read and this insert, the same class the status check alone
+        // can't close.
+        const refundIdempotencyKey = `chargeback-refund-${caseId}`;
         try {
-          await insertIdempotentTransaction({
+          const refundTxInsert = await insertIdempotentTransaction({
             id: refundTransactionId,
             reference: `REF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
             transaction_type: "refund",
@@ -1022,32 +1030,63 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
             total_amount: chargeback.amount,
             currency: "NGN",
             initiated_by: req.userId,
+            idempotency_key: refundIdempotencyKey,
             metadata: { chargebackCaseId: caseId, originalTransactionId: chargeback.transaction_id, notes },
           });
-          await creditAccount({
-            accountId: refundAccount.id,
-            transactionId: refundTransactionId,
-            amount: chargeback.amount,
-            description: `Chargeback refund: ${notes}`,
-            referenceId: chargeback.transaction_id,
-            referenceType: "chargeback_refund",
-          });
+          const resolvedRefundTransactionId = refundTxInsert.transaction.transactionId;
+          let alreadyCredited = false;
+          if (refundTxInsert.isReplay) {
+            // The refund transaction row already exists from another
+            // concurrent resolve call — but that alone doesn't prove the
+            // credit posted (insertIdempotentTransaction and
+            // chargePlatformExpense are two separate calls; a prior attempt
+            // could have created the row then failed the credit, and
+            // chargeback_cases.status was already committed 'refunded'
+            // above with no way to re-enter this route afterward — so this
+            // is the only chance to notice and finish an interrupted credit).
+            const { data: existingEntry } = await supabase
+              .from("ledger_entries")
+              .select("id")
+              .eq("transaction_id", resolvedRefundTransactionId)
+              .limit(1)
+              .maybeSingle();
+            alreadyCredited = !!existingEntry;
+          }
 
-          // No recordOutcome() call here, deliberately — this is the same
-          // class of admin-driven credit as feeReversal.ts's fee reversal,
-          // which also doesn't call it. OperationType has no "refund" value,
-          // and neither of its closest fits (deposit/transfer) honestly
-          // describes an admin-issued chargeback refund.
-          await emitEvent({
-            eventType: "chargeback_resolved",
-            aggregateId: refundOwnerId,
-            aggregateType: "user",
-            payload: { chargebackCaseId: caseId },
-            amount: chargeback.amount,
-            transactionId: refundTransactionId,
-            initiatedBy: req.userId,
-            source: "support",
-          });
+          if (alreadyCredited) {
+            console.warn("[support/chargeback-resolve] refund already processed (concurrent resolve) — skipping duplicate credit", { caseId });
+          } else {
+            // Funded FROM chiuba_operating, not a one-sided credit from
+            // nowhere — a refund is a real business expense. Atomic (debit
+            // operating + credit the refunded user, one RPC); the operating
+            // debit is deliberately allowed to go negative — see
+            // docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
+            const operatingAccount = await getChiubaOperatingAccount();
+            if (!operatingAccount) throw new Error("chiuba_operating account not found");
+            await chargePlatformExpense({
+              operatingAccountId: operatingAccount.id,
+              recipientAccountId: refundAccount.id,
+              transactionId: resolvedRefundTransactionId,
+              amount: chargeback.amount,
+              description: `Chargeback refund: ${notes}`,
+            });
+
+            // No recordOutcome() call here, deliberately — this is the same
+            // class of admin-driven credit as feeReversal.ts's fee reversal,
+            // which also doesn't call it. OperationType has no "refund" value,
+            // and neither of its closest fits (deposit/transfer) honestly
+            // describes an admin-issued chargeback refund.
+            await emitEvent({
+              eventType: "chargeback_resolved",
+              aggregateId: refundOwnerId,
+              aggregateType: "user",
+              payload: { chargebackCaseId: caseId },
+              amount: chargeback.amount,
+              transactionId: resolvedRefundTransactionId,
+              initiatedBy: req.userId,
+              source: "support",
+            });
+          }
         } catch (refundErr) {
           // Never let a refund-crediting failure block the resolve response
           // itself — the case status change (already committed above) and

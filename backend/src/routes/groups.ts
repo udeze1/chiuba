@@ -2,7 +2,9 @@ import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { creditAccountsSplit } from "../lib/ledger";
+import { creditAccountsSplit, chargePlatformFee } from "../lib/ledger";
+import { calculateFee } from "../lib/fees";
+import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { triggerGroupHealth } from "../lib/groupHealth";
@@ -10,7 +12,7 @@ import { triggerGroupBehavior } from "../lib/groupBehavior";
 import { enforceRules, rankPayoutOrder } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
-import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { generateCycleSchedule, openCycle, awardMilestone } from "../lib/groupCycles";
 import { classifyContributionTiming } from "../lib/groupCalendar";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
@@ -261,17 +263,20 @@ router.post("/join", async (req, res) => {
 // ─── POST /groups/contribute ──────────────────────────────────────────────────
 // Member contributes to their group's pool. Amount must exactly match contribution_amount.
 router.post("/contribute", blockDuringMaintenance, async (req, res) => {
-  const { groupId, amount, idempotencyKey } = req.body;
+  const { groupId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "groupId and valid amount are required" });
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "groups.contribute", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This contribution was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "contribution");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -323,8 +328,21 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       res.status(404).json({ error: "Your active wallet not found" });
       return;
     }
-    if (userAccount.balance < amount) {
-      res.status(400).json({ error: "Insufficient funds" });
+
+    // Platform fee (Fee Engine) — same single-decision-layer pattern as
+    // wallet.ts's external-transfer fee. The fee is charged ON TOP of the
+    // contribution (total debit = amount + feeAmount); the full contribution
+    // amount still flows through the untouched 97/3 pool/EF split below. No
+    // active 'contribution' fee_rules row means ₦0 and this route behaves
+    // exactly as it always has.
+    const { feeAmount, ruleId: feeRuleId } = await calculateFee("contribution", amount);
+
+    if (userAccount.balance < amount + feeAmount) {
+      res.status(400).json({
+        error: feeAmount > 0
+          ? `Insufficient funds — this contribution has a ₦${feeAmount.toLocaleString()} platform fee (total ₦${(amount + feeAmount).toLocaleString()})`
+          : "Insufficient funds",
+      });
       return;
     }
 
@@ -350,11 +368,58 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
 
     const { data: cycleContribution } = await supabase
       .from("group_cycle_contributions")
-      .select("id, status")
+      .select("id, status, transaction_id")
       .eq("group_id", groupId)
       .eq("cycle_number", currentCycle)
       .eq("member_id", member.id)
       .maybeSingle();
+
+    // ── Duplicate-contribution protection (friendly rejection layer) ──────────
+    // A member can pay each cycle exactly once. A second attempt is always an
+    // accident (double-tap, retry, confusion) — it is REJECTED, never silently
+    // converted into an advance payment: an advance payment is a deliberate
+    // financial intention, and inventing one from a duplicate request would
+    // violate §13 (no hidden financial behavior). The idempotency key already
+    // guards retries of the SAME request; this guards a genuinely new second
+    // request for a cycle that's already paid or already being paid.
+    if (cycleContribution) {
+      const PAID_STATUSES = ["paid_early", "paid_on_time", "paid_late", "recovered"];
+      if (PAID_STATUSES.includes(cycleContribution.status)) {
+        res.status(409).json({
+          error: `You've already contributed for cycle ${currentCycle} of ${group.name}. Your next contribution opens with the next cycle.`,
+          alreadyContributed: true,
+        });
+        return;
+      }
+      // transaction_id set while still pending/missed = another attempt is
+      // in flight (the atomic claim below), OR a prior attempt crashed. A
+      // crashed attempt's transaction ends up 'failed' (the catch below
+      // records that before re-throwing) — release its stale claim so the
+      // member isn't locked out of retrying. Anything not failed is either
+      // genuinely in flight (pending) or a paid cycle whose status write was
+      // lost — both mean "do not take money again now."
+      if (cycleContribution.transaction_id) {
+        const { data: claimTx } = await supabase
+          .from("transactions")
+          .select("id, status")
+          .eq("id", cycleContribution.transaction_id)
+          .maybeSingle();
+        if (claimTx && claimTx.status === "failed") {
+          await supabase
+            .from("group_cycle_contributions")
+            .update({ transaction_id: null, updated_at: new Date().toISOString() })
+            .eq("id", cycleContribution.id)
+            .eq("transaction_id", claimTx.id);
+          cycleContribution.transaction_id = null;
+        } else {
+          res.status(409).json({
+            error: "This cycle's contribution is already being processed. Give it a moment, then check your group's history.",
+            alreadyContributed: true,
+          });
+          return;
+        }
+      }
+    }
 
     // Timing classification against the real schedule — replaces the old
     // hardcoded "always on time" behavior. Delegated to groupCalendar.ts
@@ -424,8 +489,37 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This contribution was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "contribution");
+      res.status(statusCode).json(body);
       return;
+    }
+
+    // ── Duplicate-contribution protection (atomic claim layer) ────────────────
+    // The friendly rejection above is a read-then-check — two truly
+    // simultaneous requests can both pass it. This single conditional UPDATE
+    // is the real referee: it claims the cycle record (transaction_id, which
+    // is NULL until someone pays) for THIS transaction, and Postgres
+    // guarantees only one concurrent request's UPDATE can match
+    // `transaction_id IS NULL`. The loser matches zero rows and is rejected
+    // before any money moves. Groups predating the cycle schedule have no
+    // cycle record to claim (same fallback the timing classification above
+    // already makes) — for them the idempotency key remains the only guard.
+    if (cycleContribution) {
+      const { data: claimedRows, error: claimError } = await supabase
+        .from("group_cycle_contributions")
+        .update({ transaction_id: transactionId, updated_at: now.toISOString() })
+        .eq("id", cycleContribution.id)
+        .is("transaction_id", null)
+        .in("status", ["pending", "missed"])
+        .select("id");
+      if (claimError || !claimedRows || claimedRows.length === 0) {
+        await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+        res.status(409).json({
+          error: `You've already contributed for cycle ${currentCycle} of ${group.name} — this second payment was not taken.`,
+          alreadyContributed: true,
+        });
+        return;
+      }
     }
 
     // 2. Atomic split transfer: user wallet → group pool (97%) + emergency fund (3%)
@@ -450,6 +544,15 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       });
     } catch (err) {
       await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      // Release this transaction's duplicate-protection claim so the member
+      // can retry — conditional on the claim still being ours, never blind.
+      if (cycleContribution) {
+        await supabase
+          .from("group_cycle_contributions")
+          .update({ transaction_id: null, updated_at: new Date().toISOString() })
+          .eq("id", cycleContribution.id)
+          .eq("transaction_id", transactionId);
+      }
       await emitEvent({
         eventType: "contribution_failed",
         aggregateId: groupId,
@@ -491,6 +594,43 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
         total_contributions_made: (group.total_contributions_made ?? 0) + 1,
       }).eq("id", groupId),
     ]);
+
+    // Platform fee — a separate transaction from the contribution itself,
+    // posted only once the contribution is confirmed successful (a fee is
+    // never charged for a failed contribution, and a fee-posting failure
+    // never rolls back the contribution that already succeeded). Routed
+    // atomically into chiuba_operating (debit payer + credit operating, one
+    // RPC — see ledger.ts's chargePlatformFee) instead of a one-sided debit
+    // — analytics still counts 'fee' transactions as platform revenue
+    // unchanged, this just gives that revenue a real ledger home too.
+    let feeBalanceAfter = result.senderBalanceAfter;
+    if (feeAmount > 0) {
+      const feeTransactionId = uuidv4();
+      try {
+        const operatingAccount = await getChiubaOperatingAccount();
+        if (!operatingAccount) throw new Error("chiuba_operating account not found");
+        await supabase.from("transactions").insert({
+          id: feeTransactionId,
+          reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+          transaction_type: "fee",
+          status: "success",
+          total_amount: feeAmount,
+          currency: "NGN",
+          initiated_by: req.userId,
+          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "contribution_fee", group_id: groupId },
+        });
+        const feeLedgerResult = await chargePlatformFee({
+          payerAccountId: userAccount.id,
+          operatingAccountId: operatingAccount.id,
+          transactionId: feeTransactionId,
+          amount: feeAmount,
+          description: `Platform fee for contribution to ${group.name}`,
+        });
+        feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
+      } catch (feeErr) {
+        console.error("[groups/contribute] fee charge failed after successful contribution", { transactionId, feeAmount, error: feeErr });
+      }
+    }
 
     // Streak badge — this group's cycle-based on-time streak crossing a new
     // multiple of 5. Same floor-crossing convention as metrics.ts's IG-10
@@ -658,9 +798,11 @@ router.post("/contribute", blockDuringMaintenance, async (req, res) => {
       transactionId,
       reference,
       amount,
+      platformFee: feeAmount,
+      totalCharged: amount + feeAmount,
       groupName: group.name,
       contributionStatus,
-      newWalletBalance: result.senderBalanceAfter,
+      newWalletBalance: feeBalanceAfter,
       groupPoolBalance: result.poolBalanceAfter,
       message: "Contribution successful",
     });
@@ -2025,6 +2167,26 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
   }
 });
 
+// ─── GET /groups/contribution-fee ────────────────────────────────────────────
+// Read-only fee preview for the contribution screen — the member must see the
+// exact platform fee BEFORE paying (§13: no hidden financial behavior). Reads
+// the same calculateFee() the POST /contribute route charges with, so the
+// preview can never drift from the real charge. Registered before GET
+// /:groupId for the same param-route-ordering reason as /mine and /discover.
+router.get("/contribution-fee", async (req, res) => {
+  const amount = Number(req.query.amount);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    res.status(400).json({ error: "A valid amount is required" });
+    return;
+  }
+  try {
+    const { feeAmount } = await calculateFee("contribution", amount);
+    res.json({ success: true, amount, feeAmount, totalCharge: amount + feeAmount });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute fee" });
+  }
+});
+
 // ─── GET /groups/mine ─────────────────────────────────────────────────────────
 // The caller's own active/forming group memberships — resolves "which group
 // am I in" for the frontend instead of a hardcoded groupId. Registered
@@ -2511,13 +2673,14 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
 // Member-initiated only, never automatic — settling Emergency Fund debt
 // early, before it would otherwise be deducted from a future payout.
 router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, async (req, res) => {
-  const { debtId, amount, idempotencyKey } = req.body;
+  const { debtId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!debtId || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "debtId and a valid amount are required" });
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "groups.emergencyFundRepay", userId: req.userId });
   const result = await voluntarilyRepayDebt({ userId: req.userId, debtId, amount, idempotencyKey });
 
   if (!result.ok) {

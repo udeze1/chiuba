@@ -32,6 +32,7 @@ import { runUsagePrediction } from "./usagePrediction";
 import { runKycIncompleteReminders } from "./kycReminder";
 import { runScheduledPayments } from "./scheduledPayments";
 import { runBirthdayTracking } from "./birthdayTracking";
+import { recoverStrandedTransactions } from "./strandedTransactionRecovery";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -337,6 +338,14 @@ const JOBS: JobDef[] = [
     description: "Notification Roadmap Feature 6/9: MM-25/MM-26 — executes due scheduled airtime top-ups through the same primitives POST /utilities/airtime uses",
     timeoutMs:   5 * 60 * 1000,
     run:         () => runScheduledPayments(),
+  },
+  {
+    name:        "stranded_transaction_recovery",
+    schedule:    "*/30 * * * *",     // every 30 minutes — a rare, narrow edge case (debit succeeded, provider failed, the automatic reversal ALSO failed); no urgency benefit to a tighter cadence, and running later gives a transient DB error room to have resolved
+    timezone:    "Africa/Lagos",
+    description: "Financial Integrity Audit (2026-08-05), §6: deterministic, idempotent recovery for withdrawal/airtime/data/bill transactions stuck at status='failed' with metadata.requiresManualReview after a compensating credit itself failed — a state the generic admin reversal tool structurally can't reach (status != 'success')",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => recoverStrandedTransactions(),
   },
   {
     name:        "birthday_tracking",

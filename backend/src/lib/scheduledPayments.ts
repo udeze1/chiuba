@@ -139,8 +139,12 @@ async function executeOne(payment: {
     return failScheduled((err as Error).message);
   }
   if (txInsert.isReplay) {
+    // Same status-aware reconciliation as the early replay branch above —
+    // this row existing doesn't mean the purchase succeeded.
     await supabase.from("scheduled_payments").update({
-      status: "executed", transaction_id: txInsert.transaction.transactionId, executed_at: new Date().toISOString(),
+      status: txInsert.transaction.status === "success" ? "executed" : "failed",
+      transaction_id: txInsert.transaction.transactionId,
+      executed_at: new Date().toISOString(),
     }).eq("id", payment.id);
     return;
   }

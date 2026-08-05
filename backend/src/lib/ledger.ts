@@ -79,6 +79,104 @@ export async function debitAccount(params: WriteLedgerParams): Promise<LedgerRes
   };
 }
 
+// Charges a platform fee — debits the payer, credits chiuba_operating,
+// atomically (process_platform_fee_charge). See platformAccounts.ts /
+// docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md for why chiuba_operating exists.
+export type PlatformFeeChargeParams = {
+  payerAccountId: string;
+  operatingAccountId: string;
+  transactionId: string;
+  amount: number;
+  description?: string;
+};
+export type PlatformFeeChargeResult = {
+  payerBalanceBefore: number;
+  payerBalanceAfter: number;
+  operatingBalanceBefore: number;
+  operatingBalanceAfter: number;
+};
+export async function chargePlatformFee(params: PlatformFeeChargeParams): Promise<PlatformFeeChargeResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_platform_fee_charge", {
+    p_payer_account_id: params.payerAccountId,
+    p_operating_account_id: params.operatingAccountId,
+    p_transaction_id: params.transactionId,
+    p_amount: params.amount,
+    p_description: params.description ?? "Platform fee",
+  });
+  if (error) {
+    if (error.message?.includes("Insufficient funds")) throw new Error("Insufficient funds");
+    throw new Error(`Platform fee charge failed: ${error.message}`);
+  }
+  if (!data || data.length === 0) throw new Error("Platform fee charge returned no result");
+  const row = data[0];
+  return {
+    payerBalanceBefore: row.payer_balance_before,
+    payerBalanceAfter: row.payer_balance_after,
+    operatingBalanceBefore: row.operating_balance_before,
+    operatingBalanceAfter: row.operating_balance_after,
+  };
+}
+
+// Reverses a previously-charged fee — the exact mirror of chargePlatformFee:
+// credits the payer back, debits chiuba_operating back (allowed to go
+// negative — see process_platform_fee_reversal).
+export async function reversePlatformFeeCharge(params: PlatformFeeChargeParams): Promise<PlatformFeeChargeResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_platform_fee_reversal", {
+    p_payer_account_id: params.payerAccountId,
+    p_operating_account_id: params.operatingAccountId,
+    p_transaction_id: params.transactionId,
+    p_amount: params.amount,
+    p_description: params.description ?? "Platform fee reversal",
+  });
+  if (error) throw new Error(`Platform fee reversal failed: ${error.message}`);
+  if (!data || data.length === 0) throw new Error("Platform fee reversal returned no result");
+  const row = data[0];
+  return {
+    payerBalanceBefore: row.payer_balance_before,
+    payerBalanceAfter: row.payer_balance_after,
+    operatingBalanceBefore: row.operating_balance_before,
+    operatingBalanceAfter: row.operating_balance_after,
+  };
+}
+
+// Funds a real user credit (referral reward, chargeback refund) FROM
+// chiuba_operating instead of creating a one-sided credit from nowhere.
+// Debits chiuba_operating (allowed to go negative — see process_platform_expense).
+export type PlatformExpenseParams = {
+  operatingAccountId: string;
+  recipientAccountId: string;
+  transactionId: string;
+  amount: number;
+  description?: string;
+};
+export type PlatformExpenseResult = {
+  operatingBalanceBefore: number;
+  operatingBalanceAfter: number;
+  recipientBalanceBefore: number;
+  recipientBalanceAfter: number;
+};
+export async function chargePlatformExpense(params: PlatformExpenseParams): Promise<PlatformExpenseResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("process_platform_expense", {
+    p_operating_account_id: params.operatingAccountId,
+    p_recipient_account_id: params.recipientAccountId,
+    p_transaction_id: params.transactionId,
+    p_amount: params.amount,
+    p_description: params.description ?? "Platform expense",
+  });
+  if (error) throw new Error(`Platform expense failed: ${error.message}`);
+  if (!data || data.length === 0) throw new Error("Platform expense returned no result");
+  const row = data[0];
+  return {
+    operatingBalanceBefore: row.operating_balance_before,
+    operatingBalanceAfter: row.operating_balance_after,
+    recipientBalanceBefore: row.recipient_balance_before,
+    recipientBalanceAfter: row.recipient_balance_after,
+  };
+}
+
 export type TransferLedgerParams = {
   senderAccountId: string;
   recipientAccountId: string;

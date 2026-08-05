@@ -70,6 +70,20 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
+      // Real defect found on re-audit (2026-08-05): this unconditionally
+      // reported ok:true regardless of the replayed row's real status. This
+      // job's own caller treats ok:true as "executed" and never retries that
+      // cycle again — but the row is inserted 'pending' below and only
+      // flipped to 'success' after the payout RPC completes; a crash/throw
+      // in between (the RPC is atomic, so it either fully lands or never
+      // touches the ledger at all) leaves it stuck 'pending' forever, and
+      // this branch was permanently reporting that non-payout as done,
+      // silently skipping the member's entire rotation payout for good.
+      // ok:false here lets the existing "not yet payable, retried
+      // automatically on the next run" fallback do exactly what it's for.
+      if (replay.status !== "success") {
+        return { ok: false, httpStatus: 409, error: `A previous payout attempt for this cycle is still ${replay.status} — no funds were moved yet` };
+      }
       return { ok: true, idempotentReplay: true, transactionId: replay.transactionId, reference: replay.reference, amount: 0 };
     }
 
@@ -278,6 +292,9 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       return { ok: false, httpStatus: 500, error: "Failed to create payout transaction" };
     }
     if (txInsert.isReplay) {
+      if (txInsert.transaction.status !== "success") {
+        return { ok: false, httpStatus: 409, error: `A previous payout attempt for this cycle is still ${txInsert.transaction.status} — no funds were moved yet` };
+      }
       return {
         ok: true, idempotentReplay: true,
         transactionId: txInsert.transaction.transactionId,
@@ -877,9 +894,17 @@ export async function runAutomaticGroupPayouts(): Promise<{ success: boolean; er
         // to absorb.
       }
 
+      // Deterministic idempotency key — this job re-scans every active group
+      // on every run; a crash/retry (or two overlapping runs, however
+      // unlikely given the scheduler's single-active-run lock) must never
+      // pay the same group's same cycle twice. group+cycle uniquely
+      // identifies "this payout" regardless of who the effective recipient
+      // ends up being (early-access/default promotion can change the
+      // recipient without changing which payout this is).
       const result = await executeGroupPayout({
         groupId: group.id,
         recipientUserId: effectiveRecipientUserId,
+        idempotencyKey: `group-payout-${group.id}-cycle-${currentCycle}`,
         initiatedBy: null,
         promotionContext: promotionReason
           ? { originalScheduledUserId, reason: promotionReason }

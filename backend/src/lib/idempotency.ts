@@ -1,3 +1,4 @@
+import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 
 // transactions.idempotency_key has carried a UNIQUE constraint since it was
@@ -66,4 +67,81 @@ export async function insertIdempotentTransaction(
   }
 
   throw new Error(error?.message ?? "Failed to create transaction record");
+}
+
+// ── Rollout plumbing for a future mandatory-idempotency requirement ─────────
+//
+// Deliberately NOT enforced yet — the mobile app doesn't send a key on every
+// money-movement call today, and rejecting those requests now would break
+// it. This is the safer staged rollout: keep accepting a client key exactly
+// as before (unchanged behavior), but when one is missing, generate a
+// server-side key instead of leaving idempotency_key null, and log the gap
+// so there's a real, queryable signal for how often the client omits one —
+// the evidence needed before flipping this to a hard requirement once a
+// versioned/public API surface exists. A server-generated key is prefixed
+// distinctly (`srv-`) so a future audit can always tell a client-originated
+// key apart from one this function invented.
+//
+// A generated key does not, by itself, protect against a genuine double-tap
+// (two separate requests each get their own fresh generated key) — it never
+// pretends to. What it buys today is: every transaction row consistently
+// carries a non-null idempotency_key, and real visibility into adoption.
+export function resolveIdempotencyKey(params: {
+  clientKey: string | null | undefined;
+  route: string;
+  userId?: string;
+}): string {
+  const { clientKey, route, userId } = params;
+  if (clientKey) return clientKey;
+
+  const generated = `srv-${uuidv4()}`;
+  console.warn(`[IDEMPOTENCY] missing client idempotency key on ${route} — generated server-side`, { route, userId, generatedKey: generated });
+  return generated;
+}
+
+// ── Replay response shaping ──────────────────────────────────────────────
+//
+// Real defect found on re-audit (2026-08-05): every idempotent-replay branch
+// across wallet/utilities/groups unconditionally responded `success: true,
+// "already processed"` the moment a matching transaction row was found —
+// without ever looking at that row's actual status. A transaction genuinely
+// left `failed` (provider declined, ledger RPC threw) or still `pending`
+// (request crashed between the insert and the money movement) would tell a
+// legitimately retrying client "already processed" — a false success on a
+// purchase/transfer/withdrawal/contribution that either never happened or
+// hasn't happened yet. This is the one shared place that now decides what a
+// replay actually means, so every route reports the same real outcome
+// instead of assuming the first attempt succeeded.
+export type IdempotentReplayResponse = {
+  statusCode: number;
+  body: {
+    success: boolean;
+    transactionId: string;
+    reference: string | null;
+    status: string;
+    message: string;
+    idempotentReplay: true;
+    requiresRetry?: boolean;
+  };
+};
+
+export function describeIdempotentReplay(replay: IdempotentReplay, operationLabel: string): IdempotentReplayResponse {
+  if (replay.status === "success" || replay.status === "reversed") {
+    return {
+      statusCode: 200,
+      body: { success: true, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} was already processed.`, idempotentReplay: true },
+    };
+  }
+  if (replay.status === "failed") {
+    return {
+      statusCode: 200,
+      body: { success: false, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} was already attempted and did not succeed — please submit it again as a new request.`, idempotentReplay: true, requiresRetry: true },
+    };
+  }
+  // pending / processing — the original attempt hasn't resolved yet; not a
+  // confirmed success or failure, so don't claim either.
+  return {
+    statusCode: 202,
+    body: { success: true, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} is still processing — please wait a moment before retrying.`, idempotentReplay: true },
+  };
 }

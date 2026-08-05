@@ -1,5 +1,7 @@
 import { supabase } from "./supabase";
 import { writeAuditLog } from "./compliance";
+import { creditAccount, debitAccount } from "./ledger";
+import { getMfbMirrorAccount } from "./platformAccounts";
 
 // ── Layer 12 — Treasury & Liquidity Engine ────────────────────────────────────
 //
@@ -137,6 +139,43 @@ export async function recordLiquidityEvent(params: {
     .from("treasury_accounts")
     .update({ balance: account.balance + (isCredit ? amount : -amount) })
     .eq("id", account.id);
+
+  // mfb_mirror — CHiUBA's internal, ledger-backed (hash-chained, immutable)
+  // mirror of the real external balance at VFD, for reconciliation only (see
+  // docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md). Only real external cash
+  // movement should move it — exactly the same events that move the "float"
+  // treasury_accounts row above, so scoped to accountType === "float" only
+  // (reserve/settlement are separate, still-unfunded internal concepts, not
+  // real external cash). Best-effort: a failure here must never break the
+  // real money movement or the treasury_accounts write above, which have
+  // already succeeded by this point.
+  if (accountType === "float") {
+    try {
+      // ledger_entries.transaction_id is a real foreign key into
+      // transactions — every real triggerLiquidityEvent() call site passes
+      // the actual money movement's own transaction id as referenceId
+      // (confirmed: webhooks.ts, wallet.ts, utilities.ts, admin.ts all do),
+      // so that's what the mirror entry must be posted against — a freshly
+      // generated uuid here would violate the FK, since no transactions row
+      // exists for it. No referenceId means no real transaction to
+      // attribute the mirror movement to, so it's skipped rather than
+      // guessed.
+      const mirror = referenceId ? await getMfbMirrorAccount() : null;
+      if (mirror) {
+        const write = isCredit ? creditAccount : debitAccount;
+        await write({
+          accountId: mirror.id,
+          transactionId: referenceId!,
+          amount,
+          description: `MFB balance mirror: ${eventType}`,
+          referenceId: referenceId,
+          referenceType: referenceType ?? "liquidity_event",
+        });
+      }
+    } catch (mirrorErr) {
+      console.error("[TREASURY] mfb_mirror update failed:", (mirrorErr as Error).message, { eventType, amount });
+    }
+  }
 }
 
 export function triggerLiquidityEvent(params: Parameters<typeof recordLiquidityEvent>[0]): void {

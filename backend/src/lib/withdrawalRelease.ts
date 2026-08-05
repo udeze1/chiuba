@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { creditAccount, debitAccount } from "./ledger";
+import { creditAccount, debitAccount, chargePlatformFee } from "./ledger";
+import { getChiubaOperatingAccount } from "./platformAccounts";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
 import { recordOutcome } from "./outcomes";
@@ -125,7 +126,12 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
       // debit to reverse. See that route's comment for the full explanation.
     } catch (reversalErr) {
       console.error("CRITICAL: released withdrawal debit succeeded but reversal failed", { transactionId, userId: tx.initiated_by, amount, error: reversalErr });
-      await supabase.from("transactions").update({ status: "failed", metadata: { ...meta, requiresManualReview: true, reversalFailed: true } }).eq("id", transactionId);
+      // Real defect found on re-audit (2026-08-05), approved fix: this
+      // already correctly preserves the original metadata (...meta), but
+      // never wrote manualReviewReason — strandedTransactionRecovery.ts's
+      // scheduled job queries transactions.metadata for exactly that key,
+      // so it could never find a stranded row this branch produces.
+      await supabase.from("transactions").update({ status: "failed", metadata: { ...meta, requiresManualReview: true, reversalFailed: true, manualReviewReason: "reversal_failed_after_provider_failure" } }).eq("id", transactionId);
     }
     await writeAuditLog({ action: "withdrawal_manual_review_released", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { outcome: "provider_failed" } });
     return { success: false, message: "Bank transfer failed after release. Funds have been reversed." };
@@ -144,19 +150,21 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
   if (feeAmount > 0) {
     const feeTransactionId = uuidv4();
     try {
+      const operatingAccount = await getChiubaOperatingAccount();
+      if (!operatingAccount) throw new Error("chiuba_operating account not found");
       await supabase.from("transactions").insert({
         id: feeTransactionId,
         reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
         transaction_type: "fee", status: "success", total_amount: feeAmount, currency: "NGN",
         initiated_by: tx.initiated_by, metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
       });
-      const feeLedgerResult = await debitAccount({
-        accountId: account.id, transactionId: feeTransactionId, amount: feeAmount,
-        description: `Transfer fee for ${narration}`, referenceId: transactionId, referenceType: "fee",
+      const feeLedgerResult = await chargePlatformFee({
+        payerAccountId: account.id, operatingAccountId: operatingAccount.id, transactionId: feeTransactionId, amount: feeAmount,
+        description: `Transfer fee for ${narration}`,
       });
-      feeBalanceAfter = feeLedgerResult.balanceAfter;
+      feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
     } catch (feeErr) {
-      console.error("[withdrawalRelease] fee debit failed after successful release", { transactionId, feeAmount, error: feeErr });
+      console.error("[withdrawalRelease] fee charge failed after successful release", { transactionId, feeAmount, error: feeErr });
     }
   }
 

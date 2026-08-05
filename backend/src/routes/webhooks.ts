@@ -19,6 +19,8 @@ import { enforceRules } from "../lib/rules";
 import { triggerLiquidityEvent, fulfillSettlementForecastByTransaction, markForecastFailedByTransaction } from "../lib/treasury";
 import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvider";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
+import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { getSuspenseAccount } from "../lib/platformAccounts";
 
 // ── Provider webhooks — async settlement notifications ─────────────────────
 //
@@ -313,9 +315,15 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
     .maybeSingle();
 
   if (!account || !account.owner_id) {
-    // Not one of ours (or the account isn't active) — nothing to credit.
-    console.warn(`[WEBHOOK] ${provider.name}: inbound credit to unknown/inactive account ${destinationAccountNumber}`);
-    res.status(200).json({ received: true, matched: false });
+    // Real, provider-confirmed money with no resolvable CHiUBA destination
+    // (unknown account number, or a real one that's since been closed).
+    // Financial Integrity Audit finding (2026-08-05): this branch used to
+    // just log and acknowledge — real external money VFD confirms receiving
+    // had zero footprint anywhere in CHiUBA's own books. Staged into
+    // Suspense instead: a real transaction + ledger entry, so it's
+    // auditable and resolvable, instead of invisible. See
+    // admin.ts's /admin/suspense endpoints for resolution.
+    await handleUnresolvedInboundCredit(provider, event, destinationAccountNumber, amount, res);
     return;
   }
 
@@ -448,6 +456,178 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
     // downstream bug indefinitely. Reconciliation's checkTransactionStates
     // will catch a transaction left pending here on its next run.
     res.status(200).json({ received: true, error: "processing_failed" });
+  }
+}
+
+// ── Suspense staging for unresolvable inbound credits ──────────────────────
+// Financial Integrity Audit finding (2026-08-05), §3: real provider-confirmed
+// money with no resolvable CHiUBA destination previously vanished from this
+// system's own books entirely — acknowledged to the provider, never
+// recorded anywhere. This stages it into the pre-existing (previously
+// dormant) suspense account instead, as a real transaction + ledger entry,
+// so it's auditable and resolvable by an admin later (see admin.ts's
+// /admin/suspense endpoints) rather than untracked.
+//
+// Deliberately does NOT call emitEvent/emitSignal/recordOutcome — no
+// Trust/Financial Identity/Behavioral signal fires here, because the money
+// has not reached any user yet; there is no "who" to attribute a signal to,
+// and per explicit instruction a payment must only contribute to
+// intelligence once resolved to its final destination. triggerLiquidityEvent
+// DOES still fire — mfb_mirror and the treasury float counter track real
+// external cash CHiUBA now holds, which is true the moment VFD confirms it,
+// independent of whether it's been internally matched yet.
+async function handleUnresolvedInboundCredit(
+  provider: PaymentProvider,
+  event: WebhookEvent,
+  destinationAccountNumber: string,
+  amount: number,
+  res: Response
+): Promise<void> {
+  try {
+    const suspense = await getSuspenseAccount();
+    if (!suspense) {
+      console.error(`[WEBHOOK] ${provider.name}: suspense account not found — cannot stage unresolved inbound credit`);
+      res.status(200).json({ received: true, matched: false, staged: false });
+      return;
+    }
+
+    // Deterministic key on the provider's own reference — a webhook retry
+    // for the same real-world event must never stage the same money twice.
+    const idempotencyKey = `suspense-credit-${event.providerReference}`;
+    let transactionId = uuidv4();
+    const reference = `SUS-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    let alreadyStaged = false;
+
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      // Real defect found on re-audit (2026-08-05): this row is inserted
+      // with status:'success' BEFORE creditAccount() actually stages the
+      // money below — if that (or the payment_references insert just
+      // before it) throws, the outer catch responds staged:false honestly
+      // for THIS attempt, but never rolls the row back, so a webhook retry
+      // (VFD retries on anything but a clean 200) would hit this branch and
+      // report staged:true regardless — meaning real cash VFD confirms
+      // receiving could end up with no internal ledger record at all,
+      // permanently, the exact gap Suspense exists to prevent. Verify the
+      // real ledger entry exists before trusting the row.
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", replay.transactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) {
+        res.status(200).json({ received: true, matched: false, staged: true, idempotentReplay: true });
+        return;
+      }
+      // Prior attempt created the transaction row but never finished
+      // staging it — finish it now, reusing that same transaction id rather
+      // than inserting a second row under the same idempotency key.
+      transactionId = replay.transactionId;
+      alreadyStaged = true;
+    }
+
+    if (!alreadyStaged) {
+      const txInsert = await insertIdempotentTransaction({
+        id: transactionId,
+        reference,
+        transaction_type: "suspense_credit",
+        status: "success",
+        total_amount: amount,
+        currency: "NGN",
+        initiated_by: null,
+        idempotency_key: idempotencyKey,
+        metadata: {
+          destinationAccountNumber,
+          provider: provider.name,
+          providerReference: event.providerReference,
+          resolutionStatus: "pending",
+        },
+      });
+      if (txInsert.isReplay) {
+        const { data: existingEntry } = await supabase
+          .from("ledger_entries")
+          .select("id")
+          .eq("transaction_id", txInsert.transaction.transactionId)
+          .limit(1)
+          .maybeSingle();
+        if (existingEntry) {
+          res.status(200).json({ received: true, matched: false, staged: true, idempotentReplay: true });
+          return;
+        }
+        transactionId = txInsert.transaction.transactionId;
+      }
+    }
+
+    // Independent of whether the transaction row is fresh or a resumed
+    // partial retry — this insert has its own, separate failure mode (it
+    // could have thrown on a prior attempt even if the row above landed
+    // fine), so it's checked and completed on its own rather than being
+    // skipped whenever the transaction row already existed.
+    const { data: existingPaymentRef } = await supabase
+      .from("payment_references")
+      .select("id")
+      .eq("transaction_id", transactionId)
+      .limit(1)
+      .maybeSingle();
+    if (!existingPaymentRef) {
+      await supabase.from("payment_references").insert({
+        transaction_id: transactionId,
+        provider: provider.name,
+        provider_reference: event.providerReference,
+        status: "success",
+        response_payload: event.raw as Record<string, unknown>,
+      });
+    }
+
+    await creditAccount({
+      accountId: suspense.id,
+      transactionId,
+      amount,
+      description: `Unresolved inbound credit staged to suspense: ${destinationAccountNumber}`,
+      referenceType: "suspense",
+    });
+
+    triggerLiquidityEvent({ eventType: "deposit_received", amount, referenceId: transactionId, referenceType: "transaction" });
+
+    await writeAuditLog({
+      action: "inbound_credit_staged_to_suspense",
+      entityId: transactionId,
+      entityType: "transaction",
+      metadata: { provider: provider.name, destinationAccountNumber, amount, providerReference: event.providerReference },
+    });
+
+    ingestSystemEvent({
+      event_type:   "inbound_credit_staged_to_suspense",
+      source_layer: 19,
+      source_table: "transactions",
+      entity_type:  "transaction",
+      entity_id:    transactionId,
+      severity:     "medium",
+      metadata:     { provider: provider.name, destinationAccountNumber, amount },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] inbound_credit_staged_to_suspense failed:", (err as Error).message));
+
+    console.warn(`[WEBHOOK] ${provider.name}: inbound credit to unresolvable account ${destinationAccountNumber} staged to suspense (${transactionId})`);
+    res.status(200).json({ received: true, matched: false, staged: true, transactionId });
+  } catch (err: unknown) {
+    console.error(`[WEBHOOK] ${provider.name}: suspense staging failed:`, (err as Error).message);
+    // entity_id is a real uuid column — event.providerReference is a
+    // provider-issued string, not necessarily UUID-shaped (confirmed live:
+    // this exact mismatch already exists in this file's pre-existing
+    // provider_webhook_received audit log call too, silently swallowed by
+    // writeAuditLog's own try/catch — out of scope to touch here, this only
+    // fixes the new call site this pass added). providerReference still
+    // goes in metadata, so nothing is lost.
+    await writeAuditLog({
+      action: "inbound_credit_staging_failed",
+      entityType: "payment_reference",
+      metadata: { error: (err as Error).message, amount, destinationAccountNumber, providerReference: event.providerReference },
+    });
+    // Still ack 200 — same reasoning as every other catch in this file: the
+    // event was received and logged; a 5xx just makes the provider retry a
+    // downstream bug indefinitely. Real money that failed to stage here is
+    // logged clearly enough for an operator to find and stage manually.
+    res.status(200).json({ received: true, matched: false, staged: false, error: "staging_failed" });
   }
 }
 

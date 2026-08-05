@@ -39,6 +39,7 @@ export function AddMoneyGroupScreen({
   const [walletBalance, setWalletBalance] = useState(0);
   const [group, setGroup] = useState<MyGroup | null>(null);
   const [dueDate, setDueDate] = useState<string | null>(null);
+  const [platformFee, setPlatformFee] = useState(0);
   const idempotencyKey = useRef(generateIdempotencyKey());
 
   const loadData = useCallback(async () => {
@@ -53,9 +54,16 @@ export function AddMoneyGroupScreen({
       setGroup(activeGroup);
 
       if (activeGroup) {
-        const scheduleRes = await apiRequest<{ schedule: ScheduleEntry[] }>(`/groups/${activeGroup.groupId}/schedule`);
+        const [scheduleRes, feeRes] = await Promise.all([
+          apiRequest<{ schedule: ScheduleEntry[] }>(`/groups/${activeGroup.groupId}/schedule`),
+          // Same calculateFee() the backend charges with — the preview can
+          // never drift from the real charge. Fails soft to ₦0 display; the
+          // backend still charges correctly either way.
+          apiRequest<{ feeAmount: number }>(`/groups/contribution-fee?amount=${activeGroup.contributionAmount}`).catch(() => ({ feeAmount: 0 })),
+        ]);
         const currentEntry = scheduleRes.schedule.find(s => s.cycle === activeGroup.currentCycle);
         setDueDate(currentEntry?.dueDate ?? null);
+        setPlatformFee(feeRes.feeAmount);
       }
     } catch {
       // Leave group null — the empty state below handles it.
@@ -69,7 +77,8 @@ export function AddMoneyGroupScreen({
   }, [loadData]);
 
   const contributionAmount = group?.contributionAmount ?? 0;
-  const isBalanceLow = walletBalance < contributionAmount;
+  const totalCharge = contributionAmount + platformFee;
+  const isBalanceLow = walletBalance < totalCharge;
 
   async function submitContribution() {
     if (!group) return;
@@ -92,10 +101,12 @@ export function AddMoneyGroupScreen({
 
   const handlePay = () => {
     if (!group) return;
-    if (walletBalance < contributionAmount) {
+    if (walletBalance < totalCharge) {
       Alert.alert(
         "Insufficient Balance",
-        `You need ₦${contributionAmount.toLocaleString()} in your wallet to make this contribution. Top up your wallet first.`,
+        platformFee > 0
+          ? `You need ₦${totalCharge.toLocaleString()} in your wallet (₦${contributionAmount.toLocaleString()} contribution + ₦${platformFee.toLocaleString()} platform fee). Top up your wallet first.`
+          : `You need ₦${contributionAmount.toLocaleString()} in your wallet to make this contribution. Top up your wallet first.`,
         [
           { text: "Cancel", style: "cancel" },
           { text: "Top Up Wallet", onPress: () => navigation.navigate("MainTabs", { screen: "Home" }) },
@@ -106,7 +117,9 @@ export function AddMoneyGroupScreen({
     idempotencyKey.current = generateIdempotencyKey();
     Alert.alert(
       "Confirm Contribution",
-      `Pay your ₦${contributionAmount.toLocaleString()} contribution to ${group.name} for cycle ${group.currentCycle}?`,
+      platformFee > 0
+        ? `Pay your ₦${contributionAmount.toLocaleString()} contribution to ${group.name} for cycle ${group.currentCycle}? A ₦${platformFee.toLocaleString()} platform fee applies — total ₦${totalCharge.toLocaleString()}.`
+        : `Pay your ₦${contributionAmount.toLocaleString()} contribution to ${group.name} for cycle ${group.currentCycle}?`,
       [
         { text: "Cancel", style: "cancel" },
         { text: "Confirm", onPress: submitContribution },
@@ -190,6 +203,22 @@ export function AddMoneyGroupScreen({
                   Due {new Date(dueDate).toDateString()}
                 </Text>
               )}
+              {platformFee > 0 && (
+                <View style={{ marginTop: 14, paddingTop: 12, borderTopWidth: 1, borderTopColor: tokens.border }}>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between" }}>
+                    <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>Contribution</Text>
+                    <Text style={[typography.secondaryBody, { color: tokens.textPrimary }]}>₦{contributionAmount.toLocaleString()}</Text>
+                  </View>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 6 }}>
+                    <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>Platform fee</Text>
+                    <Text style={[typography.secondaryBody, { color: tokens.textPrimary }]}>₦{platformFee.toLocaleString()}</Text>
+                  </View>
+                  <View style={{ flexDirection: "row", justifyContent: "space-between", marginTop: 8 }}>
+                    <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.primaryDark }]}>Total</Text>
+                    <Text style={[typography.cardTitle, { fontSize: 15, color: tokens.primaryDark }]}>₦{totalCharge.toLocaleString()}</Text>
+                  </View>
+                </View>
+              )}
             </View>
 
             <TouchableOpacity
@@ -209,7 +238,7 @@ export function AddMoneyGroupScreen({
                 <ActivityIndicator color={tokens.onPrimary} />
               ) : (
                 <Text style={[typography.button, { fontSize: 17, color: tokens.onPrimary }]}>
-                  Pay ₦{contributionAmount.toLocaleString()}
+                  Pay ₦{totalCharge.toLocaleString()}
                 </Text>
               )}
             </TouchableOpacity>

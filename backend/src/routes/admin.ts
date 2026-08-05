@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
-import { creditAccount, transferBetweenAccounts, verifyLedgerChainIntegrity } from "../lib/ledger";
+import { creditAccount, debitAccount, transferBetweenAccounts, verifyLedgerChainIntegrity, chargePlatformExpense } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
 import { logAdminAction, hasPermission } from "../lib/security";
@@ -21,6 +21,9 @@ import { triggerLiquidityEvent } from "../lib/treasury";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { sendPlatformBroadcast, type BroadcastType } from "../lib/broadcasts";
+import { getSuspenseAccount, getChiubaOperatingAccount } from "../lib/platformAccounts";
+import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { paymentProvider } from "../lib/payments";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -733,14 +736,65 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       return;
     }
 
-    const { data: existing } = await supabase
-      .from("transaction_reversals")
-      .select("id")
-      .eq("transaction_id", txId)
-      .maybeSingle();
-    if (existing) {
-      res.status(409).json({ error: "This transaction has already been reversed." });
+    // Accounting Integrity fix (Financial Integrity Audit, 2026-08-05, §7):
+    // this endpoint always credited the original payer with NO corresponding
+    // internal debit anywhere — a one-sided credit, the exact double-entry
+    // violation the audit found. The correct counterparty differs by
+    // transaction type (a reversed transfer's true counterparty is whoever
+    // received it; a reversed contribution's is the pool/EF) — this generic,
+    // one-size-fits-all tool cannot safely determine that for every type
+    // without becoming a much larger, type-specific reversal engine, which
+    // is out of scope here. The one case this audit specifically found and
+    // can be precisely, correctly fixed is the same set the pre-existing
+    // liquidity-event logic below already singles out: withdrawal/airtime/
+    // data/bill are real EXTERNAL outflows — money that left CHiUBA's
+    // custody entirely — so crediting the user back is a genuine business
+    // expense, exactly like a chargeback refund or referral reward, and is
+    // now funded the same way: from chiuba_operating, via the same atomic
+    // process_platform_expense every other platform expense already uses.
+    // Every other transaction type is explicitly rejected rather than
+    // silently produce an unproven one-sided operation — safer to refuse an
+    // unsupported case than to guess at its correct double-entry shape.
+    const EXTERNAL_OUTFLOW_TYPES = ["withdrawal", "airtime", "data", "bill"];
+    if (!EXTERNAL_OUTFLOW_TYPES.includes(tx.transaction_type)) {
+      res.status(400).json({
+        error: `Reversing a "${tx.transaction_type}" transaction is not supported by this generic tool — its correct double-entry counterparty isn't the platform operating account. Only ${EXTERNAL_OUTFLOW_TYPES.join(", ")} are supported here.`,
+      });
       return;
+    }
+
+    // Concurrency Safety fix (Financial Integrity Audit implementation,
+    // 2026-08-05, §4): the ORIGINAL sequence here did a read-then-check
+    // against transaction_reversals, then moved real money via
+    // chargePlatformExpense(), and only inserted the transaction_reversals
+    // row — the thing the new DB-level unique constraint actually guards —
+    // as the LAST step. Two truly concurrent requests both read "no
+    // existing reversal," both passed, and both executed the real credit —
+    // confirmed live during verification (both requests returned 200, the
+    // money moved twice, and only the SECOND transaction_reversals insert
+    // was rejected by the unique constraint, too late to matter). The fix:
+    // claim FIRST, atomically, via the unique constraint itself — insert
+    // transaction_reversals before any money moves, and treat a unique-
+    // violation on that insert as the definitive "already reversed"
+    // signal. Every value needed for this row is already known before any
+    // credit happens (tx.total_amount is fixed, not a result of the
+    // credit), so nothing here needs the credit to have happened first.
+    const reversalTxId = uuidv4();
+    const beforeState = { status: tx.status, amount: tx.total_amount };
+    const { error: claimError } = await supabase.from("transaction_reversals").insert({
+      org_id:                ORG_ID,
+      transaction_id:        txId,
+      reason,
+      reversed_by:           req.userId,
+      reversal_state_before: beforeState,
+      reversal_state_after:  { status: "reversed", credited_back: tx.total_amount },
+    });
+    if (claimError) {
+      if (claimError.code === "23505") {
+        res.status(409).json({ error: "This transaction has already been reversed." });
+        return;
+      }
+      throw new Error(`Failed to claim reversal: ${claimError.message}`);
     }
 
     // Get the user's account to credit back
@@ -751,67 +805,72 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       .maybeSingle();
 
     if (!account) {
+      // The claim above already committed — nothing was credited, so it's
+      // safe (and correct) to release it rather than permanently block a
+      // legitimate future retry once the account issue is fixed.
+      await supabase.from("transaction_reversals").delete().eq("transaction_id", txId);
       res.status(404).json({ error: "User account not found — cannot process reversal" });
       return;
     }
 
-    const reversalTxId = uuidv4();
-    const beforeState = { status: tx.status, amount: tx.total_amount };
-
-    // 1. The ledger entry below points transaction_id at reversalTxId, not the
-    // original txId — since ledger_entries_transaction_id_fkey now enforces
-    // this at the DB level, it needs its own transactions row first or the
-    // credit write fails outright (an orphaned ledger entry was never
-    // possible here — this endpoint would simply throw). Same pattern as
-    // wallet.ts's withdrawal reversal and utilities.ts's utility reversal.
-    await supabase.from("transactions").insert({
-      id:               reversalTxId,
-      reference:        `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-      transaction_type: "reversal",
-      status:           "success",
-      total_amount:     tx.total_amount,
-      currency:         "NGN",
-      initiated_by:     req.userId,
-      metadata:         { originalTransactionId: txId, reason, reversedBy: req.userId },
-    });
-
-    // 2. Write compensating credit entry — NEVER delete the original debit
-    await creditAccount({
-      accountId:     account.id,
-      transactionId: reversalTxId,
-      amount:        tx.total_amount,
-      description:   `Admin reversal: ${reason}`,
-      referenceId:   txId,
-      referenceType: "reversal",
-      metadata:      { originalTransactionId: txId, reversedBy: req.userId, reason },
-    });
-
-    // Found missing during the Treasury & Liquidity review: this generic
-    // reversal never touched the treasury float account at all, unlike
-    // wallet.ts's own withdrawal-failure path. reversal_credit is only
-    // correct here for transaction types that actually debited float when
-    // they originally succeeded (withdrawal/airtime/data/bill — real
-    // external outflows); reversing a transfer/contribution/payout/fee never
-    // touched float in the first place, so crediting it here would be a
-    // phantom credit with no matching debit.
-    if (["withdrawal", "airtime", "data", "bill"].includes(tx.transaction_type)) {
-      triggerLiquidityEvent({ eventType: "reversal_credit", amount: tx.total_amount, referenceId: txId, referenceType: "transaction" });
+    const operatingAccount = await getChiubaOperatingAccount();
+    if (!operatingAccount) {
+      await supabase.from("transaction_reversals").delete().eq("transaction_id", txId);
+      throw new Error("chiuba_operating account not found");
     }
 
-    // 3. Mark original transaction reversed + write reversal record
+    // 1 & 2 are wrapped together: if either the reversal transaction insert
+    // or the real money movement fails partway, the claim above must be
+    // released — otherwise it would permanently block any future retry of
+    // a reversal that never actually happened.
+    try {
+      // 1. The ledger entry below points transaction_id at reversalTxId, not
+      // the original txId — since ledger_entries_transaction_id_fkey now
+      // enforces this at the DB level, it needs its own transactions row
+      // first or the credit write fails outright (an orphaned ledger entry
+      // was never possible here — this endpoint would simply throw). Same
+      // pattern as wallet.ts's withdrawal reversal and utilities.ts's
+      // utility reversal.
+      await supabase.from("transactions").insert({
+        id:               reversalTxId,
+        reference:        `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        transaction_type: "reversal",
+        status:           "success",
+        total_amount:     tx.total_amount,
+        currency:         "NGN",
+        initiated_by:     req.userId,
+        metadata:         { originalTransactionId: txId, reason, reversedBy: req.userId },
+      });
+
+      // 2. Write compensating credit entry — NEVER delete the original debit.
+      // Atomic: debits chiuba_operating, credits the user, one RPC — real
+      // double-entry, not the prior one-sided credit.
+      await chargePlatformExpense({
+        operatingAccountId: operatingAccount.id,
+        recipientAccountId: account.id,
+        transactionId: reversalTxId,
+        amount: tx.total_amount,
+        description: `Admin reversal: ${reason}`,
+      });
+    } catch (moneyMovementErr) {
+      await supabase.from("transaction_reversals").delete().eq("transaction_id", txId);
+      throw moneyMovementErr;
+    }
+
+    // reversal_credit is correct here — every EXTERNAL_OUTFLOW_TYPES member
+    // actually debited float when it originally succeeded (a real outflow),
+    // so reversing it is a real inflow back. Unconditional now, since this
+    // branch is unreachable for any other transaction type (rejected above).
+    triggerLiquidityEvent({ eventType: "reversal_credit", amount: tx.total_amount, referenceId: txId, referenceType: "transaction" });
+
+    // 3. Mark original transaction reversed + write admin audit record.
+    // transaction_reversals is already written above (the atomic claim) —
+    // not repeated here.
     await Promise.all([
       supabase.from("transactions").update({
         status:     "reversed",
         updated_at: new Date().toISOString(),
       }).eq("id", txId),
-      supabase.from("transaction_reversals").insert({
-        org_id:                ORG_ID,
-        transaction_id:        txId,
-        reason,
-        reversed_by:           req.userId,
-        reversal_state_before: beforeState,
-        reversal_state_after:  { status: "reversed", credited_back: tx.total_amount },
-      }),
       supabase.from("transaction_admin_audit").insert({
         org_id:         ORG_ID,
         transaction_id: txId,
@@ -1436,6 +1495,372 @@ router.post("/ledger/:ledgerEntryId/reverse-fee", async (req, res) => {
     res.json({ success: true, ...result, message: `Fee of ₦${result.amountRefunded.toLocaleString()} refunded.` });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : "Fee reversal failed" });
+  }
+});
+
+// ── SUSPENSE ACCOUNT RESOLUTION ───────────────────────────────────────────────
+// Financial Integrity Audit finding (2026-08-05), §3, now closed: real
+// provider-confirmed inbound credits CHiUBA can't immediately resolve to a
+// destination now stage into the suspense account (webhooks.ts's
+// handleUnresolvedInboundCredit) instead of vanishing from the ledger. These
+// three routes are how an admin resolves a staged item — to its correct
+// destination, or out as a refund — the only two ways a suspense item can
+// ever leave.
+
+// GET /admin/suspense — every currently-unresolved suspense item.
+router.get("/suspense", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) {
+    res.status(403).json({ error: "Missing permission: reverse_transactions" });
+    return;
+  }
+  try {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("id, reference, total_amount, currency, created_at, metadata")
+      .eq("transaction_type", "suspense_credit")
+      .eq("status", "success")
+      .contains("metadata", { resolutionStatus: "pending" })
+      .order("created_at", { ascending: true });
+    if (error) throw error;
+    res.json({ success: true, items: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch suspense items" });
+  }
+});
+
+// POST /admin/suspense/:transactionId/resolve — move a staged item to its
+// real, now-identified destination user. Atomic (process_wallet_transfer,
+// the same primitive every internal transfer already uses) — suspense debit
+// and destination credit either both happen or neither does. Only AFTER
+// this succeeds does the normal deposit-success intelligence sequence fire
+// (event, outcome, signal, first-transaction/large-deposit checks) —
+// mirroring webhooks.ts's own matched-inbound-credit block exactly, so a
+// late-resolved suspense item produces identical downstream intelligence to
+// one that had matched immediately, just later. Nothing fires at all if
+// resolution fails.
+router.post("/suspense/:transactionId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) {
+    res.status(403).json({ error: "Missing permission: reverse_transactions" });
+    return;
+  }
+
+  const { transactionId } = req.params;
+  const { userId, reason } = req.body as { userId?: string; reason?: string };
+  if (!userId || !reason) {
+    res.status(400).json({ error: "userId and reason are required" });
+    return;
+  }
+
+  try {
+    const { data: suspenseTx } = await supabase
+      .from("transactions")
+      .select("id, total_amount, metadata")
+      .eq("id", transactionId)
+      .eq("transaction_type", "suspense_credit")
+      .eq("status", "success")
+      .maybeSingle();
+
+    if (!suspenseTx) {
+      res.status(404).json({ error: "Suspense item not found" });
+      return;
+    }
+    const meta = (suspenseTx.metadata ?? {}) as Record<string, unknown>;
+    if (meta.resolutionStatus !== "pending") {
+      res.status(409).json({ error: `This suspense item is already ${meta.resolutionStatus as string}` });
+      return;
+    }
+
+    const suspense = await getSuspenseAccount();
+    if (!suspense) throw new Error("Suspense account not found");
+    const destinationAccount = await getUserAccount(userId);
+    if (!destinationAccount) {
+      res.status(404).json({ error: "Destination user has no active wallet" });
+      return;
+    }
+
+    const amount = suspenseTx.total_amount;
+    const resolutionTxId = uuidv4();
+    const idempotencyKey = `suspense-resolve-${transactionId}`;
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      // Real defect found on re-audit (2026-08-05): this row is inserted
+      // with status:'success' BEFORE transferBetweenAccounts even runs below
+      // — if that transfer then throws, the outer catch only returns a 500,
+      // it never rolls this row back to 'failed'. A retry (this branch)
+      // would otherwise unconditionally report success for a resolution
+      // that never actually moved any money. Verify the real ledger entry
+      // exists before trusting the row's own status.
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", replay.transactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) {
+        res.json({ success: true, transactionId: replay.transactionId, idempotentReplay: true });
+      } else {
+        res.status(409).json({
+          error: "A previous resolution attempt for this suspense item did not complete — no funds were moved. Check the suspense item's status before retrying.",
+          transactionId: replay.transactionId,
+          idempotentReplay: true,
+        });
+      }
+      return;
+    }
+
+    const txInsert = await insertIdempotentTransaction({
+      id: resolutionTxId,
+      reference: `SUSRES-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+      transaction_type: "deposit",
+      status: "success",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: userId,
+      idempotency_key: idempotencyKey,
+      metadata: { resolvedFromSuspense: transactionId, resolvedBy: req.userId, reason },
+    });
+    if (txInsert.isReplay) {
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", txInsert.transaction.transactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) {
+        res.json({ success: true, transactionId: txInsert.transaction.transactionId, idempotentReplay: true });
+      } else {
+        res.status(409).json({
+          error: "A previous resolution attempt for this suspense item did not complete — no funds were moved. Check the suspense item's status before retrying.",
+          transactionId: txInsert.transaction.transactionId,
+          idempotentReplay: true,
+        });
+      }
+      return;
+    }
+
+    // Atomic — suspense debit and destination credit either both happen or
+    // neither does. Same primitive every internal transfer already uses.
+    const transferResult = await transferBetweenAccounts({
+      senderAccountId: suspense.id,
+      recipientAccountId: destinationAccount.id,
+      transactionId: resolutionTxId,
+      amount,
+      description: `Suspense resolved to user: ${reason}`,
+    });
+
+    await supabase.from("transactions").update({
+      metadata: { ...meta, resolutionStatus: "resolved", resolvedTo: userId, resolvedBy: req.userId, resolvedAt: new Date().toISOString(), resolutionTransactionId: resolutionTxId, resolutionReason: reason },
+    }).eq("id", transactionId);
+
+    await writeAuditLog({
+      action: "suspense_resolved",
+      userId: req.userId,
+      entityId: transactionId,
+      entityType: "transaction",
+      metadata: { resolvedTo: userId, amount, resolutionTransactionId: resolutionTxId, reason },
+    });
+
+    // Intelligence fires ONLY now — the money has reached its real,
+    // final destination. Mirrors webhooks.ts's handleInboundCredit's own
+    // matched-success block exactly.
+    const { count: priorTransactionCount } = await supabase
+      .from("transactions")
+      .select("id", { count: "exact", head: true })
+      .eq("initiated_by", userId)
+      .eq("status", "success")
+      .neq("id", resolutionTxId);
+    const isFirstTransaction = (priorTransactionCount ?? 0) === 0;
+
+    const depositEvent = await emitEvent({
+      eventType: "transfer_completed",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { transactionId: resolutionTxId, account_id: destinationAccount.id, amount, type: "deposit", balanceBefore: transferResult.recipientBalanceBefore, balanceAfter: transferResult.recipientBalanceAfter, source: "suspense_resolution" },
+      amount,
+      transactionId: resolutionTxId,
+      initiatedBy: userId,
+      source: "admin",
+    });
+
+    await Promise.all([
+      recordOutcome({ transactionId: resolutionTxId, eventId: depositEvent.id, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
+      emitSignal({ userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId: resolutionTxId }),
+    ]);
+
+    if (isFirstTransaction) {
+      await emitEvent({
+        eventType: "first_transaction_completed",
+        aggregateId: userId,
+        aggregateType: "user",
+        payload: { transactionId: resolutionTxId, amount },
+        amount,
+        transactionId: resolutionTxId,
+        initiatedBy: userId,
+        source: "admin",
+      }).catch(err => console.error("[EVENTS] first_transaction_completed (suspense resolution) failed:", (err as Error).message));
+    }
+
+    res.json({ success: true, transactionId: resolutionTxId, resolvedTo: userId, amount, newBalance: transferResult.recipientBalanceAfter });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Suspense resolution failed" });
+  }
+});
+
+// POST /admin/suspense/:transactionId/refund — the item can't be matched to
+// any real user; send it back out. Debits suspense (process_ledger_debit,
+// the same primitive every single-sided debit in this system already uses),
+// then attempts a real external transfer back to the source if bank details
+// are provided — the webhook payload doesn't always carry enough of the
+// sender's own bank details to do this automatically, so this is admin-
+// supplied. If no bank details are given, the debit + refund transaction
+// still correctly closes out the suspense item; the actual external send
+// is a manual follow-up outside this endpoint's scope. NEVER fires any
+// deposit-success intelligence — a refund is, by definition, not resolved
+// to any CHiUBA user.
+router.post("/suspense/:transactionId/refund", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) {
+    res.status(403).json({ error: "Missing permission: reverse_transactions" });
+    return;
+  }
+
+  const { transactionId } = req.params;
+  const { reason, bankCode, bankAccountNumber } = req.body as { reason?: string; bankCode?: string; bankAccountNumber?: string };
+  if (!reason) {
+    res.status(400).json({ error: "reason is required" });
+    return;
+  }
+
+  try {
+    const { data: suspenseTx } = await supabase
+      .from("transactions")
+      .select("id, total_amount, metadata")
+      .eq("id", transactionId)
+      .eq("transaction_type", "suspense_credit")
+      .eq("status", "success")
+      .maybeSingle();
+
+    if (!suspenseTx) {
+      res.status(404).json({ error: "Suspense item not found" });
+      return;
+    }
+    const meta = (suspenseTx.metadata ?? {}) as Record<string, unknown>;
+    if (meta.resolutionStatus !== "pending") {
+      res.status(409).json({ error: `This suspense item is already ${meta.resolutionStatus as string}` });
+      return;
+    }
+
+    const suspense = await getSuspenseAccount();
+    if (!suspense) throw new Error("Suspense account not found");
+
+    const amount = suspenseTx.total_amount;
+    const refundTxId = uuidv4();
+    const idempotencyKey = `suspense-refund-${transactionId}`;
+    const replay = await findIdempotentReplay(idempotencyKey);
+    if (replay) {
+      // Same real defect as the resolve endpoint above: this row is
+      // inserted with status:'success' BEFORE debitAccount() actually runs
+      // — verify the real ledger entry exists before trusting the row.
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", replay.transactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) {
+        res.json({ success: true, transactionId: replay.transactionId, idempotentReplay: true });
+      } else {
+        res.status(409).json({
+          error: "A previous refund attempt for this suspense item did not complete — no funds were moved. Check the suspense item's status before retrying.",
+          transactionId: replay.transactionId,
+          idempotentReplay: true,
+        });
+      }
+      return;
+    }
+
+    let externalSendAttempted = false;
+    let externalSendSucceeded = false;
+    if (bankCode && bankAccountNumber) {
+      externalSendAttempted = true;
+      const nameEnquiry = await paymentProvider.nameEnquiry(bankAccountNumber, bankCode).catch(() => ({ success: false } as const));
+      if (nameEnquiry.success) {
+        const transferResult = await paymentProvider.transfer({
+          reference: `SUSREF-${Date.now()}`,
+          amount,
+          destinationAccountNumber: bankAccountNumber,
+          destinationBankCode: bankCode,
+          narration: `Suspense refund: ${reason}`,
+        }).catch(() => ({ success: false } as const));
+        externalSendSucceeded = !!transferResult.success;
+      }
+    }
+
+    const txInsert = await insertIdempotentTransaction({
+      id: refundTxId,
+      reference: `SUSREF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+      transaction_type: "refund",
+      status: "success",
+      total_amount: amount,
+      currency: "NGN",
+      initiated_by: req.userId,
+      idempotency_key: idempotencyKey,
+      metadata: { refundedFromSuspense: transactionId, refundedBy: req.userId, reason, externalSendAttempted, externalSendSucceeded, bankCode: bankCode ?? null, bankAccountNumber: bankAccountNumber ?? null },
+    });
+    if (txInsert.isReplay) {
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", txInsert.transaction.transactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) {
+        res.json({ success: true, transactionId: txInsert.transaction.transactionId, idempotentReplay: true });
+      } else {
+        res.status(409).json({
+          error: "A previous refund attempt for this suspense item did not complete — no funds were moved. Check the suspense item's status before retrying.",
+          transactionId: txInsert.transaction.transactionId,
+          idempotentReplay: true,
+        });
+      }
+      return;
+    }
+
+    await debitAccount({
+      accountId: suspense.id,
+      transactionId: refundTxId,
+      amount,
+      description: `Suspense refunded out: ${reason}`,
+      referenceType: "refund",
+    });
+
+    if (externalSendSucceeded) {
+      triggerLiquidityEvent({ eventType: "withdrawal_processed", amount, referenceId: refundTxId, referenceType: "transaction" });
+    }
+
+    await supabase.from("transactions").update({
+      metadata: { ...meta, resolutionStatus: "refunded", refundedBy: req.userId, refundedAt: new Date().toISOString(), refundTransactionId: refundTxId, resolutionReason: reason },
+    }).eq("id", transactionId);
+
+    await writeAuditLog({
+      action: "suspense_refunded",
+      userId: req.userId,
+      entityId: transactionId,
+      entityType: "transaction",
+      metadata: { amount, refundTransactionId: refundTxId, reason, externalSendAttempted, externalSendSucceeded },
+    });
+
+    res.json({
+      success: true,
+      transactionId: refundTxId,
+      amount,
+      externalSendAttempted,
+      externalSendSucceeded,
+      message: externalSendAttempted
+        ? (externalSendSucceeded ? "Refunded and sent back externally." : "Refunded internally — external send failed, needs manual follow-up.")
+        : "Refunded internally — no bank details supplied, external send needs manual follow-up.",
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Suspense refund failed" });
   }
 });
 

@@ -2,7 +2,8 @@ import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { creditAccount, debitAccount, transferBetweenAccounts } from "../lib/ledger";
+import { creditAccount, debitAccount, transferBetweenAccounts, chargePlatformFee } from "../lib/ledger";
+import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { enforceRules, getUserKycTier, CBN_LIMITS } from "../lib/rules";
@@ -20,7 +21,7 @@ import { paymentProvider } from "../lib/payments";
 import { fetchStatementEntries, getAccountCreatedAt, summarize, type StatementCategory, type StatementStatus } from "../lib/statementData";
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
-import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
@@ -594,7 +595,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }
 router.post("/deposit", blockDuringMaintenance, async (req, res) => {
-  const { amount, idempotencyKey } = req.body;
+  const { amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "Valid amount is required" });
@@ -605,10 +606,16 @@ router.post("/deposit", blockDuringMaintenance, async (req, res) => {
     return;
   }
 
+  // Rollout plumbing for a future mandatory-idempotency requirement (see
+  // lib/idempotency.ts) — accepts a client key exactly as before, generates
+  // one server-side (and logs the gap) only when the client omits it.
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "wallet.deposit", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This deposit was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "deposit");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -649,7 +656,8 @@ router.post("/deposit", blockDuringMaintenance, async (req, res) => {
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This deposit was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "deposit");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -751,7 +759,7 @@ router.post("/deposit", blockDuringMaintenance, async (req, res) => {
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
 router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, res) => {
-  const { recipientAccountNumber, amount, description, idempotencyKey } = req.body;
+  const { recipientAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "A recipient account number and a valid amount are required" });
@@ -762,10 +770,13 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, re
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "wallet.transfer", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This transfer was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "transfer");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -846,7 +857,8 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, re
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This transfer was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "transfer");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -962,7 +974,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, re
 // Withdraw to a Nigerian bank account via VFD
 // Body: { bankCode, bankAccountNumber, amount, description? }
 router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
-  const { bankCode, bankAccountNumber, amount, description, idempotencyKey } = req.body;
+  const { bankCode, bankAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
     res.status(400).json({ error: "Bank code, account number, and valid amount are required" });
@@ -973,10 +985,13 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
     return;
   }
 
+  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "wallet.withdraw", userId: req.userId });
+
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
-      res.status(200).json({ success: true, transactionId: replay.transactionId, reference: replay.reference, message: "This withdrawal was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(replay, "withdrawal");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -1107,7 +1122,8 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
       return;
     }
     if (txInsert.isReplay) {
-      res.status(200).json({ success: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference, message: "This withdrawal was already processed.", idempotentReplay: true });
+      const { statusCode, body } = describeIdempotentReplay(txInsert.transaction, "withdrawal");
+      res.status(statusCode).json(body);
       return;
     }
 
@@ -1213,7 +1229,23 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
         // generic transaction reversal).
       } catch (reversalErr) {
         console.error("CRITICAL: withdrawal debit succeeded but reversal failed", { transactionId, userId: req.userId, amount, error: reversalErr });
-        await supabase.from("transactions").update({ status: "failed", metadata: { requiresManualReview: true } }).eq("id", transactionId);
+        // Real defect found on re-audit (2026-08-05), approved fix: two
+        // issues in this single update. (1) It omitted manualReviewReason
+        // from transactions.metadata — recordOutcome below carries it into
+        // operational_outcomes, but strandedTransactionRecovery.ts's own
+        // scheduled job queries transactions.metadata for exactly this key,
+        // so it could never actually find a stranded row this branch
+        // produces. (2) A jsonb column update replaces the whole value, not
+        // a merge — writing a bare {requiresManualReview:true} object wiped
+        // out this transaction's original metadata (account_id, bank_code,
+        // bank_account_number), and strandedTransactionRecovery.ts needs
+        // account_id to know which account to credit. Both fixed by
+        // fetching and spreading the existing metadata first.
+        const { data: strandedTx } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
+        await supabase.from("transactions").update({
+          status: "failed",
+          metadata: { ...(strandedTx?.metadata as Record<string, unknown> ?? {}), requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" },
+        }).eq("id", transactionId);
         // No event exists for this branch — the reversal itself failed, so
         // withdrawal_reversed was never emitted above; eventId stays null.
         await recordOutcome({ transactionId, operationType: "withdrawal", product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure" });
@@ -1235,16 +1267,18 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
       }),
     ]);
 
-    // 7. Fee — a separate transaction/ledger entry from the withdrawal itself
-    // (already-provisioned 'fee' transaction type, single-entry shape, same
-    // as deposit/withdrawal — matches checkUnbalancedTransactions's existing
-    // classification with no reconciliation changes needed). Only posted
-    // once the withdrawal itself is confirmed successful — a fee is never
-    // charged for a failed/reversed withdrawal.
+    // 7. Fee — a separate transaction from the withdrawal itself (already-
+    // provisioned 'fee' transaction type). Only posted once the withdrawal
+    // itself is confirmed successful — a fee is never charged for a
+    // failed/reversed withdrawal. Routed atomically into chiuba_operating
+    // (debit payer + credit operating, one RPC) instead of a one-sided debit
+    // — see ledger.ts's chargePlatformFee.
     let feeBalanceAfter = ledgerResult.balanceAfter;
     if (feeAmount > 0) {
       const feeTransactionId = uuidv4();
       try {
+        const operatingAccount = await getChiubaOperatingAccount();
+        if (!operatingAccount) throw new Error("chiuba_operating account not found");
         await supabase.from("transactions").insert({
           id: feeTransactionId,
           reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
@@ -1255,20 +1289,19 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
           initiated_by: req.userId,
           metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
         });
-        const feeLedgerResult = await debitAccount({
-          accountId: account.id,
+        const feeLedgerResult = await chargePlatformFee({
+          payerAccountId: account.id,
+          operatingAccountId: operatingAccount.id,
           transactionId: feeTransactionId,
           amount: feeAmount,
           description: `Transfer fee for ${narration}`,
-          referenceId: transactionId,
-          referenceType: "fee",
         });
-        feeBalanceAfter = feeLedgerResult.balanceAfter;
+        feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
       } catch (feeErr) {
         // The withdrawal itself already succeeded and must not be rolled
         // back for a fee-collection failure — log clearly for reconciliation
         // to pick up rather than failing an otherwise-successful withdrawal.
-        console.error("[wallet/withdraw] fee debit failed after successful withdrawal", { transactionId, userId: req.userId, feeAmount, error: feeErr });
+        console.error("[wallet/withdraw] fee charge failed after successful withdrawal", { transactionId, userId: req.userId, feeAmount, error: feeErr });
       }
     }
 

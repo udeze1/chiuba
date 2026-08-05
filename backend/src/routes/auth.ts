@@ -12,6 +12,7 @@ import { otpProvider } from "../lib/otpProvider";
 import { otpRequestLimiter, otpVerifyLimiter } from "../middleware/rateLimiter";
 import { trackLoginDeviceAndSession, removeDevice } from "../lib/deviceTracking";
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
+import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 
 const PHONE_REGEX = /^0[7-9]\d{9}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -1276,10 +1277,28 @@ router.post("/logout", authMiddleware, async (req, res) => {
 // (CLAUDE.md: the ledger is immutable). Ban happens first since it's the step that
 // actually revokes access — public.users is our own mirror table, not the Supabase Auth
 // credential record, so scrubbing it alone would not stop a login.
+//
+// Financial Integrity Audit finding (2026-08-05), §5: this route previously
+// had no financial-obligation check at all — a user with a real positive
+// balance could ban themselves and close their account, and that money
+// would become permanently unreachable (every account lookup elsewhere in
+// this codebase filters to account_status='active'). checkFinancialObligations()
+// blocks deletion until every obligation — balance, in-flight transactions,
+// unresolved Suspense items addressed to this account, active group
+// memberships, outstanding Emergency Fund debt, open disputes — is settled.
 router.delete("/account", authMiddleware, async (req, res) => {
   const userId = req.userId;
 
   try {
+    const obligations = await checkFinancialObligations(userId);
+    if (obligations.blocked) {
+      res.status(409).json({
+        error: "Account cannot be deleted while financial obligations remain unsettled.",
+        reasons: obligations.reasons,
+      });
+      return;
+    }
+
     const { error: banError } = await supabase.auth.admin.updateUserById(userId, {
       ban_duration: "876000h", // ~100 years — effectively permanent
     });

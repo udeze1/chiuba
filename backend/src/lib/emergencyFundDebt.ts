@@ -209,6 +209,14 @@ export async function voluntarilyRepayDebt(params: {
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
     if (replay) {
+      // Real defect found on re-audit (2026-08-05): unconditionally reported
+      // ok:true regardless of the replayed row's real status — a member
+      // retrying after their first attempt genuinely failed (row is
+      // inserted 'pending' below, only flips to 'success' once the RPC
+      // completes) would be told their debt was repaid when it wasn't.
+      if (replay.status !== "success") {
+        return { ok: false, httpStatus: 409, error: `A previous repayment attempt is still ${replay.status} — please try again` };
+      }
       return { ok: true, idempotentReplay: true, transactionId: replay.transactionId, reference: replay.reference };
     }
 
@@ -253,6 +261,9 @@ export async function voluntarilyRepayDebt(params: {
       return { ok: false, httpStatus: 500, error: "Failed to create transaction record" };
     }
     if (txInsert.isReplay) {
+      if (txInsert.transaction.status !== "success") {
+        return { ok: false, httpStatus: 409, error: `A previous repayment attempt is still ${txInsert.transaction.status} — please try again` };
+      }
       return { ok: true, idempotentReplay: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference };
     }
 

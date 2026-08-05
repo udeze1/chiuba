@@ -1,18 +1,21 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { creditAccount } from "./ledger";
+import { reversePlatformFeeCharge } from "./ledger";
+import { getChiubaOperatingAccount } from "./platformAccounts";
 import { writeAuditLog } from "./compliance";
 import { emitEvent } from "./events";
+import { insertIdempotentTransaction, findIdempotentReplay } from "./idempotency";
 
-// Deliberately distinct from a full reversal (wallet.ts's withdraw-failure
-// path: a compensating credit for the ENTIRE amount, original transaction
-// marked 'reversed'). fee_reversal refunds ONLY fee_amount on a specific
-// ledger entry — the original transaction, its status, and its principal
-// ledger entries are never touched. No feature charges a real fee yet
-// (fee_amount is 0/unset everywhere today), so this has no live data to act
-// on — built so the engine handles it correctly the moment fees exist,
-// same reasoning as the other forward-compatible transaction types added
-// in this pass.
+// Reverses a real fee. Rebuilt (2026-08-04) against the model fees actually
+// use today — a fee posts as its own separate `fee`-type transaction, with
+// its own single-entry `debit` ledger row (see ledger.ts's
+// chargePlatformFee, and wallet.ts/withdrawalRelease.ts/groups.ts's real
+// call sites). The original version of this function looked up
+// ledger_entries.fee_amount instead — a column no real fee-charging code
+// path has ever populated, which made it permanently unreachable against
+// real data (confirmed during the account architecture audit). ledgerEntryId
+// still means what the admin route's name says: the fee's own debit ledger
+// entry, one admin click away from a transaction's detail view.
 
 export async function reverseFee(params: {
   ledgerEntryId: string;
@@ -23,42 +26,95 @@ export async function reverseFee(params: {
 
   const { data: entry, error } = await supabase
     .from("ledger_entries")
-    .select("id, account_id, transaction_id, fee_amount, description")
+    .select("id, account_id, transaction_id, entry_type, amount")
     .eq("id", ledgerEntryId)
     .maybeSingle();
 
   if (error || !entry) throw new Error("Ledger entry not found");
-  if (!entry.fee_amount || entry.fee_amount <= 0) throw new Error("This ledger entry has no fee to reverse");
+  if (entry.entry_type !== "debit" || !entry.transaction_id) {
+    throw new Error("This ledger entry is not a fee debit — nothing to reverse");
+  }
 
-  const { data: account } = await supabase.from("accounts").select("owner_id").eq("id", entry.account_id).single();
-  const affectedUserId = account?.owner_id ?? actorId;
+  const { data: feeTx } = await supabase
+    .from("transactions")
+    .select("id, transaction_type, status, initiated_by")
+    .eq("id", entry.transaction_id)
+    .maybeSingle();
 
-  const reversalTransactionId = uuidv4();
-  const reference = `FEEREV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  if (!feeTx || feeTx.transaction_type !== "fee") {
+    throw new Error("This ledger entry does not belong to a fee transaction");
+  }
+  if (feeTx.status !== "success") {
+    throw new Error(`Cannot reverse a fee with status "${feeTx.status}"`);
+  }
 
-  const { error: txError } = await supabase.from("transactions").insert({
-    id: reversalTransactionId,
-    reference,
-    transaction_type: "fee_reversal",
-    status: "success",
-    total_amount: entry.fee_amount,
-    currency: "NGN",
-    initiated_by: actorId,
-    metadata: { original_transaction_id: entry.transaction_id, original_ledger_entry_id: entry.id, reason },
-  });
-  if (txError) throw new Error(`Failed to create fee_reversal transaction: ${txError.message}`);
+  // Guard against double-reversal. Real defect found on re-audit
+  // (2026-08-05): this was previously a plain read-then-check against
+  // transactions.metadata, with the reversal's own transaction row inserted
+  // as status:'success' BEFORE reversePlatformFeeCharge actually ran below
+  // — two concurrent admin clicks could both pass the check before either
+  // inserted (a genuine double-refund), and a reversal that failed
+  // partway (row created, charge never posted) left this check permanently
+  // reporting "already reversed" with zero recovery path, silently losing
+  // the refund forever. Reusing the same claim-first idempotency-key
+  // pattern already proven everywhere else in this codebase: the row
+  // insert is now the single atomic referee (real UNIQUE constraint on
+  // idempotency_key), and a replay verifies the real ledger entry exists
+  // before trusting the row, completing an interrupted reversal instead of
+  // just refusing to retry it.
+  const idempotencyKey = `fee-reversal-${feeTx.id}`;
+  const replay = await findIdempotentReplay(idempotencyKey);
+  let reversalTransactionId: string;
+  if (replay) {
+    const { data: existingEntry } = await supabase
+      .from("ledger_entries")
+      .select("id")
+      .eq("transaction_id", replay.transactionId)
+      .limit(1)
+      .maybeSingle();
+    if (existingEntry) throw new Error("This fee has already been reversed");
+    reversalTransactionId = replay.transactionId;
+  } else {
+    reversalTransactionId = uuidv4();
+    const reference = `FEEREV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const txInsert = await insertIdempotentTransaction({
+      id: reversalTransactionId,
+      reference,
+      transaction_type: "fee_reversal",
+      status: "success",
+      total_amount: entry.amount,
+      currency: "NGN",
+      initiated_by: actorId,
+      idempotency_key: idempotencyKey,
+      metadata: { original_transaction_id: feeTx.id, original_ledger_entry_id: entry.id, reason },
+    });
+    if (txInsert.isReplay) {
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", txInsert.transaction.transactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) throw new Error("This fee has already been reversed");
+      reversalTransactionId = txInsert.transaction.transactionId;
+    }
+  }
 
-  // Credits only the fee — the original debit/credit entries for the
-  // principal transaction are never modified, per CLAUDE.md's immutable
-  // ledger rule (corrections are compensating entries, never edits).
-  const ledgerResult = await creditAccount({
-    accountId: entry.account_id,
+  const operatingAccount = await getChiubaOperatingAccount();
+  if (!operatingAccount) throw new Error("chiuba_operating account not found");
+
+  const affectedUserId = feeTx.initiated_by ?? actorId;
+
+  // Credits the payer back, debits chiuba_operating back — the exact mirror
+  // of the original charge, atomically. The original fee transaction/ledger
+  // entries are never modified, per CLAUDE.md's immutable ledger rule
+  // (corrections are compensating entries, never edits).
+  const result = await reversePlatformFeeCharge({
+    payerAccountId: entry.account_id,
+    operatingAccountId: operatingAccount.id,
     transactionId: reversalTransactionId,
-    amount: entry.fee_amount,
+    amount: entry.amount,
     description: `Fee refund: ${reason}`,
-    referenceId: entry.transaction_id,
-    referenceType: "fee_reversal",
-    metadata: { original_ledger_entry_id: entry.id },
   });
 
   await writeAuditLog({
@@ -66,19 +122,19 @@ export async function reverseFee(params: {
     userId: actorId,
     entityId: reversalTransactionId,
     entityType: "transaction",
-    metadata: { original_transaction_id: entry.transaction_id, amount: entry.fee_amount, reason },
+    metadata: { original_transaction_id: feeTx.id, amount: entry.amount, reason },
   });
 
   await emitEvent({
     eventType: "fee_reversed",
     aggregateId: affectedUserId,
     aggregateType: "user",
-    payload: { originalTransactionId: entry.transaction_id, amount: entry.fee_amount, reason },
-    amount: entry.fee_amount,
+    payload: { originalTransactionId: feeTx.id, amount: entry.amount, reason },
+    amount: entry.amount,
     transactionId: reversalTransactionId,
     initiatedBy: actorId,
     source: "admin",
   });
 
-  return { reversalTransactionId, amountRefunded: ledgerResult.balanceAfter - ledgerResult.balanceBefore };
+  return { reversalTransactionId, amountRefunded: result.payerBalanceAfter - result.payerBalanceBefore };
 }

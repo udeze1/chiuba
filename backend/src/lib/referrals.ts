@@ -1,9 +1,10 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
-import { creditAccount } from "./ledger";
+import { chargePlatformExpense } from "./ledger";
 import { insertIdempotentTransaction } from "./idempotency";
 import { getUserAccount } from "./groupAccounts";
+import { getChiubaOperatingAccount } from "./platformAccounts";
 import { notificationProviders } from "./notificationProviders";
 import { getActiveReferralRewardPolicy, computeReferralRewardAmount, type ReferralRewardTriggerType } from "./referralRewardPolicy";
 
@@ -124,9 +125,17 @@ export async function creditReferralRewardIfEligible(
 
   const transactionId = uuidv4();
   const reference = `RWD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  // Deterministic key — one referral can only ever pay one reward, so the
+  // referral's own id is the natural idempotency key. Closes the real race
+  // the "status='joined'" pre-check alone can't: two concurrent triggers
+  // (e.g. first_contribution firing twice under a retry) both reading
+  // 'joined' before either's status UPDATE below commits would otherwise
+  // both reach this insert and double-credit.
+  const idempotencyKey = `referral-reward-${referral.id}`;
+  let rewardTransactionId = transactionId;
 
   try {
-    await insertIdempotentTransaction({
+    const txInsert = await insertIdempotentTransaction({
       id: transactionId,
       reference,
       transaction_type: "reward",
@@ -134,15 +143,37 @@ export async function creditReferralRewardIfEligible(
       total_amount: rewardAmount,
       currency: "NGN",
       initiated_by: referral.referrer_user_id,
+      idempotency_key: idempotencyKey,
       metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
     });
-    await creditAccount({
-      accountId: referrerAccount.id,
-      transactionId,
+    rewardTransactionId = txInsert.transaction.transactionId;
+    if (txInsert.isReplay) {
+      // Another concurrent call already created this exact reward's
+      // transaction row — but the row existing doesn't prove the credit
+      // itself posted (insertIdempotentTransaction and chargePlatformExpense
+      // are two separate calls below; a prior run could have created the
+      // row then failed the credit). Verify the real ledger entry exists
+      // before treating this as already handled.
+      const { data: existingEntry } = await supabase
+        .from("ledger_entries")
+        .select("id")
+        .eq("transaction_id", rewardTransactionId)
+        .limit(1)
+        .maybeSingle();
+      if (existingEntry) return;
+    }
+    // Funded FROM chiuba_operating, not a one-sided credit from nowhere — a
+    // reward is a real business expense. Atomic (debit operating + credit
+    // referrer, one RPC); the operating debit is deliberately allowed to go
+    // negative — see docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
+    const operatingAccount = await getChiubaOperatingAccount();
+    if (!operatingAccount) throw new Error("chiuba_operating account not found");
+    await chargePlatformExpense({
+      operatingAccountId: operatingAccount.id,
+      recipientAccountId: referrerAccount.id,
+      transactionId: rewardTransactionId,
       amount: rewardAmount,
       description: "Referral reward",
-      referenceId: referral.id,
-      referenceType: "referral",
     });
   } catch (err) {
     console.error("[REFERRALS] reward crediting failed:", (err as Error).message);
@@ -163,7 +194,7 @@ export async function creditReferralRewardIfEligible(
       aggregateType: "user",
       payload: { referredName },
       amount: rewardAmount,
-      transactionId,
+      transactionId: rewardTransactionId,
       initiatedBy: referral.referrer_user_id,
       source: "referrals",
     }),
@@ -181,7 +212,7 @@ export async function creditReferralRewardIfEligible(
       aggregateType: "user",
       payload: { rewardName: "Referral Bonus" },
       amount: rewardAmount,
-      transactionId,
+      transactionId: rewardTransactionId,
       initiatedBy: referral.referrer_user_id,
       source: "referrals",
     }),

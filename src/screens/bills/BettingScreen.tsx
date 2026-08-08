@@ -21,6 +21,7 @@ import { apiRequest } from "../../lib/apiClient";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
 import { useWalletBalance } from "../../hooks/useWalletBalance";
+import { usePrivacy } from "../../theme/PrivacyProvider";
 
 const MIN_ACCOUNT_ID_LENGTH = 6;
 
@@ -32,6 +33,7 @@ type BillPaymentResult = {
 export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
   const { tokens } = useTheme();
   const { balance, refetch: refetchBalance } = useWalletBalance();
+  const { hideStats, setHideStats } = usePrivacy();
   const [selectedBookmaker, setSelectedBookmaker] = useState<Bookmaker>(BOOKMAKERS[2]);
   const [accountId, setAccountId] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
@@ -265,15 +267,22 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
             Enter amount or select quick amount
           </Text>
 
-          {/* Wallet Balance */}
+          {/* Wallet Balance — hide/show toggle uses the same shared privacy
+              state and "•••• " masking as PersonalProfileScreen's
+              "Hide stats" control. */}
           <View className="mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
             <View className="flex-row items-center">
               <Ionicons name="wallet" size={22} color={tokens.primary} />
               <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
             </View>
-            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
-              {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
-            </Text>
+            <View className="flex-row items-center">
+              <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 10, color: tokens.textPrimary }]}>
+                {hideStats ? "••••" : balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+              </Text>
+              <TouchableOpacity onPress={() => setHideStats(!hideStats)} hitSlop={8}>
+                <Ionicons name={hideStats ? "eye-off-outline" : "eye-outline"} size={16} color={tokens.textSecondary} />
+              </TouchableOpacity>
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

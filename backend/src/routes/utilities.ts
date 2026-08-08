@@ -240,6 +240,45 @@ async function holdUtilityPaymentForReview(params: {
   });
 }
 
+const RECENT_NUMBERS_LOOKBACK = 200; // recent successful transactions scanned to derive distinct numbers
+const RECENT_NUMBERS_LIMIT = 8;
+
+// GET /utilities/recent-numbers — real past airtime/data recipient phone
+// numbers, most recent first, deduped. Same technique as wallet.ts's
+// GET /wallet/recent-recipients: derived directly from the user's own
+// successful transaction history (metadata.phone, already stored on every
+// airtime/data purchase) — no new table. Empty until the user has actually
+// completed a purchase — never seeded or fabricated.
+router.get("/recent-numbers", async (req, res) => {
+  try {
+    const { data: txs, error } = await supabase
+      .from("transactions")
+      .select("metadata, created_at")
+      .eq("initiated_by", req.userId)
+      .in("transaction_type", ["airtime", "data"])
+      .eq("status", "success")
+      .order("created_at", { ascending: false })
+      .limit(RECENT_NUMBERS_LOOKBACK);
+    if (error) throw error;
+
+    const seen = new Set<string>();
+    const numbers: { phone: string; network: string | null }[] = [];
+    for (const tx of txs ?? []) {
+      const meta = tx.metadata as Record<string, unknown> | null;
+      const phone = meta?.phone as string | undefined;
+      if (phone && !seen.has(phone)) {
+        seen.add(phone);
+        numbers.push({ phone, network: (meta?.network as string | undefined) ?? null });
+        if (numbers.length >= RECENT_NUMBERS_LIMIT) break;
+      }
+    }
+
+    res.json({ success: true, numbers });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent numbers" });
+  }
+});
+
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"

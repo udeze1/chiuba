@@ -13,7 +13,7 @@ members of your group.
 ## 1. What Group Savings is
 
 Chiuba Group Savings is a digital version of the rotating group savings
-practice long used in Nigerian communities — often called Ajo or Esusu. A group
+practice long used in Nigerian communities — often called Esusu. A group
 of members agree to contribute a fixed amount on a shared schedule (for example,
 weekly), and each cycle, the group's full pooled contribution goes to one
 member, in turn, until every member has received a payout once.

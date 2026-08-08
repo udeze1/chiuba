@@ -151,6 +151,72 @@ function MyGroupCard({ group, myScheduleEntry, tokens }: { group: MyGroup; mySch
   );
 }
 
+type ConfidenceTier = "building" | "established" | "proven";
+
+// Group Reputation — this member's own (user_id, group_id)-scoped standing,
+// computed live server-side (backend/src/lib/groupReputation.ts) from this
+// group's own contribution/cycle/Emergency-Fund history only. Deliberately
+// not the global Trust Score or Financial Identity shown elsewhere in the
+// app, and not the cross-group Group Behavior Intelligence — this number
+// only ever reflects this one circle.
+type MyReputation = {
+  contributionsCompleted: number;
+  cyclesCompleted: number;
+  missedContributions: number;
+  participation: number | null;
+  reliability: number | null;
+  reputation: number | null;
+  confidenceTier: ConfidenceTier;
+  defaults: { outstandingCount: number; outstandingAmount: number };
+};
+
+function tierLabel(tier: ConfidenceTier): string {
+  if (tier === "proven") return "Proven";
+  if (tier === "established") return "Established";
+  return "Building";
+}
+
+function MyReputationCard({ groupId, tokens }: { groupId: string; tokens: ThemeTokens }) {
+  const [reputation, setReputation] = useState<MyReputation | null>(null);
+  const [loading, setLoading] = useState(true);
+
+  useEffect(() => {
+    apiRequest<{ success: boolean } & MyReputation>(`/groups/${groupId}/my-reputation`)
+      .then(res => setReputation(res))
+      .catch(() => setReputation(null))
+      .finally(() => setLoading(false));
+  }, [groupId]);
+
+  // Nothing to show yet (still loading, or a brand-new member with zero
+  // decided cycles) — never render a misleading placeholder score.
+  if (loading || !reputation || reputation.reputation == null) return null;
+
+  return (
+    <View className="rounded-2xl p-5 mt-5" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
+      <Text style={[typography.cardTitle, { marginBottom: 16, color: tokens.textPrimary }]}>My Group Reputation</Text>
+      <View className="flex-row items-center">
+        <View style={{ flex: 1 }}>
+          <Text style={[typography.display, { fontSize: 32, color: tokens.primaryDark }]}>{reputation.reputation}</Text>
+          <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>{tierLabel(reputation.confidenceTier)} standing in this group</Text>
+        </View>
+        <View className="items-end">
+          <Text style={[typography.body, { color: tokens.textPrimary }]}>{reputation.contributionsCompleted} contributions · {reputation.cyclesCompleted} cycles</Text>
+          {reputation.missedContributions > 0 && (
+            <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>{reputation.missedContributions} missed</Text>
+          )}
+        </View>
+      </View>
+      {reputation.defaults.outstandingCount > 0 && (
+        <View className="rounded-xl px-4 py-3 mt-4" style={{ backgroundColor: `${tokens.error}1A` }}>
+          <Text style={[typography.secondaryBody, { color: tokens.error }]}>
+            ₦{reputation.defaults.outstandingAmount.toLocaleString()} still owed to this group's Emergency Fund.
+          </Text>
+        </View>
+      )}
+    </View>
+  );
+}
+
 function QuickActionsSection({ isLeader, onEmergencyFund, onLeaderTools, tokens }: {
   isLeader: boolean; onEmergencyFund: () => void; onLeaderTools: () => void; tokens: ThemeTokens;
 }) {
@@ -418,6 +484,7 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
             <>
               <ContributionBanner group={group} myScheduleEntry={myScheduleEntry} walletBalance={walletBalance} onAddMoney={() => navigation.navigate("AddMoneyGroup")} tokens={tokens} />
               <MyGroupCard group={group} myScheduleEntry={myScheduleEntry} tokens={tokens} />
+              <MyReputationCard groupId={group.groupId} tokens={tokens} />
               <QuickActionsSection
                 isLeader={group.role === "leader"}
                 onEmergencyFund={() => navigation.navigate("EmergencyFund", { groupId: group.groupId })}

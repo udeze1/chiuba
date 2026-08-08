@@ -22,6 +22,7 @@ import { earlyAccessLimiter } from "../middleware/rateLimiter";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 import { creditReferralRewardIfEligible } from "../lib/referrals";
 import { voluntarilyRepayDebt } from "../lib/emergencyFundDebt";
+import { computeGroupReputation } from "../lib/groupReputation";
 
 const router = Router();
 router.use(authMiddleware);
@@ -2583,6 +2584,75 @@ router.get("/:groupId/members/:memberId/history", async (req, res) => {
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch member history" });
+  }
+});
+
+// ─── GET /groups/:groupId/my-reputation ──────────────────────────────────────
+// Group Reputation — strictly (user_id, group_id) scoped member × group
+// relationship intelligence. Self-access: any active/former member can see
+// their own standing in a group they belong (or belonged) to. Computed live
+// from group_cycle_contributions/group_cycles/group_emergency_fund_debts —
+// no new table, nothing cached. See lib/groupReputation.ts for the full
+// component definitions.
+router.get("/:groupId/my-reputation", async (req, res) => {
+  const { groupId } = req.params;
+
+  try {
+    const result = await computeGroupReputation(groupId, req.userId);
+    if (!result) {
+      res.status(404).json({ error: "You are not a member of this group" });
+      return;
+    }
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute group reputation" });
+  }
+});
+
+// ─── GET /groups/:groupId/members/:memberId/reputation ──────────────────────
+// Same computation as /my-reputation, addressable by memberId — for the
+// group leader viewing any member's standing (same audience as the
+// /history endpoint above), or a member re-confirming their own via their
+// own memberId. Never exposes another member's reputation to a non-leader.
+router.get("/:groupId/members/:memberId/reputation", async (req, res) => {
+  const { groupId, memberId } = req.params;
+
+  try {
+    const { data: targetMember } = await supabase
+      .from("group_members")
+      .select("user_id")
+      .eq("id", memberId)
+      .eq("group_id", groupId)
+      .single();
+
+    if (!targetMember) {
+      res.status(404).json({ error: "Member not found in this group" });
+      return;
+    }
+
+    const isSelf = targetMember.user_id === req.userId;
+    if (!isSelf) {
+      const { data: callerMember } = await supabase
+        .from("group_members")
+        .select("role")
+        .eq("group_id", groupId)
+        .eq("user_id", req.userId)
+        .single();
+
+      if (!callerMember || callerMember.role !== "leader") {
+        res.status(403).json({ error: "Only the group leader can view another member's reputation" });
+        return;
+      }
+    }
+
+    const result = await computeGroupReputation(groupId, targetMember.user_id);
+    if (!result) {
+      res.status(404).json({ error: "Member not found in this group" });
+      return;
+    }
+    res.json({ success: true, ...result });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute group reputation" });
   }
 });
 

@@ -1,4 +1,4 @@
-import { useState, useRef } from "react";
+import { useState, useRef, useEffect } from "react";
 import {
   View,
   Text,
@@ -13,23 +13,31 @@ import { Ionicons } from "@expo/vector-icons";
 import { CashbackBanner } from "../../components/bills/CashbackBanner";
 import { InlineBanner } from "../../components/bills/InlineBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
+import { RecipientRow } from "../../components/transfer/RecipientRow";
 import { NETWORKS, AIRTIME_AMOUNTS, CASHBACK_PERCENT, CASHBACK_BALANCE } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { spacing, radius } from "../../theme/spacing";
 import { apiRequest } from "../../lib/apiClient";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
 import { useWalletBalance } from "../../hooks/useWalletBalance";
+import { useProfile } from "../../hooks/useProfile";
+import { usePrivacy } from "../../theme/PrivacyProvider";
 
 type AirtimePaymentResult = {
   reference: string;
   newBalance?: number;
 };
 
+type RecentNumber = { phone: string; network: string | null };
+
 export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const { tokens } = useTheme();
   const { balance, refetch: refetchBalance } = useWalletBalance();
+  const { profile } = useProfile();
+  const { hideStats, setHideStats } = usePrivacy();
   const [selectedNetwork, setSelectedNetwork] = useState(NETWORKS[0]);
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
@@ -39,7 +47,34 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [errorTone, setErrorTone] = useState<"warning" | "error">("warning");
+  const [recentNumbers, setRecentNumbers] = useState<RecentNumber[]>([]);
+  const [recentExpanded, setRecentExpanded] = useState(false);
   const idempotencyKey = useRef(generateIdempotencyKey());
+
+  // Registered number as the default recipient — set once, on first load
+  // only, so it never clobbers a number the user has since typed or picked
+  // from Recent.
+  useEffect(() => {
+    if (profile?.phone && !phoneNumber) {
+      setPhoneNumber(profile.phone);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [profile?.phone]);
+
+  useEffect(() => {
+    apiRequest<{ success: boolean; numbers: RecentNumber[] }>("/utilities/recent-numbers")
+      .then(res => setRecentNumbers(res.numbers))
+      .catch(() => {
+        // Best-effort — Recent is a convenience list, not required for the
+        // purchase flow to work.
+      });
+  }, []);
+
+  function selectRecentNumber(entry: RecentNumber) {
+    setPhoneNumber(entry.phone);
+    const net = NETWORKS.find(n => n.name.toUpperCase() === entry.network);
+    if (net) setSelectedNetwork(net);
+  }
 
   const amount = selectedAmount || Number(customAmount) || 0;
   const cashback = Math.round(amount * (CASHBACK_PERCENT / 100));
@@ -188,6 +223,43 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
             )}
           </View>
 
+          {/* Recent — past airtime/data recipient numbers, most recent
+              first (real purchase history only, same technique as the
+              Transfer screens' Recent section). The registered number stays
+              the default fill above; tapping a recent number here just
+              switches the field to that number instead. */}
+          {recentNumbers.length > 0 && (
+            <View className="mx-5 mt-4">
+              <Text style={[typography.sectionTitle, { color: tokens.textPrimary, marginBottom: spacing.sm }]}>Recent</Text>
+              <View style={{ backgroundColor: tokens.surface, borderRadius: radius.md, overflow: "hidden", borderWidth: 1, borderColor: `${tokens.textSecondary}33` }}>
+                <RecipientRow
+                  variant="recent"
+                  avatarSize={44}
+                  initials=""
+                  name={recentNumbers[0].phone}
+                  subtitle={recentNumbers[0].network ?? "Recently used"}
+                  isLast={!recentExpanded || recentNumbers.length === 1}
+                  onPress={() => selectRecentNumber(recentNumbers[0])}
+                  expanded={recentExpanded}
+                  onToggleExpand={recentNumbers.length > 1 ? () => setRecentExpanded(!recentExpanded) : undefined}
+                />
+                {recentExpanded &&
+                  recentNumbers.slice(1).map((n, i, arr) => (
+                    <RecipientRow
+                      key={n.phone}
+                      variant="recent"
+                      avatarSize={44}
+                      initials=""
+                      name={n.phone}
+                      subtitle={n.network ?? "Recently used"}
+                      isLast={i === arr.length - 1}
+                      onPress={() => selectRecentNumber(n)}
+                    />
+                  ))}
+              </View>
+            </View>
+          )}
+
           {/* Amount Grid */}
           <View
             className="mx-5 mt-4 rounded-2xl p-5"
@@ -284,7 +356,10 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
             </Text>
           </View>
 
-          {/* Wallet Balance */}
+          {/* Wallet Balance — same row every other Bills screen (Bills, TV,
+              Electricity, Betting) uses, with a hide/show toggle added using
+              the same shared privacy state and "•••• " masking as
+              PersonalProfileScreen's "Hide stats" control. */}
           <View
             className="mx-5 mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between"
             style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
@@ -293,9 +368,14 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
               <Ionicons name="wallet" size={22} color={tokens.primary} />
               <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
             </View>
-            <Text style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}>
-              {balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
-            </Text>
+            <View className="flex-row items-center">
+              <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 10, color: tokens.textPrimary }]}>
+                {hideStats ? "••••" : balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+              </Text>
+              <TouchableOpacity onPress={() => setHideStats(!hideStats)} hitSlop={8}>
+                <Ionicons name={hideStats ? "eye-off-outline" : "eye-outline"} size={16} color={tokens.textSecondary} />
+              </TouchableOpacity>
+            </View>
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

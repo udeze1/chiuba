@@ -29,12 +29,45 @@ type QueueMember = {
   daysOverdue: number;
 };
 
-type MemberHistorySummary = {
-  totalContributions: number;
-  missedCount: number;
-  consecutiveOnTime: number;
+type ConfidenceTier = "building" | "established" | "proven";
+
+// Group Reputation — (user_id, group_id)-scoped relationship intelligence,
+// computed live server-side (backend/src/lib/groupReputation.ts). Replaces
+// the narrower MemberHistorySummary this modal used to fetch from
+// /history — the reputation endpoint returns a strict superset (same
+// history array, same three original numbers under their original field
+// names, plus the full component breakdown), so this is the only call site
+// that needs to change; the older /history endpoint itself is untouched.
+type GroupReputationSummary = {
+  contributionsCompleted: number;
+  cyclesCompleted: number;
+  missedContributions: number;
+  recoveredContributions: number;
+  defaults: { outstandingCount: number; outstandingAmount: number; recoveredCount: number; recoveredAmount: number };
+  participation: number | null;
+  reliability: number | null;
+  reputation: number | null;
+  confidenceTier: ConfidenceTier;
+  evidence: {
+    eligibleCycles: number;
+    onTimeRate: number | null;
+    completionRate: number | null;
+    recoveryQuality: number | null;
+    outstandingDefaultPenaltyApplied: boolean;
+    consecutiveOnTime: number;
+  };
   history: { cycle: number; status: string; date: string | null }[];
 };
+
+function tierLabel(tier: ConfidenceTier): string {
+  if (tier === "proven") return "Proven";
+  if (tier === "established") return "Established";
+  return "Building";
+}
+
+function pct(n: number | null): string {
+  return n == null ? "—" : `${Math.round(n * 100)}%`;
+}
 
 function initialsOf(name: string): string {
   return name.split(" ").map(p => p[0]).slice(0, 2).join("").toUpperCase() || "?";
@@ -122,31 +155,50 @@ function statusMeta(status: string, tokens: ThemeTokens) {
 }
 
 function MemberHistoryModal({ member, summary, loading, onClose, tokens }: {
-  member: QueueMember | null; summary: MemberHistorySummary | null; loading: boolean; onClose: () => void; tokens: ThemeTokens;
+  member: QueueMember | null; summary: GroupReputationSummary | null; loading: boolean; onClose: () => void; tokens: ThemeTokens;
 }) {
   if (!member) return null;
 
   return (
     <Modal visible={!!member} animationType="slide" transparent onRequestClose={onClose}>
       <View style={{ flex: 1, backgroundColor: "rgba(0,0,0,0.4)", justifyContent: "flex-end" }}>
-        <View style={{ backgroundColor: tokens.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "80%" }}>
+        <View style={{ backgroundColor: tokens.surface, borderTopLeftRadius: 24, borderTopRightRadius: 24, padding: 20, maxHeight: "85%" }}>
           <View className="flex-row items-center justify-between mb-1">
             <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>{member.name}</Text>
             <TouchableOpacity onPress={onClose}>
               <Ionicons name="close" size={24} color={tokens.textSecondary} />
             </TouchableOpacity>
           </View>
-          <Text style={[typography.secondaryBody, { marginBottom: 20, color: tokens.textSecondary }]}>Contribution history</Text>
+          <Text style={[typography.secondaryBody, { marginBottom: 20, color: tokens.textSecondary }]}>Group Reputation — this group only</Text>
 
           {loading ? (
             <ActivityIndicator color={tokens.primary} />
           ) : summary ? (
             <>
-              <View className="flex-row mb-5" style={{ gap: 10 }}>
+              {/* The final score + confidence tier — never shown without the
+                  components that produced it, directly below. */}
+              <View className="flex-row items-center mb-5" style={{ backgroundColor: tokens.card, borderRadius: 16, padding: 16, borderWidth: 1, borderColor: tokens.border }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={[typography.display, { fontSize: 32, color: tokens.primaryDark }]}>
+                    {summary.reputation == null ? "—" : summary.reputation}
+                  </Text>
+                  <Text style={[typography.caption, { marginTop: 2, color: tokens.textSecondary }]}>
+                    Group Reputation · {tierLabel(summary.confidenceTier)}
+                  </Text>
+                </View>
+                <View style={{ alignItems: "flex-end" }}>
+                  <Text style={[typography.sectionTitle, { color: tokens.textPrimary }]}>
+                    {summary.reliability == null ? "—" : summary.reliability}
+                  </Text>
+                  <Text style={[typography.caption, { color: tokens.textSecondary }]}>Reliability</Text>
+                </View>
+              </View>
+
+              <View className="flex-row mb-3" style={{ gap: 10 }}>
                 {[
-                  { value: summary.totalContributions, label: "Total cycles" },
-                  { value: summary.missedCount, label: "Missed" },
-                  { value: summary.consecutiveOnTime, label: "On-time streak" },
+                  { value: summary.contributionsCompleted, label: "Contributions" },
+                  { value: summary.cyclesCompleted, label: "Cycles completed" },
+                  { value: summary.missedContributions, label: "Missed" },
                 ].map(stat => (
                   <View key={stat.label} className="flex-1 items-center" style={{ backgroundColor: tokens.card, borderRadius: 14, paddingVertical: 12, borderWidth: 1, borderColor: tokens.border }}>
                     <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>{stat.value}</Text>
@@ -154,6 +206,27 @@ function MemberHistoryModal({ member, summary, loading, onClose, tokens }: {
                   </View>
                 ))}
               </View>
+
+              <View className="flex-row mb-5" style={{ gap: 10 }}>
+                {[
+                  { value: pct(summary.participation), label: "Participation" },
+                  { value: summary.recoveredContributions, label: "Recovered" },
+                  { value: summary.defaults.outstandingCount, label: "Outstanding EF debt" },
+                ].map(stat => (
+                  <View key={stat.label} className="flex-1 items-center" style={{ backgroundColor: tokens.card, borderRadius: 14, paddingVertical: 12, borderWidth: 1, borderColor: tokens.border }}>
+                    <Text style={[typography.sectionTitle, { color: tokens.primaryDark }]}>{stat.value}</Text>
+                    <Text style={[typography.caption, { marginTop: 2, textAlign: "center", color: tokens.textSecondary }]}>{stat.label}</Text>
+                  </View>
+                ))}
+              </View>
+
+              {summary.defaults.outstandingCount > 0 && (
+                <View className="rounded-xl px-4 py-3 mb-4" style={{ backgroundColor: `${tokens.error}1A` }}>
+                  <Text style={[typography.secondaryBody, { color: tokens.error }]}>
+                    ₦{summary.defaults.outstandingAmount.toLocaleString()} still outstanding to the Emergency Fund in this group.
+                  </Text>
+                </View>
+              )}
 
               <ScrollView showsVerticalScrollIndicator={false}>
                 {summary.history.map((entry) => {
@@ -192,7 +265,7 @@ export function GroupLeaderDashboardScreen({
   const [groupName, setGroupName] = useState("Your Group");
   const [queue, setQueue] = useState<QueueMember[]>([]);
   const [historyMember, setHistoryMember] = useState<QueueMember | null>(null);
-  const [historySummary, setHistorySummary] = useState<MemberHistorySummary | null>(null);
+  const [historySummary, setHistorySummary] = useState<GroupReputationSummary | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
 
   const loadData = useCallback(async () => {
@@ -233,7 +306,7 @@ export function GroupLeaderDashboardScreen({
     setHistoryMember(member);
     setHistoryLoading(true);
     try {
-      const res = await apiRequest<MemberHistorySummary>(`/groups/${groupId}/members/${member.memberId}/history`);
+      const res = await apiRequest<{ success: boolean } & GroupReputationSummary>(`/groups/${groupId}/members/${member.memberId}/reputation`);
       setHistorySummary(res);
     } catch {
       setHistorySummary(null);

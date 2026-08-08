@@ -222,12 +222,12 @@ export function CreateGroupScreen({
         <TouchableOpacity onPress={() => navigation.goBack()} activeOpacity={0.7} hitSlop={8}>
           <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
         </TouchableOpacity>
-        <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>Create Ajo Group</Text>
+        <Text style={[typography.screenTitle, { marginLeft: 16, color: tokens.textPrimary }]}>Create Esusu Group</Text>
       </View>
 
       <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
         <Text style={[typography.body, { color: tokens.textSecondary, marginBottom: 24, lineHeight: 22 }]}>
-          Set up your rotational ajo group. Invite people you know and trust.
+          Set up your rotational esusu group. Invite people you know and trust.
         </Text>
 
         {/* Group Details */}
@@ -237,7 +237,7 @@ export function CreateGroupScreen({
         <TextInput
           value={name}
           onChangeText={setName}
-          placeholder="e.g., Ogbete Traders Ajo"
+          placeholder="e.g., Ogbete Traders Esusu"
           placeholderTextColor={tokens.textSecondary}
           style={[typography.body, {
             color: tokens.textPrimary, backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border,

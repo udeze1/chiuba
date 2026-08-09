@@ -77,7 +77,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "GS-27": { copy: "Your turn in {group_name} is coming up in {days} days — ₦{amount} heading your way.", variables: ["group_name", "days", "amount"] },
   "GS-28": { copy: "{member_name} just contributed to {group_name}. The circle keeps moving.", variables: ["member_name", "group_name"] },
   "GS-29": { copy: "{group_name} hit its target this cycle — every member contributed, right on time.", variables: ["group_name"] },
-  "GS-30": { copy: "{group_name} just completed its full cycle. From the first contribution to the last payout, everyone came through.", variables: ["group_name"] },
+  "GS-30": { copy: "{group_name} just completed its full circle. From the first contribution to the last payout, everyone came through.", variables: ["group_name"] },
   "GS-31": { copy: "{member_name} just joined {group_name}. Welcome them in.", variables: ["member_name", "group_name"] },
   "GS-32": { copy: "{new_leader_name} is now leading {group_name}. The group continues, steady as ever.", variables: ["new_leader_name", "group_name"] },
   "GS-33": { copy: "It’s been {years} since {group_name} started. Look how far you’ve all come.", variables: ["years", "group_name"] },
@@ -108,7 +108,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "IG-08": { copy: "Your trust standing just moved to {band} — your history here is paying off.", variables: ["band"] },
   "IG-09": { copy: "A few things to tidy up to keep your standing strong — small, steady contributions do the most.", variables: [] },
   "IG-10": { copy: "{count} on-time contributions in a row — that’s a real streak.", variables: ["count"] },
-  "IG-11": { copy: "You just completed your first full savings cycle on Chiuba. That’s proof this works for you.", variables: [] },
+  "IG-11": { copy: "You just completed your first full savings circle on Chiuba. That’s proof this works for you.", variables: [] },
 
   // ── D · Safety & Reassurance (SR) ────────────────────────────────────────
   "SR-05": { copy: "We’ve paused your account for review. Your money is safe, and you can reach us anytime to ask about it.", variables: [] },

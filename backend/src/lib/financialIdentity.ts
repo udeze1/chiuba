@@ -11,7 +11,7 @@ import { supabase } from "./supabase";
 //                         predictability, stability (time-based memory)
 //   financial_capacity  → capacity_score, capacity_band, capacity_trend
 //   trust_engine        → trust_score, trust_change
-//   group_behavior      → contributions, payout completion, cycle history
+//   group_behavior      → contributions, payout completion, circle history
 //
 // Writes to all 5 Financial Identity tables:
 //   financial_identities         — current identity (upsert, one row per user)
@@ -178,10 +178,10 @@ export async function computeFinancialIdentity(
       .eq("window_type", "30_day")
       .maybeSingle(),
 
-    // group_behavior_metrics — lifetime window: historical cycles, composite score, all signals
+    // group_behavior_metrics — lifetime window: historical circles, composite score, all signals
     (supabase as any)
       .from("group_behavior_metrics")
-      .select("group_behavior_score,cycles_completed,groups_joined,contribution_timing_score,renewal_rate,social_capital_score,payout_seeking_flag,group_trust_band")
+      .select("group_behavior_score,circles_completed,groups_joined,contribution_timing_score,renewal_rate,social_capital_score,payout_seeking_flag,group_trust_band")
       .eq("user_id", userId)
       .eq("window_type", "lifetime")
       .maybeSingle(),
@@ -189,7 +189,7 @@ export async function computeFinancialIdentity(
     // group_behavior_metrics — 30_day window: currently active groups count
     (supabase as any)
       .from("group_behavior_metrics")
-      .select("cycles_active")
+      .select("circles_active")
       .eq("user_id", userId)
       .eq("window_type", "30_day")
       .maybeSingle(),
@@ -215,7 +215,7 @@ export async function computeFinancialIdentity(
   const trust       = trustRes.data;
   const gbmLifetime = gbmLifetimeRes.data as {
     group_behavior_score:     number | null;
-    cycles_completed:         number | null;
+    circles_completed:        number | null;
     groups_joined:            number | null;
     contribution_timing_score: number | null;
     renewal_rate:             number | null;
@@ -223,7 +223,7 @@ export async function computeFinancialIdentity(
     payout_seeking_flag:      boolean | null;
     group_trust_band:         string | null;
   } | null;
-  const gbm30day    = gbm30dayRes.data as { cycles_active: number | null } | null;
+  const gbm30day    = gbm30dayRes.data as { circles_active: number | null } | null;
   const existing    = existingRes.data;
   const openFlags   = fraudRes.count ?? 0;
 
@@ -274,7 +274,7 @@ export async function computeFinancialIdentity(
   const contributionTimingScore = gbmLifetime?.contribution_timing_score ?? 0; // 0-1
   const renewalRate             = gbmLifetime?.renewal_rate              ?? 0; // 0-1
   const payoutSeekingFlag       = gbmLifetime?.payout_seeking_flag       ?? false;
-  const cyclesCompletedCount    = gbmLifetime?.cycles_completed          ?? 0;
+  const circlesCompletedCount   = gbmLifetime?.circles_completed         ?? 0;
   const groupsJoined            = gbmLifetime?.groups_joined             ?? 0;
   const groupScore              = Math.round(groupBehaviorScore * 100);
 
@@ -289,7 +289,7 @@ export async function computeFinancialIdentity(
   const identityClass   = classifyIdentity(compositeScore);
   const confidenceLevel = computeConfidenceLevel({
     groupCount:    groupsJoined,
-    totalContribs: cyclesCompletedCount,
+    totalContribs: circlesCompletedCount,
     hasBehavioral: !!behavioral,
     hasSignals:    signals.length > 0,
     hasTrust:      !!trust,
@@ -311,8 +311,8 @@ export async function computeFinancialIdentity(
     || (signals.length > 0 && negativeCount > positiveCount * 2)
     || payoutSeekingFlag; // Group Behavior: pattern of leaving after payout
 
-  const activeGroupCount = gbm30day?.cycles_active ?? 0;
-  const cyclesCompleted  = cyclesCompletedCount; // from group_behavior_metrics (status='completed' count)
+  const activeGroupCount = gbm30day?.circles_active ?? 0;
+  const circlesCompleted = circlesCompletedCount; // from group_behavior_metrics (status='completed' count)
   const identityVersion  = (existing?.identity_version ?? 0) + 1;
   const identityAgeDays  = existing?.first_established_at
     ? Math.round((Date.now() - new Date(existing.first_established_at).getTime()) / 86400000)
@@ -332,7 +332,7 @@ export async function computeFinancialIdentity(
     identity_age_days:          identityAgeDays,
     identity_version:           identityVersion,
     total_groups_joined:        groupsJoined,
-    total_cycles_completed:     cyclesCompleted,
+    total_circles_completed:    circlesCompleted,
     active_group_count:         activeGroupCount,
     last_recomputed_at:         now,
     recomputation_trigger:      trigger,
@@ -446,13 +446,13 @@ export async function computeFinancialIdentity(
     }
   }
 
-  if (cyclesCompleted > 0) {
+  if (circlesCompleted > 0) {
     evidence.push({
       user_id:               userId,
       financial_identity_id: identityId,
       evidence_type:         "group_completion",
       source_layer:          "group_behavior",
-      evidence_score:        Math.min(100, cyclesCompleted * 20),
+      evidence_score:        Math.min(100, circlesCompleted * 20),
       recorded_at:           now,
     });
   }
@@ -497,7 +497,7 @@ export async function computeFinancialIdentity(
     { trait_name: "gaming_resistance",    trait_value: Math.round(100 - latestFreeRiderScore),                 confidence: signals.length > 0 ? 75 : 10 },
     { trait_name: "churn_resistance",     trait_value: Math.round(100 - latestChurnRiskScore),                 confidence: signals.length > 0 ? 70 : 10 },
     // From group_behavior
-    { trait_name: "contribution_reliability", trait_value: Math.round(contributionTimingScore * 100),         confidence: gbmLifetime ? Math.min(100, cyclesCompleted * 15 + 10) : 10 },
+    { trait_name: "contribution_reliability", trait_value: Math.round(contributionTimingScore * 100),         confidence: gbmLifetime ? Math.min(100, circlesCompleted * 15 + 10) : 10 },
     { trait_name: "payout_completion_rate",   trait_value: Math.round(renewalRate * 100),                     confidence: gbmLifetime ? Math.min(100, groupsJoined * 15 + 10) : 10 },
     { trait_name: "group_engagement",         trait_value: Math.min(100, groupsJoined * 20),                  confidence: gbmLifetime ? Math.min(100, groupsJoined * 15) : 10 },
     // From financial_capacity
@@ -552,7 +552,7 @@ export async function computeFinancialIdentity(
         trajectory,
         trust_score:         trustScore,
         reputation_strength: behavioralScore,
-        cycles_completed:    cyclesCompleted,
+        circles_completed:   circlesCompleted,
         idempotency_key:     idempotencyKey,
       },
       { onConflict: "idempotency_key", ignoreDuplicates: true }

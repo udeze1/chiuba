@@ -1029,7 +1029,7 @@ router.get("/groups/:groupId", async (req, res) => {
       getGroupComposition(groupId),
       memberUserIds.length > 0
         ? supabase.from("group_behavior_metrics")
-            .select("user_id, group_behavior_score, group_trust_band, payout_seeking_flag, cycles_completed, contribution_timing_score, renewal_rate")
+            .select("user_id, group_behavior_score, group_trust_band, payout_seeking_flag, circles_completed, contribution_timing_score, renewal_rate")
             .in("user_id", memberUserIds)
             .eq("window_type", "lifetime")
         : Promise.resolve({ data: [] as { user_id: string }[] }),

@@ -43,23 +43,28 @@ function stdDev(values: number[]): number {
   return Math.sqrt(variance);
 }
 
-function computeCycleMultiplier(cyclesCompleted: number): number {
-  if (cyclesCompleted >= 31) return 0.50;
-  if (cyclesCompleted >= 16) return 0.60;
-  if (cyclesCompleted >= 6)  return 0.80;
+// Cycle/Circle Semantic Correction (2026-08-08): renamed from
+// computeCycleMultiplier — this operates on complete rotations (a member's
+// group_members.status reaching 'completed', set only when an entire
+// rotation finishes — payoutEngine.ts), not individual cycles. Same
+// thresholds, same logic; naming only.
+function computeCircleMultiplier(circlesCompleted: number): number {
+  if (circlesCompleted >= 31) return 0.50;
+  if (circlesCompleted >= 16) return 0.60;
+  if (circlesCompleted >= 6)  return 0.80;
   return 1.00;
 }
 
 function classifyGroupTrustBand(
-  cyclesCompleted: number,
+  circlesCompleted: number,
   score: number,
   renewalRate: number,
   leadershipRolesHeld: number
 ): GroupTrustBand {
-  if (cyclesCompleted === 0) return "unproven";
+  if (circlesCompleted === 0) return "unproven";
   if (score >= 0.85 && leadershipRolesHeld > 0) return "anchor";
   if (score >= 0.70 && renewalRate >= 0.70) return "reliable";
-  if (score >= 0.50 && cyclesCompleted >= 3) return "consistent";
+  if (score >= 0.50 && circlesCompleted >= 3) return "consistent";
   return "emerging";
 }
 
@@ -96,18 +101,24 @@ async function computeForWindow(
   }
 
   // ── Commitment ──────────────────────────────────────────────────────────────
-  const cyclesCompleted = activeMemberships.filter(m => m.status === "completed").length;
-  const cyclesAbandoned = activeMemberships.filter(
+  // Cycle/Circle Semantic Correction (2026-08-08): these were named "cycle"
+  // throughout but always measured whole completed/abandoned/active
+  // ROTATIONS (group_members.status), confirmed against payoutEngine.ts —
+  // status only ever reaches 'completed' once, at the exact moment an
+  // entire rotation finishes. Renamed to circles*; the underlying data and
+  // every downstream formula are unchanged.
+  const circlesCompleted = activeMemberships.filter(m => m.status === "completed").length;
+  const circlesAbandoned = activeMemberships.filter(
     m => m.status === "defaulted" || m.status === "left" || m.status === "removed"
   ).length;
-  const cyclesActive    = activeMemberships.filter(m => m.status === "active").length;
-  const groupsJoined    = activeMemberships.length;
+  const circlesActive    = activeMemberships.filter(m => m.status === "active").length;
+  const groupsJoined     = activeMemberships.length;
 
-  const cycleCompletionRate = (cyclesCompleted + cyclesAbandoned) > 0
-    ? cyclesCompleted / (cyclesCompleted + cyclesAbandoned)
+  const circleCompletionRate = (circlesCompleted + circlesAbandoned) > 0
+    ? circlesCompleted / (circlesCompleted + circlesAbandoned)
     : 0;
 
-  const minimumCyclesReached = cyclesCompleted >= 1;
+  const minimumCirclesReached = circlesCompleted >= 1;
 
   // ── Contributions ───────────────────────────────────────────────────────────
   const totalMade   = activeMemberships.reduce((sum, m) => sum + (m.total_contributions_made  ?? 0), 0);
@@ -150,7 +161,7 @@ async function computeForWindow(
     : null;
 
   // ── Loyalty ─────────────────────────────────────────────────────────────────
-  const renewalRate = groupsJoined > 0 ? cyclesCompleted / groupsJoined : 0;
+  const renewalRate = groupsJoined > 0 ? circlesCompleted / groupsJoined : 0;
 
   const payoutReceivedMemberships = activeMemberships.filter(m => m.payout_collected === true);
   const postPayoutCompleted = activeMemberships.filter(
@@ -162,7 +173,7 @@ async function computeForWindow(
     : false;
 
   const payoutSeekingFlag =
-    renewalRate < 0.40 && !postPayoutContinuation && cyclesAbandoned > cyclesCompleted;
+    renewalRate < 0.40 && !postPayoutContinuation && circlesAbandoned > circlesCompleted;
 
   // ── Social capital ──────────────────────────────────────────────────────────
   const leadershipRolesHeld = activeMemberships.filter(m => m.role === "leader").length;
@@ -213,9 +224,9 @@ async function computeForWindow(
     : 0;
   const highTrustPeerCount = peerTrustScores.filter(s => s >= 0.40).length;
 
-  // ── Cycle multiplier ────────────────────────────────────────────────────────
-  const cycleMultiplier        = computeCycleMultiplier(cyclesCompleted);
-  const diminishingReturnsActive = cyclesCompleted >= 6;
+  // ── Circle multiplier ───────────────────────────────────────────────────────
+  const circleMultiplier         = computeCircleMultiplier(circlesCompleted);
+  const diminishingReturnsActive = circlesCompleted >= 6;
 
   // ── Emergency Fund debt (window-scoped, permanent once stored) ─────────────
   // Counts EF-debt events CREATED within this specific window — lifetime
@@ -238,7 +249,7 @@ async function computeForWindow(
   // ── Composite scores ────────────────────────────────────────────────────────
   const commitmentScore = Math.min(1,
     contributionTimingScore * 0.40 +
-    cycleCompletionRate     * 0.35 +
+    circleCompletionRate    * 0.35 +
     renewalRate             * 0.25
   );
 
@@ -257,11 +268,11 @@ async function computeForWindow(
 
   // ── Cold start ──────────────────────────────────────────────────────────────
   const isColdStart              = groupsJoined === 0;
-  const minimumGroupDataReached  = cyclesCompleted >= 1;
+  const minimumGroupDataReached  = circlesCompleted >= 1;
 
   // ── Group trust band ────────────────────────────────────────────────────────
   const groupTrustBand = classifyGroupTrustBand(
-    cyclesCompleted,
+    circlesCompleted,
     groupBehaviorScore,
     renewalRate,
     leadershipRolesHeld
@@ -272,10 +283,10 @@ async function computeForWindow(
 
   const inputsSnapshot = {
     total_memberships:        groupsJoined,
-    cycles_completed:         cyclesCompleted,
+    circles_completed:        circlesCompleted,
     contribution_success_rate: successRate,
     max_consecutive:          maxConsecutive,
-    cycle_multiplier:         cycleMultiplier,
+    circle_multiplier:        circleMultiplier,
     computed_at:              now.toISOString(),
   };
 
@@ -287,11 +298,11 @@ async function computeForWindow(
     window_end:           wEnd.toISOString(),
 
     // Commitment
-    cycles_completed:       cyclesCompleted,
-    cycles_active:          cyclesActive,
-    cycles_abandoned:       cyclesAbandoned,
-    cycle_completion_rate:  cycleCompletionRate,
-    minimum_cycles_reached: minimumCyclesReached,
+    circles_completed:       circlesCompleted,
+    circles_active:          circlesActive,
+    circles_abandoned:       circlesAbandoned,
+    circle_completion_rate:  circleCompletionRate,
+    minimum_circles_reached: minimumCirclesReached,
 
     // Contributions
     contributions_total:        contributionsTotal,
@@ -309,8 +320,8 @@ async function computeForWindow(
 
     // Loyalty
     groups_joined:            groupsJoined,
-    groups_completed:         cyclesCompleted,
-    groups_abandoned_count:   cyclesAbandoned,
+    groups_completed:         circlesCompleted,
+    groups_abandoned_count:   circlesAbandoned,
     renewal_rate:             renewalRate,
     post_payout_continuation: postPayoutContinuation,
     payout_seeking_flag:      payoutSeekingFlag,
@@ -339,8 +350,8 @@ async function computeForWindow(
     avg_peer_trust_score:  avgPeerTrustScore,
     high_trust_peer_count: highTrustPeerCount,
 
-    // Cycle multiplier
-    cycle_multiplier:          cycleMultiplier,
+    // Circle multiplier
+    circle_multiplier:          circleMultiplier,
     diminishing_returns_active: diminishingReturnsActive,
 
     // Emergency Fund debt
@@ -373,14 +384,24 @@ async function computeForWindow(
     .maybeSingle();
 
   if (existing?.id) {
-    await (supabase as any)
+    const { error: updateError } = await (supabase as any)
       .from("group_behavior_metrics")
       .update(row)
       .eq("id", existing.id);
+    if (updateError) {
+      console.error("[GROUP_BEHAVIOR] group_behavior_metrics update failed:", {
+        userId, windowType, error: updateError.message ?? updateError,
+      });
+    }
   } else {
-    await (supabase as any)
+    const { error: insertError } = await (supabase as any)
       .from("group_behavior_metrics")
       .insert(row);
+    if (insertError) {
+      console.error("[GROUP_BEHAVIOR] group_behavior_metrics insert failed:", {
+        userId, windowType, error: insertError.message ?? insertError,
+      });
+    }
   }
 }
 

@@ -26,6 +26,14 @@ that would need to be satisfied before it could be built.
 
 ## Open Recommendations
 
+### R-037 — Review `rule_definitions` history-trigger's `WHEN` field list if future rule fields need historical tracking
+
+- **Source:** Surgical Intelligence History Hardening, 2026-08-09
+- **Priority:** Low — not a defect; the trigger works exactly as designed today.
+- **Rationale:** `trg_rule_definitions_history` (on `rule_definitions`) fires only when one of a fixed, hand-maintained list of enforcement-relevant fields changes (`signal_value`, `is_active`, `min_kyc_tier`, `max_transaction_limit`, `free_rider_threshold`, `contribution_lookback_days`, `min_contribution_rate`, `risk_severity`, `priority`, `scope`) — confirmed live and deliberately left untouched during this hardening pass. This is correct today: it means cosmetic edits (e.g. `description`) don't spuriously version-bump a rule. But if a future rule change adds a new field that genuinely needs historical/audit tracking, it must be added to this `WHEN` list explicitly — it won't happen automatically just because the column exists on both `rule_definitions` and `rule_definitions_history`.
+- **Expected benefit:** Prevents a future rule field from silently never being version-tracked, without touching anything now.
+- **Dependencies:** None — purely a "remember to check this list" note for whenever a new enforcement-relevant field is added to `rule_definitions`. Not blocking, not a current defect.
+
 ### R-036 — Delete the orphaned Storage object when a user removes their avatar
 
 - **Source:** Profile & Settings Production Pass, 2026-07-22/23

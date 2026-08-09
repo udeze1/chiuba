@@ -157,18 +157,18 @@ export async function triggerTrust(userId: string): Promise<void> {
     .eq("window_type", "30_day")
     .maybeSingle();
 
-  // 2b. Read group_behavior_metrics — lifetime window (cycle_multiplier and historical cycles)
+  // 2b. Read group_behavior_metrics — lifetime window (circle_multiplier and historical circles)
   const { data: gbm } = await (supabase as any)
     .from("group_behavior_metrics")
-    .select("cycle_multiplier, cycles_completed, minimum_cycles_reached, diminishing_returns_active, group_behavior_score, group_trust_band")
+    .select("circle_multiplier, circles_completed, minimum_circles_reached, diminishing_returns_active, group_behavior_score, group_trust_band")
     .eq("user_id", userId)
     .eq("window_type", "lifetime")
     .maybeSingle();
 
-  const cycleMultiplier        = gbm?.cycle_multiplier          ?? 1.0;
-  const totalCyclesCompleted   = gbm?.cycles_completed          ?? 0;
-  const minimumCyclesCompleted = gbm?.minimum_cycles_reached    ?? false;
-  const gbmDiminishingReturns  = gbm?.diminishing_returns_active ?? false;
+  const circleMultiplier        = gbm?.circle_multiplier         ?? 1.0;
+  const totalCirclesCompleted   = gbm?.circles_completed         ?? 0;
+  const minimumCirclesCompleted = gbm?.minimum_circles_reached   ?? false;
+  const gbmDiminishingReturns   = gbm?.diminishing_returns_active ?? false;
 
   // 3. Account age
   const { data: account } = await supabase
@@ -232,7 +232,7 @@ export async function triggerTrust(userId: string): Promise<void> {
   const inputInflowRhythm       = cm?.income_rhythm_score       ?? 0;
   const inputFinancialStrength  = Math.min(1, (cm?.max_lump_sum_capacity ?? 0) / 100_000);
 
-  // 7. Behavioral score (0-1) — dampened by cycleMultiplier (diminishing returns for established users)
+  // 7. Behavioral score (0-1) — dampened by circleMultiplier (diminishing returns for established users)
   const behavioralScore = Math.max(0, Math.min(1,
     (inputRatios         * 0.25 +
     inputConsistency    * 0.20 +
@@ -240,7 +240,7 @@ export async function triggerTrust(userId: string): Promise<void> {
     inputRecovery       * 0.15 +
     inputStreaks        * 0.10 +
     inputFrequency      * 0.10)
-    * cycleMultiplier
+    * circleMultiplier
   ));
 
   // 8. Capacity score (0-1)
@@ -363,8 +363,8 @@ export async function triggerTrust(userId: string): Promise<void> {
 
   const behavioralDiversityMet = hasCrossContext;
   // groupSavingsStable, utilitiesStable, inflowRhythmStable computed at step 4
-  // diminishing_returns: activated when cycle_multiplier < 1.0 (Group Behavior layer)
-  // stored as false until Group Behavior wires total_cycles_completed
+  // diminishing_returns: activated when circle_multiplier < 1.0 (Group Behavior layer)
+  // stored as false until Group Behavior wires total_circles_completed
   const diminishingReturns    = false;
 
   // Reliability prediction: V2 ONLY — requires 1000+ users and multiple cycles.
@@ -441,14 +441,14 @@ export async function triggerTrust(userId: string): Promise<void> {
     max_single_drop:      MAX_SINGLE_DROP,
 
     // ── Diminishing returns (wired by Group Behavior layer) ───────────────────
-    total_cycles_completed:   totalCyclesCompleted,
-    cycle_multiplier:         cycleMultiplier,
+    total_circles_completed:   totalCirclesCompleted,
+    circle_multiplier:         circleMultiplier,
     diminishing_returns_active: gbmDiminishingReturns,
 
     // ── Maturity system ───────────────────────────────────────────────────────
     account_age_days:          accountAgeDays,
     maturity_stage:            maturity.stage,
-    minimum_cycles_completed:  minimumCyclesCompleted,
+    minimum_circles_completed:  minimumCirclesCompleted,
     behavioral_diversity_met:  behavioralDiversityMet,
 
     // ── Recovery system ───────────────────────────────────────────────────────
@@ -518,9 +518,15 @@ export async function triggerTrust(userId: string): Promise<void> {
     .maybeSingle();
 
   if (existing?.id) {
-    await supabase.from("trust_engine").update(row).eq("id", existing.id);
+    const { error: updateError } = await supabase.from("trust_engine").update(row).eq("id", existing.id);
+    if (updateError) {
+      console.error("[TRUST] trust_engine update failed:", { userId, windowType, error: updateError.message ?? updateError });
+    }
   } else {
-    await supabase.from("trust_engine").insert(row);
+    const { error: insertError } = await supabase.from("trust_engine").insert(row);
+    if (insertError) {
+      console.error("[TRUST] trust_engine insert failed:", { userId, windowType, error: insertError.message ?? insertError });
+    }
   }
 
   // IG-08 / IG-09 — only on a real prior score to compare against (never on

@@ -667,7 +667,9 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "first_payout_completed":
       return { userId: event.aggregate_id, canonicalEventId: "GS-42", templateVariables: { amount: fmtAmount(event.amount) } };
 
-    // IG-11 — first savings cycle completed.
+    // IG-11 — first savings circle completed. (event_type string kept as
+    // "first_savings_cycle_completed" for backward compatibility with
+    // already-emitted history — see payoutEngine.ts.)
     case "first_savings_cycle_completed":
       return { userId: event.aggregate_id, canonicalEventId: "IG-11", templateVariables: {} };
 

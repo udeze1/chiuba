@@ -70,7 +70,12 @@ function round2(n: number): number {
 }
 
 function confidenceTierFor(cyclesCompleted: number): ConfidenceTier {
-  if (cyclesCompleted >= 12) return "proven";     // one full rotation — same maturity cap groupHealth.ts's cycleMaturity already uses
+  // Thresholds are a fixed sample-size floor on individual cycles, not a
+  // claim about completing a full rotation — a circle's actual length is
+  // the group's member count (N members = N cycles = 1 circle) and varies
+  // per group, so "12" cannot represent "one full rotation" in general.
+  // Approved reputation formula/thresholds are unchanged by this correction.
+  if (cyclesCompleted >= 12) return "proven";
   if (cyclesCompleted >= 3) return "established";
   return "building";
 }

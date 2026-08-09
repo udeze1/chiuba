@@ -20,7 +20,7 @@ type GroupDetail = {
     id: string; user_id: string; role: string; status: string;
     total_amount_contributed: number; total_contributions_made: number; total_contributions_missed: number;
     payout_collected: boolean; payout_amount: number; joined_at: string;
-    behavior: { group_behavior_score: number; group_trust_band: string; payout_seeking_flag: boolean; cycles_completed: number } | null;
+    behavior: { group_behavior_score: number; group_trust_band: string; payout_seeking_flag: boolean; circles_completed: number } | null;
   }[];
   composition: { lowCount: number; mediumCount: number; highCount: number; total: number } | null;
   healthTrend: { score: number; band: string; created_at: string }[];
@@ -142,7 +142,7 @@ export function GroupDetailPage() {
                   <td className="py-3 pr-3">₦{m.total_amount_contributed.toLocaleString()}</td>
                   <td className="py-3 pr-3">{m.total_contributions_missed > 0 ? <Badge tone="red">{m.total_contributions_missed}</Badge> : "0"}</td>
                   <td className="py-3 pr-3 text-xs text-chiuba-text-secondary">
-                    {m.behavior ? `${m.behavior.group_trust_band} · ${m.behavior.cycles_completed} cycles${m.behavior.payout_seeking_flag ? " · payout-seeking" : ""}` : "No data yet"}
+                    {m.behavior ? `${m.behavior.group_trust_band} · ${m.behavior.circles_completed} circles${m.behavior.payout_seeking_flag ? " · payout-seeking" : ""}` : "No data yet"}
                   </td>
                   <td className="py-3 text-right">
                     {m.role !== "leader" && (

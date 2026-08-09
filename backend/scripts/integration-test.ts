@@ -424,10 +424,10 @@ async function phase4b_groupBehavior() {
   // Run group behavior computation
   await triggerGroupBehavior(testUserId);
 
-  // Verify lifetime window (primary window for cycle_multiplier)
+  // Verify lifetime window (primary window for circle_multiplier)
   const { data: gbmLifetime } = await (supabase as any)
     .from("group_behavior_metrics")
-    .select("cycles_completed, cycle_multiplier, contribution_timing_score, group_trust_band, minimum_cycles_reached, is_cold_start, leadership_roles_held, groups_organized, group_behavior_score")
+    .select("circles_completed, circle_multiplier, contribution_timing_score, group_trust_band, minimum_circles_reached, is_cold_start, leadership_roles_held, groups_organized, group_behavior_score")
     .eq("user_id", testUserId)
     .eq("window_type", "lifetime")
     .maybeSingle();
@@ -438,16 +438,16 @@ async function phase4b_groupBehavior() {
   }
   pass("Group Behavior — lifetime row written");
 
-  if ((gbmLifetime.cycles_completed ?? 0) !== 1) {
-    fail("Group Behavior — cycles_completed", `expected 1, got ${gbmLifetime.cycles_completed}`);
+  if ((gbmLifetime.circles_completed ?? 0) !== 1) {
+    fail("Group Behavior — circles_completed", `expected 1, got ${gbmLifetime.circles_completed}`);
   } else {
-    pass("Group Behavior — cycles_completed", "1 completed cycle detected");
+    pass("Group Behavior — circles_completed", "1 completed circle detected");
   }
 
-  if ((gbmLifetime.cycle_multiplier ?? 0) !== 1.0) {
-    fail("Group Behavior — cycle_multiplier", `expected 1.0, got ${gbmLifetime.cycle_multiplier}`);
+  if ((gbmLifetime.circle_multiplier ?? 0) !== 1.0) {
+    fail("Group Behavior — circle_multiplier", `expected 1.0, got ${gbmLifetime.circle_multiplier}`);
   } else {
-    pass("Group Behavior — cycle_multiplier", "1.0x (cycles 1-5 = full impact)");
+    pass("Group Behavior — circle_multiplier", "1.0x (circles 1-5 = full impact)");
   }
 
   if ((gbmLifetime.contribution_timing_score ?? 0) <= 0) {
@@ -456,10 +456,10 @@ async function phase4b_groupBehavior() {
     pass("Group Behavior — contribution_timing_score", `score=${gbmLifetime.contribution_timing_score?.toFixed(4)}`);
   }
 
-  if (gbmLifetime.minimum_cycles_reached !== true) {
-    fail("Group Behavior — minimum_cycles_reached", "expected true");
+  if (gbmLifetime.minimum_circles_reached !== true) {
+    fail("Group Behavior — minimum_circles_reached", "expected true");
   } else {
-    pass("Group Behavior — minimum_cycles_reached", "cleared cold start");
+    pass("Group Behavior — minimum_circles_reached", "cleared cold start");
   }
 
   if ((gbmLifetime.leadership_roles_held ?? 0) !== 1) {
@@ -474,7 +474,7 @@ async function phase4b_groupBehavior() {
   // Verify 30_day window also written
   const { data: gbm30 } = await (supabase as any)
     .from("group_behavior_metrics")
-    .select("window_type, cycles_active")
+    .select("window_type, circles_active")
     .eq("user_id", testUserId)
     .eq("window_type", "30_day")
     .maybeSingle();
@@ -482,7 +482,7 @@ async function phase4b_groupBehavior() {
   if (!gbm30) {
     fail("Group Behavior — 30_day row written", "no row found");
   } else {
-    pass("Group Behavior — 30_day row written", `active_cycles=${gbm30.cycles_active}`);
+    pass("Group Behavior — 30_day row written", `active_circles=${gbm30.circles_active}`);
   }
 }
 

@@ -2412,7 +2412,7 @@ export type Database = {
           prediction_accuracy_score: number | null
           recomputation_trigger: string | null
           reputation_strength: number | null
-          total_cycles_completed: number | null
+          total_circles_completed: number | null
           total_groups_joined: number | null
           trajectory: Database["public"]["Enums"]["trajectory_type"]
           trust_band_at_computation: string | null
@@ -2436,7 +2436,7 @@ export type Database = {
           prediction_accuracy_score?: number | null
           recomputation_trigger?: string | null
           reputation_strength?: number | null
-          total_cycles_completed?: number | null
+          total_circles_completed?: number | null
           total_groups_joined?: number | null
           trajectory: Database["public"]["Enums"]["trajectory_type"]
           trust_band_at_computation?: string | null
@@ -2460,7 +2460,7 @@ export type Database = {
           prediction_accuracy_score?: number | null
           recomputation_trigger?: string | null
           reputation_strength?: number | null
-          total_cycles_completed?: number | null
+          total_circles_completed?: number | null
           total_groups_joined?: number | null
           trajectory?: Database["public"]["Enums"]["trajectory_type"]
           trust_band_at_computation?: string | null
@@ -2564,11 +2564,11 @@ export type Database = {
       }
       financial_identity_snapshots: {
         Row: {
+          circles_completed: number | null
           confidence_level:
             | Database["public"]["Enums"]["confidence_level_type"]
             | null
           created_at: string | null
-          cycles_completed: number | null
           id: string
           idempotency_key: string | null
           identity_class:
@@ -2581,11 +2581,11 @@ export type Database = {
           user_id: string
         }
         Insert: {
+          circles_completed?: number | null
           confidence_level?:
             | Database["public"]["Enums"]["confidence_level_type"]
             | null
           created_at?: string | null
-          cycles_completed?: number | null
           id?: string
           idempotency_key?: string | null
           identity_class?:
@@ -2598,11 +2598,11 @@ export type Database = {
           user_id: string
         }
         Update: {
+          circles_completed?: number | null
           confidence_level?:
             | Database["public"]["Enums"]["confidence_level_type"]
             | null
           created_at?: string | null
-          cycles_completed?: number | null
           id?: string
           idempotency_key?: string | null
           identity_class?:
@@ -2851,6 +2851,11 @@ export type Database = {
           avg_peer_trust_score: number
           avg_recovery_speed_days: number
           best_group_timing_score: number
+          circle_completion_rate: number
+          circle_multiplier: number
+          circles_abandoned: number
+          circles_active: number
+          circles_completed: number
           commitment_score: number
           computed_at: string
           consistency_across_groups: number
@@ -2860,11 +2865,6 @@ export type Database = {
           contributions_missed: number
           contributions_total: number
           created_at: string
-          cycle_completion_rate: number
-          cycle_multiplier: number
-          cycles_abandoned: number
-          cycles_active: number
-          cycles_completed: number
           diminishing_returns_active: boolean
           early_position_rate: number | null
           early_positions_taken: number
@@ -2887,7 +2887,7 @@ export type Database = {
           late_positions_taken: number
           leadership_roles_held: number
           max_consecutive_on_time: number
-          minimum_cycles_reached: boolean
+          minimum_circles_reached: boolean
           minimum_group_data_reached: boolean
           neutral_positions_taken: number
           payout_seeking_flag: boolean
@@ -2910,6 +2910,11 @@ export type Database = {
           avg_peer_trust_score?: number
           avg_recovery_speed_days?: number
           best_group_timing_score?: number
+          circle_completion_rate?: number
+          circle_multiplier?: number
+          circles_abandoned?: number
+          circles_active?: number
+          circles_completed?: number
           commitment_score?: number
           computed_at?: string
           consistency_across_groups?: number
@@ -2919,11 +2924,6 @@ export type Database = {
           contributions_missed?: number
           contributions_total?: number
           created_at?: string
-          cycle_completion_rate?: number
-          cycle_multiplier?: number
-          cycles_abandoned?: number
-          cycles_active?: number
-          cycles_completed?: number
           diminishing_returns_active?: boolean
           early_position_rate?: number | null
           early_positions_taken?: number
@@ -2946,7 +2946,7 @@ export type Database = {
           late_positions_taken?: number
           leadership_roles_held?: number
           max_consecutive_on_time?: number
-          minimum_cycles_reached?: boolean
+          minimum_circles_reached?: boolean
           minimum_group_data_reached?: boolean
           neutral_positions_taken?: number
           payout_seeking_flag?: boolean
@@ -2969,6 +2969,11 @@ export type Database = {
           avg_peer_trust_score?: number
           avg_recovery_speed_days?: number
           best_group_timing_score?: number
+          circle_completion_rate?: number
+          circle_multiplier?: number
+          circles_abandoned?: number
+          circles_active?: number
+          circles_completed?: number
           commitment_score?: number
           computed_at?: string
           consistency_across_groups?: number
@@ -2978,11 +2983,6 @@ export type Database = {
           contributions_missed?: number
           contributions_total?: number
           created_at?: string
-          cycle_completion_rate?: number
-          cycle_multiplier?: number
-          cycles_abandoned?: number
-          cycles_active?: number
-          cycles_completed?: number
           diminishing_returns_active?: boolean
           early_position_rate?: number | null
           early_positions_taken?: number
@@ -3005,7 +3005,7 @@ export type Database = {
           late_positions_taken?: number
           leadership_roles_held?: number
           max_consecutive_on_time?: number
-          minimum_cycles_reached?: boolean
+          minimum_circles_reached?: boolean
           minimum_group_data_reached?: boolean
           neutral_positions_taken?: number
           payout_seeking_flag?: boolean
@@ -3033,6 +3033,11 @@ export type Database = {
           best_group_timing_score: number
           change_reason: string | null
           changed_by_job: string | null
+          circle_completion_rate: number
+          circle_multiplier: number
+          circles_abandoned: number
+          circles_active: number
+          circles_completed: number
           commitment_score: number
           computed_at: string
           consistency_across_groups: number
@@ -3042,14 +3047,12 @@ export type Database = {
           contributions_missed: number
           contributions_total: number
           created_at: string
-          cycle_completion_rate: number
-          cycle_multiplier: number
-          cycles_abandoned: number
-          cycles_active: number
-          cycles_completed: number
           diminishing_returns_active: boolean
           early_position_rate: number | null
           early_positions_taken: number
+          emergency_fund_debt_events: number
+          emergency_fund_debt_outstanding_amount: number
+          emergency_fund_debt_penalty: number
           group_behavior_score: number
           group_trust_band: Database["public"]["Enums"]["group_trust_band_type"]
           groups_abandoned_count: number
@@ -3068,7 +3071,7 @@ export type Database = {
           late_positions_taken: number
           leadership_roles_held: number
           max_consecutive_on_time: number
-          minimum_cycles_reached: boolean
+          minimum_circles_reached: boolean
           minimum_group_data_reached: boolean
           neutral_positions_taken: number
           payout_seeking_flag: boolean
@@ -3095,6 +3098,11 @@ export type Database = {
           best_group_timing_score: number
           change_reason?: string | null
           changed_by_job?: string | null
+          circle_completion_rate: number
+          circle_multiplier: number
+          circles_abandoned: number
+          circles_active: number
+          circles_completed: number
           commitment_score: number
           computed_at: string
           consistency_across_groups: number
@@ -3104,14 +3112,12 @@ export type Database = {
           contributions_missed: number
           contributions_total: number
           created_at: string
-          cycle_completion_rate: number
-          cycle_multiplier: number
-          cycles_abandoned: number
-          cycles_active: number
-          cycles_completed: number
           diminishing_returns_active: boolean
           early_position_rate?: number | null
           early_positions_taken: number
+          emergency_fund_debt_events?: number
+          emergency_fund_debt_outstanding_amount?: number
+          emergency_fund_debt_penalty?: number
           group_behavior_score: number
           group_trust_band: Database["public"]["Enums"]["group_trust_band_type"]
           groups_abandoned_count: number
@@ -3130,7 +3136,7 @@ export type Database = {
           late_positions_taken: number
           leadership_roles_held: number
           max_consecutive_on_time: number
-          minimum_cycles_reached: boolean
+          minimum_circles_reached: boolean
           minimum_group_data_reached: boolean
           neutral_positions_taken: number
           payout_seeking_flag: boolean
@@ -3157,6 +3163,11 @@ export type Database = {
           best_group_timing_score?: number
           change_reason?: string | null
           changed_by_job?: string | null
+          circle_completion_rate?: number
+          circle_multiplier?: number
+          circles_abandoned?: number
+          circles_active?: number
+          circles_completed?: number
           commitment_score?: number
           computed_at?: string
           consistency_across_groups?: number
@@ -3166,14 +3177,12 @@ export type Database = {
           contributions_missed?: number
           contributions_total?: number
           created_at?: string
-          cycle_completion_rate?: number
-          cycle_multiplier?: number
-          cycles_abandoned?: number
-          cycles_active?: number
-          cycles_completed?: number
           diminishing_returns_active?: boolean
           early_position_rate?: number | null
           early_positions_taken?: number
+          emergency_fund_debt_events?: number
+          emergency_fund_debt_outstanding_amount?: number
+          emergency_fund_debt_penalty?: number
           group_behavior_score?: number
           group_trust_band?: Database["public"]["Enums"]["group_trust_band_type"]
           groups_abandoned_count?: number
@@ -3192,7 +3201,7 @@ export type Database = {
           late_positions_taken?: number
           leadership_roles_held?: number
           max_consecutive_on_time?: number
-          minimum_cycles_reached?: boolean
+          minimum_circles_reached?: boolean
           minimum_group_data_reached?: boolean
           neutral_positions_taken?: number
           payout_seeking_flag?: boolean
@@ -6751,6 +6760,7 @@ export type Database = {
           capacity_score: number | null
           capacity_weight: number | null
           chiuba_trust_score: number | null
+          circle_multiplier: number | null
           clean_cycles_after_failure: number | null
           cold_start_cleared_at: string | null
           computation_version: number | null
@@ -6762,7 +6772,6 @@ export type Database = {
           created_at: string | null
           cross_context_bonus: number | null
           cross_context_score: number | null
-          cycle_multiplier: number | null
           diminishing_returns_active: boolean | null
           display_band: Database["public"]["Enums"]["display_band_type"] | null
           display_maturity:
@@ -6809,7 +6818,7 @@ export type Database = {
           max_rise_365_days: number | null
           max_rise_90_days: number | null
           max_single_drop: number | null
-          minimum_cycles_completed: boolean | null
+          minimum_circles_completed: boolean | null
           minimum_inputs_reached: boolean | null
           prediction_basis:
             | Database["public"]["Enums"]["prediction_basis_type"]
@@ -6827,7 +6836,7 @@ export type Database = {
           score_velocity_cap: number | null
           severe_violation: boolean | null
           severe_violation_at: string | null
-          total_cycles_completed: number | null
+          total_circles_completed: number | null
           trust_band: Database["public"]["Enums"]["trust_band_type"] | null
           trust_model_version: number | null
           updated_at: string | null
@@ -6847,6 +6856,7 @@ export type Database = {
           capacity_score?: number | null
           capacity_weight?: number | null
           chiuba_trust_score?: number | null
+          circle_multiplier?: number | null
           clean_cycles_after_failure?: number | null
           cold_start_cleared_at?: string | null
           computation_version?: number | null
@@ -6858,7 +6868,6 @@ export type Database = {
           created_at?: string | null
           cross_context_bonus?: number | null
           cross_context_score?: number | null
-          cycle_multiplier?: number | null
           diminishing_returns_active?: boolean | null
           display_band?: Database["public"]["Enums"]["display_band_type"] | null
           display_maturity?:
@@ -6905,7 +6914,7 @@ export type Database = {
           max_rise_365_days?: number | null
           max_rise_90_days?: number | null
           max_single_drop?: number | null
-          minimum_cycles_completed?: boolean | null
+          minimum_circles_completed?: boolean | null
           minimum_inputs_reached?: boolean | null
           prediction_basis?:
             | Database["public"]["Enums"]["prediction_basis_type"]
@@ -6923,7 +6932,7 @@ export type Database = {
           score_velocity_cap?: number | null
           severe_violation?: boolean | null
           severe_violation_at?: string | null
-          total_cycles_completed?: number | null
+          total_circles_completed?: number | null
           trust_band?: Database["public"]["Enums"]["trust_band_type"] | null
           trust_model_version?: number | null
           updated_at?: string | null
@@ -6943,6 +6952,7 @@ export type Database = {
           capacity_score?: number | null
           capacity_weight?: number | null
           chiuba_trust_score?: number | null
+          circle_multiplier?: number | null
           clean_cycles_after_failure?: number | null
           cold_start_cleared_at?: string | null
           computation_version?: number | null
@@ -6954,7 +6964,6 @@ export type Database = {
           created_at?: string | null
           cross_context_bonus?: number | null
           cross_context_score?: number | null
-          cycle_multiplier?: number | null
           diminishing_returns_active?: boolean | null
           display_band?: Database["public"]["Enums"]["display_band_type"] | null
           display_maturity?:
@@ -7001,7 +7010,7 @@ export type Database = {
           max_rise_365_days?: number | null
           max_rise_90_days?: number | null
           max_single_drop?: number | null
-          minimum_cycles_completed?: boolean | null
+          minimum_circles_completed?: boolean | null
           minimum_inputs_reached?: boolean | null
           prediction_basis?:
             | Database["public"]["Enums"]["prediction_basis_type"]
@@ -7019,7 +7028,7 @@ export type Database = {
           score_velocity_cap?: number | null
           severe_violation?: boolean | null
           severe_violation_at?: string | null
-          total_cycles_completed?: number | null
+          total_circles_completed?: number | null
           trust_band?: Database["public"]["Enums"]["trust_band_type"] | null
           trust_model_version?: number | null
           updated_at?: string | null
@@ -7044,6 +7053,7 @@ export type Database = {
           change_reason: string | null
           changed_by_job: string | null
           chiuba_trust_score: number | null
+          circle_multiplier: number | null
           clean_cycles_after_failure: number | null
           cold_start_cleared_at: string | null
           computation_version: number | null
@@ -7055,7 +7065,6 @@ export type Database = {
           created_at: string | null
           cross_context_bonus: number | null
           cross_context_score: number | null
-          cycle_multiplier: number | null
           diminishing_returns_active: boolean | null
           display_band: Database["public"]["Enums"]["display_band_type"] | null
           display_maturity:
@@ -7064,6 +7073,8 @@ export type Database = {
           display_message: string | null
           display_score: number | null
           early_payout: boolean | null
+          ef_debt_penalty_events_applied: number
+          ef_debt_penalty_total: number
           emergency_access: boolean | null
           emergency_loan_limit: number | null
           fraud_review_reason: string | null
@@ -7102,7 +7113,7 @@ export type Database = {
           max_rise_365_days: number | null
           max_rise_90_days: number | null
           max_single_drop: number | null
-          minimum_cycles_completed: boolean | null
+          minimum_circles_completed: boolean | null
           minimum_inputs_reached: boolean | null
           prediction_basis:
             | Database["public"]["Enums"]["prediction_basis_type"]
@@ -7120,7 +7131,7 @@ export type Database = {
           score_velocity_cap: number | null
           severe_violation: boolean | null
           severe_violation_at: string | null
-          total_cycles_completed: number | null
+          total_circles_completed: number | null
           trust_band: Database["public"]["Enums"]["trust_band_type"] | null
           trust_model_version: number | null
           updated_at: string | null
@@ -7144,6 +7155,7 @@ export type Database = {
           change_reason?: string | null
           changed_by_job?: string | null
           chiuba_trust_score?: number | null
+          circle_multiplier?: number | null
           clean_cycles_after_failure?: number | null
           cold_start_cleared_at?: string | null
           computation_version?: number | null
@@ -7155,7 +7167,6 @@ export type Database = {
           created_at?: string | null
           cross_context_bonus?: number | null
           cross_context_score?: number | null
-          cycle_multiplier?: number | null
           diminishing_returns_active?: boolean | null
           display_band?: Database["public"]["Enums"]["display_band_type"] | null
           display_maturity?:
@@ -7164,6 +7175,8 @@ export type Database = {
           display_message?: string | null
           display_score?: number | null
           early_payout?: boolean | null
+          ef_debt_penalty_events_applied?: number
+          ef_debt_penalty_total?: number
           emergency_access?: boolean | null
           emergency_loan_limit?: number | null
           fraud_review_reason?: string | null
@@ -7202,7 +7215,7 @@ export type Database = {
           max_rise_365_days?: number | null
           max_rise_90_days?: number | null
           max_single_drop?: number | null
-          minimum_cycles_completed?: boolean | null
+          minimum_circles_completed?: boolean | null
           minimum_inputs_reached?: boolean | null
           prediction_basis?:
             | Database["public"]["Enums"]["prediction_basis_type"]
@@ -7220,7 +7233,7 @@ export type Database = {
           score_velocity_cap?: number | null
           severe_violation?: boolean | null
           severe_violation_at?: string | null
-          total_cycles_completed?: number | null
+          total_circles_completed?: number | null
           trust_band?: Database["public"]["Enums"]["trust_band_type"] | null
           trust_model_version?: number | null
           updated_at?: string | null
@@ -7244,6 +7257,7 @@ export type Database = {
           change_reason?: string | null
           changed_by_job?: string | null
           chiuba_trust_score?: number | null
+          circle_multiplier?: number | null
           clean_cycles_after_failure?: number | null
           cold_start_cleared_at?: string | null
           computation_version?: number | null
@@ -7255,7 +7269,6 @@ export type Database = {
           created_at?: string | null
           cross_context_bonus?: number | null
           cross_context_score?: number | null
-          cycle_multiplier?: number | null
           diminishing_returns_active?: boolean | null
           display_band?: Database["public"]["Enums"]["display_band_type"] | null
           display_maturity?:
@@ -7264,6 +7277,8 @@ export type Database = {
           display_message?: string | null
           display_score?: number | null
           early_payout?: boolean | null
+          ef_debt_penalty_events_applied?: number
+          ef_debt_penalty_total?: number
           emergency_access?: boolean | null
           emergency_loan_limit?: number | null
           fraud_review_reason?: string | null
@@ -7302,7 +7317,7 @@ export type Database = {
           max_rise_365_days?: number | null
           max_rise_90_days?: number | null
           max_single_drop?: number | null
-          minimum_cycles_completed?: boolean | null
+          minimum_circles_completed?: boolean | null
           minimum_inputs_reached?: boolean | null
           prediction_basis?:
             | Database["public"]["Enums"]["prediction_basis_type"]
@@ -7320,7 +7335,7 @@ export type Database = {
           score_velocity_cap?: number | null
           severe_violation?: boolean | null
           severe_violation_at?: string | null
-          total_cycles_completed?: number | null
+          total_circles_completed?: number | null
           trust_band?: Database["public"]["Enums"]["trust_band_type"] | null
           trust_model_version?: number | null
           updated_at?: string | null
@@ -7752,6 +7767,51 @@ export type Database = {
           balance_after: number
           balance_before: number
           entry_id: string
+        }[]
+      }
+      process_platform_expense: {
+        Args: {
+          p_amount: number
+          p_description?: string
+          p_operating_account_id: string
+          p_recipient_account_id: string
+          p_transaction_id: string
+        }
+        Returns: {
+          operating_balance_after: number
+          operating_balance_before: number
+          recipient_balance_after: number
+          recipient_balance_before: number
+        }[]
+      }
+      process_platform_fee_charge: {
+        Args: {
+          p_amount: number
+          p_description?: string
+          p_operating_account_id: string
+          p_payer_account_id: string
+          p_transaction_id: string
+        }
+        Returns: {
+          operating_balance_after: number
+          operating_balance_before: number
+          payer_balance_after: number
+          payer_balance_before: number
+        }[]
+      }
+      process_platform_fee_reversal: {
+        Args: {
+          p_amount: number
+          p_description?: string
+          p_operating_account_id: string
+          p_payer_account_id: string
+          p_transaction_id: string
+        }
+        Returns: {
+          operating_balance_after: number
+          operating_balance_before: number
+          payer_balance_after: number
+          payer_balance_before: number
         }[]
       }
       process_wallet_transfer: {

@@ -424,17 +424,29 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       await supabase.from("group_members").update({ status: "completed" }).eq("group_id", groupId).eq("status", "active");
 
       for (const m of allMembersForCompletion ?? []) {
-        // IG-11 first-cycle-completion detection — checked before this
+        // IG-11 first-circle-completion detection — checked before this
         // member's own group_cycle_completed is emitted below, against the
-        // events table (completing a cycle isn't a transaction_type, so the
+        // events table (completing a circle isn't a transaction_type, so the
         // transactions-table count pattern GS-41/GS-42 use doesn't apply
         // here; events is the equivalent source of truth).
-        const { count: priorCycleCompletions } = await supabase
+        //
+        // Cycle/Circle Semantic Correction (2026-08-08): this block only
+        // ever runs once per group, at full-rotation completion (the
+        // `nextCycle > totalCyclesPlanned` guard above) — i.e. it fires on
+        // circle completion, not per cycle. The event_type wire values
+        // "group_cycle_completed" / "first_savings_cycle_completed" are kept
+        // exactly as-is (unrenamed) for backward compatibility with every
+        // already-emitted historical event row this same count query reads;
+        // renaming the string would make this query find zero prior rows for
+        // existing users and re-fire their first-completion event. Only the
+        // human-facing registry name/copy (GS-30, IG-11) and internal
+        // variable names below were corrected to say "circle".
+        const { count: priorCircleCompletions } = await supabase
           .from("events")
           .select("id", { count: "exact", head: true })
           .eq("aggregate_id", m.user_id)
           .eq("event_type", "group_cycle_completed");
-        const isFirstCycleCompletion = (priorCycleCompletions ?? 0) === 0;
+        const isFirstCircleCompletion = (priorCircleCompletions ?? 0) === 0;
 
         await emitEvent({
           eventType: "group_cycle_completed",
@@ -445,7 +457,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
           source: "groups",
         });
 
-        if (isFirstCycleCompletion) {
+        if (isFirstCircleCompletion) {
           await emitEvent({
             eventType: "first_savings_cycle_completed",
             aggregateId: m.user_id,

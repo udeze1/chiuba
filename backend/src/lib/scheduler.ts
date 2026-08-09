@@ -128,7 +128,7 @@ const JOBS: JobDef[] = [
     name:        "group_behavior_recompute",
     schedule:    "50 1 * * *",       // 1:50am WAT — after capacity (1:45am), before trust (1:55am)
     timezone:    "Africa/Lagos",
-    description: "Group Behavior Intelligence batch recompute: cycles, commitment, consistency, social capital, cycle_multiplier for all users",
+    description: "Group Behavior Intelligence batch recompute: circles, commitment, consistency, social capital, circle_multiplier for all users",
     timeoutMs:   10 * 60 * 1000,
     run:         () => runGroupBehaviorPipeline(),
   },

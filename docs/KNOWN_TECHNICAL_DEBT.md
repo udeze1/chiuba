@@ -190,6 +190,41 @@ This is a different kind of tracker from the other two in `docs/`:
 
 ---
 
+## Operational / Test Data Hygiene
+
+### [ ] Pre-existing reconciliation mismatches and accumulated `ZZ_TEST` artifacts need a cleanup pass
+
+- **Where:** Live database — `reconciliation_mismatches` (Emergency Fund
+  Disbursement / payout / `mfb_mirror` checks), plus accumulated
+  `ZZ_TEST`-prefixed profiles, groups, and transactions from this project's
+  long testing history generally.
+- **What:** A full reconciliation run (2026-08-09, during the Intelligence
+  History/Audit-Trail Integrity Repair) found 12-14 mismatches — all traced
+  to `ZZ`-prefixed synthetic test transactions (unbalanced Emergency Fund
+  disbursement entries, orphaned EF debt references, a stale `mfb_mirror`
+  variance) — plus hundreds of `ZZ_TEST`-prefixed groups/profiles/rows
+  accumulated across the whole session's verify scripts. None of it is real
+  user data or a live production defect.
+- **Found:** 2026-08-09, incidentally, while running reconciliation as a
+  regression check for the Intelligence History Trigger Repair (unrelated
+  to what that pass actually changed).
+- **Real-world impact:** None today — `ZZ_TEST` rows are already excluded
+  from reconciliation's real-data checks by convention (see the Platform
+  Accounts entry in `CLAUDE.md` §17), and this is a pre-launch/dev
+  environment. Left alone indefinitely, it's just accumulating noise that
+  makes future reconciliation runs and dashboards harder to read at a glance.
+- **Why not fixed yet:** Explicitly deferred — not a current defect, not
+  blocking, and out of scope for the task that found it. Cleanup touches
+  many tables at once and deserves its own deliberate pass rather than
+  being bundled into an unrelated fix.
+- **What would close it:** A dedicated final full-system cleanup pass:
+  purge/deactivate the accumulated `ZZ_TEST` rows platform-wide (extending
+  the existing precedent — see "90 stray `ZZ_TEST_*` groups deactivated" in
+  `CLAUDE.md` §17), then re-run reconciliation to confirm zero remaining
+  mismatches once test noise is gone.
+
+---
+
 ## Platform-wide (carried forward from earlier frozen-baseline reviews)
 
 These are already recorded in `CLAUDE.md` §17's frozen-baseline

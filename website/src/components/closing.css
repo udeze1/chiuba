@@ -1,0 +1,28 @@
+.closing {
+  padding-block: var(--space-7);
+}
+
+.closing__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+}
+
+.closing__statement {
+  font-size: var(--fs-h1);
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  line-height: var(--lh-snug);
+  color: var(--chiuba-text-primary);
+  max-width: 24ch;
+}
+
+.closing__brand {
+  font-size: 1.0625rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: var(--chiuba-green);
+  text-transform: uppercase;
+}

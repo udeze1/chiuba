@@ -1,0 +1,133 @@
+.hero {
+  position: relative;
+  overflow: hidden;
+  padding-block: var(--space-8) var(--space-7);
+  isolation: isolate;
+}
+
+.hero__glow {
+  position: absolute;
+  border-radius: 50%;
+  filter: blur(90px);
+  opacity: 0.35;
+  z-index: -1;
+  pointer-events: none;
+}
+
+.hero__glow--green {
+  width: 620px;
+  height: 620px;
+  top: -220px;
+  left: 50%;
+  transform: translateX(-62%);
+  background: radial-gradient(circle, var(--chiuba-green) 0%, transparent 70%);
+}
+
+.hero__glow--gold {
+  width: 420px;
+  height: 420px;
+  top: 40px;
+  left: 50%;
+  transform: translateX(20%);
+  background: radial-gradient(circle, var(--chiuba-gold) 0%, transparent 72%);
+  opacity: 0.22;
+}
+
+.hero__inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: var(--space-3);
+}
+
+.hero__mark {
+  margin-bottom: var(--space-1);
+}
+
+.hero__title {
+  font-size: var(--fs-hero);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  line-height: var(--lh-tight);
+  color: var(--chiuba-text-primary);
+}
+
+.hero__tagline {
+  font-size: var(--fs-lead);
+  font-weight: 500;
+  color: var(--chiuba-green-dark);
+  max-width: 30ch;
+}
+
+.hero__support {
+  font-size: var(--fs-body);
+  color: var(--chiuba-text-secondary);
+  max-width: var(--content-narrow);
+  line-height: var(--lh-body);
+}
+
+/* A quiet nod to the brand mark's ascending-steps motif — not decoration
+   for its own sake, a visual echo of "moving forward together." */
+.hero__stage {
+  margin-top: var(--space-7);
+  display: flex;
+  justify-content: center;
+}
+
+.hero__ascend {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+}
+
+.hero__step {
+  width: 14px;
+  border-radius: 6px;
+  background: linear-gradient(180deg, #3ddc66, var(--chiuba-green));
+  opacity: 0;
+  animation: hero-step-in 0.7s var(--ease-standard) forwards;
+}
+
+.hero__step--1 {
+  height: 22px;
+  animation-delay: 0.05s;
+}
+.hero__step--2 {
+  height: 38px;
+  animation-delay: 0.15s;
+}
+.hero__step--3 {
+  height: 54px;
+  animation-delay: 0.25s;
+  background: linear-gradient(180deg, var(--chiuba-green), var(--chiuba-green-dark));
+}
+.hero__step--4 {
+  height: 70px;
+  animation-delay: 0.35s;
+  background: linear-gradient(180deg, var(--chiuba-gold), var(--chiuba-green-dark));
+}
+
+@keyframes hero-step-in {
+  from {
+    opacity: 0;
+    transform: translateY(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hero__step {
+    animation: none;
+    opacity: 1;
+  }
+}
+
+@media (max-width: 480px) {
+  .hero {
+    padding-block: var(--space-6) var(--space-5);
+  }
+}

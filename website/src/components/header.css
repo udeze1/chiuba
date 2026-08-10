@@ -1,0 +1,48 @@
+.site-header {
+  position: sticky;
+  top: 0;
+  z-index: 50;
+  background: color-mix(in srgb, var(--chiuba-white) 88%, transparent);
+  backdrop-filter: saturate(180%) blur(14px);
+  -webkit-backdrop-filter: saturate(180%) blur(14px);
+  border-bottom: 1px solid color-mix(in srgb, var(--chiuba-text-primary) 6%, transparent);
+}
+
+.site-header__inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 64px;
+}
+
+.site-header__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-weight: 600;
+  font-size: 1.05rem;
+  letter-spacing: 0.01em;
+  color: var(--chiuba-text-primary);
+}
+
+.site-header__nav {
+  display: none;
+  align-items: center;
+  gap: var(--space-4);
+  font-size: 0.9375rem;
+  color: var(--chiuba-text-secondary);
+}
+
+.site-header__nav a {
+  transition: color 0.2s var(--ease-standard);
+}
+
+.site-header__nav a:hover {
+  color: var(--chiuba-green-dark);
+}
+
+@media (min-width: 720px) {
+  .site-header__nav {
+    display: flex;
+  }
+}

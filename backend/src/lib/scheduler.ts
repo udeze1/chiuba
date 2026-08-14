@@ -33,6 +33,9 @@ import { runKycIncompleteReminders } from "./kycReminder";
 import { runScheduledPayments } from "./scheduledPayments";
 import { runBirthdayTracking } from "./birthdayTracking";
 import { recoverStrandedTransactions } from "./strandedTransactionRecovery";
+import { runCapitalRetentionPipeline, reconcileCapitalIntelligence } from "./capitalIntelligence";
+import { detectRecurringObligations } from "./obligations";
+import { runCrossAccountIntelligence } from "./crossAccountIntelligence";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -193,6 +196,49 @@ const JOBS: JobDef[] = [
     description: "Financial Identity computation: synthesize all 5 upstream layers into user Financial Identity profiles",
     timeoutMs:   20 * 60 * 1000,    // 20 minutes — batch operation across all users
     run:         () => runFinancialIdentityPipeline(),
+  },
+  {
+    name:        "capital_intelligence_reconciliation",
+    schedule:    "5 2 * * *",        // 2:05am WAT — open slot; backstop for any dropped fire-and-forget
+                                      // triggerCapitalIntelligence call (capacity.ts's nightly batch does
+                                      // NOT cascade into this layer, so this is the only safety net)
+    timezone:    "Africa/Lagos",
+    description: "Capital Intelligence Task 12: catches any account whose real-time FIFO ingestion was dropped (crash/timeout), calling the same atomic RPC live traffic uses",
+    timeoutMs:   10 * 60 * 1000,
+    run:         async () => {
+      const result = await reconcileCapitalIntelligence();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
+  },
+  {
+    name:        "capital_retention_rollup",
+    schedule:    "10 2 * * *",       // 2:10am WAT — after the reconciliation backstop (2:05am) so today's freshest lots/deployments are captured before aggregating
+    timezone:    "Africa/Lagos",
+    description: "Capital Intelligence Task 11: aggregates capital_lots/capital_deployments into per-user dwell-time, retention, and deployment-velocity metrics for all 4 windows",
+    timeoutMs:   15 * 60 * 1000,
+    run:         () => runCapitalRetentionPipeline(),
+  },
+  {
+    name:        "recurring_obligation_detection",
+    schedule:    "15 2 * * *",       // 2:15am WAT — open slot, no dependency on capacity/trust
+    timezone:    "Africa/Lagos",
+    description: "Obligation & Intent Intelligence Task 20: detects genuinely-observable recurring bill/airtime/data patterns (success-status only) from transactions.metadata, never fabricating an obligation type the data can't support",
+    timeoutMs:   10 * 60 * 1000,
+    run:         async () => {
+      const result = await detectRecurringObligations();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
+  },
+  {
+    name:        "cross_account_intelligence",
+    schedule:    "20 2 * * *",       // 2:20am WAT — open slot, no dependency on the other 2:05/2:10/2:15 jobs
+    timezone:    "Africa/Lagos",
+    description: "Cross-Account/Collusion Intelligence (Final Production Closure item 4): detects shared-device clusters, reciprocal transfer pairs, and fan concentration — writes evidence signals only, never blocks, never auto-escalates",
+    timeoutMs:   10 * 60 * 1000,
+    run:         async () => {
+      const result = await runCrossAccountIntelligence();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
   },
   {
     name:        "event_processing",

@@ -26,6 +26,14 @@ that would need to be satisfied before it could be built.
 
 ## Open Recommendations
 
+### R-038 — `runReconciliation()`'s full-sweep runtime now exceeds 20 minutes at current test-data scale
+
+- **Source:** Final Consolidated Production Closure verification pass, 2026-08-13.
+- **Priority:** Medium — not a defect (the frozen 6-check pipeline is correct and untouched by this pass), but a real, directly-measured scale characteristic worth tracking before launch volume grows further.
+- **Rationale:** While diagnosing why `emergency-fund-debt.test.ts`'s scenario 13/15 (which call `runReconciliation()` inline) were timing out at their 90-second test timeout, a direct, isolated invocation of the existing `backend/scripts/runReconciliationOnce.ts` was timed against the live test database (~3,926 users, 99.6% test-pattern, accumulated over this project's whole engineering history) and had not completed after 21.9 minutes (confirmed via `reconciliation_runs.started_at` vs `now()`, not a CPU-time or process-liveness guess). This also explains two genuinely stuck `reconciliation_runs` rows found and cleared this pass (one abandoned ~12 hours, from an earlier interrupted run; one from this pass's own test attempt) — `cleanupAbandonedReconciliationRuns()` already exists to self-heal this, but only runs once at process startup, so a long-lived backend process can carry a stuck lock for a long time before anything notices.
+- **Expected benefit:** Investigating why the full sweep is this slow at ~4,000 users (likely one or more of the 6 checks doing a broad table scan rather than an incrementally-scoped one — the same class of problem `list_stale_capital_intelligence_accounts()` was built to solve for Capital Intelligence) would keep the nightly job comfortably within its scheduled window as real user volume grows past this test database's current size, and would make `cleanupAbandonedReconciliationRuns()`'s once-at-startup timing less load-bearing.
+- **Dependencies:** None technically, but `reconciliation.ts` is frozen — this requires explicit user authorization before any code is touched, per the standard freeze-checkpoint process. Not a blocker for launch at current expected initial-rollout volume (Enugu), since a 20+ minute nightly job still comfortably fits an overnight window; worth revisiting as the user base grows.
+
 ### R-037 — Review `rule_definitions` history-trigger's `WHEN` field list if future rule fields need historical tracking
 
 - **Source:** Surgical Intelligence History Hardening, 2026-08-09

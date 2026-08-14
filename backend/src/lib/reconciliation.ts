@@ -986,74 +986,175 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
 //   2. Referential integrity — every debt row's disbursement_transaction_id
 //      and group_cycle_contribution_id must point to a real row of the
 //      expected type/status. Nothing may become orphaned.
+// Batch size for the .in() lookups below — kept well under any realistic
+// PostgREST/proxy URL-length limit. Real bug found during the Final
+// Two-Blocker Closure pass (2026-08-13): a single unbounded .in() across the
+// platform's full debt-row-id set (480 rows live) is a strong candidate for
+// exceeding that limit, and because .error was never checked on the
+// resulting query, a failed fetch silently produced an empty lookup map —
+// making every one of the 480 real, correctly-linked debt rows falsely fail
+// the referential-integrity check (100% false-positive rate, verified live
+// by directly resolving a sampled flagged row's references and finding them
+// both genuinely valid).
+const EF_DEBT_CHECK_BATCH_SIZE = 120;
+
+function chunkIds(ids: string[], size: number): string[][] {
+  const out: string[][] = [];
+  for (let i = 0; i < ids.length; i += size) out.push(ids.slice(i, i + size));
+  return out;
+}
+
+// Fetches `select` from `table` where `column` is in `ids`, batched into
+// chunks of EF_DEBT_CHECK_BATCH_SIZE. Every chunk's .error is checked
+// explicitly — a failed chunk is never silently treated as "no matching
+// rows." Its ids are returned in `failedIds` so the caller can exclude them
+// from a check it can no longer conclusively evaluate, rather than assuming
+// either pass or fail for data it never actually saw.
+async function fetchInBatches<T>(
+  table: string,
+  column: string,
+  ids: string[],
+  select: string,
+): Promise<{ rows: T[]; failedIds: Set<string> }> {
+  const rows: T[] = [];
+  const failedIds = new Set<string>();
+  for (const batch of chunkIds(ids, EF_DEBT_CHECK_BATCH_SIZE)) {
+    if (batch.length === 0) continue;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data, error } = await (supabase.from(table).select(select) as any).in(column, batch);
+    if (error) {
+      console.error(
+        `[RECONCILIATION] checkEmergencyFundDebt: batch fetch failed for ${table}.${column} (${batch.length} id(s)):`,
+        error.message
+      );
+      for (const id of batch) failedIds.add(id);
+      continue;
+    }
+    rows.push(...((data as T[]) ?? []));
+  }
+  return { rows, failedIds };
+}
+
 async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
   let itemsChecked  = 0;
   let mismatchCount = 0;
   let criticalCount = 0;
 
-  const { data: debts } = await supabase
-    .from("group_emergency_fund_debts")
-    .select("id, group_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note");
+  // Paginated — same fix, same reason as getTestUserIds() above in this
+  // file: a plain .select() caps at PostgREST's default 1000-row page. Found
+  // live during the Final Two-Blocker Closure regression testing (2026-08-13):
+  // once the platform's total debt-row count crossed 1000, this exact
+  // unbounded fetch silently dropped every row past the cut — invisible to
+  // the check entirely, neither flagged nor cleared, not merely mis-flagged.
+  type DebtRow = { id: string; group_id: string; repaid_amount: number; disbursement_transaction_id: string; group_cycle_contribution_id: string; reconciliation_note: unknown };
+  const debts: DebtRow[] = [];
+  {
+    const PAGE_SIZE = 1000;
+    for (let offset = 0; ; offset += PAGE_SIZE) {
+      const { data: page } = await supabase
+        .from("group_emergency_fund_debts")
+        .select("id, group_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note")
+        .range(offset, offset + PAGE_SIZE - 1);
+      for (const row of page ?? []) debts.push(row as DebtRow);
+      if (!page || page.length < PAGE_SIZE) break;
+    }
+  }
 
-  if (!debts || debts.length === 0) return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  if (debts.length === 0) return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
 
   // Batched, not per-row — found during final audit before freeze: the
   // original version awaited 2 separate queries INSIDE the debt loop below,
   // an O(N) round-trip pattern that scales with total platform debt-row
-  // count. Every reference this check needs is fetched once, up front, in
-  // 3 total round-trips regardless of how many debt rows exist.
+  // count. Every reference this check needs is fetched once, up front — now
+  // in bounded-size chunks (see fetchInBatches above) rather than one
+  // unbounded query per lookup.
   const debtIds = debts.map(d => d.id);
   const disbursementTxIds = [...new Set(debts.map(d => d.disbursement_transaction_id))];
   const contributionIds   = [...new Set(debts.map(d => d.group_cycle_contribution_id))];
 
-  const [repaymentRowsRes, txRes, contribRes] = await Promise.all([
-    supabase.from("group_emergency_fund_debt_repayments").select("debt_id, amount").in("debt_id", debtIds),
-    supabase.from("transactions").select("id, transaction_type").in("id", disbursementTxIds),
-    supabase.from("group_cycle_contributions").select("id, status").in("id", contributionIds),
+  const [repaymentBatch, txBatch, contribBatch] = await Promise.all([
+    fetchInBatches<{ debt_id: string; amount: number }>(
+      "group_emergency_fund_debt_repayments", "debt_id", debtIds, "debt_id, amount"
+    ),
+    fetchInBatches<{ id: string; transaction_type: string }>(
+      "transactions", "id", disbursementTxIds, "id, transaction_type"
+    ),
+    fetchInBatches<{ id: string; status: string }>(
+      "group_cycle_contributions", "id", contributionIds, "id, status"
+    ),
   ]);
 
-  const repaidSumByDebt = new Map<string, number>();
-  for (const r of repaymentRowsRes.data ?? []) {
-    repaidSumByDebt.set(r.debt_id, (repaidSumByDebt.get(r.debt_id) ?? 0) + (r.amount ?? 0));
-  }
-  const txTypeById = new Map((txRes.data ?? []).map(t => [t.id, t.transaction_type]));
-  const contribStatusById = new Map((contribRes.data ?? []).map(c => [c.id, c.status]));
-
-  for (const debt of debts) {
-    // Check 1: repayment-log agreement.
-    const loggedSum = repaidSumByDebt.get(debt.id) ?? 0;
-    const variance = Math.abs(loggedSum - (debt.repaid_amount ?? 0));
-    itemsChecked++;
-
-    if (variance >= 0.01) {
+  // A failed batch is surfaced as its own loud, visible, critical mismatch —
+  // never silently absorbed into either "orphaned" or "fine" for the debt
+  // rows it covers.
+  for (const failed of [
+    { failedIds: repaymentBatch.failedIds, label: "group_emergency_fund_debt_repayments (repayment-log lookup)" },
+    { failedIds: txBatch.failedIds,        label: "transactions (disbursement-transaction lookup)" },
+    { failedIds: contribBatch.failedIds,   label: "group_cycle_contributions (contribution-status lookup)" },
+  ]) {
+    if (failed.failedIds.size > 0) {
       await writeMismatch(runId, {
         transactionId: null,
-        issueType:    "emergency_fund_debt_repayment_log_mismatch",
+        issueType:    "emergency_fund_debt_check_query_failed",
         severity:     "critical",
-        description:  `Debt ${debt.id}: repaid_amount ₦${debt.repaid_amount} ≠ sum of logged repayments ₦${loggedSum.toFixed(2)} — variance ₦${variance.toFixed(2)}`,
+        description:  `checkEmergencyFundDebt: batch lookup against ${failed.label} failed for ${failed.failedIds.size} id(s) this run — those debt rows were excluded from the affected check below rather than assumed orphaned. Investigate the underlying query failure directly (query size, connectivity, or a real schema/permissions issue).`,
       });
       mismatchCount++;
       criticalCount++;
     }
+  }
 
-    // Check 2: referential integrity — never orphaned.
-    itemsChecked++;
+  const repaidSumByDebt = new Map<string, number>();
+  for (const r of repaymentBatch.rows) {
+    repaidSumByDebt.set(r.debt_id, (repaidSumByDebt.get(r.debt_id) ?? 0) + (r.amount ?? 0));
+  }
+  const txTypeById = new Map(txBatch.rows.map(t => [t.id, t.transaction_type]));
+  const contribStatusById = new Map(contribBatch.rows.map(c => [c.id, c.status]));
 
-    const txOk = txTypeById.get(debt.disbursement_transaction_id) === "emergency_fund_disbursement";
-    const contribStatus = contribStatusById.get(debt.group_cycle_contribution_id);
-    const contribOk = contribStatus === "missed" || contribStatus === "recovered";
+  for (const debt of debts) {
+    // Check 1: repayment-log agreement. Skipped (not assumed either way) for
+    // a debt whose repayment-lookup batch failed this run.
+    if (!repaymentBatch.failedIds.has(debt.id)) {
+      const loggedSum = repaidSumByDebt.get(debt.id) ?? 0;
+      const variance = Math.abs(loggedSum - (debt.repaid_amount ?? 0));
+      itemsChecked++;
 
-    if (!txOk || !contribOk) {
-      await writeMismatch(runId, {
-        transactionId: debt.disbursement_transaction_id,
-        issueType:    "emergency_fund_debt_orphaned_reference",
-        severity:     "critical",
-        description:  `Debt ${debt.id} (group ${debt.group_id}): ` +
-                      `${!txOk ? `disbursement_transaction_id does not resolve to a real emergency_fund_disbursement transaction. ` : ""}` +
-                      `${!contribOk ? `group_cycle_contribution_id does not resolve to a missed/recovered contribution row.` : ""}`,
-      });
-      mismatchCount++;
-      criticalCount++;
+      if (variance >= 0.01) {
+        await writeMismatch(runId, {
+          transactionId: null,
+          issueType:    "emergency_fund_debt_repayment_log_mismatch",
+          severity:     "critical",
+          description:  `Debt ${debt.id}: repaid_amount ₦${debt.repaid_amount} ≠ sum of logged repayments ₦${loggedSum.toFixed(2)} — variance ₦${variance.toFixed(2)}`,
+        });
+        mismatchCount++;
+        criticalCount++;
+      }
+    }
+
+    // Check 2: referential integrity — never orphaned. Skipped (not assumed
+    // either way) for a debt whose disbursement-transaction or contribution
+    // lookup batch failed this run.
+    const txLookupFailed = txBatch.failedIds.has(debt.disbursement_transaction_id);
+    const contribLookupFailed = contribBatch.failedIds.has(debt.group_cycle_contribution_id);
+    if (!txLookupFailed && !contribLookupFailed) {
+      itemsChecked++;
+
+      const txOk = txTypeById.get(debt.disbursement_transaction_id) === "emergency_fund_disbursement";
+      const contribStatus = contribStatusById.get(debt.group_cycle_contribution_id);
+      const contribOk = contribStatus === "missed" || contribStatus === "recovered";
+
+      if (!txOk || !contribOk) {
+        await writeMismatch(runId, {
+          transactionId: debt.disbursement_transaction_id,
+          issueType:    "emergency_fund_debt_orphaned_reference",
+          severity:     "critical",
+          description:  `Debt ${debt.id} (group ${debt.group_id}): ` +
+                        `${!txOk ? `disbursement_transaction_id does not resolve to a real emergency_fund_disbursement transaction. ` : ""}` +
+                        `${!contribOk ? `group_cycle_contribution_id does not resolve to a missed/recovered contribution row.` : ""}`,
+        });
+        mismatchCount++;
+        criticalCount++;
+      }
     }
   }
 

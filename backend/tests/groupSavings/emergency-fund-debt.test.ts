@@ -502,7 +502,7 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
     void getOutstandingDebtsForMemberInGroup;
   }, 90000);
 
-  it("scenario 11: a defaulting LEADER gets removed — debt survives and cross-group eligibility still blocks them, independent of a real pre-existing gap (frozen removeDefaultingMember() never reassigns leadership)", async () => {
+  it("scenario 11: a defaulting LEADER gets removed — debt survives and cross-group eligibility still blocks them, and the group automatically gets a successor leader", async () => {
     const { groupId, members, memberIds } = await setupGroup(2);
     const [leader, memberB] = members;
 
@@ -532,16 +532,16 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
     const leadCheck = await enforceRules(leader.userId, "group_lead_transfer", { groupId: "00000000-0000-0000-0000-000000000000" });
     expect(leadCheck.allowed).toBe(false);
 
-    // Documented, not silently missed: removeDefaultingMember() (frozen,
-    // pre-existing, unrelated to this feature) has no leader-specific
-    // handling at all and never promotes a successor — removing a leader
-    // leaves the group with none. This is a real gap, out of scope to fix
-    // here (CLAUDE.md §17 — not a bug in what this feature owns, and not a
-    // feature this pass explicitly depends on), asserted explicitly so it's
-    // a documented, verified fact rather than an assumption.
-    const { data: remainingLeaders } = await supabase.from("group_members").select("id").eq("group_id", groupId).eq("role", "leader").eq("status", "active");
-    expect(remainingLeaders?.length ?? 0).toBe(0);
-    void memberB;
+    // As of the Leader Succession feature (Final Consolidated Production
+    // Closure, 2026-08-13), removeDefaultingMember() now promotes the
+    // highest-ranked eligible remaining active member via the same
+    // rankPayoutOrder() lexicographic ranking used for payouts — see
+    // groupMembership.ts. In this 2-member group, memberB is the only other
+    // active member, so they become the sole successor leader; the group is
+    // never left leaderless while an eligible member exists.
+    const { data: remainingLeaders } = await supabase.from("group_members").select("id, user_id").eq("group_id", groupId).eq("role", "leader").eq("status", "active");
+    expect(remainingLeaders?.length ?? 0).toBe(1);
+    expect(remainingLeaders?.[0]?.user_id).toBe(memberB.userId);
   }, 90000);
 
   it("scenario 12: replaying voluntarilyRepayDebt with the same idempotencyKey never double-deducts", async () => {

@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { generateStr } from "./compliance";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { emitEvent } from "./events";
+import { getNetworkContextForUser } from "./crossAccountIntelligence";
 
 // Fraud detection's own severity scale is numeric (1=low..4=critical, see
 // FraudEvidence below) — Layer 20's system_events_aggregated uses the
@@ -75,9 +76,6 @@ export async function triggerFraudCheck(userId: string): Promise<void> {
 }
 
 async function runFraudCheck(userId: string): Promise<void> {
-  // Network context reserved for Phase 2 — interfaces exist now
-  // const networkCtx = await enrichWithNetworkContext(userId);
-
   // All detection checks run in parallel — each is independent
   const [velocity, structuring, roundTrip, spike] = await Promise.all([
     checkVelocity(userId),
@@ -92,8 +90,18 @@ async function runFraudCheck(userId: string): Promise<void> {
 
   if (detections.length === 0) return;
 
+  // Network context (Final Production Closure, item 4) — attached as
+  // additional evidence for investigators only. Deliberately does NOT alter
+  // any detection's severity/confidence/escalation decision below — a
+  // scoring-weight change is a real product decision, not something to
+  // improvise while closing a documented gap.
+  const networkCtx = await enrichWithNetworkContext(userId).catch(err => {
+    console.error("[FRAUD] enrichWithNetworkContext failed:", { userId, error: (err as Error).message });
+    return null;
+  });
+
   // Record all detections as fraud_flags + risk_signals (audit trail)
-  await Promise.all(detections.map(d => recordDetection(userId, d)));
+  await Promise.all(detections.map(d => recordDetection(userId, d, networkCtx)));
 
   // AML layer evaluates evidence independently and decides escalation
   await evaluateForAml(userId, detections);
@@ -270,22 +278,38 @@ async function checkAbnormalSpike(userId: string): Promise<FraudEvidence | null>
   };
 }
 
-// ── Network intelligence (reserved for Phase 2) ───────────────────────────────
-// Interfaces exist now so the architecture is future-proof.
-// eslint-disable-next-line @typescript-eslint/no-unused-vars
-async function enrichWithNetworkContext(_userId: string): Promise<NetworkContext> {
+// ── Network intelligence ──────────────────────────────────────────────────────
+// Final Production Closure, item 4 — real implementation, backed by
+// crossAccountIntelligence.ts's precomputed cross_account_signals (shared
+// device clusters, reciprocal transfer pairs, fan concentration), not a
+// synchronous graph query. senderReputation is a real, cheap addition (this
+// user's own trust score). recipientReputation/deviceReputation stay null —
+// this function only receives a userId, not a specific counterparty/device
+// for the transaction under review, so there's no real per-transaction
+// context to read yet; filling them here would be inventing a fact this
+// call site genuinely doesn't have, not implementing one.
+async function enrichWithNetworkContext(userId: string): Promise<NetworkContext> {
+  const [networkCtx, trustRes] = await Promise.all([
+    getNetworkContextForUser(userId),
+    supabase.from("trust_engine").select("chiuba_trust_score").eq("user_id", userId).eq("window_type", "30_day").maybeSingle(),
+  ]);
+
   return {
-    senderReputation:    null,  // Phase 2: read from trust_engine
-    recipientReputation: null,  // Phase 2: read trust score of counterparties
-    deviceReputation:    null,  // Phase 2: read from devices table
-    sharedDeviceCluster: null,  // Phase 2: detect shared device/IP
-    crossAccountLinks:   null,  // Phase 2: linked account graph analysis
+    senderReputation:    trustRes.data?.chiuba_trust_score ?? null,
+    recipientReputation: null, // no counterparty in scope at this call site — see comment above
+    deviceReputation:    null, // no specific device in scope at this call site — see comment above
+    sharedDeviceCluster: networkCtx.sharedDeviceCluster,
+    crossAccountLinks:   networkCtx.crossAccountLinks.length > 0 ? networkCtx.crossAccountLinks : null,
   };
 }
 
 // ── Recording ─────────────────────────────────────────────────────────────────
 
-async function recordDetection(userId: string, det: FraudEvidence): Promise<void> {
+async function recordDetection(userId: string, det: FraudEvidence, networkCtx: NetworkContext | null = null): Promise<void> {
+  // Purely additive evidence field — never read by severity/confidence logic
+  // above or below this function, only stored for a human investigator.
+  const networkEvidence = networkCtx ? { networkContext: networkCtx } : {};
+
   const [ffResult, rsResult] = await Promise.all([
     supabase.from("fraud_flags").insert({
       user_id:           userId,
@@ -293,14 +317,14 @@ async function recordDetection(userId: string, det: FraudEvidence): Promise<void
       severity:          det.severity,
       status:            "open",
       linked_risk_score: det.confidence,
-      metadata:          { evidence: det.evidence, ...det.metadata },
+      metadata:          { evidence: det.evidence, ...det.metadata, ...networkEvidence },
     }),
     supabase.from("risk_signals").insert({
       user_id:    userId,
       signal_type: det.pattern,
       severity:   det.severity,
       confidence: det.confidence,
-      metadata:   { evidence: det.evidence, ...det.metadata },
+      metadata:   { evidence: det.evidence, ...det.metadata, ...networkEvidence },
     }),
   ]);
 

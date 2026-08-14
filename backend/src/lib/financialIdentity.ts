@@ -46,6 +46,22 @@ function latestValue<T>(rows: Record<string, unknown>[], field: string): T | nul
   return null;
 }
 
+// Same scan as latestValue(), but also returns the id of the row the value
+// was actually found in — NOT necessarily rows[0] (the single most-recent
+// signal), since the most recent row(s) may have this specific field null.
+// Used only for evidence_reference construction (Phase 3) so a reference
+// points at the row that genuinely produced the value, not just "the latest
+// signal of any kind." Additive — latestValue() itself and its other call
+// sites are unchanged.
+function latestValueWithSource<T>(rows: Record<string, unknown>[], field: string): { value: T; id: string } | null {
+  for (const row of rows) {
+    if (row[field] !== null && row[field] !== undefined) {
+      return { value: row[field] as T, id: row.id as string };
+    }
+  }
+  return null;
+}
+
 function classifyIdentity(score: number): IdentityClass {
   if (score >= 82) return "institutional";
   if (score >= 65) return "trusted";
@@ -144,7 +160,7 @@ export async function computeFinancialIdentity(
     // Filter to combined + 30_day — same window trust.ts uses — to get the full cross-product view.
     supabase
       .from("behavioral_metrics")
-      .select("consistency_score,failure_ratio,recovery_ratio,recovery_score,predictability_score,stability_score,current_streak,longest_streak")
+      .select("id,consistency_score,failure_ratio,recovery_ratio,recovery_score,predictability_score,stability_score,current_streak,longest_streak")
       .eq("user_id", userId)
       .eq("product_context", "combined")
       .eq("window_type", "30_day")
@@ -155,7 +171,7 @@ export async function computeFinancialIdentity(
     // behavioral_signals — raw per-event signals (defaults, utility, gaming, churn, intent)
     supabase
       .from("behavioral_signals")
-      .select("user_default_count,user_default_rate,user_default_recovery_rate,utility_attempt_count,utility_failure_count,utility_failure_rate,utility_recovery_rate,utility_insufficient_funds_streak,free_rider_score,churn_risk_score,debt_interference_detected,intent_class,signal_direction,signal_weight")
+      .select("id,user_default_count,user_default_rate,user_default_recovery_rate,utility_attempt_count,utility_failure_count,utility_failure_rate,utility_recovery_rate,utility_insufficient_funds_streak,free_rider_score,churn_risk_score,debt_interference_detected,intent_class,signal_direction,signal_weight")
       .eq("user_id", userId)
       .order("created_at", { ascending: false })
       .limit(100),
@@ -163,7 +179,7 @@ export async function computeFinancialIdentity(
     // financial_capacity — 30-day window; capacity_score is 0-1 (scaled to 0-100 below)
     supabase
       .from("capacity_metrics")
-      .select("capacity_score,capacity_band,capacity_trend")
+      .select("id,capacity_score,capacity_band,capacity_trend")
       .eq("user_id", userId)
       .eq("window_type", "30_day")
       .order("updated_at", { ascending: false })
@@ -173,7 +189,7 @@ export async function computeFinancialIdentity(
     // trust_engine — chiuba_trust_score is 0-1 (scaled to 0-100 below); trust_band read directly
     supabase
       .from("trust_engine")
-      .select("chiuba_trust_score,trust_band")
+      .select("id,chiuba_trust_score,trust_band")
       .eq("user_id", userId)
       .eq("window_type", "30_day")
       .maybeSingle(),
@@ -181,7 +197,7 @@ export async function computeFinancialIdentity(
     // group_behavior_metrics — lifetime window: historical circles, composite score, all signals
     (supabase as any)
       .from("group_behavior_metrics")
-      .select("group_behavior_score,circles_completed,groups_joined,contribution_timing_score,renewal_rate,social_capital_score,payout_seeking_flag,group_trust_band")
+      .select("id,group_behavior_score,circles_completed,groups_joined,contribution_timing_score,renewal_rate,social_capital_score,payout_seeking_flag,group_trust_band")
       .eq("user_id", userId)
       .eq("window_type", "lifetime")
       .maybeSingle(),
@@ -214,6 +230,7 @@ export async function computeFinancialIdentity(
   const capacity    = capacityRes.data;
   const trust       = trustRes.data;
   const gbmLifetime = gbmLifetimeRes.data as {
+    id:                       string;
     group_behavior_score:     number | null;
     circles_completed:        number | null;
     groups_joined:            number | null;
@@ -237,6 +254,11 @@ export async function computeFinancialIdentity(
   const latestFreeRiderScore       = latestValue<number>(signals, "free_rider_score")               ?? 0;
   const latestChurnRiskScore       = latestValue<number>(signals, "churn_risk_score")               ?? 0;
   const latestDebtInterference     = latestValue<boolean>(signals, "debt_interference_detected")    ?? false;
+
+  // Row-level sources for the two evidence types that reference a specific
+  // behavioral_signals field (Phase 3, Task 28) — see latestValueWithSource().
+  const defaultRateSource         = latestValueWithSource<number>(signals, "user_default_rate");
+  const utilityFailureRateSource  = latestValueWithSource<number>(signals, "utility_failure_rate");
 
   const badIntentCount   = signals.filter(s => s.intent_class   === "bad_intent").length;
   const negativeCount    = signals.filter(s => s.signal_direction === "negative").length;
@@ -382,12 +404,30 @@ export async function computeFinancialIdentity(
   }
 
   // 7. Write evidence — one record per signal source per computation cycle
+  //
+  // evidence_reference (Phase 3, Task 29): the bare uuid of the LIVE source
+  // row — live-confirmed via information_schema that this column is `uuid`,
+  // not text (the original "{table}:{id}" string-encoding plan, verified
+  // only against generated TS types which map both text and uuid to
+  // `string`, would have failed a real insert; caught live before this
+  // shipped). Which TABLE that uuid belongs to is recovered from the
+  // evidence row's own EXISTING `source_layer` column (already populated,
+  // already an enum: trust_engine -> trust_engine table, financial_capacity
+  // -> capacity_metrics, behavioral_signals -> behavioral_metrics OR
+  // behavioral_signals depending on evidence_type, group_behavior ->
+  // group_behavior_metrics, time_based_memory -> behavioral_metrics — this
+  // mapping is documented in docs/archive/EVIDENCE_TRACEABILITY.md). Never a
+  // _history row directly — point-in-time reconstruction is done downstream
+  // by joining the resolved table's own *_history table on
+  // valid_from <= recorded_at <= valid_to. Left null where no single row
+  // honestly represents an aggregate value (group_completion spans many groups).
   const evidence: Array<{
     user_id:               string;
     financial_identity_id: string;
     evidence_type:         string;
     source_layer:          string;
     evidence_score:        number;
+    evidence_reference:    string | null;
     recorded_at:           string;
   }> = [
     {
@@ -396,6 +436,7 @@ export async function computeFinancialIdentity(
       evidence_type:         "trust_score_input",
       source_layer:          "trust_engine",
       evidence_score:        trustScore,
+      evidence_reference:    trust ? (trust as { id: string }).id : null,
       recorded_at:           now,
     },
     {
@@ -404,6 +445,7 @@ export async function computeFinancialIdentity(
       evidence_type:         "contribution_pattern",
       source_layer:          "group_behavior",
       evidence_score:        Math.round(contributionTimingScore * 100), // from group_behavior_metrics
+      evidence_reference:    gbmLifetime ? gbmLifetime.id : null,
       recorded_at:           now,
     },
     {
@@ -412,6 +454,7 @@ export async function computeFinancialIdentity(
       evidence_type:         "payout_behavior",
       source_layer:          "group_behavior",
       evidence_score:        Math.round(renewalRate * 100), // renewal_rate: loyalty after payout
+      evidence_reference:    gbmLifetime ? gbmLifetime.id : null,
       recorded_at:           now,
     },
     {
@@ -420,17 +463,20 @@ export async function computeFinancialIdentity(
       evidence_type:         "capacity_signal",
       source_layer:          "financial_capacity",
       evidence_score:        capacityScore,
+      evidence_reference:    capacity ? (capacity as { id: string }).id : null,
       recorded_at:           now,
     },
   ];
 
   if (behavioral) {
+    const behavioralId = (behavioral as { id: string }).id;
     evidence.push({
       user_id:               userId,
       financial_identity_id: identityId,
       evidence_type:         "streak_record",
       source_layer:          "behavioral_signals",
       evidence_score:        behavioral.consistency_score ?? 0,
+      evidence_reference:    behavioralId,
       recorded_at:           now,
     });
 
@@ -441,6 +487,7 @@ export async function computeFinancialIdentity(
         evidence_type:         "recovery_event",
         source_layer:          "time_based_memory",
         evidence_score:        behavioral.recovery_score ?? 0,
+        evidence_reference:    behavioralId,
         recorded_at:           now,
       });
     }
@@ -453,11 +500,14 @@ export async function computeFinancialIdentity(
       evidence_type:         "group_completion",
       source_layer:          "group_behavior",
       evidence_score:        Math.min(100, circlesCompleted * 20),
+      evidence_reference:    null, // aggregate across many groups — no single row honestly represents it
       recorded_at:           now,
     });
   }
 
-  // Behavioral signals evidence — defaults
+  // Behavioral signals evidence — defaults. References the specific row
+  // latestValueWithSource() found the value in, not just the most recent
+  // signal of any kind (Correction 4 / Task 28).
   if (latestDefaultCount > 0 || latestDefaultRate > 0) {
     evidence.push({
       user_id:               userId,
@@ -465,11 +515,13 @@ export async function computeFinancialIdentity(
       evidence_type:         "default_event",
       source_layer:          "behavioral_signals",
       evidence_score:        Math.round((1 - latestDefaultRate) * 100),
+      evidence_reference:    defaultRateSource ? defaultRateSource.id : null,
       recorded_at:           now,
     });
   }
 
-  // Behavioral signals evidence — utility reliability
+  // Behavioral signals evidence — utility reliability. Same row-accurate
+  // sourcing as default_event above.
   if (signals.length > 0) {
     evidence.push({
       user_id:               userId,
@@ -477,6 +529,7 @@ export async function computeFinancialIdentity(
       evidence_type:         "utility_usage",
       source_layer:          "behavioral_signals",
       evidence_score:        Math.round((1 - latestUtilityFailureRate) * 100),
+      evidence_reference:    utilityFailureRateSource ? utilityFailureRateSource.id : null,
       recorded_at:           now,
     });
   }
@@ -551,7 +604,12 @@ export async function computeFinancialIdentity(
         confidence_level:    confidenceLevel,
         trajectory,
         trust_score:         trustScore,
-        reputation_strength: behavioralScore,
+        // Must match financial_identities.reputation_strength's semantic (compositeScore,
+        // set above) — this previously stored behavioralScore under the same field name,
+        // a different number. Fixed here; snapshot rows written before this fix predate
+        // the correction and remain behavioral-only (not retroactively recomputable, since
+        // this whole pipeline has no as_of/historical-replay parameter).
+        reputation_strength: compositeScore,
         circles_completed:   circlesCompleted,
         idempotency_key:     idempotencyKey,
       },

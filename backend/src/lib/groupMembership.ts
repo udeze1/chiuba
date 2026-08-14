@@ -4,6 +4,7 @@ import { emitSignal, RULES } from "./signals";
 import { resolveLatestPredictionForEntity } from "./predictions";
 import { triggerGroupHealth } from "./groupHealth";
 import { triggerGroupBehavior } from "./groupBehavior";
+import { rankPayoutOrder } from "./rules";
 
 // System-driven removal — see docs/GROUP_MANAGEMENT_MODEL.md §2. The leader
 // never removes a member directly; this runs after 2 consecutive missed
@@ -30,18 +31,85 @@ export async function removeDefaultingMember(params: {
 
   if (!group) return;
 
-  const removedAt = new Date().toISOString();
-  const { data: removedMember } = await supabase
+  // Leader-awareness (Final Production Closure, item 5 — see
+  // docs/KNOWN_TECHNICAL_DEBT.md "Leader removal can leave a group with no
+  // leader"). Checked BEFORE the update so we know which path to take;
+  // regular-member removal below is completely unchanged from before this.
+  const { data: memberBeingRemoved } = await supabase
     .from("group_members")
-    .update({
-      status: "removed",
-      removed_at: removedAt,
-      removed_by: null, // system-driven, not a person — see docs/GROUP_MANAGEMENT_MODEL.md §2
-      removal_reason: reason,
-    })
+    .select("user_id, role, status")
     .eq("id", memberId)
-    .select("user_id")
-    .single();
+    .maybeSingle();
+
+  if (!memberBeingRemoved || memberBeingRemoved.status !== "active") {
+    return; // already removed / not found — idempotent no-op, matches the RPC's own 'already_removed' semantics
+  }
+
+  let removedMember: { user_id: string } | null = null;
+  let groupCountsAlreadyUpdatedAtomically = false;
+
+  if (memberBeingRemoved.role === "leader") {
+    // Reuses the exact same trust/group-behavior/reputation ranking payout
+    // order already uses — no second competing ranking system. Removal
+    // always proceeds even with no eligible successor (unlike a voluntary
+    // leave): a defaulting leader can't use "no successor" to block their
+    // own removal — the group is left explicitly leaderless instead.
+    const ranked = await rankPayoutOrder(groupId);
+    const successor = ranked.find(r => r.memberId !== memberId) ?? null;
+
+    const { data: rpcResult, error: rpcError } = await (supabase as any).rpc(
+      "remove_leader_with_succession_atomic",
+      {
+        p_group_id: groupId,
+        p_removed_member_id: memberId,
+        p_successor_member_id: successor?.memberId ?? null,
+        p_removal_reason: reason,
+      }
+    );
+    if (rpcError) {
+      console.error("[GROUP_MEMBERSHIP] remove_leader_with_succession_atomic failed:", rpcError.message, { groupId, memberId });
+      return;
+    }
+    if (rpcResult === "already_removed") return; // idempotent replay
+    if (rpcResult !== "ok") {
+      console.error("[GROUP_MEMBERSHIP] Unexpected succession result:", rpcResult, { groupId, memberId });
+      return;
+    }
+
+    removedMember = { user_id: memberBeingRemoved.user_id };
+    groupCountsAlreadyUpdatedAtomically = true; // the RPC above already updated current_member_count/total_defaults atomically
+
+    if (successor) {
+      const { data: remainingForSuccession } = await supabase
+        .from("group_members")
+        .select("user_id")
+        .eq("group_id", groupId)
+        .eq("status", "active");
+      for (const m of remainingForSuccession ?? []) {
+        await emitEvent({
+          eventType: "group_leadership_changed",
+          aggregateId: m.user_id,
+          aggregateType: "user",
+          payload: { groupId, groupName: group.name, newLeaderUserId: successor.userId, reason: "automatic_succession_after_removal" },
+          source: "groups",
+        });
+      }
+    }
+  } else {
+    const removedAt = new Date().toISOString();
+    const { data } = await supabase
+      .from("group_members")
+      .update({
+        status: "removed",
+        removed_at: removedAt,
+        removed_by: null, // system-driven, not a person — see docs/GROUP_MANAGEMENT_MODEL.md §2
+        removal_reason: reason,
+      })
+      .eq("id", memberId)
+      .select("user_id")
+      .single();
+    removedMember = data;
+  }
 
   // Prediction Intelligence — if rules.ts's free-rider flag predicted this
   // exact outcome for this member, resolve it as confirmed accurate. Only
@@ -82,15 +150,17 @@ export async function removeDefaultingMember(params: {
     });
   }
 
-  await supabase
-    .from("groups")
-    .update({
-      current_member_count: Math.max((group.current_member_count ?? 1) - 1, 0),
-      // Bug fix (found this pass): total_defaults was never incremented
-      // anywhere — groupHealth.ts's defaultRate has always read a real 0.
-      total_defaults: (group.total_defaults ?? 0) + 1,
-    })
-    .eq("id", groupId);
+  if (!groupCountsAlreadyUpdatedAtomically) {
+    await supabase
+      .from("groups")
+      .update({
+        current_member_count: Math.max((group.current_member_count ?? 1) - 1, 0),
+        // Bug fix (found this pass): total_defaults was never incremented
+        // anywhere — groupHealth.ts's defaultRate has always read a real 0.
+        total_defaults: (group.total_defaults ?? 0) + 1,
+      })
+      .eq("id", groupId);
+  }
 
   triggerGroupHealth(groupId).catch(err => {
     console.error("[GROUP_HEALTH] member-removed trigger failed:", (err as Error).message);

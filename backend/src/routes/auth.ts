@@ -10,7 +10,7 @@ import { runSanctionsScreening } from "../lib/sanctionsScreening";
 import { paymentProvider } from "../lib/payments";
 import { otpProvider } from "../lib/otpProvider";
 import { otpRequestLimiter, otpVerifyLimiter } from "../middleware/rateLimiter";
-import { trackLoginDeviceAndSession, removeDevice } from "../lib/deviceTracking";
+import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } from "../lib/deviceTracking";
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 
@@ -522,6 +522,7 @@ router.post("/login", async (req, res) => {
       deviceType,
       osVersion,
       sessionExpiresAt: data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null,
+      sessionId: decodeSupabaseSessionId(data.session.access_token),
     }).catch(err => console.error("[DEVICE_TRACKING] login tracking failed:", (err as Error).message));
 
     res.json({

@@ -462,7 +462,7 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "GS-15", templateVariables: { member_name: removedMemberName, group_name: String(payload.groupName ?? "your group") } };
     }
     case "member_invited":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-25", templateVariables: { group_name: String(payload.groupName ?? "a Chiuba group") } };
+      return { userId: event.aggregate_id, canonicalEventId: "GS-25", templateVariables: { group_name: String(payload.groupName ?? "a CHiUBA group") } };
     // GS-39/GS-40 — Group Join Request workflow. Both go to the requesting
     // member (registry recipient: "Requesting member") — there is no
     // canonical event for notifying the leader a request arrived; they see

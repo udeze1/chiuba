@@ -2,6 +2,27 @@ import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 import { geoLocationProvider } from "./geoLocation";
 
+// Final Two-Blocker Closure, item 2 — session/device revocation enforcement.
+// Supabase's own access-token JWT carries a `session_id` claim (GoTrue's
+// internal session identifier, confirmed live by decoding a real token —
+// distinct from `sub`, which is the user id). This was never read anywhere
+// in the app before: `sessions.session_id` (the public.sessions row's own
+// primary key) has always been left to its column default, a random uuid
+// with no relationship to the real Supabase session at all — the exact
+// reason per-session revocation could never actually work. No signature
+// verification needed here: authMiddleware already verifies the token via
+// supabase.auth.getUser() before this claim is ever trusted for anything.
+export function decodeSupabaseSessionId(accessToken: string): string | null {
+  try {
+    const payloadSegment = accessToken.split(".")[1];
+    if (!payloadSegment) return null;
+    const payload = JSON.parse(Buffer.from(payloadSegment, "base64url").toString("utf8"));
+    return typeof payload.session_id === "string" ? payload.session_id : null;
+  } catch {
+    return null;
+  }
+}
+
 // ── Roadmap continuation, Feature 2 of 9 — SR-09/SR-11/SR-12/SR-16 ──────────
 //
 // `devices`/`sessions` were pre-provisioned (see
@@ -18,10 +39,15 @@ export type TrackLoginParams = {
   deviceType?: "ios" | "android";
   osVersion?: string;
   sessionExpiresAt?: string | null;
+  // The real Supabase JWT session_id (see decodeSupabaseSessionId above).
+  // Optional — existing direct callers (tests) that don't pass one keep
+  // getting the column's random-uuid default exactly as before; only the
+  // real POST /login route provides it going forward.
+  sessionId?: string | null;
 };
 
 export async function trackLoginDeviceAndSession(params: TrackLoginParams): Promise<void> {
-  const { userId, ip, deviceFingerprint, deviceType, osVersion, sessionExpiresAt } = params;
+  const { userId, ip, deviceFingerprint, deviceType, osVersion, sessionExpiresAt, sessionId } = params;
 
   let deviceId: string | null = null;
   let isNewDevice = false;
@@ -75,6 +101,7 @@ export async function trackLoginDeviceAndSession(params: TrackLoginParams): Prom
   const isNewLocation = !!location && !!priorSession?.location && priorSession.location !== location;
 
   await supabase.from("sessions").insert({
+    ...(sessionId ? { session_id: sessionId } : {}),
     user_id: userId,
     device_id: deviceId,
     ip_address: ip,

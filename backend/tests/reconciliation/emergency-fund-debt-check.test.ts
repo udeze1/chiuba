@@ -1,0 +1,149 @@
+import { describe, it, expect } from "vitest";
+import { v4 as uuidv4 } from "uuid";
+import { supabase } from "../../src/lib/supabase";
+import { createTestUser } from "../helpers/testUser";
+import { runReconciliation } from "../../src/lib/reconciliation";
+
+// Final Two-Blocker Closure, item 1 — regression coverage for the real bug
+// found in checkEmergencyFundDebt(): an unbounded .in() lookup across every
+// debt row's disbursement_transaction_id / group_cycle_contribution_id /
+// debt_id, with no .error check, silently produced an empty lookup map once
+// the platform's debt-row count grew large enough to exceed a PostgREST
+// query-size limit — false-flagging 100% of live debt rows (480/480,
+// verified live) as "orphaned," even though every reference was genuinely
+// valid. The fix batches these lookups into bounded chunks and surfaces any
+// chunk failure as its own visible mismatch instead of guessing pass/fail
+// for data it never actually saw.
+//
+// These tests build a fixture set well past one batch (EF_DEBT_CHECK_BATCH_SIZE
+// = 120) directly against the same tables the check reads — not through the
+// full group-payout production pipeline, which is already covered by the 15
+// scenarios in tests/groupSavings/emergency-fund-debt.test.ts. This test's
+// job is the reconciliation check's own correctness at volume, not
+// debt-creation business logic.
+
+async function setupBatchFixtures(count: number): Promise<{
+  groupId: string; memberId: string; userId: string;
+  debtIds: string[]; contributionIds: string[]; disbursementTxIds: string[];
+}> {
+  const user = await createTestUser(`efd-batch-${Date.now()}`, { withPhone: true });
+
+  const { data: group, error: groupError } = await supabase
+    .from("groups")
+    .insert({
+      name: `ZZ_TEST_EFD_BATCH_GROUP_${Date.now()}`, created_by: user.userId, contribution_amount: 1000,
+      contribution_frequency: "weekly", start_date: new Date().toISOString().slice(0, 10),
+      status: "active", current_cycle: 1, current_member_count: 1,
+    })
+    .select("id")
+    .single();
+  if (groupError || !group) throw new Error(`Failed to create test group: ${groupError?.message}`);
+
+  const { data: memberRow, error: memberError } = await supabase
+    .from("group_members")
+    .insert({ group_id: group.id, user_id: user.userId, role: "leader", status: "active" })
+    .select("id")
+    .single();
+  if (memberError || !memberRow) throw new Error(`Failed to create test group_members row: ${memberError?.message}`);
+
+  const contributionIds   = Array.from({ length: count }, () => uuidv4());
+  const disbursementTxIds = Array.from({ length: count }, () => uuidv4());
+  const debtIds           = Array.from({ length: count }, () => uuidv4());
+
+  const { error: contribInsertError } = await supabase.from("group_cycle_contributions").insert(
+    contributionIds.map((id, i) => ({
+      id, group_id: group.id, cycle_number: i + 1, member_id: memberRow.id, user_id: user.userId, status: "missed",
+    }))
+  );
+  if (contribInsertError) throw new Error(`Failed to bulk-insert test contributions: ${contribInsertError.message}`);
+
+  const { error: txInsertError } = await supabase.from("transactions").insert(
+    disbursementTxIds.map(id => ({ id, transaction_type: "emergency_fund_disbursement", status: "success", total_amount: 30 }))
+  );
+  if (txInsertError) throw new Error(`Failed to bulk-insert test disbursement transactions: ${txInsertError.message}`);
+
+  const { error: debtInsertError } = await supabase.from("group_emergency_fund_debts").insert(
+    debtIds.map((id, i) => ({
+      id, group_id: group.id, cycle_number: i + 1, member_id: memberRow.id, user_id: user.userId,
+      group_cycle_contribution_id: contributionIds[i], disbursement_transaction_id: disbursementTxIds[i],
+      original_amount: 30, repaid_amount: 0, status: "outstanding", reconciliation_note: {},
+    }))
+  );
+  if (debtInsertError) throw new Error(`Failed to bulk-insert test debts: ${debtInsertError.message}`);
+
+  return { groupId: group.id, memberId: memberRow.id, userId: user.userId, debtIds, contributionIds, disbursementTxIds };
+}
+
+describe("Reconciliation — checkEmergencyFundDebt batching", () => {
+  it("does not false-flag correctly-linked debt rows once the dataset exceeds one .in() batch (N=200 > 120)", async () => {
+    const N = 200;
+    const { debtIds } = await setupBatchFixtures(N);
+
+    const summary = await runReconciliation("emergency_fund_debt");
+    expect(summary.status).toBe("completed");
+
+    const { data: mismatches } = await supabase
+      .from("reconciliation_mismatches")
+      .select("issue_type, description")
+      .eq("run_id", summary.runId)
+      .in("issue_type", [
+        "emergency_fund_debt_orphaned_reference",
+        "emergency_fund_debt_repayment_log_mismatch",
+        "emergency_fund_debt_check_query_failed",
+      ]);
+
+    // No batch-lookup failure at all this run — proves the chunking itself
+    // works against a >120-row dataset.
+    const queryFailures = (mismatches ?? []).filter(m => m.issue_type === "emergency_fund_debt_check_query_failed");
+    expect(queryFailures).toEqual([]);
+
+    // None of THIS test's N genuinely-correctly-linked debt rows were
+    // false-flagged — the exact regression the live 480/480 false-positive
+    // incident was.
+    const falseFlaggedOurs = (mismatches ?? []).filter(m => debtIds.some(id => m.description.includes(id)));
+    expect(falseFlaggedOurs).toEqual([]);
+  }, 180000);
+
+  it("still detects a genuine orphaned reference and a genuine repayment-log mismatch at the same >120-row scale", async () => {
+    const N = 150;
+    const { debtIds, contributionIds } = await setupBatchFixtures(N);
+
+    // Break debt #0's disbursement_transaction_id — point it at a real
+    // transaction that is NOT an emergency_fund_disbursement.
+    const { data: unrelatedTx, error: unrelatedTxError } = await supabase
+      .from("transactions").insert({ transaction_type: "deposit", status: "success", total_amount: 30 }).select("id").single();
+    if (unrelatedTxError || !unrelatedTx) throw new Error(`Failed to create unrelated tx fixture: ${unrelatedTxError?.message}`);
+    const { error: txRefUpdateError, count: txRefUpdateCount } = await supabase
+      .from("group_emergency_fund_debts")
+      .update({ disbursement_transaction_id: unrelatedTx.id }, { count: "exact" })
+      .eq("id", debtIds[0]);
+    if (txRefUpdateError) throw new Error(`Failed to set up orphan fixture: ${txRefUpdateError.message}`);
+    if (txRefUpdateCount !== 1) throw new Error(`Expected to update exactly 1 row for orphan fixture, updated ${txRefUpdateCount}`);
+
+    // Break debt #1's repaid_amount so it disagrees with its (zero) real
+    // repayment log — must stay <= original_amount (30) to satisfy the
+    // table's own check constraint while still producing a real variance.
+    const { error: repaidUpdateError } = await supabase.from("group_emergency_fund_debts").update({ repaid_amount: 15 }).eq("id", debtIds[1]);
+    if (repaidUpdateError) throw new Error(`Failed to set up repayment-mismatch fixture: ${repaidUpdateError.message}`);
+
+    const summary = await runReconciliation("emergency_fund_debt");
+    expect(summary.status).toBe("completed");
+
+    const { data: mismatches } = await supabase
+      .from("reconciliation_mismatches")
+      .select("issue_type, description")
+      .eq("run_id", summary.runId)
+      .in("issue_type", ["emergency_fund_debt_orphaned_reference", "emergency_fund_debt_repayment_log_mismatch"]);
+
+    const orphanHit    = (mismatches ?? []).find(m => m.issue_type === "emergency_fund_debt_orphaned_reference" && m.description.includes(debtIds[0]));
+    const repaymentHit = (mismatches ?? []).find(m => m.issue_type === "emergency_fund_debt_repayment_log_mismatch" && m.description.includes(debtIds[1]));
+    expect(orphanHit, "genuinely broken disbursement reference should still be flagged at scale").toBeTruthy();
+    expect(repaymentHit, "genuine repaid_amount/repayment-log variance should still be flagged at scale").toBeTruthy();
+
+    // The other 148 untouched debt rows must NOT be flagged.
+    const untouchedIds = debtIds.slice(2);
+    const falseFlaggedUntouched = (mismatches ?? []).filter(m => untouchedIds.some(id => m.description.includes(id)));
+    expect(falseFlaggedUntouched).toEqual([]);
+    void contributionIds;
+  }, 180000);
+});

@@ -369,7 +369,7 @@ export async function enforceRules(
         return {
           allowed: false,
           decision: "restrict_action",
-          reason: "You need more transaction history before creating a group. Keep using Chiuba — your access will unlock as you build your record.",
+          reason: "You need more transaction history before creating a group. Keep using CHiUBA — your access will unlock as you build your record.",
           ruleId: ENFORCEMENT_RULES.TRUST_GROUP_CREATE,
           riskSeverity: "medium",
         };
@@ -388,7 +388,7 @@ export async function enforceRules(
         return {
           allowed: false,
           decision: "restrict_action",
-          reason: "You need more transaction history before creating a group. Keep using Chiuba — your access will unlock as you build your record.",
+          reason: "You need more transaction history before creating a group. Keep using CHiUBA — your access will unlock as you build your record.",
           ruleId: ENFORCEMENT_RULES.TRUST_GROUP_CREATE,
           riskSeverity: "medium",
         };

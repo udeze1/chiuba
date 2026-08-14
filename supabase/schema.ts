@@ -1695,6 +1695,252 @@ export type Database = {
         }
         Relationships: []
       }
+      capital_deployments: {
+        Row: {
+          account_id: string
+          amount_allocated: number
+          capital_lot_id: string
+          created_at: string
+          debit_ledger_entry_id: string
+          deployed_at: string
+          destination_classification: string
+          destination_subclass: string | null
+          dwell_time_seconds: number
+          id: string
+          transaction_id: string
+          user_id: string
+        }
+        Insert: {
+          account_id: string
+          amount_allocated: number
+          capital_lot_id: string
+          created_at?: string
+          debit_ledger_entry_id: string
+          deployed_at: string
+          destination_classification: string
+          destination_subclass?: string | null
+          dwell_time_seconds: number
+          id?: string
+          transaction_id: string
+          user_id: string
+        }
+        Update: {
+          account_id?: string
+          amount_allocated?: number
+          capital_lot_id?: string
+          created_at?: string
+          debit_ledger_entry_id?: string
+          deployed_at?: string
+          destination_classification?: string
+          destination_subclass?: string | null
+          dwell_time_seconds?: number
+          id?: string
+          transaction_id?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "capital_deployments_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "accounts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "capital_deployments_capital_lot_id_fkey"
+            columns: ["capital_lot_id"]
+            isOneToOne: false
+            referencedRelation: "capital_lots"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "capital_deployments_debit_ledger_entry_id_fkey"
+            columns: ["debit_ledger_entry_id"]
+            isOneToOne: false
+            referencedRelation: "ledger_entries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "capital_deployments_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      capital_intelligence_cursor: {
+        Row: {
+          account_id: string
+          last_processed_entry_created_at: string | null
+          last_processed_entry_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          account_id: string
+          last_processed_entry_created_at?: string | null
+          last_processed_entry_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          account_id?: string
+          last_processed_entry_created_at?: string | null
+          last_processed_entry_id?: string | null
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "capital_intelligence_cursor_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: true
+            referencedRelation: "accounts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "capital_intelligence_cursor_last_processed_entry_id_fkey"
+            columns: ["last_processed_entry_id"]
+            isOneToOne: false
+            referencedRelation: "ledger_entries"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      capital_lots: {
+        Row: {
+          account_id: string
+          created_at: string
+          credited_at: string
+          currency: string
+          id: string
+          is_fully_consumed: boolean
+          ledger_entry_id: string
+          original_amount: number
+          remaining_amount: number
+          source_classification: string
+          transaction_id: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          account_id: string
+          created_at?: string
+          credited_at: string
+          currency?: string
+          id?: string
+          is_fully_consumed?: boolean
+          ledger_entry_id: string
+          original_amount: number
+          remaining_amount: number
+          source_classification: string
+          transaction_id: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          account_id?: string
+          created_at?: string
+          credited_at?: string
+          currency?: string
+          id?: string
+          is_fully_consumed?: boolean
+          ledger_entry_id?: string
+          original_amount?: number
+          remaining_amount?: number
+          source_classification?: string
+          transaction_id?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "capital_lots_account_id_fkey"
+            columns: ["account_id"]
+            isOneToOne: false
+            referencedRelation: "accounts"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "capital_lots_ledger_entry_id_fkey"
+            columns: ["ledger_entry_id"]
+            isOneToOne: true
+            referencedRelation: "ledger_entries"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "capital_lots_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      capital_retention_metrics: {
+        Row: {
+          avg_dwell_time_seconds: number | null
+          computed_at: string
+          created_at: string
+          deployment_fragmentation_index: number | null
+          deployment_velocity: number | null
+          id: string
+          idempotency_key: string | null
+          median_dwell_time_seconds: number | null
+          p90_dwell_time_seconds: number | null
+          pct_retained_30d: number | null
+          pct_retained_7d: number | null
+          reversed_deployment_amount: number
+          reversed_deployment_count: number
+          total_capital_deployed: number
+          total_capital_in: number
+          total_capital_retained: number
+          updated_at: string
+          user_id: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Insert: {
+          avg_dwell_time_seconds?: number | null
+          computed_at?: string
+          created_at?: string
+          deployment_fragmentation_index?: number | null
+          deployment_velocity?: number | null
+          id?: string
+          idempotency_key?: string | null
+          median_dwell_time_seconds?: number | null
+          p90_dwell_time_seconds?: number | null
+          pct_retained_30d?: number | null
+          pct_retained_7d?: number | null
+          reversed_deployment_amount?: number
+          reversed_deployment_count?: number
+          total_capital_deployed?: number
+          total_capital_in?: number
+          total_capital_retained?: number
+          updated_at?: string
+          user_id: string
+          window_type: Database["public"]["Enums"]["window_type"]
+        }
+        Update: {
+          avg_dwell_time_seconds?: number | null
+          computed_at?: string
+          created_at?: string
+          deployment_fragmentation_index?: number | null
+          deployment_velocity?: number | null
+          id?: string
+          idempotency_key?: string | null
+          median_dwell_time_seconds?: number | null
+          p90_dwell_time_seconds?: number | null
+          pct_retained_30d?: number | null
+          pct_retained_7d?: number | null
+          reversed_deployment_amount?: number
+          reversed_deployment_count?: number
+          total_capital_deployed?: number
+          total_capital_in?: number
+          total_capital_retained?: number
+          updated_at?: string
+          user_id?: string
+          window_type?: Database["public"]["Enums"]["window_type"]
+        }
+        Relationships: []
+      }
       chargeback_cases: {
         Row: {
           amount: number | null
@@ -1932,6 +2178,48 @@ export type Database = {
         }
         Relationships: []
       }
+      cross_account_signals: {
+        Row: {
+          confidence: number
+          created_at: string
+          detected_at: string
+          evidence: Json
+          id: string
+          idempotency_key: string | null
+          primary_user_id: string
+          related_user_ids: string[]
+          signal_type: string
+          window_end: string | null
+          window_start: string | null
+        }
+        Insert: {
+          confidence: number
+          created_at?: string
+          detected_at?: string
+          evidence?: Json
+          id?: string
+          idempotency_key?: string | null
+          primary_user_id: string
+          related_user_ids?: string[]
+          signal_type: string
+          window_end?: string | null
+          window_start?: string | null
+        }
+        Update: {
+          confidence?: number
+          created_at?: string
+          detected_at?: string
+          evidence?: Json
+          id?: string
+          idempotency_key?: string | null
+          primary_user_id?: string
+          related_user_ids?: string[]
+          signal_type?: string
+          window_end?: string | null
+          window_start?: string | null
+        }
+        Relationships: []
+      }
       data_retention_policies: {
         Row: {
           action_on_expiry: string | null
@@ -1955,6 +2243,53 @@ export type Database = {
           retention_period_days?: number | null
         }
         Relationships: []
+      }
+      declared_intents: {
+        Row: {
+          created_at: string
+          declared_amount: number | null
+          declared_purpose: string
+          id: string
+          source: string
+          status: string
+          target_date: string | null
+          transaction_id: string | null
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          created_at?: string
+          declared_amount?: number | null
+          declared_purpose: string
+          id?: string
+          source?: string
+          status?: string
+          target_date?: string | null
+          transaction_id?: string | null
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          created_at?: string
+          declared_amount?: number | null
+          declared_purpose?: string
+          id?: string
+          source?: string
+          status?: string
+          target_date?: string | null
+          transaction_id?: string | null
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "declared_intents_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: false
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       device_tokens: {
         Row: {
@@ -3906,6 +4241,108 @@ export type Database = {
             referencedColumns: ["id"]
           },
         ]
+      }
+      inferred_obligation_fulfillments: {
+        Row: {
+          actual_date: string
+          amount_variance_pct: number | null
+          created_at: string
+          expected_date: string | null
+          id: string
+          obligation_id: string
+          timing_classification: string | null
+          transaction_id: string
+        }
+        Insert: {
+          actual_date: string
+          amount_variance_pct?: number | null
+          created_at?: string
+          expected_date?: string | null
+          id?: string
+          obligation_id: string
+          timing_classification?: string | null
+          transaction_id: string
+        }
+        Update: {
+          actual_date?: string
+          amount_variance_pct?: number | null
+          created_at?: string
+          expected_date?: string | null
+          id?: string
+          obligation_id?: string
+          timing_classification?: string | null
+          transaction_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "inferred_obligation_fulfillments_obligation_id_fkey"
+            columns: ["obligation_id"]
+            isOneToOne: false
+            referencedRelation: "inferred_recurring_obligations"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "inferred_obligation_fulfillments_transaction_id_fkey"
+            columns: ["transaction_id"]
+            isOneToOne: true
+            referencedRelation: "transactions"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      inferred_recurring_obligations: {
+        Row: {
+          avg_interval_days: number | null
+          confidence: string
+          created_at: string
+          expected_amount_avg: number | null
+          first_observed_at: string
+          id: string
+          interval_variance_days: number | null
+          last_observed_at: string
+          next_expected_date: string | null
+          occurrence_count: number
+          pattern_key: string
+          status: string
+          transaction_type: string
+          updated_at: string
+          user_id: string
+        }
+        Insert: {
+          avg_interval_days?: number | null
+          confidence?: string
+          created_at?: string
+          expected_amount_avg?: number | null
+          first_observed_at: string
+          id?: string
+          interval_variance_days?: number | null
+          last_observed_at: string
+          next_expected_date?: string | null
+          occurrence_count?: number
+          pattern_key: string
+          status?: string
+          transaction_type: string
+          updated_at?: string
+          user_id: string
+        }
+        Update: {
+          avg_interval_days?: number | null
+          confidence?: string
+          created_at?: string
+          expected_amount_avg?: number | null
+          first_observed_at?: string
+          id?: string
+          interval_variance_days?: number | null
+          last_observed_at?: string
+          next_expected_date?: string | null
+          occurrence_count?: number
+          pattern_key?: string
+          status?: string
+          transaction_type?: string
+          updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
       }
       intent_classifications: {
         Row: {
@@ -7665,6 +8102,26 @@ export type Database = {
         Args: { p_tombstone_phone: string; p_user_id: string }
         Returns: undefined
       }
+      detect_fan_concentration: {
+        Args: { p_min_counterparties?: number; p_window_days?: number }
+        Returns: {
+          counterparty_count: number
+          direction: string
+          total_amount: number
+          user_id: string
+        }[]
+      }
+      detect_reciprocal_transfer_pairs: {
+        Args: { p_min_each_direction?: number; p_window_days?: number }
+        Returns: {
+          a_to_b_count: number
+          a_to_b_total: number
+          b_to_a_count: number
+          b_to_a_total: number
+          user_a: string
+          user_b: string
+        }[]
+      }
       join_group_atomic: {
         Args: { p_group_id: string; p_member_id: string; p_user_id: string }
         Returns: string
@@ -7676,6 +8133,20 @@ export type Database = {
           p_successor_member_id: string
         }
         Returns: string
+      }
+      list_stale_capital_intelligence_accounts: {
+        Args: never
+        Returns: {
+          account_id: string
+        }[]
+      }
+      process_capital_intelligence_ingestion: {
+        Args: { p_account_id: string }
+        Returns: {
+          deployments_created: number
+          entries_processed: number
+          lots_created: number
+        }[]
       }
       process_emergency_fund_debt_voluntary_repayment: {
         Args: {
@@ -7828,6 +8299,15 @@ export type Database = {
           sender_balance_after: number
           sender_balance_before: number
         }[]
+      }
+      remove_leader_with_succession_atomic: {
+        Args: {
+          p_group_id: string
+          p_removal_reason: string
+          p_removed_member_id: string
+          p_successor_member_id: string
+        }
+        Returns: string
       }
       transfer_group_leadership_atomic: {
         Args: {

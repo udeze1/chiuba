@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { supabase } from "../lib/supabase";
+import { decodeSupabaseSessionId } from "../lib/deviceTracking";
 
 // ── Layer 18 — Auth & RBAC Middleware ─────────────────────────────────────────
 // Zero Trust: every request is untrusted until the JWT is verified against Supabase.
@@ -29,6 +30,35 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
   if (error || !data.user) {
     res.status(401).json({ error: "Invalid or expired token" });
     return;
+  }
+
+  // Final Two-Blocker Closure, item 2 — session/device revocation. A JWT
+  // otherwise valid to Supabase can still correspond to a session we've
+  // explicitly revoked (device removed via DELETE /auth/devices/:deviceId,
+  // which already sets sessions.is_active=false — see deviceTracking.ts's
+  // removeDevice()). Correlate via the real session_id embedded in the
+  // token itself (see decodeSupabaseSessionId), not a fabricated one.
+  //
+  // Deliberately fail OPEN, not closed, when there's no correlation to
+  // check: a token whose session_id can't be decoded, or one with no
+  // matching `sessions` row at all (logins that predate this change, or a
+  // login where device tracking's own insert failed/was skipped), is
+  // treated exactly as before this change shipped — only a row we
+  // positively know is_active=false blocks the request. This preserves
+  // every existing session's behavior; it only makes newly-revoked ones
+  // actually take effect.
+  const sessionId = decodeSupabaseSessionId(token);
+  if (sessionId) {
+    const { data: sessionRow } = await supabase
+      .from("sessions")
+      .select("is_active")
+      .eq("session_id", sessionId)
+      .maybeSingle();
+
+    if (sessionRow && sessionRow.is_active === false) {
+      res.status(401).json({ error: "This session has been revoked. Please log in again." });
+      return;
+    }
   }
 
   req.userId = data.user.id;

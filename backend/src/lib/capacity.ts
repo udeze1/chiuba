@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { triggerGroupBehavior } from "./groupBehavior";
+import { triggerCapitalIntelligence } from "./capitalIntelligence";
 
 type WindowType = "7_day" | "30_day" | "90_day" | "lifetime";
 type CapacityBand = "micro" | "low" | "mid" | "high";
@@ -380,6 +381,13 @@ export async function triggerCapacity(userId: string): Promise<void> {
   // Group Behavior reads capacity_metrics — fire-and-forget (group behavior → trust chain)
   triggerGroupBehavior(userId).catch(err => {
     console.error("[GROUP_BEHAVIOR] Computation failed:", { userId, error: (err as Error).message });
+  });
+
+  // Capital Intelligence — additive, read-only-over-the-ledger observer.
+  // Fire-and-forget, same shape as the Group Behavior trigger above; never
+  // blocks or affects this function's own capacity computation/output.
+  triggerCapitalIntelligence(userId).catch(err => {
+    console.error("[CAPITAL_INTELLIGENCE] Ingestion failed:", { userId, error: (err as Error).message });
   });
 }
 

@@ -59,28 +59,55 @@ export function computeGraceEndsAt(dueDate: Date): Date {
 // Generates all group_cycles rows (1..totalCyclesPlanned) at activation time,
 // using the payout ranking already decided by rules.ts's rankPayoutOrder —
 // this function only lays out the calendar, it doesn't decide who goes when.
+//
+// Existing-Group Migration (docs/MIGRATION_PAYOUT_SCHEDULING.md §4) adds two
+// optional parameters, both defaulted to exactly preserve today's behavior
+// for every organic-group caller (POST /groups/:groupId/activate never
+// passes either): historicalAssignments seeds cycles before
+// firstLiveCycleNumber with a preserved, claimed payout_recipient_user_id
+// and status='completed' + migration_checkpoint_id set — reusing the
+// existing 'completed' enum value (group_cycles.status has a hard CHECK
+// constraint, confirmed live, that rejects any invented value) rather than
+// inventing a new status. migration_checkpoint_id is the ONLY reliable way
+// to tell a historically-claimed 'completed' cycle apart from a real one —
+// payoutEngine.ts:412 also sets status='completed' on a genuinely
+// CHiUBA-processed cycle, so status alone is ambiguous; this column,
+// deliberately left NULL on every live-generated row below (never just
+// "any migrated group's row"), is what makes the distinction unambiguous.
+// rankedOrder's own 1-based positions (1..(N-k), covering only the
+// still-unpaid members — see rules.ts's rankPayoutOrder) are shifted to
+// start at firstLiveCycleNumber instead of 1.
 export async function generateCycleSchedule(params: {
   groupId: string;
   cycleStartedAt: Date;
   frequency: string;
   totalCyclesPlanned: number;
   rankedOrder: { userId: string; position: number }[];
+  historicalAssignments?: { cycleNumber: number; userId: string }[];
+  firstLiveCycleNumber?: number;
+  migrationCheckpointId?: string | null;
 }): Promise<void> {
-  const { groupId, cycleStartedAt, frequency, totalCyclesPlanned, rankedOrder } = params;
+  const {
+    groupId, cycleStartedAt, frequency, totalCyclesPlanned, rankedOrder,
+    historicalAssignments = [], firstLiveCycleNumber = 1, migrationCheckpointId = null,
+  } = params;
 
-  const positionToUser = new Map(rankedOrder.map(r => [r.position, r.userId]));
+  const historicalPositionToUser = new Map(historicalAssignments.map(h => [h.cycleNumber, h.userId]));
+  const livePositionToUser = new Map(rankedOrder.map(r => [firstLiveCycleNumber - 1 + r.position, r.userId]));
 
   const rows = [];
   for (let cycleNumber = 1; cycleNumber <= totalCyclesPlanned; cycleNumber++) {
     const dueDate = computeCycleDueDate(cycleStartedAt, cycleNumber, frequency);
+    const isHistorical = cycleNumber < firstLiveCycleNumber;
     rows.push({
       group_id: groupId,
       cycle_number: cycleNumber,
       due_date: dueDate.toISOString(),
       grace_ends_at: computeGraceEndsAt(dueDate).toISOString(),
-      payout_recipient_user_id: positionToUser.get(cycleNumber) ?? null,
+      payout_recipient_user_id: isHistorical ? (historicalPositionToUser.get(cycleNumber) ?? null) : (livePositionToUser.get(cycleNumber) ?? null),
       payout_position: cycleNumber,
-      status: cycleNumber === 1 ? "collecting" : "pending",
+      status: isHistorical ? "completed" : cycleNumber === firstLiveCycleNumber ? "collecting" : "pending",
+      migration_checkpoint_id: isHistorical ? migrationCheckpointId : null,
     });
   }
 

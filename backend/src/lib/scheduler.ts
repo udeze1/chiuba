@@ -36,6 +36,7 @@ import { recoverStrandedTransactions } from "./strandedTransactionRecovery";
 import { runCapitalRetentionPipeline, reconcileCapitalIntelligence } from "./capitalIntelligence";
 import { detectRecurringObligations } from "./obligations";
 import { runCrossAccountIntelligence } from "./crossAccountIntelligence";
+import { expireStaleCheckpoints } from "./groupMigration";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -262,7 +263,19 @@ const JOBS: JobDef[] = [
     description: "Notification dispatch: send queued notification_deliveries rows, retry per tier ladder, dead-letter on exhaustion (Section 3, 8, 9)",
     timeoutMs:   45 * 1000,          // 45 seconds — must stay well under the 1-minute cadence
     run:         async () => {
-      const result = await processNotificationQueue(200);
+      // Batch size empirically measured (CHiUBA Technical Debt Finding 2,
+      // 2026-08-16): dispatchOne() costs ~1.4-1.8s/item under real
+      // conditions (several sequential DB round trips per delivery), not
+      // the near-instant cost this 200-item batch originally assumed — a
+      // 200-item batch could never complete within timeoutMs, so it timed
+      // out on effectively every real run, was recorded "failed" by the
+      // scheduler while the abandoned batch kept executing in the
+      // background, and never made reliable forward progress. 20 items at
+      // that measured cost completes in ~28-36s, comfortably inside the
+      // 45s budget. This changes only throughput/timing, not what
+      // dispatchOne() does or what counts as success — see
+      // docs/KNOWN_TECHNICAL_DEBT.md for the full investigation.
+      const result = await processNotificationQueue(20);
       return {
         success: result.failed === 0 && result.deadLettered === 0,
         errors: result.deadLettered > 0 ? [`${result.deadLettered} notification(s) dead-lettered — see notification_dead_letter`] : [],
@@ -432,6 +445,14 @@ const JOBS: JobDef[] = [
     description: "Layer 17: scans open/in_progress tickets for a newly-breached SLA and emits support_ticket_sla_breached (SC-08, Internal — ops/support-lead visibility only). Previously only computed on-demand via GET /support/admin/sla, never proactively detected.",
     timeoutMs:   2 * 60 * 1000,
     run:         () => runSLABreachDetection(),
+  },
+  {
+    name:        "migration_checkpoint_expiry",
+    schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention as the other low-urgency daily hygiene jobs
+    timezone:    "Africa/Lagos",
+    description: "Existing-Group Migration: transitions a stale (draft/pending_member_confirmation) checkpoint to 'expired' once its expires_at (14 days from creation) has passed — closes the gap between the operator runbook's original promise and actual behavior. Idempotent conditional UPDATE; touches only group_migration_checkpoints.status, never groups/group_members/group_cycles or any ledger/transaction table.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => expireStaleCheckpoints(),
   },
 ];
 

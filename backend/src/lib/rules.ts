@@ -701,7 +701,28 @@ export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[
 
   if (!members || members.length === 0) return [];
 
-  const userIds = members.map(m => m.user_id);
+  // Existing-Group Migration (docs/MIGRATION_PAYOUT_SCHEDULING.md §4): a
+  // member who already received their real-world payout must never be
+  // ranked for a future one. True no-op for every non-migrated group (the
+  // overwhelming majority) — the extra lookup only runs when the group
+  // actually carries a migration_checkpoint_id, and status='active'
+  // (checked above) already excludes any migrated member who hasn't
+  // confirmed yet (they're still 'invited') regardless of this block.
+  const { data: groupRow } = await supabase.from("groups").select("migration_checkpoint_id").eq("id", groupId).maybeSingle();
+  let candidateMembers = members;
+  if (groupRow?.migration_checkpoint_id) {
+    const { data: paidClaims } = await supabase
+      .from("group_migration_members")
+      .select("user_id")
+      .eq("checkpoint_id", groupRow.migration_checkpoint_id)
+      .eq("claimed_payout_received", true);
+    const paidUserIds = new Set((paidClaims ?? []).map(c => c.user_id));
+    candidateMembers = members.filter(m => !paidUserIds.has(m.user_id));
+  }
+
+  if (candidateMembers.length === 0) return [];
+
+  const userIds = candidateMembers.map(m => m.user_id);
 
   const [trustRes, behaviorRes] = await Promise.all([
     supabase.from("trust_engine").select("user_id, chiuba_trust_score").in("user_id", userIds),
@@ -711,7 +732,7 @@ export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[
   const trustMap    = new Map((trustRes.data    ?? []).map(r => [r.user_id, r.chiuba_trust_score    ?? 0]));
   const behaviorMap = new Map((behaviorRes.data ?? []).map(r => [r.user_id, r.group_behavior_score  ?? 0]));
 
-  const ranked = rankByCriteria(members.map(m => {
+  const ranked = rankByCriteria(candidateMembers.map(m => {
     const totalAttempts = (m.total_contributions_made ?? 0) + (m.total_contributions_missed ?? 0);
     // Neutral 0.5 for a brand-new member with no history yet in this group —
     // same "hasn't proven or failed yet" convention groupHealth.ts uses.

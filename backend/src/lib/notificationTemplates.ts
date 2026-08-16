@@ -96,6 +96,8 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "GS-46": { copy: "You still owe ₦{amount} to the Emergency Fund. It'll be deducted from your next payout automatically — or settle it early from the Emergency Fund screen.", variables: ["amount"] },
   "GS-47": { copy: "You've fully repaid your ₦{amount} Emergency Fund balance in {group_name}. Thank you for looking out for your group.", variables: ["amount", "group_name"] },
   "GS-48": { copy: "{group_name}'s Emergency Fund reserve is running low relative to what members currently owe it. Keep an eye on upcoming cycles.", variables: ["group_name"] },
+  "GS-49": { copy: "{group_name} is moving to CHiUBA. Open the app to review your details and confirm they're correct.", variables: ["group_name"] },
+  "GS-50": { copy: "Your question about {group_name}'s move to CHiUBA has been reviewed — open the app to see what's next.", variables: ["group_name"] },
 
   // ── C · Identity, Trust & Growth (IG) ────────────────────────────────────
   "IG-01": { copy: "Your verification details are in — we’re reviewing them now.", variables: [] },
@@ -159,18 +161,18 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "RW-07": { copy: "You just earned {reward_name} — a thank-you for sticking with CHiUBA.", variables: ["reward_name"] },
 };
 
-// Sanity check, run at import time — 137 total (131 frozen + GS-43 +
-// GS-44..48) − 14 Internal = 123 expected. Was hardcoded to 117 until GS-43's
-// template was added here (2026-07-29) — eventRegistry.ts's own count moved
-// 131→132 when GS-43 was added, but this file's assertion was never updated
-// to match, which is exactly how its template went missing unnoticed:
-// nothing here ever caught the drift, because 117 was still "correct" by
-// this file's own (stale) check. Bumping both counts in lockstep here
-// specifically to not repeat that mistake for GS-44..48.
+// Sanity check, run at import time — 139 total (131 frozen + GS-43 +
+// GS-44..48 + GS-49/50) − 14 Internal = 125 expected. Was hardcoded to 117
+// until GS-43's template was added here (2026-07-29) — eventRegistry.ts's
+// own count moved 131→132 when GS-43 was added, but this file's assertion
+// was never updated to match, which is exactly how its template went
+// missing unnoticed: nothing here ever caught the drift, because 117 was
+// still "correct" by this file's own (stale) check. Bumping both counts in
+// lockstep here specifically to not repeat that mistake — now for GS-49/50.
 const TEMPLATE_COUNT = Object.keys(NOTIFICATION_TEMPLATES).length;
-if (TEMPLATE_COUNT !== 123) {
+if (TEMPLATE_COUNT !== 125) {
   throw new Error(
-    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 123 (137 events − 14 Internal). ` +
+    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 125 (139 events − 14 Internal). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

@@ -85,6 +85,9 @@ type EventType =
   | "emergency_fund_debt_created" | "emergency_fund_covered_default"
   | "emergency_fund_debt_outstanding_reminder" | "emergency_fund_debt_repaid"
   | "emergency_fund_reserve_low"
+  // Existing-Group Migration (GS-49/50). Activation itself reuses the
+  // existing "group_activated" value — no new event needed for it.
+  | "migration_confirmation_requested" | "migration_dispute_resolved"
   // Historical — valid DB enum values, retained for existing records
   | "contribution_initiated" | "contribution_completed"
   | "payout_triggered"

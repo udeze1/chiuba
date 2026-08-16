@@ -9,7 +9,7 @@ import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth
 import { removeDefaultingMember } from "../lib/groupMembership";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
 import { getEmergencyFundDebtSummary } from "../lib/analytics";
-import { MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
+import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 import { recomputeRiskProfile } from "../lib/fraud";
 import { writeAuditLog } from "../lib/compliance";
 import { reverseFee } from "../lib/feeReversal";
@@ -24,6 +24,11 @@ import { sendPlatformBroadcast, type BroadcastType } from "../lib/broadcasts";
 import { getSuspenseAccount, getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { paymentProvider } from "../lib/payments";
+import {
+  createCheckpoint, listCheckpoints, getCheckpointDetail, addMemberClaim,
+  submitForConfirmation, resolveLeader, linkMember, resolveDispute,
+  checkpointBlockingReason, activateMigration, type CheckpointStatus,
+} from "../lib/groupMigration";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -1471,6 +1476,200 @@ router.post("/groups/:groupId/members/:memberId/remove-for-default", async (req,
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove member" });
   }
+});
+
+// ── EXISTING-GROUP MIGRATION (Phase 2) ───────────────────────────────────────
+// docs/MIGRATION_ARCHITECTURE.md / MIGRATION_SECURITY_MODEL.md. A new,
+// narrower permission than seed_group — migrate_group — deliberately not
+// bundled with it: migration imports real payout-position claims, a
+// materially higher-stakes action than a plain trust-gate bypass. Like
+// seed_group, this permission is entirely data-driven (admin_roles.permissions
+// jsonb) — no seed migration was written for it, matching seed_group's own
+// live state (only Superadmin's "*" covers it today; a future deliberate
+// grant to a named ops role is a separate decision, not part of this phase).
+//
+// Business logic lives in lib/groupMigration.ts — these routes stay thin.
+
+router.post("/groups/migrate/checkpoint", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+
+  const { name, contributionAmount, contributionFrequency, totalMembers, externalStartDate, externalCycleCountCompleted, evidenceSource, idempotencyKey } = req.body;
+
+  if (!name || !contributionAmount || !contributionFrequency || !totalMembers || externalCycleCountCompleted === undefined || !idempotencyKey) {
+    res.status(400).json({ error: "name, contributionAmount, contributionFrequency, totalMembers, externalCycleCountCompleted, idempotencyKey are required" });
+    return;
+  }
+  if (!["daily", "weekly", "biweekly", "monthly"].includes(contributionFrequency)) {
+    res.status(400).json({ error: "contributionFrequency must be daily, weekly, biweekly, or monthly" });
+    return;
+  }
+  // Mirrors the real DB CHECK constraint groups_min_contribution_amount
+  // (contribution_amount >= 500, confirmed live) so a bad value fails here
+  // with a clean message instead of surfacing as a raw constraint violation
+  // later, at leader-resolution time when the real groups row is created.
+  if (typeof contributionAmount !== "number" || contributionAmount < MIN_GROUP_CONTRIBUTION) {
+    res.status(400).json({ error: `Minimum contribution amount is ₦${MIN_GROUP_CONTRIBUTION}` });
+    return;
+  }
+  if (typeof totalMembers !== "number" || totalMembers < MIN_GROUP_MEMBERS || totalMembers > MAX_GROUP_MEMBERS) {
+    res.status(400).json({ error: `totalMembers must be between ${MIN_GROUP_MEMBERS} and ${MAX_GROUP_MEMBERS}` });
+    return;
+  }
+
+  try {
+    const result = await createCheckpoint({
+      initiatedByAdminId: req.userId,
+      idempotencyKey,
+      name,
+      contributionAmount,
+      contributionFrequency,
+      totalMembers,
+      externalStartDate: externalStartDate ?? null,
+      externalCycleCountCompleted,
+      evidenceSource,
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.status(201).json({ success: true, checkpointId: result.checkpointId, idempotentReplay: result.isReplay });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create migration checkpoint" });
+  }
+});
+
+router.get("/groups/migrate/checkpoints", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const { status } = req.query as { status?: CheckpointStatus };
+  const checkpoints = await listCheckpoints(status);
+  res.json({ success: true, checkpoints });
+});
+
+router.get("/groups/migrate/checkpoint/:checkpointId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const detail = await getCheckpointDetail(req.params.checkpointId);
+  if (!detail) {
+    res.status(404).json({ error: "Migration checkpoint not found" });
+    return;
+  }
+  const blockingReason = await checkpointBlockingReason(req.params.checkpointId);
+  res.json({ success: true, ...detail, blockingReason });
+});
+
+router.post("/groups/migrate/checkpoint/:checkpointId/members", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const { phone, displayName, assignedPayoutPosition, claimedContributionsMade, claimedContributionsMissed, claimedPayoutReceived, claimedPayoutCycle, claimedPayoutAmount } = req.body;
+  if (!phone || !assignedPayoutPosition) {
+    res.status(400).json({ error: "phone and assignedPayoutPosition are required" });
+    return;
+  }
+  const result = await addMemberClaim({
+    checkpointId: req.params.checkpointId, actorAdminId: req.userId, phone, displayName,
+    assignedPayoutPosition, claimedContributionsMade, claimedContributionsMissed,
+    claimedPayoutReceived, claimedPayoutCycle, claimedPayoutAmount,
+  });
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.status(201).json({ success: true, memberId: result.memberId });
+});
+
+router.post("/groups/migrate/checkpoint/:checkpointId/submit", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const result = await submitForConfirmation(req.params.checkpointId, req.userId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true });
+});
+
+router.post("/groups/migrate/checkpoint/:checkpointId/leader", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const { leaderUserId } = req.body;
+  if (!leaderUserId) {
+    res.status(400).json({ error: "leaderUserId is required" });
+    return;
+  }
+  const result = await resolveLeader(req.params.checkpointId, leaderUserId, req.userId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true, groupId: result.groupId });
+});
+
+router.post("/groups/migrate/checkpoint/:checkpointId/members/:memberClaimId/link", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const { userId } = req.body;
+  if (!userId) {
+    res.status(400).json({ error: "userId is required" });
+    return;
+  }
+  const result = await linkMember(req.params.checkpointId, req.params.memberClaimId, userId, req.userId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true });
+});
+
+router.post("/groups/migrate/checkpoint/:checkpointId/disputes/:memberClaimId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const { action, reason } = req.body as { action?: "clear" | "exclude"; reason?: string };
+  if (action !== "clear" && action !== "exclude") {
+    res.status(400).json({ error: "action must be 'clear' or 'exclude'" });
+    return;
+  }
+  const result = await resolveDispute(req.params.checkpointId, req.params.memberClaimId, action, req.userId, reason);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true });
+});
+
+// One-way. No corresponding "deactivate"/"undo" route exists, deliberately
+// (docs/MIGRATION_STATE_MACHINE.md — matches the ledger-immutability spirit
+// even though the ledger itself is untouched by migration; a mistake found
+// after this point is corrected via new, separate compensating admin
+// actions, never by reversing this one).
+router.post("/groups/migrate/checkpoint/:checkpointId/activate", async (req, res) => {
+  if (!hasPermission(req.adminRole, "migrate_group")) {
+    res.status(403).json({ error: "Missing permission: migrate_group" });
+    return;
+  }
+  const result = await activateMigration(req.params.checkpointId, req.userId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true, groupId: result.groupId, message: "Migration activated — the group is now live in CHiUBA." });
 });
 
 // ── FEE REVERSAL ────────────────────────────────────────────────────────────────

@@ -127,6 +127,8 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   "GS-46": { id: "GS-46", name: "Emergency Fund debt outstanding reminder", pillar: "group", classification: "Reminder", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Debtor member", preferenceCategory: "payouts", categoryConfidence: "clean" },
   "GS-47": { id: "GS-47", name: "Emergency Fund debt repaid", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Instant Receipt", recipient: "Debtor member", preferenceCategory: "payouts", categoryConfidence: "clean" },
   "GS-48": { id: "GS-48", name: "Emergency Fund reserve running low", pillar: "group", classification: "Alert", isInternal: false, priority: "high", ritual: "Quiet Word", recipient: "Group leader", preferenceCategory: "group_activity", categoryConfidence: "clean" },
+  "GS-49": { id: "GS-49", name: "Existing-group migration confirmation requested", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Newly-linked migrated member", preferenceCategory: "group_activity", categoryConfidence: "clean" },
+  "GS-50": { id: "GS-50", name: "Existing-group migration dispute resolved", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Disputing member", preferenceCategory: "group_activity", categoryConfidence: "clean" },
 
   // ── C · Identity, Trust & Growth (IG) — no category among the 9 fits KYC/trust cleanly; security_alerts used as closest fit ──
   "IG-01": { id: "IG-01", name: "KYC submitted", pillar: "cross", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Instant Receipt", recipient: "Account holder", preferenceCategory: "account_verification", categoryConfidence: "clean" },
@@ -215,18 +217,22 @@ export function isInternalEvent(eventId: string): boolean {
 // Sanity check, run at import time in dev/test — catches a typo'd ID or a
 // count drift immediately rather than at first runtime lookup failure.
 //
-// 137, not the original 131: GS-43 (Group Savings milestone/badge earned)
-// was added during the Group Savings production-readiness pass, and GS-44
+// 139, not the original 131: GS-43 (Group Savings milestone/badge earned)
+// was added during the Group Savings production-readiness pass, GS-44
 // through GS-48 (Emergency Fund debt created/covered-default/reminder/
 // repaid/reserve-low) were added for Emergency Fund Debt Attribution &
-// Recovery — each a real new product feature that genuinely needs its own
-// canonical event, per CLAUDE.md §17's change policy ("implementing a new
-// product feature that explicitly depends on it" is a valid reason to touch
-// frozen work). Not a redesign of the existing 131.
+// Recovery, and GS-49/50 (migration confirmation requested / dispute
+// resolved) were added for Existing-Group Migration — each a real new
+// product feature that genuinely needs its own canonical event, per
+// CLAUDE.md §17's change policy ("implementing a new product feature that
+// explicitly depends on it" is a valid reason to touch frozen work). Not a
+// redesign of the existing 131. Migration activation itself deliberately
+// reuses the existing "group_activated" (GS-03) event rather than adding a
+// third — see docs/MIGRATION_IMPLEMENTATION_PLAN.md Phase 6.
 const REGISTERED_COUNT = Object.keys(EVENT_REGISTRY).length;
-if (REGISTERED_COUNT !== 137) {
+if (REGISTERED_COUNT !== 139) {
   throw new Error(
-    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 137 (131 frozen + GS-43 + GS-44..48). ` +
+    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 139 (131 frozen + GS-43 + GS-44..48 + GS-49/50). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

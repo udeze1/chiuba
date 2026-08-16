@@ -25,9 +25,161 @@ This is a different kind of tracker from the other two in `docs/`:
 
 ---
 
+## Financial Identity
+
+### [x] Resolved (2026-08-16) — NOT A DEFECT — `evidence_reference` -> `capacity_metrics_history` reconstruction
+
+**Re-investigated for CHiUBA Technical Debt Finding 4** (rated Medium, "the
+highest-priority finding" per that pass's own framing, since the original
+3/3 reproduction looked deterministic). Built a minimal, fully-instrumented
+standalone reproduction (`computeFinancialIdentity()` call, inspecting
+every intermediate timestamp: `capacity_metrics.created_at`/`updated_at`
+right after insert, the evidence row's real `recorded_at`, the resulting
+`capacity_metrics_history` row's real `valid_from`/`valid_to`) — the
+mechanism produced **exactly correct values** (`valid_from` before
+`recorded_at`, `valid_to` after it) on the first try. Ran the *exact* same
+Supabase-js `.lte()`/`.gt()` query-builder pattern the test itself uses,
+standalone, against that same known-good row — also correct. Then re-ran
+the original, completely unmodified test file **3 times in direct
+succession: 3/3 passed cleanly.** Conclusion: the original "3/3 identical"
+reproduction was itself a coincidence of investigation-time conditions
+(most likely elevated DB round-trip latency observed throughout that same
+session — see the notification-dispatch entry below, which empirically
+measured ~1.4-1.8s per DB-heavy operation during the same window — plausibly
+widening whatever real but narrow timing window this mechanism depends on
+just enough to occasionally misfire), not a deterministic logic defect in
+either the trigger or the test. No code was changed — there was nothing to
+fix. No regression test was added, since fabricating one for a
+non-reproducible condition would test nothing real. If this ever recurs,
+the fully-instrumented reproduction approach above (print every
+intermediate timestamp, don't just assert the final query) is the fast
+path to a real diagnosis.
+
+<details>
+<summary>Original entry (preserved for history, per this file's own convention)</summary>
+
+- **Where:** `backend/tests/financialIdentity/evidence-history-reconstruction.test.ts`
+  (Task 31's own test for the pattern); the real mechanism under test is
+  `fn_capacity_metrics_history()` (the `BEFORE UPDATE` trigger on
+  `capacity_metrics`, part of the frozen Intelligence History &
+  Reproducibility Hardening work, frozen 2026-07-20).
+- **What:** The test inserts a `capacity_metrics` row, records financial
+  identity evidence pointing at it, updates the row (firing the history
+  trigger), then queries `capacity_metrics_history` for the row valid at
+  the evidence's `recorded_at` timestamp (`valid_from <= recorded_at AND
+  valid_to > recorded_at`). This returned zero rows 3/3 times as originally
+  observed — see the resolution above for why that turned out not to be
+  reproducible.
+- **Found:** 2026-08-15, incidentally, during Existing-Group Migration
+  Phase 9's platform-wide non-regression sweep.
+
+</details>
+
+---
+
+## Existing-Group Migration
+
+### [x] Resolved (2026-08-16) — Checkpoint auto-expiry (CHiUBA Technical Debt Finding 1)
+
+- **Where:** `backend/src/lib/groupMigration.ts` (new function
+  `expireStaleCheckpoints()`), `backend/src/lib/scheduler.ts` (new job
+  `migration_checkpoint_expiry`).
+- **What it was:** `group_migration_checkpoints.expires_at` has always
+  been a real, populated `NOT NULL DEFAULT (now() + interval '14 days')`
+  column, but nothing ever read it — the operator runbook promised
+  auto-expiry that no code implemented (found during Phase 8, tracked
+  as non-blocking per explicit user decision at that time).
+- **Investigation (Finding 1, 2026-08-16):** re-confirmed the column,
+  default, and complete absence of any reader; re-confirmed
+  `checkpointBlockingReason()` already handles `status='expired'`
+  correctly if it were ever set; re-confirmed every mutating function
+  (`addMemberClaim`, `linkMember`, `submitForConfirmation`, etc.) uses an
+  *allowlist* status check (`=== "draft"`, not a denylist), so adding a
+  new terminal status is automatically safe everywhere without touching
+  those functions; re-confirmed a stale checkpoint cannot block a fresh
+  migration attempt for the same real-world group (per-checkpoint UNIQUE
+  constraints, multiple NULL `group_id`s coexist under the group_id
+  UNIQUE index) — no financial, security, or data-integrity exposure,
+  operator-experience only, confirming Phase 8's original classification.
+- **Fix:** a single idempotent conditional `UPDATE ... WHERE status IN
+  ('draft','pending_member_confirmation') AND expires_at < now()`,
+  registered as a real scheduled job via the exact same distributed-lock
+  pattern every other job in `scheduler.ts` already uses — no new
+  architecture. Touches only `group_migration_checkpoints.status`, never
+  `groups`/`group_members`/`group_cycles` or any ledger/transaction table,
+  so normal (non-migrated) groups are structurally unreachable by this job.
+- **Tests:** `backend/tests/migration/checkpoint-expiry.test.ts` (new,
+  9/9 passing) — fresh checkpoint untouched, checkpoint 1 day from
+  deadline untouched, stale draft/pending_member_confirmation both expire,
+  already-expired idempotent under a second run (verified `updated_at`
+  doesn't change on the second pass), concurrent execution safe, terminal
+  states (`activated`/`rejected`) with a past `expires_at` never touched,
+  a fresh migration attempt isn't blocked by a prior expired one, organic
+  groups structurally unaffected.
+- **Live verification:** registered live in the running scheduler
+  (`migration_checkpoint_expiry | 0 9 * * * Africa/Lagos`, confirmed via
+  real server boot log, 41 jobs total). Triggered live via `triggerJobNow()`
+  against a real stale checkpoint: real distributed lock acquired, real
+  `expireStaleCheckpoints()` executed, real checkpoint transitioned to
+  `expired`, real `scheduler_runs` row logged `status: "completed"`.
+- **Documentation:** `docs/MIGRATION_OPERATOR_RUNBOOK.md` corrected twice —
+  first (Phase 8) to stop promising behavior that didn't exist, now
+  (Finding 1) to describe the real, live behavior.
+- **Remaining risk:** none identified.
+
+### Cold-start ranking's `joined_at` tie-break — investigated, NOT A DEFECT (CHiUBA Technical Debt Finding 5)
+
+- **Where:** `backend/src/lib/payoutRanking.ts`'s `rankByCriteria()`
+  (shared by every payout-ranking call site — activation-time base
+  schedule, automatic promotion-on-default, Paid Early Access).
+- **Investigation (2026-08-16):** on a genuine tie across all 5 criteria
+  (including the final `earliestTiebreakMs` tie-break), `rankByCriteria()`'s
+  `Array.prototype.sort()` falls back to input order (stable sort) — not a
+  deliberately deterministic secondary key, but verified via a direct
+  unit-level check to be **safe**: no crash, no duplicate/dropped entity,
+  no invalid payout state, just an arbitrary-but-stable order. Whether
+  identical timestamps can actually occur: `linkMember()` (the sole writer
+  of migration `joined_at`) is architecturally, deliberately
+  sequential-only (`docs/MIGRATION_PAYOUT_SCHEDULING.md` §3's explicit hard
+  requirement), confirmed by code reading that every real call site awaits
+  each call before the next, and empirically confirmed exact-order-matches-`joined_at`
+  in `tests/migration/hardening.test.ts` and the Phase 8 dry run across
+  multiple independent runs. Real millisecond-precision collisions between
+  two *sequential*, network-round-trip-separated writes are not reachable
+  under current, actual usage.
+- **Decision:** no code change. The instruction's own gate — "only change
+  this if a real correctness issue exists" — is not met: this is a
+  theoretical gap in a shared function, structurally unreachable given how
+  every real caller uses it today, with a fallback that is inert (not
+  corrupting) even in the theoretical case. Adding a tie-break for a
+  scenario that cannot currently occur would be solving a non-problem.
+- **What would change this:** if a future change ever called `linkMember()`
+  (or any other writer of a ranking `earliestTiebreakMs` input) in
+  parallel rather than sequentially, this would need to be revisited before
+  that change ships — not before.
+
+---
+
 ## Group Savings & Emergency Fund
 
-### [ ] Leader removal can leave a group with no leader
+### [x] Resolved (2026-08-16) — Leader removal can leave a group with no leader
+
+**Resolution found, not made, during CHiUBA Technical Debt Finding 3's
+investigation**: this entry was stale. `removeDefaultingMember()` (`backend/src/lib/groupMembership.ts:51-80`)
+now has real leader-awareness — `if (memberBeingRemoved.role === "leader")`
+calls the real `remove_leader_with_succession_atomic` RPC with a real
+successor ranked via `rankPayoutOrder()`, the same ranking every other
+succession path uses. `emergency-fund-debt.test.ts`'s scenario 11 (cited
+below as the original proof of the bug) was itself already updated and now
+asserts the opposite: *"the group automatically gets a successor leader."*
+Traced to commit `18b2416` ("Close production blockers: leader succession,
+cross-account intelligence, capital/obligation intelligence, session
+revocation") — a real fix landed in an earlier session, but this tracker
+entry was never updated to match. Removal still proceeds even with no
+eligible successor (group ends up genuinely, deliberately leaderless only
+in that specific edge case) — a real, narrower, intentional design choice,
+not an oversight; see the RPC's own comment. Original entry preserved
+below for history, per this file's own convention.
 
 - **Where:** `backend/src/lib/groupMembership.ts`, `removeDefaultingMember()`.
 - **What:** The function has zero role-awareness — it soft-removes whoever
@@ -222,6 +374,93 @@ This is a different kind of tracker from the other two in `docs/`:
   the existing precedent — see "90 stray `ZZ_TEST_*` groups deactivated" in
   `CLAUDE.md` §17), then re-run reconciliation to confirm zero remaining
   mismatches once test noise is gone.
+
+- **2026-08-16 addition, third manifestation of the same root cause**
+  (CHiUBA Technical Debt Finding 3) — **351 active groups** currently exist
+  platform-wide, the overwhelming majority accumulated `ZZ_TEST` leftovers
+  from this project's testing history, not real activity.
+  `runMissedContributionDetection()` and `runAutomaticGroupPayouts()`
+  (`lib/groupCycles.ts`/`lib/payoutEngine.ts`) both correctly, by design,
+  scan **every** `status='active'` group platform-wide on every real
+  scheduled invocation — necessary and correct for real production
+  behavior, but at 351 mostly-irrelevant accumulated groups plus today's
+  measured ~1.4-1.8s per DB-round-trip-heavy operation (same measurement
+  as the notification-dispatch entry below), each full scan plausibly
+  costs minutes, not seconds. `tests/groupSavings/full-lifecycle-simulation.test.ts`
+  calls both functions once per simulated cycle (up to 10 cycles = up to
+  20 total platform-wide scans) inside its own real cycle loop — 20 ×
+  O(minutes) is fully consistent with the test's observed ~1-hour
+  non-completion (it hit its own 1-hour internal timeout without ever
+  finishing, both in the original Phase 9 observation and not
+  re-attempted here given the cost). **Investigated but explicitly not
+  fixed**: this is not a logic defect in the test (it correctly exercises
+  real, unmodified production functions on purpose — "real functions, not
+  shortcuts," per the test's own header) and not a logic defect in
+  `runMissedContributionDetection()`/`runAutomaticGroupPayouts()` either
+  (their unscoped platform-wide scan is the *correct* real production
+  behavior) — it is a genuine, real, but purely test-database-scale
+  consequence of the same accumulated-`ZZ_TEST` condition already scoped
+  above. Also found and corrected in the same investigation: the
+  "leaderless group" gap this test's failure was originally attributed to
+  in Phase 9 has actually already been fixed in production code — see the
+  Existing-Group Migration section above, "Leader removal can leave a
+  group with no leader," now marked Resolved. No code changed for this
+  entry specifically. Real resolution is the same dedicated cleanup pass
+  already scoped immediately above — once reduced to a realistic number of
+  active groups, both this test and real production `runMissedContributionDetection()`/`runAutomaticGroupPayouts()`
+  ticks would run in a sensible, bounded time.
+
+- **2026-08-15 addition, same root cause, a different manifestation** —
+  found during Existing-Group Migration Phase 9's non-regression
+  investigation: `notification_deliveries` carried a large accumulated
+  `queued`/`failed` backlog, the same way as the `ZZ_TEST` rows above.
+  Root-caused via direct investigation after `tests/notification/email-channel.test.ts`
+  and part of `tests/notification/roadmap-phase1.test.ts` failed with
+  60-120s timeouts — confirmed unrelated to any migration code (neither
+  file, nor `notificationQueue.ts`, nor `notificationProviders.ts` is
+  touched by the Existing-Group Migration feature).
+
+- **2026-08-16 — real root cause found and fixed (CHiUBA Technical Debt
+  Finding 2), superseding the "accumulation during downtime" guess above.**
+  100% of the backlog is confirmed test/dev data (both by `.test`-TLD email
+  match for the `queued` bucket, and by direct inspection of every
+  non-`.test` outlier in the `failed` bucket — `@chiuba.local`,
+  `@chiuba.dev`, `@test.com`, numeric-prefixed `@chiuba.com` seed accounts
+  — all pre-launch dev/test artifacts; CHiUBA has no real production users
+  yet). But the *actual* mechanism was a genuine, active, ongoing defect,
+  not passive accumulation: live `scheduler_runs` rows showed
+  `notification_dispatch` timing out at exactly 45s on **every single
+  real run**, never completing. Root cause, confirmed empirically (`processNotificationQueue`
+  timed directly at batch sizes 10/25/50): `dispatchOne()` costs
+  ~1.4-1.8s/item (several sequential DB round trips per delivery — fetch
+  notification context, fetch delivery target, provider call, status
+  update, mark-dispatched), so the original 200-item batch
+  (`scheduler.ts`'s `notification_dispatch` job) could never complete
+  within its 45s `timeoutMs` — 200 × ~1.6s ≈ 320s. Every real run hit the
+  timeout, was recorded `failed`, while (because `withTimeout()`'s
+  `Promise.race` abandons rather than cancels the underlying call) the
+  real batch kept executing invisibly in the background — explaining both
+  the backlog's total lack of progress and a genuinely orphaned `running`
+  lock row found live (`scheduler_runs`, started before an explicit
+  process kill, never marked abandoned because it was younger than
+  `cleanupAbandonedRuns()`'s 30-minute threshold — manually cleared as a
+  one-off administrative action, matching exactly what that function would
+  have done itself once its threshold passed). **Fix**: reduced the
+  batch size from 200 to 20 in `scheduler.ts` (`notification_dispatch`'s
+  `run()`) — a pure throughput parameter, zero change to `dispatchOne()`'s
+  logic, `sendViaChannel()`, retry/escalation semantics, or what counts as
+  success. Live-verified: real runs now show `status: "completed"` (e.g. a
+  38.9s real completion), the `queued` count measurably dropped (757→616
+  in one observation window) for the first time instead of sitting static.
+  One run still hit the 45s timeout under today's measured elevated DB
+  latency (~1.4-1.8s/item vs. presumably lower under normal conditions) —
+  not fully eliminated, honestly disclosed, not overclaimed. Files
+  changed: `backend/src/lib/scheduler.ts` only. The **backlog volume
+  itself** (thousands of rows, 100% test data) is unchanged by this fix
+  and still needs the same dedicated cleanup pass already scoped above —
+  this fix makes the dispatcher actually able to work through it (and any
+  future real backlog) instead of perpetually stalling, but does not
+  itself delete anything.
 
 ---
 

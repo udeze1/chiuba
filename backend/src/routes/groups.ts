@@ -23,6 +23,7 @@ import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "..
 import { creditReferralRewardIfEligible } from "../lib/referrals";
 import { voluntarilyRepayDebt } from "../lib/emergencyFundDebt";
 import { computeGroupReputation } from "../lib/groupReputation";
+import { getOwnClaim, confirmOwnClaim, disputeOwnClaim } from "../lib/groupMigration";
 
 const router = Router();
 router.use(authMiddleware);
@@ -39,23 +40,21 @@ export async function generateInviteCode(): Promise<string> {
   });
 }
 
-export function generateGroupAccountNumber(): string {
-  return "8" + Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000).toString();
-}
-
-// Moved to lib/groupAccounts.ts (so lib/payoutEngine.ts can share them
-// without a routes<->lib circular import) — re-exported here so every
-// existing import of these from "./groups" (e.g. admin.ts) keeps working.
+// Moved to lib/groupAccounts.ts (so lib/payoutEngine.ts and lib/groupMigration.ts
+// can share them without a routes<->lib circular import) — re-exported here
+// so every existing import of these from "./groups" (e.g. admin.ts) keeps working.
 export {
   getUserAccount,
   getGroupPoolAccount,
   getGroupEmergencyFundAccount,
+  generateGroupAccountNumber,
   EMERGENCY_FUND_CONTRIBUTION_RATE,
 } from "../lib/groupAccounts";
 import {
   getUserAccount,
   getGroupPoolAccount,
   getGroupEmergencyFundAccount,
+  generateGroupAccountNumber,
   EMERGENCY_FUND_CONTRIBUTION_RATE,
 } from "../lib/groupAccounts";
 
@@ -2846,6 +2845,48 @@ router.get("/:groupId", async (req, res) => {
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group" });
   }
+});
+
+// ── EXISTING-GROUP MIGRATION — member confirmation (Phase 2/4) ───────────────
+// docs/MIGRATION_MEMBER_WORKFLOW.md. Every query below is scoped by
+// req.userId, the authenticated caller — never a client-supplied id — so a
+// member can only ever read or act on their own claim, never another
+// member's or the leader's. No admin override exists on this path.
+
+router.get("/migration-confirmation/:checkpointId", async (req, res) => {
+  try {
+    const claim = await getOwnClaim(req.userId, req.params.checkpointId);
+    if (!claim) {
+      res.status(404).json({ error: "No migration claim found for you on this group" });
+      return;
+    }
+    res.json({ success: true, claim });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch migration claim" });
+  }
+});
+
+router.post("/migration-confirmation/:checkpointId/confirm", async (req, res) => {
+  const result = await confirmOwnClaim(req.userId, req.params.checkpointId);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true });
+});
+
+router.post("/migration-confirmation/:checkpointId/dispute", async (req, res) => {
+  const { note } = req.body as { note?: string };
+  if (!note) {
+    res.status(400).json({ error: "note is required to explain the dispute" });
+    return;
+  }
+  const result = await disputeOwnClaim(req.userId, req.params.checkpointId, note);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ success: true });
 });
 
 export default router;

@@ -6,6 +6,8 @@ import { LoginPage } from "./pages/LoginPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { GroupsListPage } from "./pages/GroupsListPage";
 import { GroupDetailPage } from "./pages/GroupDetailPage";
+import { MigrationsListPage } from "./pages/MigrationsListPage";
+import { MigrationDetailPage } from "./pages/MigrationDetailPage";
 import { TicketsListPage } from "./pages/TicketsListPage";
 import { TicketDetailPage } from "./pages/TicketDetailPage";
 import { ChargebacksListPage } from "./pages/ChargebacksListPage";
@@ -29,6 +31,8 @@ export default function App() {
             <Route path="/" element={<OverviewPage />} />
             <Route path="/groups" element={<GroupsListPage />} />
             <Route path="/groups/:groupId" element={<GroupDetailPage />} />
+            <Route path="/migrations" element={<MigrationsListPage />} />
+            <Route path="/migrations/:checkpointId" element={<MigrationDetailPage />} />
             <Route path="/support/tickets" element={<TicketsListPage />} />
             <Route path="/support/tickets/:ticketId" element={<TicketDetailPage />} />
             <Route path="/support/chargebacks" element={<ChargebacksListPage />} />

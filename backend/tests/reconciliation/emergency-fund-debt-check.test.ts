@@ -1,8 +1,43 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, afterEach } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
 import { runReconciliation } from "../../src/lib/reconciliation";
+
+// 2026-08-14 EF reconciliation anomaly investigation found this file's
+// fixtures (up to 350 debt/contribution/disbursement rows per run, including
+// deliberately-broken rows meant to prove the check still detects real
+// defects) were never cleaned up — every run permanently left its 2
+// deliberately-broken rows live, so live reconciliation runs kept re-flagging
+// them as unresolved criticals indefinitely. group_emergency_fund_debts has
+// no other table pointing at it except group_emergency_fund_debt_repayments
+// (never populated by this fixture set), so deleting debts first and then
+// their now-unreferenced contributions/transactions/group is safe — no
+// ledger row is ever touched by this fixture set in the first place.
+let createdGroupIds: string[] = [];
+let createdContributionIds: string[] = [];
+let createdDisbursementTxIds: string[] = [];
+let createdDebtIds: string[] = [];
+
+afterEach(async () => {
+  if (createdDebtIds.length > 0) {
+    await supabase.from("group_emergency_fund_debts").delete().in("id", createdDebtIds);
+  }
+  if (createdContributionIds.length > 0) {
+    await supabase.from("group_cycle_contributions").delete().in("id", createdContributionIds);
+  }
+  if (createdDisbursementTxIds.length > 0) {
+    await supabase.from("transactions").delete().in("id", createdDisbursementTxIds);
+  }
+  if (createdGroupIds.length > 0) {
+    await supabase.from("group_members").delete().in("group_id", createdGroupIds);
+    await supabase.from("groups").delete().in("id", createdGroupIds);
+  }
+  createdGroupIds = [];
+  createdContributionIds = [];
+  createdDisbursementTxIds = [];
+  createdDebtIds = [];
+});
 
 // Final Two-Blocker Closure, item 1 — regression coverage for the real bug
 // found in checkEmergencyFundDebt(): an unbounded .in() lookup across every
@@ -71,6 +106,11 @@ async function setupBatchFixtures(count: number): Promise<{
   );
   if (debtInsertError) throw new Error(`Failed to bulk-insert test debts: ${debtInsertError.message}`);
 
+  createdGroupIds.push(group.id);
+  createdContributionIds.push(...contributionIds);
+  createdDisbursementTxIds.push(...disbursementTxIds);
+  createdDebtIds.push(...debtIds);
+
   return { groupId: group.id, memberId: memberRow.id, userId: user.userId, debtIds, contributionIds, disbursementTxIds };
 }
 
@@ -113,6 +153,7 @@ describe("Reconciliation — checkEmergencyFundDebt batching", () => {
     const { data: unrelatedTx, error: unrelatedTxError } = await supabase
       .from("transactions").insert({ transaction_type: "deposit", status: "success", total_amount: 30 }).select("id").single();
     if (unrelatedTxError || !unrelatedTx) throw new Error(`Failed to create unrelated tx fixture: ${unrelatedTxError?.message}`);
+    createdDisbursementTxIds.push(unrelatedTx.id);
     const { error: txRefUpdateError, count: txRefUpdateCount } = await supabase
       .from("group_emergency_fund_debts")
       .update({ disbursement_transaction_id: unrelatedTx.id }, { count: "exact" })

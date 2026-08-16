@@ -30,6 +30,10 @@ export async function getGroupPoolAccount(groupId: string) {
   return data ?? null;
 }
 
+export function generateGroupAccountNumber(): string {
+  return "8" + Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000).toString();
+}
+
 export async function getGroupEmergencyFundAccount(groupId: string) {
   const { data } = await supabase
     .from("accounts")

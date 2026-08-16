@@ -8,7 +8,10 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
   },
   {
     label: "Groups",
-    items: [{ to: "/groups", label: "Group Health Monitor", icon: "👥" }],
+    items: [
+      { to: "/groups", label: "Group Health Monitor", icon: "👥" },
+      { to: "/migrations", label: "Existing-Group Migrations", icon: "🔄" },
+    ],
   },
   {
     label: "Support",

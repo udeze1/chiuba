@@ -542,6 +542,16 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId, canonicalEventId: "GS-48", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
     }
 
+    // Existing-Group Migration (GS-49/50). Both are directly member-facing
+    // (the newly-linked member / the disputing member) — emitted with
+    // aggregateType "user" at groupMigration.ts's real call sites
+    // (linkMember(), resolveDispute()), so event.aggregate_id is already
+    // the correct recipient, no payload indirection needed.
+    case "migration_confirmation_requested":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-49", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "migration_dispute_resolved":
+      return { userId: event.aggregate_id, canonicalEventId: "GS-50", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+
     // RL-01 — welcome message. account_created already fires reliably on
     // every real registration (auth.ts's /register and /verify-identity) —
     // aggregate_id is already the correct user (aggregateType "user" at both

@@ -3628,6 +3628,7 @@ export type Database = {
           grace_ends_at: string
           group_id: string
           id: string
+          migration_checkpoint_id: string | null
           payout_position: number | null
           payout_recipient_user_id: string | null
           status: string
@@ -3640,6 +3641,7 @@ export type Database = {
           grace_ends_at: string
           group_id: string
           id?: string
+          migration_checkpoint_id?: string | null
           payout_position?: number | null
           payout_recipient_user_id?: string | null
           status?: string
@@ -3652,6 +3654,7 @@ export type Database = {
           grace_ends_at?: string
           group_id?: string
           id?: string
+          migration_checkpoint_id?: string | null
           payout_position?: number | null
           payout_recipient_user_id?: string | null
           status?: string
@@ -3663,6 +3666,13 @@ export type Database = {
             columns: ["group_id"]
             isOneToOne: false
             referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_cycles_migration_checkpoint_id_fkey"
+            columns: ["migration_checkpoint_id"]
+            isOneToOne: false
+            referencedRelation: "group_migration_checkpoints"
             referencedColumns: ["id"]
           },
         ]
@@ -3904,6 +3914,7 @@ export type Database = {
           joined_at: string | null
           last_contribution_at: string | null
           left_at: string | null
+          migration_checkpoint_id: string | null
           payout_amount: number | null
           payout_collected: boolean | null
           payout_collected_at: string | null
@@ -3933,6 +3944,7 @@ export type Database = {
           joined_at?: string | null
           last_contribution_at?: string | null
           left_at?: string | null
+          migration_checkpoint_id?: string | null
           payout_amount?: number | null
           payout_collected?: boolean | null
           payout_collected_at?: string | null
@@ -3962,6 +3974,7 @@ export type Database = {
           joined_at?: string | null
           last_contribution_at?: string | null
           left_at?: string | null
+          migration_checkpoint_id?: string | null
           payout_amount?: number | null
           payout_collected?: boolean | null
           payout_collected_at?: string | null
@@ -3987,6 +4000,167 @@ export type Database = {
             columns: ["group_id"]
             isOneToOne: false
             referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "group_members_migration_checkpoint_id_fkey"
+            columns: ["migration_checkpoint_id"]
+            isOneToOne: false
+            referencedRelation: "group_migration_checkpoints"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_migration_checkpoints: {
+        Row: {
+          activated_at: string | null
+          confirmed_at: string | null
+          contribution_amount: number
+          contribution_frequency: string
+          created_at: string
+          designated_leader_user_id: string | null
+          evidence_source: string
+          expires_at: string
+          external_cycle_count_completed: number
+          external_start_date: string | null
+          group_id: string | null
+          id: string
+          idempotency_key: string
+          initiated_by_admin_id: string
+          name: string
+          rejected_at: string | null
+          rejection_reason: string | null
+          status: string
+          total_members: number
+          updated_at: string
+        }
+        Insert: {
+          activated_at?: string | null
+          confirmed_at?: string | null
+          contribution_amount: number
+          contribution_frequency: string
+          created_at?: string
+          designated_leader_user_id?: string | null
+          evidence_source?: string
+          expires_at?: string
+          external_cycle_count_completed?: number
+          external_start_date?: string | null
+          group_id?: string | null
+          id?: string
+          idempotency_key: string
+          initiated_by_admin_id: string
+          name: string
+          rejected_at?: string | null
+          rejection_reason?: string | null
+          status?: string
+          total_members: number
+          updated_at?: string
+        }
+        Update: {
+          activated_at?: string | null
+          confirmed_at?: string | null
+          contribution_amount?: number
+          contribution_frequency?: string
+          created_at?: string
+          designated_leader_user_id?: string | null
+          evidence_source?: string
+          expires_at?: string
+          external_cycle_count_completed?: number
+          external_start_date?: string | null
+          group_id?: string | null
+          id?: string
+          idempotency_key?: string
+          initiated_by_admin_id?: string
+          name?: string
+          rejected_at?: string | null
+          rejection_reason?: string | null
+          status?: string
+          total_members?: number
+          updated_at?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_migration_checkpoints_group_id_fkey"
+            columns: ["group_id"]
+            isOneToOne: true
+            referencedRelation: "groups"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      group_migration_members: {
+        Row: {
+          assigned_payout_position: number
+          checkpoint_id: string
+          claimed_contributions_made: number
+          claimed_contributions_missed: number
+          claimed_payout_amount: number | null
+          claimed_payout_cycle: number | null
+          claimed_payout_received: boolean
+          created_at: string
+          display_name: string | null
+          dispute_flag: boolean
+          dispute_note: string | null
+          excluded: boolean
+          excluded_at: string | null
+          excluded_reason: string | null
+          id: string
+          member_confirmed: boolean
+          member_confirmed_at: string | null
+          phone: string
+          updated_at: string
+          user_id: string | null
+        }
+        Insert: {
+          assigned_payout_position: number
+          checkpoint_id: string
+          claimed_contributions_made?: number
+          claimed_contributions_missed?: number
+          claimed_payout_amount?: number | null
+          claimed_payout_cycle?: number | null
+          claimed_payout_received?: boolean
+          created_at?: string
+          display_name?: string | null
+          dispute_flag?: boolean
+          dispute_note?: string | null
+          excluded?: boolean
+          excluded_at?: string | null
+          excluded_reason?: string | null
+          id?: string
+          member_confirmed?: boolean
+          member_confirmed_at?: string | null
+          phone: string
+          updated_at?: string
+          user_id?: string | null
+        }
+        Update: {
+          assigned_payout_position?: number
+          checkpoint_id?: string
+          claimed_contributions_made?: number
+          claimed_contributions_missed?: number
+          claimed_payout_amount?: number | null
+          claimed_payout_cycle?: number | null
+          claimed_payout_received?: boolean
+          created_at?: string
+          display_name?: string | null
+          dispute_flag?: boolean
+          dispute_note?: string | null
+          excluded?: boolean
+          excluded_at?: string | null
+          excluded_reason?: string | null
+          id?: string
+          member_confirmed?: boolean
+          member_confirmed_at?: string | null
+          phone?: string
+          updated_at?: string
+          user_id?: string | null
+        }
+        Relationships: [
+          {
+            foreignKeyName: "group_migration_members_checkpoint_id_fkey"
+            columns: ["checkpoint_id"]
+            isOneToOne: false
+            referencedRelation: "group_migration_checkpoints"
             referencedColumns: ["id"]
           },
         ]
@@ -4043,6 +4217,7 @@ export type Database = {
           invite_code: string | null
           location: string | null
           max_members: number
+          migration_checkpoint_id: string | null
           name: string
           payout_order_type: Database["public"]["Enums"]["payout_order_type"]
           start_date: string
@@ -4071,6 +4246,7 @@ export type Database = {
           invite_code?: string | null
           location?: string | null
           max_members?: number
+          migration_checkpoint_id?: string | null
           name: string
           payout_order_type?: Database["public"]["Enums"]["payout_order_type"]
           start_date: string
@@ -4099,6 +4275,7 @@ export type Database = {
           invite_code?: string | null
           location?: string | null
           max_members?: number
+          migration_checkpoint_id?: string | null
           name?: string
           payout_order_type?: Database["public"]["Enums"]["payout_order_type"]
           start_date?: string
@@ -4111,7 +4288,15 @@ export type Database = {
           updated_at?: string | null
           visibility?: Database["public"]["Enums"]["group_visibility"]
         }
-        Relationships: []
+        Relationships: [
+          {
+            foreignKeyName: "groups_migration_checkpoint_id_fkey"
+            columns: ["migration_checkpoint_id"]
+            isOneToOne: false
+            referencedRelation: "group_migration_checkpoints"
+            referencedColumns: ["id"]
+          },
+        ]
       }
       identity_audit_logs: {
         Row: {
@@ -8085,6 +8270,21 @@ export type Database = {
             }
             Returns: undefined
           }
+      create_migrated_group_with_pool: {
+        Args: {
+          p_checkpoint_id: string
+          p_contribution_amount: number
+          p_created_by: string
+          p_frequency: string
+          p_group_id: string
+          p_max_members: number
+          p_name: string
+          p_pool_account_number: string
+          p_start_date: string
+          p_visibility?: string
+        }
+        Returns: undefined
+      }
       create_user_onboarding: {
         Args: {
           p_account_number: string
@@ -8524,6 +8724,8 @@ export type Database = {
         | "emergency_fund_debt_outstanding_reminder"
         | "emergency_fund_debt_repaid"
         | "emergency_fund_reserve_low"
+        | "migration_confirmation_requested"
+        | "migration_dispute_resolved"
       evidence_type:
         | "contribution_pattern"
         | "payout_behavior"
@@ -9052,6 +9254,8 @@ export const Constants = {
         "emergency_fund_debt_outstanding_reminder",
         "emergency_fund_debt_repaid",
         "emergency_fund_reserve_low",
+        "migration_confirmation_requested",
+        "migration_dispute_resolved",
       ],
       evidence_type: [
         "contribution_pattern",

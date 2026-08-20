@@ -359,21 +359,73 @@ type TreasuryPosition = {
   healthStatus:       "healthy" | "moderate" | "stressed" | "critical";
 };
 
-async function computePosition(): Promise<TreasuryPosition> {
+// The account types that make up "money CHiUBA owes someone" — user wallets,
+// group pools, group emergency funds, and suspense (real customer-originated
+// money awaiting owner resolution). Deliberately an explicit inclusion list,
+// not an exclusion list: chiuba_operating (CHiUBA's own P&L/retained-earnings
+// position — see process_operating_debit's own header comment,
+// 20260912_platform_accounts_chiuba_operating_mfb_mirror.sql) and mfb_mirror
+// (a pure observational shadow of money already counted via the accounts
+// above — see reconciliation.ts's checkMfbMirror) are real account rows but
+// not independent economic float, so a new account_type added later defaults
+// to EXCLUDED until someone deliberately decides it belongs here, rather
+// than silently inflating totalFloat the way an exclusion list would.
+//
+// Production Ledger Remediation (2026-08-20): this was previously
+// `.eq("account_status", "active")` with no account_type filter at all —
+// summed literally every active account, including chiuba_operating and
+// mfb_mirror, roughly doubling totalFloat/availableFunds/liquidityRatio.
+// Confirmed zero automated decisions depended on the inflated value (no
+// caller outside this file reads totalFloat/availableFunds directly; the
+// only consumers are the hourly snapshot job and read-only admin/analytics
+// endpoints), so this fix carries no behavioral regression risk beyond
+// "the number changes to the correct one."
+export const CUSTOMER_FLOAT_ACCOUNT_TYPES = ["user_main", "group_pool", "group_emergency_fund", "suspense"] as const;
+
+// A second, more severe bug found live while writing this fix's own
+// regression test (not by code review — the account-type filter above is
+// correct in isolation, but a fresh test account inserted moments earlier
+// consistently failed to move totalFloat at all). A bare, unpaginated
+// PostgREST select caps at 1000 rows by default. The live accounts table
+// has 5,768 active customer-float accounts today — meaning computePosition()
+// has been silently summing an arbitrary ~17% subset of them the whole
+// time it existed, undercounting totalFloat/availableFunds/
+// availableLiquidity/liquidityRatio by roughly 83%, not merely inflating
+// them the way the chiuba_operating/mfb_mirror double-count did. Same root
+// cause, same fix pattern already established elsewhere in this codebase
+// (reconciliation.ts's getTestUserIds() and checkEmergencyFundDebt() both
+// paginate for exactly this reason) — applied here for the same reason.
+async function getCustomerFloatAccountBalances(): Promise<number[]> {
+  const balances: number[] = [];
+  const PAGE_SIZE = 1000;
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await supabase
+      .from("accounts")
+      .select("balance")
+      .eq("account_status", "active")
+      .in("account_type", CUSTOMER_FLOAT_ACCOUNT_TYPES)
+      .range(offset, offset + PAGE_SIZE - 1);
+    if (error) {
+      console.error("[TREASURY] computePosition: failed to fetch a page of custodied accounts:", error.message);
+      break;
+    }
+    for (const row of data ?? []) balances.push(row.balance ?? 0);
+    if (!data || data.length < PAGE_SIZE) break;
+  }
+  return balances;
+}
+
+export async function computePosition(): Promise<TreasuryPosition> {
   const [
-    custodiedAccounts,
+    customerFloatBalances,
     lockedReservesTotal,
     pendingForecastsTotal,
     pendingDepositTxs,
     pendingOutflowTxs,
   ] = await Promise.all([
     // total_float = every naira CHiUBA currently owes someone: user wallets,
-    // group pools, group emergency funds, and suspense. Previously filtered
-    // to owner_type='user' only, which silently excluded all group_pool and
-    // group_emergency_fund accounts (owner_type='group') from the liquidity
-    // picture entirely — found live: 19 pool + 19 emergency-fund accounts
-    // invisible to every health snapshot since Group Savings shipped.
-    supabase.from("accounts").select("balance").eq("account_status", "active"),
+    // group pools, group emergency funds, and suspense.
+    getCustomerFloatAccountBalances(),
     getLockedReservesTotal(),
     getPendingForecastsTotal(),
     supabase.from("transactions").select("total_amount").eq("status", "pending").eq("transaction_type", "deposit"),
@@ -381,7 +433,7 @@ async function computePosition(): Promise<TreasuryPosition> {
       .in("transaction_type", ["withdrawal", "payout", "airtime", "data", "bill"]),
   ]);
 
-  const totalFloat      = (custodiedAccounts.data ?? []).reduce((s, a) => s + (a.balance ?? 0), 0);
+  const totalFloat      = customerFloatBalances.reduce((s, b) => s + b, 0);
   const availableFunds  = Math.max(0, totalFloat - lockedReservesTotal);
 
   const txPendingInflows   = (pendingDepositTxs.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);

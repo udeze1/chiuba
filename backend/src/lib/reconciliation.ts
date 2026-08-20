@@ -6,6 +6,7 @@ import { paymentProvider } from "./payments";
 import { emitEvent } from "./events";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { getMfbMirrorAccount } from "./platformAccounts";
+import { CUSTOMER_FLOAT_ACCOUNT_TYPES } from "./treasury";
 
 // ── Layer 11 — Reconciliation System ─────────────────────────────────────────
 //
@@ -91,7 +92,8 @@ export type RunType =
   | "unbalanced_transaction"
   | "hash_chain_integrity"
   | "emergency_fund_debt"
-  | "mfb_mirror";
+  | "mfb_mirror"
+  | "external_partner_balance";
 
 type Severity = "low" | "medium" | "high" | "critical";
 type FinalState = "reconciled" | "unreconciled" | "dispute";
@@ -166,6 +168,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       ["hash_chain_integrity",  () => checkHashChainIntegrity(runId)],
       ["emergency_fund_debt",   () => checkEmergencyFundDebt(runId)],
       ["mfb_mirror",            () => checkMfbMirror(runId)],
+      ["external_partner_balance", () => checkExternalPartnerBalance(runId)],
     ];
 
     const checksToRun = runType === "full"
@@ -970,6 +973,111 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
   }
 
   return { itemsChecked: 1, mismatchCount: 0, criticalCount: 0 };
+}
+
+// ── External partner balance check — provider-agnostic ──────────────────────
+// Production Ledger Remediation (2026-08-20), Workstream 2. Compares
+// CHiUBA's own recorded total against the regulated banking partner's own
+// reported balance, via PaymentProvider.getProviderBalance() — never VFD or
+// Anchor by name. Whichever provider payments/index.ts has registered
+// answers identically; switching providers requires zero changes here.
+//
+// Deliberately excludes mfb_mirror from the CHiUBA-side total — it's a
+// shadow of money already counted via the real accounts above (see
+// checkMfbMirror), not a second independent claim on it.
+//
+// CAVEAT — disclosed, not hidden: the equation below (customer float +
+// chiuba_operating == the provider's one reported balance) assumes a single
+// pooled custody account at the provider. This has NOT been verified
+// against Anchor's or VFD's real account/custody structure — neither
+// provider's real API has ever been used (both are pre-sandbox as of this
+// pass). If the real structure turns out to involve multiple sub-accounts,
+// this equation will need revisiting, but the comparison MECHANISM (ask the
+// provider abstraction, compare, record) needs no change to accommodate
+// that — only the two numbers being compared would.
+//
+// getProviderBalance() throwing (live mode not configured, network failure)
+// is a known, disclosed limitation — no sandbox access exists for any
+// provider today — not evidence of a real accounting discrepancy, so it is
+// recorded for visibility and never counted as a mismatch. A genuine
+// numeric disagreement while running against the mock provider is real in
+// the sense that the check found a discrepancy, but is expected/uninformative
+// (the mock stub returns a fixed placeholder, not a value that models
+// CHiUBA's real balance) — recorded as a mismatch for visibility, but never
+// escalated to critical and always labeled [MOCK MODE] so nobody mistakes it
+// for a live finding. See getExternalPartnerBalanceComparison() for the
+// pure, provider-independent comparison logic this delegates to.
+
+export type ProviderBalanceComparison = { matched: boolean; variance: number };
+
+// Pure and exported specifically so the comparison logic itself — the part
+// that must stay correct regardless of which provider is registered — can
+// be tested deterministically with a fabricated ProviderBalanceResult,
+// without needing a live provider or live database. This is "structural
+// reconciliation tested," never "live provider reconciliation verified" —
+// the two are not the same claim, and this function only ever supports the
+// first.
+export function getExternalPartnerBalanceComparison(chiubaTotal: number, providerBalance: number): ProviderBalanceComparison {
+  const variance = Math.abs(chiubaTotal - providerBalance);
+  return { matched: variance < 0.01, variance };
+}
+
+async function checkExternalPartnerBalance(runId: string): Promise<CheckResult> {
+  const { data: accounts, error } = await supabase
+    .from("accounts")
+    .select("balance")
+    .eq("account_status", "active")
+    .in("account_type", [...CUSTOMER_FLOAT_ACCOUNT_TYPES, "chiuba_operating"]);
+
+  if (error || !accounts) {
+    console.error("[RECONCILIATION] checkExternalPartnerBalance: failed to fetch accounts:", error?.message);
+    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  }
+  const chiubaTotal = accounts.reduce((s, a) => s + (a.balance ?? 0), 0);
+
+  let providerResult: Awaited<ReturnType<typeof paymentProvider.getProviderBalance>>;
+  try {
+    providerResult = await paymentProvider.getProviderBalance();
+  } catch (err) {
+    await writeItem(runId, {
+      transactionId: null, ledgerEntryId: null, externalStatementId: null,
+      matchStatus:   "provider_unavailable",
+      varianceAmount: 0,
+      notes: `getProviderBalance() failed for provider "${paymentProvider.name}" ` +
+             `(mock mode: ${paymentProvider.isMockMode()}): ${(err as Error).message}. ` +
+             `Not counted as a mismatch — no sandbox/live access exists yet.`,
+    });
+    return { itemsChecked: 1, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  const isMock = paymentProvider.isMockMode();
+  const { matched, variance } = getExternalPartnerBalanceComparison(chiubaTotal, providerResult.balance);
+  const mockLabel = isMock ? "[MOCK MODE — structural check only, not a live verification] " : "";
+
+  await writeItem(runId, {
+    transactionId: null, ledgerEntryId: null, externalStatementId: null,
+    matchStatus:   matched ? "matched" : "mismatch",
+    varianceAmount: matched ? 0 : variance,
+    notes: `${mockLabel}CHiUBA total (customer float + operating) ₦${chiubaTotal} vs ` +
+           `${paymentProvider.name} ₦${providerResult.balance}` +
+           (matched ? " — matches" : ` — variance ₦${variance.toFixed(2)}`),
+  });
+
+  if (matched) {
+    return { itemsChecked: 1, mismatchCount: 0, criticalCount: 0 };
+  }
+
+  const { suppressed } = await writeMismatch(runId, {
+    transactionId: null,
+    issueType:    "external_partner_balance_mismatch",
+    severity:     isMock ? "low" : "critical",
+    description:  `${mockLabel}CHiUBA-recorded total ₦${chiubaTotal} does not match ` +
+                  `${paymentProvider.name}-reported balance ₦${providerResult.balance}. ` +
+                  `Variance: ₦${variance.toFixed(2)}.` +
+                  (isMock ? " Expected in mock mode — the mock provider does not model CHiUBA's real balance, this is not a live discrepancy." : ""),
+  });
+
+  return { itemsChecked: 1, mismatchCount: suppressed ? 0 : 1, criticalCount: (!suppressed && !isMock) ? 1 : 0 };
 }
 
 // Emergency Fund Debt Attribution & Recovery — a 7th check, same

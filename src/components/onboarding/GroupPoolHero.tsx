@@ -387,7 +387,7 @@ function HeroScene({ stage, tokens }: { stage: number; tokens: ReturnType<typeof
           <MemberNode key={m.name} member={m} tokens={tokens} stage={stage} isRecipient={m.name === RECIPIENT.name} />
         ))}
       </View>
-      <View style={{ width: "100%", paddingHorizontal: 8, marginTop: -4 }}>
+      <View style={{ width: "100%", paddingHorizontal: 8, marginTop: 22 }}>
         <PayoutCard tokens={tokens} stage={stage} />
       </View>
     </View>
@@ -396,7 +396,7 @@ function HeroScene({ stage, tokens }: { stage: number; tokens: ReturnType<typeof
 
 function PaginationDots({ stageValue, tokens }: { stageValue: SharedValue<number>; tokens: { primary: string } }) {
   return (
-    <View style={{ flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 }}>
+    <View style={{ flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 18 }}>
       {Array.from({ length: STAGE_COUNT }).map((_, i) => {
         const dotStyle = useAnimatedStyle(() => {
           const width = interpolate(stageValue.value, [i - 1, i, i + 1], [8, 22, 8], Extrapolation.CLAMP);

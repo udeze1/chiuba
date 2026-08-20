@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { View, Text, TouchableOpacity, ScrollView } from "react-native";
-import { SafeAreaView } from "react-native-safe-area-context";
+import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { useSharedValue, useAnimatedStyle, withTiming, withDelay, Easing } from "react-native-reanimated";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
@@ -11,6 +11,7 @@ export function WelcomeScreen({
   navigation,
 }: RootStackScreenProps<"Welcome">) {
   const { tokens } = useTheme();
+  const insets = useSafeAreaInsets();
   const headerOpacity = useSharedValue(0);
   const headerY = useSharedValue(12);
   const heroOpacity = useSharedValue(0);
@@ -29,9 +30,20 @@ export function WelcomeScreen({
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
+      <TouchableOpacity
+        className="absolute right-4 z-10 rounded-full px-3 py-1.5"
+        style={{ top: insets.top + 8, backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
+        onPress={() => navigation.navigate("MainTabs", { screen: "Home" })}
+        activeOpacity={0.7}
+      >
+        <Text style={[typography.smallLabel, { color: tokens.primaryDark }]}>
+          Guest mode
+        </Text>
+      </TouchableOpacity>
+
       <ScrollView
         className="flex-1"
-        contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 12, paddingBottom: 4, flexGrow: 1, justifyContent: "center" }}
+        contentContainerStyle={{ paddingHorizontal: 24, paddingTop: 32, paddingBottom: 14, flexGrow: 1 }}
         showsVerticalScrollIndicator={false}
       >
         <Animated.View style={headerStyle}>
@@ -43,7 +55,7 @@ export function WelcomeScreen({
           </Text>
         </Animated.View>
 
-        <Animated.View style={[{ marginTop: 8 }, heroStyle]}>
+        <Animated.View style={[{ marginTop: 36 }, heroStyle]}>
           <GroupPoolHero />
         </Animated.View>
       </ScrollView>
@@ -67,16 +79,9 @@ export function WelcomeScreen({
           </Text>
         </TouchableOpacity>
 
-        <TouchableOpacity
-          className="rounded-full py-4 items-center"
-          style={{ borderWidth: 2, borderColor: tokens.primary }}
-          onPress={() => navigation.navigate("MainTabs", { screen: "Home" })}
-          activeOpacity={0.8}
-        >
-          <Text style={[typography.button, { color: tokens.primary }]}>
-            Explore as Guest
-          </Text>
-        </TouchableOpacity>
+        <Text style={[typography.caption, { color: tokens.textSecondary, textAlign: "center", marginTop: 2, paddingHorizontal: 8 }]}>
+          CHiUBA is a financial technology platform working with CBN-licensed financial institution partners.
+        </Text>
       </View>
     </SafeAreaView>
   );

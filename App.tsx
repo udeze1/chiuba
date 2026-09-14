@@ -1,6 +1,15 @@
 import "./global.css";
 import { useState } from "react";
 import { StatusBar } from "expo-status-bar";
+import { useFonts } from "expo-font";
+import {
+  Nunito_400Regular,
+  Nunito_500Medium,
+  Nunito_600SemiBold,
+  Nunito_700Bold,
+  Nunito_800ExtraBold,
+  Nunito_900Black,
+} from "@expo-google-fonts/nunito";
 import { NavigationContainer, DefaultTheme, DarkTheme } from "@react-navigation/native";
 import { AppNavigator } from ".//src/navigation/AppNavigator";
 import { linking } from "./src/navigation/linking";
@@ -15,6 +24,14 @@ function NavigationRoot() {
   const { resolvedAppearance } = useAppearance();
   const { tokens } = useTheme();
   const { isLoading, isAuthenticated, pendingPinPhone } = useAuth();
+  const [fontsLoaded] = useFonts({
+    Nunito_400Regular,
+    Nunito_500Medium,
+    Nunito_600SemiBold,
+    Nunito_700Bold,
+    Nunito_800ExtraBold,
+    Nunito_900Black,
+  });
   const [splashVisible, setSplashVisible] = useState(true);
 
   const navigationTheme = {
@@ -31,7 +48,7 @@ function NavigationRoot() {
   };
 
   if (splashVisible) {
-    return <SplashScreen appReady={!isLoading} onFinished={() => setSplashVisible(false)} />;
+    return <SplashScreen appReady={!isLoading && fontsLoaded} onFinished={() => setSplashVisible(false)} />;
   }
 
   const initialRouteName = isAuthenticated ? "MainTabs" : pendingPinPhone ? "CreatePin" : "Welcome";

@@ -1,441 +1,259 @@
-import { useEffect, useState } from "react";
-import { View, Text } from "react-native";
-import Animated, {
-  useSharedValue,
-  useAnimatedStyle,
-  useAnimatedProps,
-  useDerivedValue,
-  withTiming,
-  withRepeat,
-  withSequence,
-  withDelay,
-  interpolate,
-  interpolateColor,
-  Extrapolation,
-  Easing,
-  runOnJS,
-  type SharedValue,
-} from "react-native-reanimated";
-import Svg, { Path } from "react-native-svg";
-import { useTheme } from "../../theme/ThemeProvider";
-import { typography } from "../../theme/typography";
-import { radius, shadows } from "../../theme/spacing";
-import { UserAvatar } from "../UserAvatar";
-import { formatNaira } from "../../lib/statementDisplay";
+import { useCallback, useEffect, useState } from "react";
+import { View, Text, Image, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import Animated, { useSharedValue, useAnimatedStyle, withTiming, Easing } from "react-native-reanimated";
+import { SvgXml } from "react-native-svg";
+import { ChiubaLogoMark } from "../branding/ChiubaLogoMark";
+import { nunito } from "../../theme/nunitoFonts";
+import * as A from "./groupPoolHeroAssets";
+import type { Box } from "./groupPoolHeroAssets";
 
-const AnimatedPath = Animated.createAnimatedComponent(Path);
+// A pixel-accurate reproduction of the current Figma "Group Pool" welcome
+// screen (file s9ra0TUuka30XyNAD2Jeeq, node 1:3) — every element below
+// positions itself with the exact top/left/width/height percentage Figma
+// specified for that node. Two different reference boxes are in play,
+// matching Figma's own node tree (see groupPoolHeroAssets.ts's
+// ILLUSTRATION_OUTER_REFERENCE_WIDTH comment): the clipped scene (halos,
+// flow arrows, ring, cards, labels) is locked to Figma's exact 374.005 x
+// 319.957 design ratio via `aspectRatio`, while the photo bubbles and center
+// logo — real siblings of that scene, not children of it — resolve against
+// the wider unpadded outer box. Both scale to any screen width with no
+// manual scaling math, as long as each box's children stay matched to the
+// box they were actually specified against.
+//
+// Figma's own brand greens for this screen (#1A7A30 / #2EA64A / #8FCBA0 /
+// #E8F5EC) render a shade lighter/flatter than the app's documented
+// tokens.primary green (#07B33B) — literal Figma values are used here
+// rather than theme tokens, matching the existing precedent in
+// SplashScreen.tsx / ChiubaLogoMark.tsx that pre-personalization brand
+// surfaces use fixed brand colors, not theme-resolved ones.
+const GREEN_ACCENT = "#2EA64A";
+const GREEN_BORDER = "#8FCBA0";
+const GRAY_LABEL = "#999999";
+const GRAY_FAINT = "#C0C0C0";
+const TEXT_DARK = "#111111";
 
-// Five members, arranged like a real ajo/esusu circle around the pool — not
-// a generic rainbow of abstract dots. "Mary" (the eventual payout recipient
-// below) is one of them, matching the reference brief's own example.
-const MEMBERS = [
-  { name: "Mary Okafor", angle: -90 },   // top
-  { name: "Emeka Obi", angle: -18 },     // upper-right
-  { name: "Ngozi Eze", angle: 54 },      // lower-right
-  { name: "Ifeanyi Uche", angle: 126 },  // lower-left
-  { name: "Chidinma Ade", angle: 198 },  // upper-left
-] as const;
-
-const CONTRIBUTION = 20000;
-const POOL_TOTAL = CONTRIBUTION * MEMBERS.length;
-const RECIPIENT = MEMBERS[0];
-
-// Four silent choreography beats — contributions flow in, everyone's
-// contribution is marked seen, the recipient is emphasized, then the scene
-// settles. There's no on-screen caption for these (the reference shows only
-// a plain dot row under the payout card), so the beats are told entirely
-// through motion: flow lines, checkmarks, and the payout card's own glow.
-const STAGE_COUNT = 4;
-const STAGE_DURATION = 2400;
-
-const SCENE_SIZE = 236;
-const CENTER = SCENE_SIZE / 2;
-const RING_RADIUS = 92;
-const AVATAR_SIZE = 42;
-const HALO_SIZE = AVATAR_SIZE + 6;
-
-function polar(angleDeg: number, r: number) {
-  const rad = (angleDeg * Math.PI) / 180;
-  return { x: CENTER + r * Math.cos(rad), y: CENTER + r * Math.sin(rad) };
+function boxStyle(box: Box) {
+  return { position: "absolute" as const, ...box };
 }
 
-// A gentle inward curve from an avatar's position to the pool's edge — not a
-// straight line, so the flow reads as "converging" rather than "colliding."
-function flowPath(angleDeg: number): string {
-  const start = polar(angleDeg, RING_RADIUS - HALO_SIZE / 2 - 6);
-  const end = polar(angleDeg, 52);
-  const mid = polar(angleDeg, (RING_RADIUS + 52) / 2 - 7);
-  return `M ${start.x} ${start.y} Q ${mid.x} ${mid.y} ${end.x} ${end.y}`;
-}
-
-// A small solid triangle at the pool-end of a flow line, pointing inward —
-// matching the reference's arrowheads rather than a bare dashed line.
-function arrowHead(angleDeg: number): string {
-  const end = polar(angleDeg, 50);
-  const rad = (angleDeg * Math.PI) / 180;
-  const dx = -Math.cos(rad);
-  const dy = -Math.sin(rad);
-  const px = -dy;
-  const py = dx;
-  const tip = { x: end.x + dx * 8, y: end.y + dy * 8 };
-  const left = { x: end.x + px * 4.5, y: end.y + py * 4.5 };
-  const right = { x: end.x - px * 4.5, y: end.y - py * 4.5 };
-  return `M ${tip.x} ${tip.y} L ${left.x} ${left.y} L ${right.x} ${right.y} Z`;
-}
-
-function FlowLine({ angle, tokens, active, delay }: { angle: number; tokens: { border: string; primary: string }; active: boolean; delay: number }) {
-  const progress = useSharedValue(0);
-
-  useEffect(() => {
-    progress.value = withDelay(
-      delay,
-      withRepeat(withTiming(1, { duration: 1800, easing: Easing.inOut(Easing.cubic) }), -1, false)
-    );
-  }, [progress, delay]);
-
-  const lineProps = useAnimatedProps(() => ({
-    strokeDashoffset: interpolate(progress.value, [0, 1], [24, 0]),
-    opacity: active ? interpolate(progress.value, [0, 0.15, 0.85, 1], [0.15, 0.85, 0.85, 0.15]) : 0.22,
-  }));
-  const headProps = useAnimatedProps(() => ({
-    opacity: active ? interpolate(progress.value, [0, 0.15, 0.85, 1], [0.2, 1, 1, 0.2]) : 0.28,
-  }));
-
+// A plain `width/height="100%"` prop on SvgXml resolves against the nearest
+// *containing block*, not the size implied by an absolutely-positioned
+// parent's own top/left/width/height box — passing both on the same node
+// would let the 100% win and silently override the box's real width. This
+// wrapper isolates the two: the outer View gets sized by the exact Figma
+// box, and only then does the inner SvgXml fill 100% of that
+// already-correctly-sized parent.
+function PositionedSvg({ box, xml }: { box: Box; xml: string }) {
   return (
-    <>
-      <AnimatedPath
-        d={flowPath(angle)}
-        stroke={active ? tokens.primary : tokens.border}
-        strokeWidth={2.5}
-        strokeDasharray="5,6"
-        strokeLinecap="round"
-        fill="none"
-        animatedProps={lineProps}
-      />
-      <AnimatedPath d={arrowHead(angle)} fill={active ? tokens.primary : tokens.border} animatedProps={headProps} />
-    </>
+    <View style={boxStyle(box)}>
+      <SvgXml xml={xml} width="100%" height="100%" preserveAspectRatio="none" />
+    </View>
   );
 }
 
-function MemberNode({
-  member,
-  tokens,
-  stage,
-  isRecipient,
-}: {
-  member: (typeof MEMBERS)[number];
-  tokens: ReturnType<typeof useTheme>["tokens"];
-  stage: number;
-  isRecipient: boolean;
-}) {
-  const pos = polar(member.angle, RING_RADIUS);
-  const seenPulse = useSharedValue(0);
+function ContributionCard({ box, name, amount, scale }: { box: Box; name: string; amount: string; scale: number }) {
+  return (
+    <View
+      style={[
+        boxStyle(box),
+        {
+          backgroundColor: "#FFFFFF",
+          borderWidth: A.CARD_BORDER_WIDTH * scale,
+          borderColor: GREEN_BORDER,
+          borderRadius: A.CARD_CORNER_RADIUS * scale,
+          alignItems: "center",
+          justifyContent: "center",
+        },
+      ]}
+    >
+      <Text style={{ fontFamily: nunito.bold, fontSize: 8.83 * scale, color: TEXT_DARK }}>{name}</Text>
+      <Text style={{ fontFamily: nunito.bold, fontSize: 7.791 * scale, color: GREEN_ACCENT }}>{amount}</Text>
+    </View>
+  );
+}
 
-  useEffect(() => {
-    if (stage === 1) {
-      seenPulse.value = withTiming(1, { duration: 380, easing: Easing.out(Easing.back(1.6)) });
-    } else {
-      seenPulse.value = withTiming(0, { duration: 220 });
-    }
-  }, [stage, seenPulse]);
+function PhotoBubble({ box, source, scale }: { box: Box; source: number; scale: number }) {
+  return (
+    <View
+      style={[
+        boxStyle(box),
+        { borderRadius: 999, borderWidth: 1.801 * scale, borderColor: GREEN_BORDER, overflow: "hidden", backgroundColor: "#FFFFFF" },
+      ]}
+    >
+      <Image source={source} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
+    </View>
+  );
+}
 
-  const badgeStyle = useAnimatedStyle(() => ({
-    opacity: seenPulse.value,
-    transform: [{ scale: 0.5 + seenPulse.value * 0.5 }],
-  }));
+function IllustrationScene() {
+  const { width: windowWidth } = useWindowDimensions();
+  const [measuredOuterWidth, setMeasuredOuterWidth] = useState<number | null>(null);
 
-  const ringStyle = useAnimatedStyle(() => ({
-    opacity: stage === 2 && isRecipient ? withTiming(1, { duration: 300 }) : withTiming(0, { duration: 200 }),
-  }));
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = event.nativeEvent.layout.width;
+    setMeasuredOuterWidth((prev) => (prev !== null && Math.abs(prev - width) < 0.5 ? prev : width));
+  }, []);
 
+  // One scale factor for the whole composition, derived from the OUTER
+  // box's real rendered width against Figma's own outer reference width (see
+  // groupPoolHeroAssets.ts's ILLUSTRATION_OUTER_REFERENCE_WIDTH comment). It
+  // has to drive three things together, not just the font-sized children —
+  // the 8px padding that separates the outer (photo/logo) and inner
+  // (everything else) coordinate spaces is itself a literal Figma px value,
+  // and leaving it fixed while every %-based box scales around it reopens a
+  // small collision at small screen widths, where that constant stops being
+  // negligible relative to the rest of the composition. Falls back to an
+  // estimate from the window width until the first layout pass lands, so
+  // there's no visible jump from an unscaled first paint.
+  const outerWidth = measuredOuterWidth ?? Math.max(windowWidth, 0);
+  const scale = outerWidth / A.ILLUSTRATION_OUTER_REFERENCE_WIDTH;
+  const scenePadding = A.ILLUSTRATION_SCENE_PADDING * scale;
+
+  return (
+    // The outer box, unpadded — matches Figma's Container (node 1:24) at its
+    // own full ~390.005px width (374.005 scene + 8px + 8px). The photo
+    // bubbles and center logo are positioned directly against THIS box,
+    // because that's what they're actually siblings of in Figma, not of the
+    // narrower clipped scene below.
+    <View style={{ width: "100%" }} onLayout={handleLayout}>
+      {/* The clipped scene — matches IllustrationVectors (node 1:25): inset
+          from the outer box above by the same `scale`, locked to Figma's own
+          374.005 x 319.957 design ratio via `aspectRatio`. */}
+      <View style={{ paddingHorizontal: scenePadding }}>
+        <View style={{ width: "100%", aspectRatio: A.ILLUSTRATION_ASPECT_RATIO }}>
+          <View style={{ position: "absolute", inset: 0, overflow: "hidden" }}>
+            <PositionedSvg xml={A.SVG_BG_GLOW} box={A.BOX_BG_GLOW} />
+
+            <PositionedSvg xml={A.SVG_HALO} box={A.BOX_HALO_TOP} />
+            <PositionedSvg xml={A.SVG_HALO} box={A.BOX_HALO_LEFT} />
+            <PositionedSvg xml={A.SVG_HALO} box={A.BOX_HALO_RIGHT} />
+            <PositionedSvg xml={A.SVG_HALO} box={A.BOX_HALO_LOWER_LEFT} />
+            <PositionedSvg xml={A.SVG_HALO} box={A.BOX_HALO_LOWER_RIGHT} />
+
+            <PositionedSvg xml={A.SVG_FLOW_TOP} box={A.BOX_FLOW_TOP} />
+            <PositionedSvg xml={A.SVG_FLOW_LEFT} box={A.BOX_FLOW_LEFT} />
+            <PositionedSvg xml={A.SVG_FLOW_RIGHT} box={A.BOX_FLOW_RIGHT} />
+            <PositionedSvg xml={A.SVG_FLOW_LOWER_LEFT} box={A.BOX_FLOW_LOWER_LEFT} />
+            <PositionedSvg xml={A.SVG_FLOW_LOWER_RIGHT} box={A.BOX_FLOW_LOWER_RIGHT} />
+
+            <PositionedSvg xml={A.SVG_RING} box={A.BOX_RING} />
+
+            <Text style={[boxStyle(A.BOX_GROUP_POOL_LABEL), { fontFamily: nunito.bold, fontSize: 9.349 * scale, color: GRAY_LABEL, textAlign: "center" }]}>
+              Group Pool
+            </Text>
+            <Text style={[boxStyle(A.BOX_GROUP_POOL_AMOUNT), { fontFamily: nunito.bold, fontSize: 17.66 * scale, color: TEXT_DARK, textAlign: "center" }]}>
+              ₦100,000
+            </Text>
+            <Text style={[boxStyle(A.BOX_GROUP_POOL_CAPTION), { fontFamily: nunito.regular, fontSize: 8.311 * scale, color: GRAY_FAINT, textAlign: "center" }]}>
+              growing together
+            </Text>
+
+            <ContributionCard box={A.BOX_CARD_TOP} name="Ada" amount="₦20,000" scale={scale} />
+            <ContributionCard box={A.BOX_CARD_LEFT} name="Obi" amount="₦20,000" scale={scale} />
+            <ContributionCard box={A.BOX_CARD_RIGHT} name="Nkechi" amount="₦20,000" scale={scale} />
+            <ContributionCard box={A.BOX_CARD_LOWER_LEFT} name="Aisha" amount="₦20,000" scale={scale} />
+            <ContributionCard box={A.BOX_CARD_LOWER_RIGHT} name="Femi" amount="₦20,000" scale={scale} />
+
+            <View style={[boxStyle(A.BOX_CONNECTOR_LINE), { alignItems: "center" }]}>
+              <SvgXml xml={A.SVG_CONNECTOR_LINE} width="100%" height="100%" />
+            </View>
+            <View style={[boxStyle(A.BOX_CONNECTOR_ARROW), { alignItems: "center" }]}>
+              <SvgXml xml={A.SVG_CONNECTOR_ARROW} width="100%" height="100%" />
+            </View>
+
+            <PositionedSvg xml={A.SVG_SPARKLE_1} box={A.BOX_SPARKLE_1} />
+            <PositionedSvg xml={A.SVG_SPARKLE_2} box={A.BOX_SPARKLE_2} />
+            <PositionedSvg xml={A.SVG_SPARKLE_3} box={A.BOX_SPARKLE_3} />
+            <PositionedSvg xml={A.SVG_SPARKLE_4} box={A.BOX_SPARKLE_4} />
+            <PositionedSvg xml={A.SVG_SPARKLE_5} box={A.BOX_SPARKLE_5} />
+          </View>
+        </View>
+      </View>
+
+      {/* Unclipped layer — the real photo bubbles and center brand mark
+          intentionally bleed past the clipped scene's own edges, matching
+          Figma (they're siblings of the clipped group there too, not
+          children of it), and get naturally cropped by the screen edge. */}
+      <PhotoBubble box={A.BOX_PHOTO_TOP} source={A.PHOTO_TOP} scale={scale} />
+      <PhotoBubble box={A.BOX_PHOTO_LEFT} source={A.PHOTO_LEFT} scale={scale} />
+      <PhotoBubble box={A.BOX_PHOTO_RIGHT} source={A.PHOTO_RIGHT} scale={scale} />
+      <PhotoBubble box={A.BOX_PHOTO_LOWER_LEFT} source={A.PHOTO_LOWER_LEFT} scale={scale} />
+      <PhotoBubble box={A.BOX_PHOTO_LOWER_RIGHT} source={A.PHOTO_LOWER_RIGHT} scale={scale} />
+
+      <View style={[boxStyle(A.BOX_CENTER_LOGO), { alignItems: "center", justifyContent: "center" }]}>
+        <ChiubaLogoMark size={79 * scale} variant="gradient" />
+      </View>
+    </View>
+  );
+}
+
+function PayoutCard() {
   return (
     <View
       style={{
-        position: "absolute",
-        left: pos.x - HALO_SIZE / 2,
-        top: pos.y - HALO_SIZE / 2,
+        flexDirection: "row",
         alignItems: "center",
-        width: HALO_SIZE + 40,
-        marginLeft: -20,
-        zIndex: 2,
+        gap: 12,
+        paddingVertical: 12,
+        paddingHorizontal: 16,
+        borderRadius: 16,
+        backgroundColor: "#FFFFFF",
+        borderWidth: 1.801,
+        borderColor: "#B4E0C2",
+        shadowColor: "#1E8B35",
+        shadowOpacity: 0.07,
+        shadowRadius: 6,
+        shadowOffset: { width: 0, height: 2 },
+        elevation: 2,
       }}
     >
-      <Animated.View
-        style={[
-          { position: "absolute", top: -4, left: HALO_SIZE / 2 + 16, borderRadius: radius.full, borderWidth: 2.5, borderColor: tokens.primary, width: HALO_SIZE + 8, height: HALO_SIZE + 8 },
-          ringStyle,
-        ]}
-      />
-      <View style={{ opacity: stage === 2 && !isRecipient ? 0.45 : 1 }}>
+      <View style={{ width: 48, height: 48 }}>
+        <View style={{ width: 48, height: 48, borderRadius: 24, borderWidth: 1.801, borderColor: GREEN_BORDER, overflow: "hidden" }}>
+          <Image source={A.PHOTO_RIGHT} style={{ width: "100%", height: "100%" }} resizeMode="cover" />
+        </View>
         <View
           style={{
-            width: HALO_SIZE,
-            height: HALO_SIZE,
-            borderRadius: HALO_SIZE / 2,
-            backgroundColor: tokens.primaryLight,
+            position: "absolute",
+            right: -2,
+            bottom: -2,
+            width: 16,
+            height: 16,
+            borderRadius: 8,
+            backgroundColor: GREEN_ACCENT,
+            borderWidth: 1.801,
+            borderColor: "#FFFFFF",
             alignItems: "center",
             justifyContent: "center",
           }}
         >
-          <UserAvatar name={member.name} size={AVATAR_SIZE} />
+          <SvgXml xml={A.SVG_CHECK_ICON} width={8} height={8} />
         </View>
-        <Animated.View
-          style={[
-            {
-              position: "absolute",
-              bottom: -2,
-              right: -2,
-              width: 18,
-              height: 18,
-              borderRadius: 9,
-              backgroundColor: tokens.primary,
-              alignItems: "center",
-              justifyContent: "center",
-              borderWidth: 2,
-              borderColor: tokens.background,
-            },
-            badgeStyle,
-          ]}
-        >
-          <Text style={{ color: tokens.onPrimary, fontSize: 10, fontWeight: "700" }}>✓</Text>
-        </Animated.View>
       </View>
-      <View
-        style={{
-          marginTop: 6,
-          paddingHorizontal: 10,
-          paddingVertical: 5,
-          borderRadius: radius.md,
-          backgroundColor: tokens.card,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          alignItems: "center",
-        }}
-      >
-        <Text style={[typography.caption, { color: tokens.primaryDark, fontWeight: "700", fontSize: 12, lineHeight: 14 }]}>
-          {formatNaira(CONTRIBUTION)}
-        </Text>
-        <Text style={[typography.caption, { color: tokens.textSecondary, fontSize: 9, lineHeight: 11, marginTop: 1 }]}>
-          contributed
-        </Text>
-      </View>
-    </View>
-  );
-}
 
-// The hero's center mark: a simple two-tone coin/token — a darker rim
-// peeking out beneath a primary-green face with a bold "C" — not the
-// frozen staircase brand mark (ChiubaLogoMark), which is a different shape
-// reserved for splash/brand surfaces. This is a decorative illustration
-// element scoped to this hero only.
-function PoolCoin({ tokens }: { tokens: ReturnType<typeof useTheme>["tokens"] }) {
-  return (
-    <View style={{ width: 61, height: 61, alignItems: "center", justifyContent: "flex-end" }}>
-      <View style={{ position: "absolute", bottom: 4, width: 51, height: 15, borderRadius: 11, backgroundColor: tokens.primaryDark }} />
-      <View
-        style={{
-          position: "absolute",
-          top: 0,
-          width: 55,
-          height: 47,
-          borderRadius: 24,
-          backgroundColor: tokens.primary,
-          alignItems: "center",
-          justifyContent: "center",
-          ...shadows.card,
-        }}
-      >
-        <Text style={{ color: tokens.onPrimary, fontSize: 23, fontWeight: "800", letterSpacing: -1 }}>C</Text>
-      </View>
-    </View>
-  );
-}
-
-function PoolCore({ tokens, stage }: { tokens: ReturnType<typeof useTheme>["tokens"]; stage: number }) {
-  const [displayAmount, setDisplayAmount] = useState(0);
-  const counter = useSharedValue(0);
-  const pulse = useSharedValue(1);
-
-  useEffect(() => {
-    counter.value = withTiming(POOL_TOTAL, { duration: 1400, easing: Easing.out(Easing.cubic) });
-  }, [counter]);
-
-  useDerivedValue(() => {
-    runOnJS(setDisplayAmount)(Math.round(counter.value / 1000) * 1000);
-  }, [counter]);
-
-  useEffect(() => {
-    pulse.value = withRepeat(
-      withSequence(
-        withTiming(1.045, { duration: 1400, easing: Easing.inOut(Easing.sin) }),
-        withTiming(1, { duration: 1400, easing: Easing.inOut(Easing.sin) })
-      ),
-      -1,
-      false
-    );
-  }, [pulse]);
-
-  const glowStyle = useAnimatedStyle(() => ({ transform: [{ scale: pulse.value }] }));
-
-  return (
-    <View style={{ position: "absolute", left: CENTER - 46, top: CENTER - 46, alignItems: "center", zIndex: 1 }}>
-      <Animated.View
-        style={[
-          { width: 92, height: 92, borderRadius: 46, backgroundColor: tokens.primaryLight, alignItems: "center", justifyContent: "center" },
-          glowStyle,
-        ]}
-      >
-        <PoolCoin tokens={tokens} />
-      </Animated.View>
-      <View style={{ position: "absolute", top: 102, alignItems: "center", width: 128 }}>
-        <Text style={{ color: tokens.primary, fontWeight: "700", fontSize: 12 }}>Group Pool</Text>
-        <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 2, fontSize: 15 }]}>{formatNaira(displayAmount)}</Text>
-        <Text style={[typography.caption, { color: tokens.textSecondary, marginTop: 1, fontSize: 10 }]}>
-          {stage === 3 ? "settled, together" : "growing together"}
-        </Text>
-      </View>
-    </View>
-  );
-}
-
-function PayoutCard({ tokens, stage }: { tokens: ReturnType<typeof useTheme>["tokens"]; stage: number }) {
-  const emphasis = useSharedValue(0);
-
-  useEffect(() => {
-    emphasis.value = withTiming(stage >= 2 ? 1 : 0, { duration: 420, easing: Easing.out(Easing.back(1.3)) });
-  }, [stage, emphasis]);
-
-  const cardStyle = useAnimatedStyle(() => ({
-    transform: [{ scale: interpolate(emphasis.value, [0, 1], [0.97, 1], Extrapolation.CLAMP) }],
-    borderColor: interpolateColor(emphasis.value, [0, 1], [tokens.border, tokens.primary]),
-    shadowOpacity: interpolate(emphasis.value, [0, 1], [0.06, 0.16], Extrapolation.CLAMP),
-  }));
-
-  const checkStyle = useAnimatedStyle(() => ({
-    opacity: emphasis.value,
-    transform: [{ scale: 0.4 + emphasis.value * 0.6 }],
-  }));
-
-  return (
-    <Animated.View
-      style={[
-        {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 12,
-          paddingVertical: 9,
-          paddingHorizontal: 14,
-          borderRadius: radius.lg,
-          backgroundColor: tokens.card,
-          borderWidth: 1.5,
-          shadowColor: tokens.primary,
-          shadowRadius: 12,
-          shadowOffset: { width: 0, height: 4 },
-        },
-        cardStyle,
-      ]}
-    >
-      <UserAvatar name={RECIPIENT.name} size={38} />
       <View style={{ flex: 1 }}>
-        <Text style={[typography.caption, { color: tokens.textSecondary }]}>Payout to {RECIPIENT.name.split(" ")[0]}</Text>
-        <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>{formatNaira(POOL_TOTAL)}</Text>
-        <Text style={[typography.caption, { color: tokens.textSecondary, marginTop: 1, fontSize: 11 }]}>
-          fair · transparent · trusted
-        </Text>
+        <Text style={{ fontFamily: nunito.bold, fontSize: 11, color: GREEN_ACCENT }}>Payout to Nkechi</Text>
+        <Text style={{ fontFamily: nunito.black, fontSize: 20, color: TEXT_DARK, marginTop: 1 }}>₦100,000</Text>
+        <Text style={{ fontFamily: nunito.medium, fontSize: 9.5, color: "#B0B0B0", marginTop: 2 }}>fair · transparent · trusted</Text>
       </View>
-      <Animated.View
-        style={[
-          { width: 26, height: 26, borderRadius: 13, backgroundColor: tokens.primary, alignItems: "center", justifyContent: "center" },
-          checkStyle,
-        ]}
-      >
-        <Text style={{ color: tokens.onPrimary, fontSize: 14, fontWeight: "700" }}>✓</Text>
-      </Animated.View>
-    </Animated.View>
-  );
-}
-
-// A few faint accent marks scattered around the ring — matching the
-// reference's sprinkled "+" decorations. Purely decorative, absolutely
-// positioned so they add no layout height.
-const SPARKLES = [
-  { top: 4, left: 10, size: 12 },
-  { top: 28, left: 198, size: 10 },
-  { top: 162, left: 4, size: 10 },
-  { top: 178, left: 208, size: 12 },
-] as const;
-
-function HeroScene({ stage, tokens }: { stage: number; tokens: ReturnType<typeof useTheme>["tokens"] }) {
-  return (
-    <View style={{ alignItems: "center" }}>
-      <View style={{ width: SCENE_SIZE, height: SCENE_SIZE + 40 }}>
-        {SPARKLES.map((s, i) => (
-          <Text
-            key={i}
-            style={{ position: "absolute", top: s.top, left: s.left, fontSize: s.size, color: tokens.border, fontWeight: "700" }}
-          >
-            +
-          </Text>
-        ))}
-        <Svg width={SCENE_SIZE} height={SCENE_SIZE} style={{ position: "absolute", zIndex: 0 }}>
-          {MEMBERS.map((m) => (
-            <FlowLine key={m.name} angle={m.angle} tokens={tokens} active={stage === 0} delay={MEMBERS.indexOf(m) * 180} />
-          ))}
-        </Svg>
-        <PoolCore tokens={tokens} stage={stage} />
-        {MEMBERS.map((m) => (
-          <MemberNode key={m.name} member={m} tokens={tokens} stage={stage} isRecipient={m.name === RECIPIENT.name} />
-        ))}
-      </View>
-      <View style={{ width: "100%", paddingHorizontal: 8, marginTop: -4 }}>
-        <PayoutCard tokens={tokens} stage={stage} />
-      </View>
-    </View>
-  );
-}
-
-function PaginationDots({ stageValue, tokens }: { stageValue: SharedValue<number>; tokens: { primary: string } }) {
-  return (
-    <View style={{ flexDirection: "row", justifyContent: "center", gap: 6, marginTop: 10 }}>
-      {Array.from({ length: STAGE_COUNT }).map((_, i) => {
-        const dotStyle = useAnimatedStyle(() => {
-          const width = interpolate(stageValue.value, [i - 1, i, i + 1], [8, 22, 8], Extrapolation.CLAMP);
-          const opacity = interpolate(stageValue.value, [i - 1, i, i + 1], [0.4, 1, 0.4], Extrapolation.CLAMP);
-          return { width, opacity };
-        });
-        return (
-          <Animated.View
-            key={i}
-            style={[{ height: 8, borderRadius: 4, backgroundColor: tokens.primary }, dotStyle]}
-          />
-        );
-      })}
     </View>
   );
 }
 
 export function GroupPoolHero() {
-  const { tokens } = useTheme();
-  const [stage, setStage] = useState(0);
-  const stageValue = useSharedValue(0);
+  const opacity = useSharedValue(0);
 
-  // Auto-advancing beats, driven by a timer rather than a scroll gesture —
-  // the reference shows a plain (non-interactive) dot row under the payout
-  // card, with no swipeable caption strip to drive it.
   useEffect(() => {
-    let current = 0;
-    const id = setInterval(() => {
-      current = (current + 1) % STAGE_COUNT;
-      stageValue.value = withTiming(current, { duration: 420, easing: Easing.out(Easing.cubic) });
-      setStage(current);
-    }, STAGE_DURATION);
-    return () => clearInterval(id);
-  }, [stageValue]);
+    opacity.value = withTiming(1, { duration: 520, easing: Easing.out(Easing.cubic) });
+  }, [opacity]);
+
+  const style = useAnimatedStyle(() => ({ opacity: opacity.value }));
 
   return (
-    <View>
-      <HeroScene stage={stage} tokens={tokens} />
-      <PaginationDots stageValue={stageValue} tokens={tokens} />
-    </View>
+    <Animated.View style={style}>
+      <IllustrationScene />
+      <View style={{ paddingHorizontal: 20, paddingTop: 16 }}>
+        <PayoutCard />
+      </View>
+    </Animated.View>
   );
 }

@@ -12,6 +12,14 @@
 // deterministic domain, the allowlisted finding type, and entity/finding ids.
 // The model's narrative, recommendedAction, findingType and evidence never
 // enter an event payload, and so can never reach a notification channel.
+//
+// D1 (AI Finding Delivery): even the narrow ai_finding_critical path above
+// is currently disabled by default (AI_EXTERNAL_ESCALATION_ENABLED=false,
+// see externalAiEscalationEnabled() below) — for the current CHiUBA stage,
+// AI findings are delivered to the Operational Dashboard only, never to an
+// external channel. AI-01 (ai_finding_created) is unaffected and always
+// fires — it is Internal-classified and never reaches a notification
+// channel regardless of this flag.
 
 import { randomUUID } from "crypto";
 import { alertOpsAdmins } from "../opsAlerts";
@@ -41,6 +49,23 @@ export function shouldPageAdmins(finding: Pick<AiFindingRow, "domain" | "finding
     finding.severity === "critical" &&
     (CRITICAL_ESCALATION_FINDING_TYPES[finding.domain] ?? []).includes(finding.finding_type)
   );
+}
+
+// ── D1 — AI Finding Delivery ─────────────────────────────────────────────────
+// Reversible kill switch for AI-specific EXTERNAL escalation (push/SMS/
+// WhatsApp), independent of shouldPageAdmins() above. shouldPageAdmins()
+// still decides WHETHER a finding is critical-worthy (F2's deterministic
+// gate, unchanged); this decides whether that verdict is additionally
+// delivered outside the dashboard right now. Read fresh on every call
+// (never cached at module load, unlike aiProvider.ts's provider singleton),
+// so it can be flipped by an ops restart alone, no code change. Default
+// "false": the current CHiUBA product decision is that AI findings are
+// dashboard-only — every finding, at every severity, is always fully
+// visible via GET /admin/ai-findings regardless of this flag. This affects
+// ONLY the ai_finding_critical fan-out below — RT-07/RT-08 and every other
+// notification already in the platform are untouched.
+export function externalAiEscalationEnabled(): boolean {
+  return process.env.AI_EXTERNAL_ESCALATION_ENABLED === "true";
 }
 
 // Called once, right after a finding is durably persisted (createFinding()
@@ -98,6 +123,19 @@ export async function alertOnAiFinding(finding: AiFindingRow): Promise<void> {
   await recordFindingCreated(finding);
 
   if (!shouldPageAdmins(finding)) return;
+
+  // D1 — dashboard-only delivery for the current CHiUBA stage. The finding
+  // is already fully visible in the Operational Dashboard's AI Findings
+  // queue (independent of this event path, see aiFindings.ts's getFindings()/
+  // getFindingById()) with its real severity/status; only the additional
+  // SMS/WhatsApp/push fan-out is suppressed here, reversibly.
+  if (!externalAiEscalationEnabled()) {
+    console.log(
+      `[AI_ESCALATION] Critical finding ${finding.id} (${finding.domain}/${finding.finding_type}) — ` +
+      `external escalation disabled (AI_EXTERNAL_ESCALATION_ENABLED=false); dashboard-only for now.`
+    );
+    return;
+  }
 
   await alertOpsAdmins("ai_finding_critical", {
     domain: finding.domain,

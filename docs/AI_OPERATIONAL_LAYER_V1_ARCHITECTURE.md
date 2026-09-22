@@ -1,6 +1,6 @@
 # CHiUBA AI Operational Layer V1 — Architecture Specification
 
-**Status: IMPLEMENTED (2026-09-21) — COMPLETE for the observer-only, mock-provider production architecture. The real Anthropic (Claude) provider is OFF.** This document began as the pre-implementation design spec ("architecture/design only, no code"); its body is preserved below as the design record. **Where the body and the "As-built status" section directly below disagree, the as-built section and the code win** — each place the build differs is also flagged inline with a `> **As built:**` note. Open items are tracked in `docs/KNOWN_TECHNICAL_DEBT.md` → "AI Operational Layer V1" (F7, F8, AI-D1 – AI-D4 are tracked debt; **F9 is a HIGH-PRIORITY gate before the real provider**). Builds directly on, and assumes complete, the 5 pre-AI tasks in `docs/AI_OPERATIONAL_LAYER_PRE_AI_TASKS.md` (all 5 implemented).
+**Status: IMPLEMENTED (2026-09-21) — COMPLETE for the observer-only, mock-provider production architecture. The real Anthropic (Claude) provider is OFF.** This document began as the pre-implementation design spec ("architecture/design only, no code"); its body is preserved below as the design record. **Where the body and the "As-built status" section directly below disagree, the as-built section and the code win** — each place the build differs is also flagged inline with a `> **As built:**` note. Open items are tracked in `docs/KNOWN_TECHNICAL_DEBT.md` → "AI Operational Layer V1" (D1 resolved 2026-09-22 — AI findings are dashboard-only by default; F7, F8, AI-D2 – AI-D4 remain tracked debt; **F9 is a HIGH-PRIORITY gate before the real provider**). Builds directly on, and assumes complete, the 5 pre-AI tasks in `docs/AI_OPERATIONAL_LAYER_PRE_AI_TASKS.md` (all 5 implemented).
 
 ---
 
@@ -15,13 +15,14 @@
 | AI layer: provider abstraction (mock default), 4 domain modules, deterministic validator, findings store, escalation, event consumer, 3 scheduled jobs | Done — runs on the mock provider |
 | Ops Dashboard: AI Findings list + detail, Overview tile | Done |
 | 2026-09-21 safety-boundary audit — F1–F6 | **FIXED** |
-| F7, F8, AI-D1 – AI-D4 | **Tracked technical debt** (`docs/KNOWN_TECHNICAL_DEBT.md`) |
+| D1 (2026-09-22) | **RESOLVED** — dashboard-only AI finding delivery, `AI_EXTERNAL_ESCALATION_ENABLED` defaults `false` |
+| F7, F8, AI-D2 – AI-D4 | **Tracked technical debt** (`docs/KNOWN_TECHNICAL_DEBT.md`) |
 | F9 (evidence privacy + prompt injection) | **HIGH PRIORITY — GATE before the real provider** |
 | Real Anthropic provider | **OFF** (`AI_MOCK_MODE` defaults `true`; real provider needs `AI_MOCK_MODE=false` *and* `ANTHROPIC_API_KEY`; `validateEnv()` refuses to boot on the former without the latter) |
 
 **Components as built** (`backend/src/lib/ai/`): `aiProvider.ts` (provider abstraction, Mock + Claude, selection), `aiValidation.ts` (output validator + `boundSeverity`), `aiFindings.ts` (findings/run store, `AI_FINDING_TYPES`, `verifyEvidenceResolves`, dedup helpers, human transitions), `aiEscalation.ts` (AI-01/AI-03 events, paging gate), `aiEventConsumer.ts`, and the four domain modules `reconciliationIntelligence.ts`, `trustIntelligence.ts`, `securityIntelligence.ts`, `fraudAmlIntelligence.ts`. Wired only from `scheduler.ts` (3 jobs) and `routes/admin.ts` (7 routes); no money-movement, wallet, group, auth or middleware file imports the AI layer.
 
-**Write surface, precisely.** The layer's own database writes are exactly two tables: `ai_findings` and `ai_investigation_runs`. Beyond those: (a) its own `ai_finding_created` / `ai_analysis_failed` records in `events`; (b) for a deterministically-critical finding, the `ai_finding_critical` page fanned out by `alertOpsAdmins()` through the existing notification pipeline; (c) `admin_actions` via `logAdminAction()` when a *human* acts on a finding. It has no path to the ledger, transactions, Trust Engine, fraud/AML/STR state, accounts, permissions, RLS or auth, and nothing it produces can be executed (`recommended_action` is display-only and read by no backend code).
+**Write surface, precisely.** The layer's own database writes are exactly two tables: `ai_findings` and `ai_investigation_runs`. Beyond those: (a) its own `ai_finding_created` / `ai_analysis_failed` records in `events`, always; (b) for a deterministically-critical finding, the `ai_finding_critical` page fanned out by `alertOpsAdmins()` through the existing notification pipeline — **only when `AI_EXTERNAL_ESCALATION_ENABLED=true` (default `false` as of D1, 2026-09-22); dashboard-only otherwise**; (c) `admin_actions` via `logAdminAction()` when a *human* acts on a finding. It has no path to the ledger, transactions, Trust Engine, fraud/AML/STR state, accounts, permissions, RLS or auth, and nothing it produces can be executed (`recommended_action` is display-only and read by no backend code).
 
 **Deterministic boundaries enforced outside the model (added by the audit remediation):**
 - **Finding type** is the trigger, from the closed `AI_FINDING_TYPES` allowlist; the model's own `findingType` is ignored (F1, F3).
@@ -31,7 +32,7 @@
 - **De-duplication** keys on deterministic identifiers only (F3).
 - **Failure events** use a fresh UUID aggregate, never an entity's hash chain (F6).
 
-**Reading this document:** §1–§20 below are the original design. Sections with an `As built` note differ from the implementation; the differences that matter operationally are tracked as debt (AI-D1 – AI-D4) rather than left implicit.
+**Reading this document:** §1–§20 below are the original design. Sections with an `As built` note differ from the implementation; the differences that matter operationally are tracked as debt (D1 resolved 2026-09-22; AI-D2 – AI-D4 open) rather than left implicit.
 
 ---
 
@@ -320,7 +321,7 @@ New canonical event types needed (added the same way RT-07/RT-08 were — new `E
 **The AI's own consumer (`aiEventConsumer.ts`) is a second, independent subscriber to the same `events` table `eventProcessor.ts` already reads** — it advances its own cursor/watermark, never marks an event processed on `eventProcessor.ts`'s behalf, and a failure in one consumer can never block or delay the other. This mirrors the existing precedent that `events` already has more than one real downstream consumer in spirit (notifications today; System Intelligence's `ingestSystemEvent` call sites are a parallel, independent path from the same underlying occurrences).
 
 
-> **As built:** (1) `ai_finding_critical` fans out to **every** active `admin_users` row, not only holders of `review_ai_findings`, exactly like RT-07/RT-08 (AI-D1). (2) The consumer has no cursor/watermark: it looks back a fixed 15 minutes, capped at 200 events; the durable "already handled" record is `ai_investigation_runs.trigger_event_id`, so events missed during a >15-minute outage are not investigated and a failed run is not retried (AI-D2). (3) `ai_analysis_failed` uses a fresh UUID as its aggregate with the entity in the payload; `ai_finding_created` uses the finding's own id (F6). (4) Fraud/AML has no event trigger and is swept daily.
+> **As built:** (1) `ai_finding_critical` fans out to **every** active `admin_users` row, not only holders of `review_ai_findings`, exactly like RT-07/RT-08 — but as of D1 (2026-09-22, `AI_EXTERNAL_ESCALATION_ENABLED` default `false`), this fan-out is dashboard-only and does not fire at all unless explicitly re-enabled; the every-admin scoping question is a residual noted in D1's `KNOWN_TECHNICAL_DEBT.md` entry for if that ever changes. (2) The consumer has no cursor/watermark: it looks back a fixed 15 minutes, capped at 200 events; the durable "already handled" record is `ai_investigation_runs.trigger_event_id`, so events missed during a >15-minute outage are not investigated and a failed run is not retried (AI-D2). (3) `ai_analysis_failed` uses a fresh UUID as its aggregate with the entity in the payload; `ai_finding_created` uses the finding's own id (F6). (4) Fraud/AML has no event trigger and is swept daily.
 
 ---
 
@@ -369,7 +370,7 @@ Identical mechanism to pre-AI Task 1, extended rather than duplicated: `ai_findi
 **Escalation is additive, never a substitute** for the underlying deterministic system's own alerting: a critical reconciliation mismatch still fires its own `reconciliation_critical_finding` alert (Task 1) regardless of whether the AI's analysis of it also later fires `ai_finding_critical` — two related but independently-delivered notifications, not one replacing the other. This is a deliberate redundancy: if the AI layer is ever disabled entirely, every existing alert path continues to function exactly as it does today.
 
 
-> **As built:** the page goes to every active admin (AI-D1), and only for a finding that is `critical` **and** whose (domain, type) is on the fixed paging table (`CRITICAL_ESCALATION_FINDING_TYPES`). Trust and Security findings never page. A model cannot raise a non-critical trigger to `critical` (F2).
+> **As built:** the page goes to every active admin, and only for a finding that is `critical` **and** whose (domain, type) is on the fixed paging table (`CRITICAL_ESCALATION_FINDING_TYPES`) — and, as of D1 (2026-09-22), only when `AI_EXTERNAL_ESCALATION_ENABLED=true` is explicitly set; it defaults to `false`, so today no finding pages anyone externally regardless of severity, and every finding is visible in the AI Findings dashboard either way. Trust and Security findings never page. A model cannot raise a non-critical trigger to `critical` (F2).
 
 ---
 

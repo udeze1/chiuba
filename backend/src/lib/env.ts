@@ -21,6 +21,17 @@ const OPTIONAL_WITH_DEFAULTS: Record<string, string> = {
   // explicitly-authorized rollout step (architecture doc Section 16, Phase
   // 7) — not a launch requirement.
   AI_MOCK_MODE:      "true",
+  // AI Operational Layer V1, D1 (AI Finding Delivery) — dashboard-only by
+  // default, per the current product decision. The AI Findings queue
+  // (GET /admin/ai-findings, independent of the events/notification
+  // pipeline) is always live and unaffected by this flag. This flag
+  // controls ONLY whether a deterministically-critical AI finding
+  // (aiEscalation.ts's shouldPageAdmins()) additionally triggers the
+  // existing opsAlerts.ts push->sms->whatsapp fan-out RT-07/RT-08 already
+  // use. Off by default; flip to "true" to restore external paging once
+  // that product decision changes — no other code change needed. Does not
+  // affect RT-07/RT-08 or any other notification in the platform.
+  AI_EXTERNAL_ESCALATION_ENABLED: "false",
 };
 
 // Production-only requirements (enforced when NODE_ENV=production)

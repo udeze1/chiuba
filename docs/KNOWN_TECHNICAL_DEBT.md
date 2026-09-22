@@ -160,6 +160,46 @@ path to a real diagnosis.
 
 ---
 
+## Notifications
+
+### [ ] GS-32 (leadership changed) never receives its `new_leader_name` variable
+
+- **Where:** `backend/src/lib/notificationEventMapping.ts`, the
+  `case "group_leadership_changed"` branch — supplies only `group_name`.
+  The template it renders (`notificationTemplates.ts`, `GS-32`: *"{new_leader_name}
+  is now leading {group_name}. The group continues, steady as ever."*)
+  declares `new_leader_name` as a required variable.
+- **What:** Every real `group_leadership_changed` event (organic leadership
+  transfer, automatic succession after a leader is removed for defaulting,
+  or a migrated group's own leadership changing) fans this out to every
+  active member — and every one of those real notifications renders with
+  `new_leader_name` unfilled. Confirmed live: `[notification] Missing
+  template variable "new_leader_name"` fires repeatedly and reliably
+  whenever this path runs for real.
+- **Found:** 2026-08-16, incidentally, during the CHiUBA Test-Data Cleanup
+  & Performance pass — a fresh regression run of `tests/migration/notifications.test.ts`
+  surfaced the warning via a real `leader-succession`-adjacent event fired
+  during that same test session (the warning is emitted by the real
+  template-rendering path, not by anything migration-specific).
+- **Real-world impact:** Every real member of every group that has ever
+  had its leadership change organically sees a broken/blank name in a
+  real, live, user-facing notification. Purely cosmetic (no financial or
+  security exposure — the notification still sends, just with a gap where
+  the new leader's name belongs) but a real, confirmed, currently-live
+  defect, not merely theoretical.
+- **Why not fixed yet:** Out of scope for the pass that found it (a
+  dedicated test-data/performance pass, explicitly instructed not to
+  silently fix unrelated technical debt discovered along the way) and
+  touching notification semantics requires its own explicit
+  authorization per the same pass's constraints.
+- **What would close it:** Pass the new leader's real display name through
+  at the `emitEvent()` call site for `group_leadership_changed` (need to
+  find and confirm that call site's own access to the new leader's
+  profile — not yet traced) and add it to the mapping's `templateVariables`
+  alongside `group_name`.
+
+---
+
 ## Group Savings & Emergency Fund
 
 ### [x] Resolved (2026-08-16) — Leader removal can leave a group with no leader
@@ -512,24 +552,6 @@ place to scan, not a partial one.
 - **Why not fixed yet:** External dependency — waiting on VFD, not
   something this team can close unilaterally.
 
----
-
-## Deliberately deferred features (pointer only — see their own docs)
-
-Not technical debt in the sense above (nothing is broken or half-built) —
-whole product features intentionally not started. Kept here as a pointer
-so this file is genuinely comprehensive, not duplicated in full:
-
-- **Cashback (RW-06)** and **Personal Savings Goals (RW-01/02/03)** —
-  deferred by explicit product-scope decision. See `docs/WHAT_NOT_DONE_YET.md`.
-- **Invitation Network** and **Emergency Loan** — both fully deferred,
-  gated behind real product/legal decisions (Emergency Loan specifically
-  behind FCCPC licensing). See `docs/post-launch/invitation-network-and-emergency-loans.md`.
-- **Paid Early Access** — infrastructure exists, disabled via
-  `ENABLE_PAID_EARLY_ACCESS`. See `docs/post-launch/paid-early-access.md`.
-- **Member-to-member group invitations** (as opposed to the leader-only
-  invite and the public join-request workflow, both of which are live) —
-  flagged off via `ENABLE_GROUP_INVITATIONS`. See `docs/PHASE_TWO_IMPLEMENTATION.md`.
 ### [ ] AI Operational Layer V1 — open items and the real-provider gate (pointer)
 - **Where:** the "AI Operational Layer V1" section below (F7, F8, AI-D1 – AI-D4
   are tracked debt; **F9 is a HIGH-PRIORITY gate**).
@@ -565,12 +587,16 @@ or authentication, and cannot execute anything it produces
 | Class | Items | Meaning |
 |---|---|---|
 | **FIXED** | F1–F6 | Closed 2026-09-21, tested, live-verified. Recorded below for history. |
-| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D1 – AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
+| **RESOLVED** | D1 (in progress — D2–D4 not yet started) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. |
+| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2 – AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
 | **GATE before real Anthropic calls** | **F9** (+ the explicit enablement decision) | **HIGH PRIORITY. MUST be resolved before `AI_MOCK_MODE=false` is ever set.** |
 
 Origin of the F-numbers: the 2026-09-21 safety-boundary audit of the AI layer
-(F1–F9). "AI-D" items were found while reconciling the AI documentation
-against the actual code when V1 was finalized the same day.
+(F1–F9). Origin of the AI-D numbers: found the same day while reconciling the
+AI documentation against the actual code when V1 was finalized. "D1"–"D4" in
+this file and in commit messages from 2026-09-22 onward are the user's own
+shorthand for resolving AI-D1–AI-D4 in that same order — same items, not a
+new numbering scheme.
 
 ### Fixed
 
@@ -655,17 +681,55 @@ against the actual code when V1 was finalized the same day.
   `(entity_type, entity_id, finding_type)` so dedup is enforced by the
   database; rate-limit + UUID-validate the explain route.
 
-### [ ] AI-D1 — `ai_finding_critical` pages every active admin, not only `review_ai_findings` holders
-- **Priority:** Low–Medium.
-- **Production impact:** the design (architecture doc §7/§10) said the page goes
-  to admins holding `review_ai_findings`. As built, `alertOpsAdmins()` fans out
-  to every `is_active` `admin_users` row (25 today), exactly as RT-07/RT-08 do,
-  so an admin without the permission can be paged about a finding they cannot
-  open (403). Alert volume scales with admin count. Only deterministically
-  critical findings page (F2), so frequency is bounded.
-- **Where:** `backend/src/lib/opsAlerts.ts` (shared with frozen RT-07/RT-08).
-- **What would close it:** a permission-aware recipient filter — touches the
-  notification recipient model, so it needs explicit authorization.
+### [x] Resolved (2026-09-22) — AI-D1 (D1 — AI Finding Delivery): AI findings are dashboard-only; external paging is an explicit, reversible opt-in
+- **Original issue:** the design (architecture doc §7/§10) said a critical
+  finding's page goes to admins holding `review_ai_findings`. As built,
+  `alertOpsAdmins()` fanned it out to every `is_active` `admin_users` row (25
+  at the time), exactly as RT-07/RT-08 do, so an admin without the permission
+  could be paged about a finding they couldn't open (403).
+- **Product decision (2026-09-22):** rather than build permission-aware
+  recipient filtering into `opsAlerts.ts` right now, the decision for this
+  stage of CHiUBA is that AI findings are delivered to the Operational
+  Dashboard only — no SMS/WhatsApp/push for any AI finding, regardless of
+  severity, until that decision changes.
+- **Fix:** a new env flag, `AI_EXTERNAL_ESCALATION_ENABLED` (`env.ts`,
+  default `"false"`), read fresh on every call (not cached at module load) by
+  a new `externalAiEscalationEnabled()` in `aiEscalation.ts`. `alertOnAiFinding()`
+  now checks it after `shouldPageAdmins()` (F2's unchanged deterministic
+  gate): only when both are true does the existing `alertOpsAdmins("ai_finding_critical", …)`
+  call fire. AI-01 (`ai_finding_created`) is unaffected and always fires — it
+  was already Internal-classified and never reached a channel.
+- **What this does not touch:** `opsAlerts.ts`, `eventRegistry.ts`,
+  `notificationTemplates.ts`, `notificationEventMapping.ts`, RT-07/RT-08, or
+  any other notification in the platform — all unchanged, all still wired,
+  ready for the day this flag flips back on.
+- **Confirmed (§1, requirement of the D1 work item):** dashboard delivery was
+  already fully independent of the event/notification pipeline before this
+  fix — `GET /admin/ai-findings` and `GET /admin/ai-findings/:id`
+  (`aiFindings.ts`'s `getFindings()`/`getFindingById()`) read the `ai_findings`
+  table directly and were never affected by `alertOnAiFinding()` either way.
+  Confirmed live (read-only): 9 of 25 active admins hold a role
+  (`Superadmin`, `{"*": true}`) that can already see the AI Findings queue;
+  no code change was needed for that.
+- **Tests:** `backend/tests/ai/aiRemediation.test.ts`, new "D1" describe block
+  (6 tests: default-off, explicit `"false"`, explicit `"true"` restores
+  paging, the flag never bypasses F2's gate, dashboard visibility survives
+  with escalation off, and `externalAiEscalationEnabled()`'s own string
+  parsing) plus 3 existing F1–F3 tests updated to opt in explicitly where
+  their own intent was escalation-payload content or dedup, not delivery
+  policy. Mutation-tested (removing the gate fails 4 tests). 79/79 AI +
+  event-mapping tests pass; both typechecks clean.
+- **Live verification (read-only):** confirmed the real `backend/.env` has no
+  override, so `externalAiEscalationEnabled()` evaluates `false` in the real
+  running process; confirmed the real dashboard read functions still return
+  all 4 existing findings (including the one `critical` fraud finding) with
+  correct severity/status.
+- **Residual, for if this flag is ever flipped back to `"true"`:** the
+  original design gap (every active admin, not only `review_ai_findings`
+  holders) still exists in `opsAlerts.ts` and was not fixed — flipping the
+  flag on restores exactly the pre-D1 fan-out behavior. Revisit
+  permission-aware recipient filtering at that time, not before.
+- **Where:** `backend/src/lib/env.ts`, `backend/src/lib/ai/aiEscalation.ts`.
 
 ### [ ] AI-D2 — Event consumer has no durable cursor; Fraud/AML detection is daily
 - **Priority:** Medium.
@@ -774,3 +838,21 @@ against the actual code when V1 was finalized the same day.
      Superadmin-only first, monitor `ai_investigation_runs`).
   Until then the layer stays observer-only on the mock provider.
 
+---
+
+## Deliberately deferred features (pointer only — see their own docs)
+
+Not technical debt in the sense above (nothing is broken or half-built) —
+whole product features intentionally not started. Kept here as a pointer
+so this file is genuinely comprehensive, not duplicated in full:
+
+- **Cashback (RW-06)** and **Personal Savings Goals (RW-01/02/03)** —
+  deferred by explicit product-scope decision. See `docs/WHAT_NOT_DONE_YET.md`.
+- **Invitation Network** and **Emergency Loan** — both fully deferred,
+  gated behind real product/legal decisions (Emergency Loan specifically
+  behind FCCPC licensing). See `docs/post-launch/invitation-network-and-emergency-loans.md`.
+- **Paid Early Access** — infrastructure exists, disabled via
+  `ENABLE_PAID_EARLY_ACCESS`. See `docs/post-launch/paid-early-access.md`.
+- **Member-to-member group invitations** (as opposed to the leader-only
+  invite and the public join-request workflow, both of which are live) —
+  flagged off via `ENABLE_GROUP_INVITATIONS`. See `docs/PHASE_TWO_IMPLEMENTATION.md`.

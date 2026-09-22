@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 
 // AI Operational Layer V1 — safety-audit remediation (F1–F6). Unlike the
 // notification suite (live integration against Supabase), this file runs the
@@ -117,7 +117,8 @@ import {
   createFinding, verifyEvidenceResolves, hasFindingCitingEvidence, hasOpenFindingOfType,
   AiPolicyViolationError, AI_FINDING_TYPES, type AiFindingRow,
 } from "../../src/lib/ai/aiFindings";
-import { alertOnAiFinding, recordAnalysisFailed, shouldPageAdmins, CRITICAL_ESCALATION_FINDING_TYPES } from "../../src/lib/ai/aiEscalation";
+import { alertOnAiFinding, recordAnalysisFailed, shouldPageAdmins, externalAiEscalationEnabled, CRITICAL_ESCALATION_FINDING_TYPES } from "../../src/lib/ai/aiEscalation";
+import { getFindings } from "../../src/lib/ai/aiFindings";
 import { investigateReconciliationCriticalFinding, investigateTreasuryLiquidityCritical } from "../../src/lib/ai/reconciliationIntelligence";
 import { investigateTrustFinding } from "../../src/lib/ai/trustIntelligence";
 import { runFraudAmlSweep } from "../../src/lib/ai/fraudAmlIntelligence";
@@ -175,7 +176,30 @@ function hostileProvider() {
   }));
 }
 
-beforeEach(() => h.reset());
+// D1 — AI_EXTERNAL_ESCALATION_ENABLED isolation. Deleted before every test so
+// the default (dashboard-only) behavior is what every test not opting in
+// actually exercises, and restored to whatever it was before this file ran
+// afterwards, so this suite can never leak state into another.
+const ORIGINAL_ESCALATION_FLAG = process.env.AI_EXTERNAL_ESCALATION_ENABLED;
+beforeEach(() => {
+  h.reset();
+  delete process.env.AI_EXTERNAL_ESCALATION_ENABLED;
+});
+afterEach(() => {
+  if (ORIGINAL_ESCALATION_FLAG === undefined) delete process.env.AI_EXTERNAL_ESCALATION_ENABLED;
+  else process.env.AI_EXTERNAL_ESCALATION_ENABLED = ORIGINAL_ESCALATION_FLAG;
+});
+
+// Shared by F2 and the D1 block below — a fully-formed critical, allowlisted
+// finding row, exactly what createFinding() would have just persisted.
+function criticalFinding(over: Partial<AiFindingRow> = {}): AiFindingRow {
+  return {
+    id: "f-1", org_id: "o", domain: "reconciliation", finding_type: "critical_mismatch_pattern", severity: "critical",
+    entity_type: "reconciliation_run", entity_id: "run-1", evidence: [], narrative: "n", recommended_action: null,
+    model_version: null, prompt_version: null, status: "open", related_event_id: null, created_at: "t",
+    acknowledged_by: null, acknowledged_at: null, resolved_by: null, resolved_at: null, resolution_notes: null, ...over,
+  };
+}
 
 // ── F1 ───────────────────────────────────────────────────────────────────────
 describe("F1 — finding type is deterministic, never model-controlled", () => {
@@ -215,6 +239,7 @@ describe("F1 — finding type is deterministic, never model-controlled", () => {
   });
 
   it("end to end: a hostile provider's text never reaches the escalation payload", async () => {
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "true"; // D1: this test is about payload content, not delivery policy
     hostileProvider();
     seed("reconciliation_runs", { id: "run-1", run_type: "full" });
     seed("reconciliation_mismatches", { id: "mm-1" });
@@ -236,12 +261,7 @@ describe("F1 — finding type is deterministic, never model-controlled", () => {
 
 // ── F2 ───────────────────────────────────────────────────────────────────────
 describe("F2 — the model cannot decide on its own to page admins", () => {
-  const finding = (over: Partial<AiFindingRow>): AiFindingRow => ({
-    id: "f-1", org_id: "o", domain: "reconciliation", finding_type: "critical_mismatch_pattern", severity: "critical",
-    entity_type: "reconciliation_run", entity_id: "run-1", evidence: [], narrative: "n", recommended_action: null,
-    model_version: null, prompt_version: null, status: "open", related_event_id: null, created_at: "t",
-    acknowledged_by: null, acknowledged_at: null, resolved_by: null, resolved_at: null, resolution_notes: null, ...over,
-  });
+  const finding = criticalFinding;
 
   it("pages only a persisted 'critical' whose (domain, type) is on the fixed paging table", () => {
     expect(shouldPageAdmins(finding({}))).toBe(true);
@@ -256,6 +276,7 @@ describe("F2 — the model cannot decide on its own to page admins", () => {
   });
 
   it("a model demanding 'critical' on a non-critical trigger is stored as 'high' and pages nobody", async () => {
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "true"; // D1: proving F2's gate, not D1's — isolate the two
     hostileProvider();
     seed("fraud_flags", { id: "ff-1", user_id: "u-1", status: "open", flag_type: "velocity", severity: 3, metadata: {}, created_at: "t" });
 
@@ -266,7 +287,8 @@ describe("F2 — the model cannot decide on its own to page admins", () => {
     expect(h.alerts).toHaveLength(0);
   });
 
-  it("a genuinely critical trigger (severity>=4 fraud flag) still pages, exactly once", async () => {
+  it("a genuinely critical trigger (severity>=4 fraud flag) still pages, exactly once, when D1's external-escalation flag is on", async () => {
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "true";
     hostileProvider();
     seed("fraud_flags", { id: "ff-2", user_id: "u-2", status: "open", flag_type: "velocity", severity: 4, metadata: {}, created_at: "t" });
 
@@ -285,9 +307,69 @@ describe("F2 — the model cannot decide on its own to page admins", () => {
   });
 });
 
+// ── D1 ───────────────────────────────────────────────────────────────────────
+describe("D1 — AI findings are dashboard-only by default; external escalation is an explicit, reversible opt-in", () => {
+  it("externalAiEscalationEnabled() defaults to false, and is true only for the exact string \"true\"", () => {
+    delete process.env.AI_EXTERNAL_ESCALATION_ENABLED;
+    expect(externalAiEscalationEnabled()).toBe(false);
+    for (const v of ["false", "TRUE", "1", "yes", ""]) {
+      process.env.AI_EXTERNAL_ESCALATION_ENABLED = v;
+      expect(externalAiEscalationEnabled()).toBe(false);
+    }
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "true";
+    expect(externalAiEscalationEnabled()).toBe(true);
+  });
+
+  it("default (flag unset): a critical, allowlisted finding never calls alertOpsAdmins, but AI-01 still fires", async () => {
+    await alertOnAiFinding(criticalFinding());
+    expect(h.alerts).toHaveLength(0);
+    expect(h.emitted.map(e => e.eventType)).toEqual(["ai_finding_created"]);
+  });
+
+  it("explicit \"false\" behaves identically to unset", async () => {
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "false";
+    await alertOnAiFinding(criticalFinding());
+    expect(h.alerts).toHaveLength(0);
+  });
+
+  it("explicit \"true\" restores external paging for the exact same finding — the mechanism is intact, only gated", async () => {
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "true";
+    await alertOnAiFinding(criticalFinding());
+    expect(h.alerts).toHaveLength(1);
+    expect(h.alerts[0].eventType).toBe("ai_finding_critical");
+  });
+
+  it("the flag never bypasses F2's deterministic paging gate — a non-critical finding still never pages, flag on or off", async () => {
+    for (const flag of [undefined, "false", "true"]) {
+      h.reset();
+      if (flag === undefined) delete process.env.AI_EXTERNAL_ESCALATION_ENABLED;
+      else process.env.AI_EXTERNAL_ESCALATION_ENABLED = flag;
+      await alertOnAiFinding(criticalFinding({ severity: "high" }));
+      await alertOnAiFinding(criticalFinding({ domain: "trust", finding_type: "score_explanation", severity: "critical" }));
+      expect(h.alerts).toHaveLength(0);
+    }
+  });
+
+  it("dashboard-only delivery still means fully visible: a critical finding created end to end is readable via the same getFindings() the dashboard route calls, evidence and severity intact", async () => {
+    hostileProvider();
+    seed("fraud_flags", { id: "ff-d1", user_id: "u-d1", status: "open", flag_type: "velocity", severity: 4, metadata: {}, created_at: "t" });
+
+    await runFraudAmlSweep();
+
+    expect(h.alerts).toHaveLength(0); // default: dashboard-only
+    const findings = await getFindings({ domain: "fraud_aml" });
+    const stored = findings.find(f => f.entity_id === "ff-d1");
+    expect(stored).toBeTruthy();
+    expect(stored?.severity).toBe("critical");
+    expect(stored?.status).toBe("open");
+    expect(stored?.evidence).toContainEqual({ table: "fraud_flags", id: "ff-d1" });
+  });
+});
+
 // ── F3 ───────────────────────────────────────────────────────────────────────
 describe("F3 — de-duplication rests on deterministic identifiers", () => {
   it("a provider that names its own finding type can no longer defeat the reconciliation dedup guard", async () => {
+    process.env.AI_EXTERNAL_ESCALATION_ENABLED = "true"; // D1: this test is about dedup, not delivery policy
     hostileProvider(); // returns a different findingType every time it would matter
     seed("reconciliation_runs", { id: "run-1" });
     seed("reconciliation_mismatches", { id: "mm-1" });
@@ -515,7 +597,10 @@ describe("observer-only boundary is intact after remediation", () => {
     // every insert/update the layer performed landed in one of its own two tables
     expect(h.writes.length).toBeGreaterThan(0);
     expect(new Set(h.writes.map(w => w.table))).toEqual(new Set(["ai_findings", "ai_investigation_runs"]));
-    // the only events emitted directly are AI-01 records; the one page went through the (stubbed) alertOpsAdmins
+    // the only events emitted directly are AI-01 records — the finding here is
+    // deterministically critical (severity 5), but D1's default flag keeps it
+    // dashboard-only: no alertOpsAdmins call at all, not even the stubbed one.
     expect(new Set(h.emitted.map(e => e.eventType))).toEqual(new Set(["ai_finding_created"]));
+    expect(h.alerts).toHaveLength(0);
   });
 });

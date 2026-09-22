@@ -587,8 +587,8 @@ or authentication, and cannot execute anything it produces
 | Class | Items | Meaning |
 |---|---|---|
 | **FIXED** | F1–F6 | Closed 2026-09-21, tested, live-verified. Recorded below for history. |
-| **RESOLVED** | D1, D2 (in progress — D3–D4 not yet started) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. |
-| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2's Fraud/AML residual, AI-D3, AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
+| **RESOLVED** | D1, D2, D3 (in progress — D4 not yet started) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. |
+| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2's Fraud/AML residual, AI-D3's cross-link/Trust-UI residual, AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
 | **GATE before real Anthropic calls** | **F9** (+ the explicit enablement decision) | **HIGH PRIORITY. MUST be resolved before `AI_MOCK_MODE=false` is ever set.** |
 
 Origin of the F-numbers: the 2026-09-21 safety-boundary audit of the AI layer
@@ -815,18 +815,83 @@ new numbering scheme.
   cron cadence, a much smaller, no-schema-change option if lower latency is
   wanted without a new event type.
 
-### [ ] AI-D3 — Dashboard shows evidence as static text and has no cross-links
+### [x] Resolved (2026-09-22) — AI-D3, evidence-resolution half (D3 — Read-Only Evidence Traceability)
+- **Original issue:** the design promised live re-resolution of evidence
+  pointers with an "evidence record no longer available" state.
+  `AiFindingDetailPage` rendered `table:id` as plain text — integrity was
+  enforced only when the finding was created (F4), never at display time —
+  so a reviewer had to look every cited record up by hand.
+- **Fix:** a new dedicated module, `backend/src/lib/ai/aiEvidenceResolver.ts`
+  — read-only, zero `.insert()`/`.update()`/`.upsert()`/`.delete()` anywhere
+  in the file — reuses `AI_EVIDENCE_SOURCE_KEYS` from `aiFindings.ts` as the
+  exact same allowlist F4 already gates writes with (not a second, parallel
+  one), and resolves each evidence `{table, id}` live against a curated,
+  per-table safe field projection that deliberately mirrors what each domain
+  module already sends the model as evidence (no new data exposure). A row
+  that no longer exists resolves to `"evidence record no longer available"`
+  — exactly the state the architecture doc originally specified — rather than
+  an error or a silent gap. New route,
+  `GET /admin/ai-findings/:id/evidence`, gated by the same `review_ai_findings`
+  permission as the rest of the AI Findings feature (already more
+  conservative than this admin surface's own documented norm for GETs — see
+  `admin.ts`'s permission-taxonomy comment: reads are broad by design here,
+  only mutations are tightly gated; `GET /admin/users/:userId/trust-engine`,
+  for instance, already exposes `trust_engine.inputs_snapshot` — the most
+  sensitive field resolved here — to any admin with no specific permission at
+  all). `AiFindingDetailPage.tsx`'s Evidence card now fetches and renders
+  each resolved record as plain read-only text (no input, no save control,
+  anywhere in that block) below its existing `table:id` line; a fetch failure
+  degrades to a message, never hiding the finding itself.
+- **Found and fixed during this same pass (not a separate audit item):** the
+  resolver's first draft used a plain `AI_EVIDENCE_SOURCE_KEYS[table]`
+  truthy check, which — for a table name like `"constructor"` — resolves
+  through the object's prototype chain to a real, truthy built-in function
+  instead of `undefined`, silently passing the "is this an allowed table"
+  gate. The exact same class of bug F4 already fixed once in
+  `verifyEvidenceResolves()`. Fixed the same way, reusing that established
+  `Object.prototype.hasOwnProperty.call(...)` idiom, before this shipped —
+  caught by a dedicated test, not found live.
+- **Tests:** `backend/tests/ai/aiEvidenceResolver.test.ts` (new, 11 tests) —
+  the read/write allowlists are asserted identical (a test, not just a
+  comment); real resolution across every table shape; every failure mode
+  (missing row, disallowed table, the `"constructor"` case, malformed
+  reference, a genuine lookup error, empty input) degrades honestly instead
+  of throwing; and a dedicated assertion that every call this module makes is
+  a `select()`, never a write. Mutation-tested (reverting the
+  `hasOwnProperty` fix fails the `"constructor"` test). 102/102 AI +
+  event-mapping tests pass; both typechecks clean.
+- **Live verification (2026-09-22, read-only):** ran the real
+  `resolveEvidenceForDisplay()` against all 4 real findings currently in
+  production — 7 of 9 cited evidence items resolved cleanly with their real
+  field values; the 2 that didn't were exactly the two known pre-F5 synthetic
+  `cross_account_signals:<user_id>` pointers already documented as a residual
+  in the F1–F6 entry above, now correctly and honestly shown as "evidence
+  record no longer available" instead of silently rendered as if they were
+  real.
+- **NOT resolved by this fix — remains open, see below:** no dashboard UI for
+  the on-demand Trust explanation (still API-only), and AI findings are not
+  cross-linked from the STR / AML / Fraud Flags / User Detail pages back to
+  the AI Findings queue (they only appear there) — both explicitly out of
+  scope for D3, which was the evidence-traceability path *from* a finding,
+  not new UI surfaces on other pages.
+- **Where:** `backend/src/lib/ai/aiEvidenceResolver.ts`,
+  `backend/src/routes/admin.ts`, `ops-dashboard/src/pages/AiFindingDetailPage.tsx`.
+
+### [ ] AI-D3 residual — no on-demand Trust explanation UI or cross-links from other admin pages to AI findings
 - **Priority:** Low.
-- **Production impact:** the design promised live re-resolution of evidence
-  pointers with an "evidence record no longer available" state. As built,
-  `AiFindingDetailPage` renders `table:id` as plain text (integrity is enforced
-  when the finding is created — F4 — not at display time), so a reviewer must
-  look the record up by hand. There is also no dashboard UI for the on-demand
-  Trust explanation (the route is API-only), and findings are not attached to
-  the STR / AML / Fraud pages (they appear only in the AI Findings queue).
-- **Where:** `ops-dashboard/src/pages/AiFindingDetailPage.tsx`.
-- **What would close it:** resolve each evidence pointer to a link/preview and
-  add the cross-links; a small frontend pass.
+- **Production impact:** none — every AI finding, for every domain, is still
+  fully visible in the AI Findings queue; this is purely a navigational
+  convenience gap. An admin working the STR / AML / Fraud Flags / User Detail
+  pages has no on-page indicator that a related AI finding exists, and must
+  go to the AI Findings queue separately to find it. The Trust domain's
+  on-demand `POST /admin/users/:userId/trust-engine/explain` route has no
+  button anywhere in the dashboard — it can only be called directly.
+- **Where:** `ops-dashboard/src/pages/AiFindingsListPage.tsx` (all AI findings
+  live only here); no consumer of the explain route exists in `ops-dashboard/src`.
+- **What would close it:** a small AI-finding indicator/badge on a matching
+  row of the STR / AML / Fraud Flags / User Detail pages (a straightforward,
+  additive frontend pass, not a backend change); an "Explain" button on the
+  User Detail Trust tab (which itself doesn't exist yet — see AI-D4).
 
 ### [ ] AI-D4 — Designed but not built
 - **Priority:** Low.

@@ -14,6 +14,13 @@ import { Card, Badge } from "../components/Card";
 
 type EvidenceRef = { table: string; id: string };
 
+// D3 (Read-Only Evidence Traceability) — the live-resolved shape returned by
+// GET /admin/ai-findings/:id/evidence. Never has an editable field anywhere
+// in this page: it is rendered as plain text below, nothing else.
+type ResolvedEvidenceItem =
+  | { table: string; id: string; resolved: true; record: Record<string, unknown> }
+  | { table: string; id: string; resolved: false; reason: string };
+
 type AiFinding = {
   id: string;
   domain: "reconciliation" | "fraud_aml" | "trust" | "security";
@@ -62,6 +69,8 @@ export function AiFindingDetailPage() {
   const [working, setWorking] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [reason, setReason] = useState("");
+  const [evidence, setEvidence] = useState<ResolvedEvidenceItem[] | null>(null);
+  const [evidenceError, setEvidenceError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -69,6 +78,18 @@ export function AiFindingDetailPage() {
     try {
       const res = await apiRequest<{ finding: AiFinding }>(`/admin/ai-findings/${findingId}`);
       setFinding(res.finding);
+
+      // Evidence resolution is its own, best-effort call — a failure here
+      // (e.g. a permission edge case, a transient error) must never hide the
+      // finding itself, which already rendered above this point.
+      try {
+        const evRes = await apiRequest<{ evidence: ResolvedEvidenceItem[] }>(`/admin/ai-findings/${findingId}/evidence`);
+        setEvidence(evRes.evidence);
+        setEvidenceError(null);
+      } catch (evErr) {
+        setEvidence(null);
+        setEvidenceError(evErr instanceof ApiError ? evErr.message : "Couldn't resolve evidence records.");
+      }
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't load this finding.");
     } finally {
@@ -129,13 +150,45 @@ export function AiFindingDetailPage() {
 
       <div className="mt-4">
         <Card title={`Evidence (${finding.evidence.length} source record${finding.evidence.length === 1 ? "" : "s"})`}>
+          <p className="text-xs text-chiuba-text-secondary mb-3">
+            Read-only investigation output from the AI Operational Layer. Every finding is evidence-backed and traceable — the AI never
+            fabricates a record — and each one below is re-fetched live from its real source table now, not a saved copy. Nothing here
+            can be edited from this page; correcting an underlying record means going to its own page (AML Cases, Fraud Flags, STR
+            Reports, User Detail).
+          </p>
           {finding.evidence.length === 0 ? (
             <div className="text-sm text-chiuba-text-secondary">No evidence records were cited.</div>
+          ) : evidenceError ? (
+            <div className="text-sm text-chiuba-red">{evidenceError}</div>
+          ) : !evidence ? (
+            <div className="text-sm text-chiuba-text-secondary">Resolving evidence…</div>
           ) : (
-            <ul className="space-y-1.5">
-              {finding.evidence.map((e, i) => (
-                <li key={i} className="text-sm font-mono text-chiuba-text-secondary">
-                  <span className="text-chiuba-text font-semibold">{e.table}</span>:{e.id}
+            <ul className="space-y-3">
+              {evidence.map((item, i) => (
+                <li key={i} className="rounded-xl border border-gray-100 px-3 py-2.5">
+                  <div className="text-sm font-mono text-chiuba-text-secondary mb-1.5">
+                    <span className="text-chiuba-text font-semibold">{item.table}</span>:{item.id}
+                  </div>
+                  {item.resolved ? (
+                    <dl className="space-y-1 text-xs">
+                      {Object.entries(item.record).map(([key, value]) => (
+                        <div key={key} className="flex gap-2 items-start">
+                          <dt className="text-chiuba-text-secondary shrink-0">{key}:</dt>
+                          <dd className="text-chiuba-text break-all min-w-0">
+                            {value === null || value === undefined ? (
+                              "—"
+                            ) : typeof value === "object" ? (
+                              <pre className="whitespace-pre-wrap font-mono">{JSON.stringify(value, null, 2)}</pre>
+                            ) : (
+                              String(value)
+                            )}
+                          </dd>
+                        </div>
+                      ))}
+                    </dl>
+                  ) : (
+                    <div className="text-xs text-chiuba-text-secondary italic">{item.reason}</div>
+                  )}
                 </li>
               ))}
             </ul>

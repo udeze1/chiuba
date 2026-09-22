@@ -34,6 +34,7 @@ import {
   type AiDomain, type AiFindingStatus,
 } from "../lib/ai/aiFindings";
 import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
+import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -2911,6 +2912,11 @@ router.post("/str-reports/:reportId/mark-submitted", async (req, res) => {
 // (docs/AI_OPERATIONAL_LAYER_V1_ARCHITECTURE.md, Sections 6/9) —
 // GET  /admin/ai-findings              — list, filterable by domain/status/severity
 // GET  /admin/ai-findings/:id          — detail
+// GET  /admin/ai-findings/:id/evidence — D3: live, read-only resolution of
+//                          each cited {table,id} to its real source record
+//                          (aiEvidenceResolver.ts) — never a copy, never
+//                          editable, evidence stays a pointer into the one
+//                          real table it names.
 // POST /admin/ai-findings/:id/acknowledge — human has seen it, no verdict yet
 // POST /admin/ai-findings/:id/dismiss     — human reviewed, no action warranted
 // POST /admin/ai-findings/:id/escalate    — human wants a domain owner to act
@@ -2958,6 +2964,32 @@ router.get("/ai-findings/:findingId", async (req, res) => {
     res.json({ success: true, finding });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch AI finding" });
+  }
+});
+
+// D3 (Read-Only Evidence Traceability) — AI Finding -> Evidence -> underlying
+// source record, live-resolved, read-only. Same permission as every other
+// AI Findings route above; see aiEvidenceResolver.ts's own header for why
+// that gate is already at least as strict as this admin surface's existing
+// precedent for the same underlying tables. Pure GET: resolveEvidenceForDisplay()
+// performs only .select() calls, never able to alter the ledger, Trust
+// Engine, fraud/AML records, security events, or any other source record.
+router.get("/ai-findings/:findingId/evidence", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+
+  try {
+    const finding = await getFindingById(req.params.findingId);
+    if (!finding) {
+      res.status(404).json({ error: "AI finding not found" });
+      return;
+    }
+    const evidence = await resolveEvidenceForDisplay(finding.evidence);
+    res.json({ success: true, findingId: finding.id, evidence });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve AI finding evidence" });
   }
 });
 

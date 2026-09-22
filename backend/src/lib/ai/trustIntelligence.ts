@@ -13,7 +13,7 @@
 import { supabase } from "../supabase";
 import { aiProvider, type EvidenceItem } from "./aiProvider";
 import { validateInvestigationOutput } from "./aiValidation";
-import { startInvestigationRun, completeInvestigationRun, createFinding, getFindings } from "./aiFindings";
+import { startInvestigationRun, completeInvestigationRun, createFinding, hasFindingCitingEvidence } from "./aiFindings";
 import { alertOnAiFinding, recordAnalysisFailed } from "./aiEscalation";
 
 export async function investigateTrustFinding(params: {
@@ -46,10 +46,16 @@ export async function investigateTrustFinding(params: {
   // 3.3.G: if the score changes on the next nightly recompute, the old
   // finding stays tied to the old row and a new one is owed for the new
   // row, never silently suppressed by an unrelated still-open finding.
-  const existingOpen = await getFindings({ domain: "trust", status: "open" });
-  const alreadyExplainedThisSnapshot = existingOpen.some(
-    f => f.entity_type === "user" && f.entity_id === userId && f.evidence.some(e => e.table === "trust_engine" && e.id === row.id)
-  );
+  // Safety audit F3: this is now a targeted query on domain + user + the
+  // exact trust_engine row id, in any finding status — previously it scanned
+  // only the newest 200 *open* findings, so an acknowledged/dismissed
+  // explanation (or a 201st-newest one) was invisible and got re-created.
+  const alreadyExplainedThisSnapshot = await hasFindingCitingEvidence({
+    domain: "trust",
+    entityType: "user",
+    entityId: userId,
+    evidence: { table: "trust_engine", id: row.id },
+  });
   if (alreadyExplainedThisSnapshot) return;
 
   const runIdForLog = await startInvestigationRun({ domain: "trust", triggerType: triggerHint === "on_demand" ? "manual" : "event", triggerEventId });

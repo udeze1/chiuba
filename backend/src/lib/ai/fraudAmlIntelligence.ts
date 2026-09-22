@@ -12,7 +12,6 @@
 // drafts or submits an STR.
 
 import { supabase } from "../supabase";
-import { getNetworkContextForUser } from "../crossAccountIntelligence";
 import { aiProvider, type EvidenceItem } from "./aiProvider";
 import { validateInvestigationOutput } from "./aiValidation";
 import { startInvestigationRun, completeInvestigationRun, createFinding, hasOpenFindingOfType } from "./aiFindings";
@@ -92,15 +91,42 @@ export async function runFraudAmlSweep(): Promise<{ investigated: number; errors
   return { investigated, errors };
 }
 
+// Safety audit F5. This used to cite a single pseudo-record —
+// { table: "cross_account_signals", id: <the user's id> } — summarising the
+// user's network. A user id is not a cross_account_signals row, so that
+// pointer resolved to nothing real, yet passed validation (the bundle held
+// the same made-up key) and was persisted as if it were source evidence.
+// Now every cross-account evidence item is an actual cross_account_signals
+// row, cited by that row's own id, using the same select securityIntelligence.ts
+// already performs. A user with no signals simply contributes no such item —
+// "no cross-account evidence" is never dressed up as a record. A query error
+// throws (caught by the caller's try/catch and recorded as a failed run)
+// rather than silently producing a finding with weaker evidence.
+async function assembleCrossAccountEvidence(userId: string): Promise<EvidenceItem[]> {
+  const { data, error } = await supabase
+    .from("cross_account_signals")
+    .select("id, signal_type, related_user_ids, confidence, detected_at")
+    .or(`primary_user_id.eq.${userId},related_user_ids.cs.{${userId}}`)
+    .order("detected_at", { ascending: false })
+    .limit(10);
+
+  if (error) throw new Error(`cross_account_signals query failed: ${error.message}`);
+
+  return (data ?? []).map(sig => ({
+    table: "cross_account_signals",
+    id: sig.id,
+    summary: { signal_type: sig.signal_type, related_user_ids: sig.related_user_ids, confidence: sig.confidence, detected_at: sig.detected_at },
+  }));
+}
+
 async function investigateStrDraft(report: { id: string; user_id: string | null; risk_reference_id: string | null; reason: string | null; details: unknown; created_at: string }): Promise<void> {
   const runIdForLog = await startInvestigationRun({ domain: "fraud_aml", triggerType: "scheduled", triggerEventId: null });
   if (!runIdForLog) return;
 
   try {
-    const network = report.user_id ? await getNetworkContextForUser(report.user_id) : null;
     const evidence: EvidenceItem[] = [
       { table: "str_reports", id: report.id, summary: { user_id: report.user_id, risk_reference_id: report.risk_reference_id, reason: report.reason, details: report.details, created_at: report.created_at } },
-      ...(network ? [{ table: "cross_account_signals", id: report.user_id!, summary: network }] : []),
+      ...(report.user_id ? await assembleCrossAccountEvidence(report.user_id) : []),
     ];
 
     const input = { domain: "fraud_aml" as const, triggerHint: "str_investigation_summary", severityFloor: "high" as const, entityType: "str_report", entityId: report.id, evidence };
@@ -129,10 +155,9 @@ async function investigateFraudFlag(flag: { id: string; user_id: string; flag_ty
   if (!runIdForLog) return;
 
   try {
-    const network = await getNetworkContextForUser(flag.user_id);
     const evidence: EvidenceItem[] = [
       { table: "fraud_flags", id: flag.id, summary: { flag_type: flag.flag_type, severity: flag.severity, metadata: flag.metadata, created_at: flag.created_at } },
-      { table: "cross_account_signals", id: flag.user_id, summary: network },
+      ...(await assembleCrossAccountEvidence(flag.user_id)),
     ];
 
     const input = { domain: "fraud_aml" as const, triggerHint: "fraud_flag_review", severityFloor: flag.severity >= 4 ? ("critical" as const) : ("high" as const), entityType: "fraud_flag", entityId: flag.id, evidence };

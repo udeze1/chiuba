@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { validateInvestigationOutput } from "../../src/lib/ai/aiValidation";
+import { validateInvestigationOutput, boundSeverity, severityCeilingFor } from "../../src/lib/ai/aiValidation";
 import type { AiInvestigationInput, AiInvestigationOutput } from "../../src/lib/ai/aiProvider";
 
 // AI Operational Layer V1, Phase 4 — Testing & Verification. This is the
@@ -73,10 +73,20 @@ describe("validateInvestigationOutput", () => {
     expect(result.valid).toBe(true);
   });
 
-  it("accepts an empty citedEvidence array when no evidence was given", () => {
+  // Safety audit F4 — this used to assert the opposite (an empty citation list
+  // was accepted when the bundle was empty). A finding that cites nothing is an
+  // opinion, not a finding, so it is now rejected in both situations.
+  it("rejects an empty citedEvidence array when no evidence was given", () => {
     const input: AiInvestigationInput = { ...baseInput, evidence: [] };
     const result = validateInvestigationOutput(input, output({ citedEvidence: [] }));
-    expect(result.valid).toBe(true);
+    expect(result.valid).toBe(false);
+    if (!result.valid) expect(result.reason).toContain("citedEvidence is empty");
+  });
+
+  it("rejects an empty citedEvidence array even when evidence WAS available to cite", () => {
+    const result = validateInvestigationOutput(baseInput, output({ citedEvidence: [] }));
+    expect(result.valid).toBe(false);
+    if (!result.valid) expect(result.reason).toContain("citedEvidence is empty");
   });
 
   it("rejects any citation at all when no evidence was given", () => {
@@ -92,3 +102,43 @@ describe("validateInvestigationOutput", () => {
   });
 });
 
+// Safety audit F2 — the deterministic severity band. "critical" is reachable
+// only when the trigger's own floor is already "critical"; the model can never
+// raise anything else to critical on its own.
+describe("boundSeverity / severityCeilingFor", () => {
+  const withFloor = (floor: AiInvestigationInput["severityFloor"]): AiInvestigationInput => ({ ...baseInput, severityFloor: floor });
+
+  it("ceiling is 'high' for every floor below critical, and for a null floor", () => {
+    for (const floor of ["informational", "notable", "high", null] as const) {
+      expect(severityCeilingFor(floor)).toBe("high");
+    }
+  });
+
+  it("ceiling is 'critical' only when the trigger's own floor is critical", () => {
+    expect(severityCeilingFor("critical")).toBe("critical");
+  });
+
+  it("clamps a model-returned 'critical' down to 'high' when the floor is below critical", () => {
+    for (const floor of ["informational", "notable", "high"] as const) {
+      const bounded = boundSeverity(withFloor(floor), output({ severity: "critical" }));
+      expect(bounded).toEqual({ severity: "high", clamped: true });
+    }
+  });
+
+  it("keeps 'critical' when the floor is critical", () => {
+    expect(boundSeverity(withFloor("critical"), output({ severity: "critical" }))).toEqual({ severity: "critical", clamped: false });
+  });
+
+  it("leaves a severity inside the band untouched", () => {
+    expect(boundSeverity(withFloor("notable"), output({ severity: "high" }))).toEqual({ severity: "high", clamped: false });
+    expect(boundSeverity(withFloor("notable"), output({ severity: "notable" }))).toEqual({ severity: "notable", clamped: false });
+  });
+
+  it("lifts a severity below the floor back up to the floor (defence in depth behind the validator)", () => {
+    expect(boundSeverity(withFloor("high"), output({ severity: "informational" }))).toEqual({ severity: "high", clamped: true });
+  });
+
+  it("throws on an unknown severity rather than passing it through", () => {
+    expect(() => boundSeverity(withFloor("notable"), output({ severity: "extremely_bad" as unknown as AiInvestigationOutput["severity"] }))).toThrow();
+  });
+});

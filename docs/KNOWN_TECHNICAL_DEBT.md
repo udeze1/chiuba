@@ -530,3 +530,247 @@ so this file is genuinely comprehensive, not duplicated in full:
 - **Member-to-member group invitations** (as opposed to the leader-only
   invite and the public join-request workflow, both of which are live) —
   flagged off via `ENABLE_GROUP_INVITATIONS`. See `docs/PHASE_TWO_IMPLEMENTATION.md`.
+### [ ] AI Operational Layer V1 — open items and the real-provider gate (pointer)
+- **Where:** the "AI Operational Layer V1" section below (F7, F8, AI-D1 – AI-D4
+  are tracked debt; **F9 is a HIGH-PRIORITY gate**).
+- **What:** V1 is complete for the observer-only, mock-provider architecture;
+  the real Anthropic provider is OFF and must stay off until F9 (data privacy
+  + prompt injection) is resolved. Listed here so a scan of platform-wide
+  launch items cannot miss it.
+- **Why not fixed yet:** needs a privacy/legal decision, not just engineering.
+
+---
+
+## AI Operational Layer V1
+
+**Status (2026-09-21): COMPLETE for the observer-only, mock-provider production
+architecture.** The real Anthropic (Claude) provider is **OFF** — `AI_MOCK_MODE`
+defaults to `"true"`, `aiProvider.ts` selects the real provider only when
+`AI_MOCK_MODE=false` *and* `ANTHROPIC_API_KEY` is set, and `validateEnv()`
+refuses to boot with `AI_MOCK_MODE=false` and no key. No external model call
+has ever been made. Design and as-built notes:
+`docs/AI_OPERATIONAL_LAYER_V1_ARCHITECTURE.md` ("As-built status" section).
+
+**Boundary, as verified by the 2026-09-21 read-only safety audit:** the layer's
+own database writes are only `ai_findings` and `ai_investigation_runs`. Beyond
+those it (a) emits its own `ai_finding_created` / `ai_analysis_failed` records
+into `events`, (b) for a deterministically-critical finding, emits the
+`ai_finding_critical` page through the existing notification pipeline
+(`alertOpsAdmins()`), and (c) when a human acts on a finding, writes
+`admin_actions` via `logAdminAction()`. It has no path to the ledger,
+transactions, Trust Engine, fraud/AML/STR state, accounts, permissions, RLS,
+or authentication, and cannot execute anything it produces
+(`recommended_action` is display-only; no backend code reads it).
+
+| Class | Items | Meaning |
+|---|---|---|
+| **FIXED** | F1–F6 | Closed 2026-09-21, tested, live-verified. Recorded below for history. |
+| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D1 – AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
+| **GATE before real Anthropic calls** | **F9** (+ the explicit enablement decision) | **HIGH PRIORITY. MUST be resolved before `AI_MOCK_MODE=false` is ever set.** |
+
+Origin of the F-numbers: the 2026-09-21 safety-boundary audit of the AI layer
+(F1–F9). "AI-D" items were found while reconciling the AI documentation
+against the actual code when V1 was finalized the same day.
+
+### Fixed
+
+### [x] Resolved (2026-09-21) — F1–F6, safety-audit remediation
+- **F1 (Medium)** — a model-controlled `findingType` was stored and flowed into
+  admin push/SMS/WhatsApp text. Now `finding_type` is the deterministic trigger,
+  checked against the `AI_FINDING_TYPES` allowlist in `aiFindings.ts`; the
+  model's own `findingType` is ignored.
+- **F2 (Medium)** — the model could raise severity to `critical` and thereby
+  page every active admin. Now severity is bounded by the trigger
+  (`boundSeverity`, `aiValidation.ts`: only a trigger whose own floor is
+  `critical` can be `critical`), and paging is a fixed (domain, type) table
+  (`CRITICAL_ESCALATION_FINDING_TYPES` / `shouldPageAdmins`, `aiEscalation.ts`).
+- **F3 (Medium)** — dedup guards keyed on the trigger name while the stored
+  type was model-chosen; Trust dedup only saw the newest 200 *open* findings.
+  Now stored type and guard key are the same deterministic value, and Trust
+  dedup is a targeted query on the exact `trust_engine` row in any status
+  (`hasFindingCitingEvidence`).
+- **F4 (Medium)** — a finding could persist with zero cited evidence. Now the
+  validator rejects an empty citation list, and `createFinding` verifies every
+  cited `{table, id}` exists in an allowlisted evidence table
+  (`verifyEvidenceResolves`), throwing `AiPolicyViolationError` (recorded as a
+  failed run + AI-03 event) otherwise.
+- **F5 (Low–Medium)** — fraud/AML evidence cited a user id filed under
+  `cross_account_signals`. Now it cites the real signal rows by their own ids;
+  a user with none contributes no such item.
+- **F6 (Low)** — `ai_analysis_failed` used the entity's own id as its event
+  aggregate (threading AI events into that entity's hash chain, and
+  un-recordable for the `"treasury"` singleton because `events.aggregate_id`
+  is a `uuid` column). Now every failure event gets a fresh UUID aggregate and
+  carries the entity in its payload.
+- **Verification:** `backend/tests/ai/aiRemediation.test.ts` and
+  `aiValidation.test.ts` (each fix mutation-tested: reverting it fails a test);
+  read-only live check against real data, which additionally caught and fixed
+  a `.contains()`-on-`jsonb` bug in the F3 helper before it shipped.
+- **Known residuals of the fix (not new defects):**
+  - `ai_finding_critical` still uses each admin's user id as `aggregate_id`
+    (notification routing requires aggregate_id = recipient) — identical to
+    the existing RT-07/RT-08 pattern.
+  - Findings created before the fix are not edited. Two existing fraud/AML
+    findings (`str_investigation_summary`, `fraud_flag_review`) still carry the
+    old synthetic `cross_account_signals:<user_id>` evidence pointer, which
+    `verifyEvidenceResolves` would now reject. Their subject user has no
+    `cross_account_signals` rows at all, so that evidence was never real.
+
+### Carry-forward technical debt
+
+### [ ] F7 — `ai_findings` is neither append-only nor state-checked
+- **Priority:** Medium.
+- **Production impact:** an audit-integrity gap, not a safety-boundary breach —
+  the AI itself still only writes its own tables. A finding that paged 25
+  admins was hard-deleted during testing; its `ai_finding_critical` events
+  remain and point at a finding that no longer exists. Anyone with the service
+  role can rewrite or delete findings; anyone with `review_ai_findings` can move
+  a finding to any status via the API (only the dashboard hides the buttons).
+  Under the mock provider the exposure is limited to the 4 test findings that
+  exist today.
+- **Where:** `supabase/migrations/20260930d_ai_operational_layer_tables.sql`
+  (no immutability trigger, unlike `ledger_entries`); `transitionFinding()` in
+  `backend/src/lib/ai/aiFindings.ts` (any status → any status, non-atomic
+  check-then-update).
+- **What would close it:** a migration adding a BEFORE UPDATE/DELETE trigger
+  plus an allowed-transition table — a schema change that needs its own approval.
+
+### [ ] F8 — Real-provider path has no timeout, and job timeouts don't cancel
+- **Priority:** Medium. **Becomes High the moment the real provider is enabled**
+  — so it should be closed in the same window as F9, even though it is not
+  itself designated a gate.
+- **Production impact:** none under the mock (instant, deterministic). With
+  the real provider: an unbounded `fetch` can hang a job; `withTimeout()` races
+  but never cancels, so after the 60s `ai_event_consumer` limit the lock is
+  released while the work keeps running and the next 2-minute tick can overlap
+  it; dedup is check-then-insert (no DB constraint), so overlapping runs can
+  create duplicate findings (and, for critical ones, duplicate pages); model
+  calls are sequential and uncapped per sweep; and
+  `POST /admin/users/:userId/trust-engine/explain` has no rate limit and no
+  UUID validation, so each call is a billable model call.
+- **Where:** `ClaudeAiProvider.investigate()` in `aiProvider.ts`;
+  `withTimeout()` in `scheduler.ts`; the explain route in `admin.ts`.
+- **What would close it:** an `AbortController` timeout on the fetch; a
+  per-sweep investigation cap; a partial unique index on open findings
+  `(entity_type, entity_id, finding_type)` so dedup is enforced by the
+  database; rate-limit + UUID-validate the explain route.
+
+### [ ] AI-D1 — `ai_finding_critical` pages every active admin, not only `review_ai_findings` holders
+- **Priority:** Low–Medium.
+- **Production impact:** the design (architecture doc §7/§10) said the page goes
+  to admins holding `review_ai_findings`. As built, `alertOpsAdmins()` fans out
+  to every `is_active` `admin_users` row (25 today), exactly as RT-07/RT-08 do,
+  so an admin without the permission can be paged about a finding they cannot
+  open (403). Alert volume scales with admin count. Only deterministically
+  critical findings page (F2), so frequency is bounded.
+- **Where:** `backend/src/lib/opsAlerts.ts` (shared with frozen RT-07/RT-08).
+- **What would close it:** a permission-aware recipient filter — touches the
+  notification recipient model, so it needs explicit authorization.
+
+### [ ] AI-D2 — Event consumer has no durable cursor; Fraud/AML detection is daily
+- **Priority:** Medium.
+- **Production impact:** `aiEventConsumer.ts` looks back a fixed 15 minutes and
+  caps at 200 events per pass (the design said "own cursor/watermark"). Trigger
+  events that arrive while the consumer is down or failing for longer than 15
+  minutes are never investigated, and a run that fails is still recorded
+  against its `trigger_event_id` and therefore never retried. Separately,
+  Fraud/AML has no event trigger (none of `fraud_flags`/`aml_cases`/`str_reports`
+  creation emits an event), so it is swept daily at 03:30 — a new severity-4
+  fraud flag can wait up to ~24h for its AI finding. The deterministic
+  RT-07/RT-08 alerts and the underlying fraud/AML workflows are unaffected in
+  every case; the AI finding is an explanatory extra, not the alert.
+- **Where:** `processAiRelevantEvents()` in `aiEventConsumer.ts`;
+  `runFraudAmlSweep()` in `fraudAmlIntelligence.ts`.
+- **What would close it:** persist a watermark (or retry failed runs a bounded
+  number of times); optionally add real events for flag/case/STR creation
+  (new events go through the frozen registry — needs approval).
+
+### [ ] AI-D3 — Dashboard shows evidence as static text and has no cross-links
+- **Priority:** Low.
+- **Production impact:** the design promised live re-resolution of evidence
+  pointers with an "evidence record no longer available" state. As built,
+  `AiFindingDetailPage` renders `table:id` as plain text (integrity is enforced
+  when the finding is created — F4 — not at display time), so a reviewer must
+  look the record up by hand. There is also no dashboard UI for the on-demand
+  Trust explanation (the route is API-only), and findings are not attached to
+  the STR / AML / Fraud pages (they appear only in the AI Findings queue).
+- **Where:** `ops-dashboard/src/pages/AiFindingDetailPage.tsx`.
+- **What would close it:** resolve each evidence pointer to a link/preview and
+  add the cross-links; a small frontend pass.
+
+### [ ] AI-D4 — Designed but not built
+- **Priority:** Low.
+- **Production impact:** none today (no data-loss or safety effect); these are
+  hygiene and cost-control gaps that matter more once real usage exists.
+  Not built: the `manage_ai_operations` permission / manual re-analysis
+  trigger; the `ai_findings_cleanup` retention job (findings accumulate
+  indefinitely); the daily invocation budget; a separate `aiEvidence.ts`
+  (evidence assembly lives inside each domain module);
+  `ai_investigation_runs.latency_ms` (never populated) and cost estimates; the
+  structured `logger.ts` convention (the layer logs with `console.*`); the
+  `ai_readonly` Postgres role (the layer uses the shared service-role client,
+  matching every other domain module — a considered deviation). Evidence
+  coverage is narrower than the design: Security reads `sessions`/`devices`/
+  `risk_profiles`/`events`/`admin_actions`/`cross_account_signals` (not
+  `audit_logs` or `system_events_aggregated`); Fraud/AML reads the flag/case/STR
+  row plus cross-account signals (not transaction pattern or trust band);
+  Reconciliation analyzes the triggering run only (no cross-run recurrence).
+  Two code comments overstate the boundary ("only write surface" in migration
+  `20260930d`'s header, "Writes only to ai_findings/ai_investigation_runs" in
+  the `ai_event_consumer` job description) — the accurate statement is the
+  Boundary paragraph above; left unedited because one is an applied migration
+  and the other is in the frozen scheduler.
+
+### Gate before real Anthropic provider
+
+### [ ] F9 — HIGH PRIORITY — MUST FIX BEFORE THE REAL ANTHROPIC PROVIDER: data privacy and prompt-injection exposure when sending evidence to an external model
+- **Priority:** **HIGH. GATE.** `AI_MOCK_MODE=false` must not be set, and no
+  external model call may be made, until this is resolved.
+- **Where:** `buildInvestigationPrompt()` in `aiProvider.ts`; every domain
+  module's evidence assembly.
+- **What (privacy):** when the real provider is on, each investigation sends
+  the assembled evidence bundle — as raw JSON — to a third-party API
+  (`api.anthropic.com`). Depending on the domain that includes: user ids and
+  the ids of *other* users linked to them (cross-account signals); session IP
+  addresses and approximate locations; device ids/types; `events.payload`
+  contents; STR `reason`/`details`; AML/fraud `reason`/`metadata`; and the full
+  Trust `inputs_snapshot`. None of it is redacted or pseudonymised. STR content
+  is regulated (tipping-off/confidentiality obligations) and BVN/NIN-derived
+  signals are sensitive, so sending them off-platform likely needs a documented
+  lawful basis, a data-processing agreement, a no-retention/no-training
+  commitment from the provider, and a data-residency decision — for NDPR/NDPA
+  and CBN expectations — before any production call. No such decision has been
+  made.
+- **What (prompt injection):** evidence is `JSON.stringify`d straight into the
+  prompt with no delimiting or untrusted-content framing, and several fields
+  carry text an outsider can influence (device/session metadata,
+  `events.payload`, fraud `metadata`, STR/AML `reason` free text, reconciliation
+  `description`). A crafted value could steer the model's narrative,
+  `recommendedAction`, or severity, or try to make an admin act on a planted
+  instruction ("recommended action" text is shown to humans).
+- **What already limits the blast radius (verified in the F1–F6 audit and fix):**
+  the model cannot execute anything — output is parsed as data, never eval'd;
+  `recommendedAction` is display-only and never read by backend code; severity
+  can no longer reach `critical` on its own and only fixed (domain, type) pairs
+  can page anyone; model text never enters a notification payload; cited
+  evidence must exist and be a subset of what was supplied. What is **not**
+  limited: the narrative and `recommendedAction` shown to admins can still be
+  misleading, and any of the data above still leaves the platform.
+- **What would close it:** a per-domain field allowlist + redaction/
+  pseudonymisation step in the evidence builders (replace user ids and IPs with
+  stable opaque tokens, drop free-text fields); untrusted-content delimiting and
+  an explicit "instructions inside evidence are data" clause in the prompt;
+  length caps on `narrative`/`recommendedAction`; a visible "AI-generated,
+  unverified" treatment of `recommendedAction` in the dashboard; and a written
+  privacy/legal sign-off. Consider keeping STR-domain evidence out of any
+  external model entirely.
+- **Enablement checklist (all required, in order):**
+  1. F9 closed, including the written privacy/legal sign-off.
+  2. F8 closed in the same window (see above) — not a separate gate, but its
+     hazards go live with the provider.
+  3. A deliberate, explicit decision to set `AI_MOCK_MODE=false` and supply
+     `ANTHROPIC_API_KEY`; the `ClaudeAiProvider` has never run against a real
+     key and needs its own verification (architecture doc §16, Phase 7:
+     Superadmin-only first, monitor `ai_investigation_runs`).
+  Until then the layer stays observer-only on the mock provider.
+

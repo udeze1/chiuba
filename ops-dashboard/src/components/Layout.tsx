@@ -28,6 +28,12 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
       { to: "/system/maintenance", label: "Maintenance Mode", icon: "🚧" },
     ],
   },
+  {
+    label: "AI Operational Layer",
+    items: [
+      { to: "/ai-findings", label: "AI Findings", icon: "🔎" },
+    ],
+  },
 ];
 
 export function Layout() {

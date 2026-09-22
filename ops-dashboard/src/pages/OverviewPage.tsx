@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { useNavigate } from "react-router-dom";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { Card, StatTile, Badge } from "../components/Card";
 import {
@@ -51,7 +52,10 @@ function HealthChip({ label, status }: { label: string; status: string }) {
   );
 }
 
+type AiFindingSummary = { id: string; severity: string; status: string };
+
 export function OverviewPage() {
+  const navigate = useNavigate();
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [metrics, setMetrics] = useState<SystemMetrics>(null);
@@ -60,13 +64,14 @@ export function OverviewPage() {
   const [userMetrics, setUserMetrics] = useState<UserMetricRow[]>([]);
   const [recoveryRate, setRecoveryRate] = useState<{ failedUsers: number; recoveredUsers: number; recoveryRate: number } | null>(null);
   const [feed, setFeed] = useState<(IntelligenceRow & { domain: string })[]>([]);
+  const [openAiFindings, setOpenAiFindings] = useState<AiFindingSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [metricsRes, invariantsRes, kpisRes, finRes, communityRes, usersRes, trustRes] = await Promise.all([
+      const [metricsRes, invariantsRes, kpisRes, finRes, communityRes, usersRes, trustRes, aiFindingsRes] = await Promise.all([
         apiRequest<{ metrics: SystemMetrics }>("/system/metrics"),
         apiRequest<{ invariants: InvariantStatus }>("/analytics/invariants/status"),
         apiRequest<{ financialMetrics: FinancialMetricRow[]; userMetrics: UserMetricRow[]; recoveryRate: { failedUsers: number; recoveredUsers: number; recoveryRate: number } }>("/analytics/kpis?days=30"),
@@ -74,6 +79,7 @@ export function OverviewPage() {
         apiRequest<{ intelligence: IntelligenceRow[] }>("/analytics/intelligence/community"),
         apiRequest<{ intelligence: IntelligenceRow[] }>("/analytics/intelligence/users"),
         apiRequest<{ intelligence: IntelligenceRow[] }>("/analytics/intelligence/trust"),
+        apiRequest<{ findings: AiFindingSummary[] }>("/admin/ai-findings?status=open").catch(() => ({ findings: [] })),
       ]);
 
       setMetrics(metricsRes.metrics);
@@ -81,6 +87,7 @@ export function OverviewPage() {
       setFinancialMetrics([...(kpisRes.financialMetrics ?? [])].reverse());
       setUserMetrics([...(kpisRes.userMetrics ?? [])].reverse());
       setRecoveryRate(kpisRes.recoveryRate ?? null);
+      setOpenAiFindings(aiFindingsRes.findings ?? []);
 
       const merged = [
         ...(finRes.intelligence ?? []).map(r => ({ ...r, domain: "Financial" })),
@@ -149,6 +156,25 @@ export function OverviewPage() {
           <StatTile label="Reconciliation" value={metrics ? `${Math.round(metrics.reconciliation_score)}` : "—"} />
           <StatTile label="Active Alerts" value={metrics?.active_alerts_count ?? 0} tone={metrics && metrics.active_alerts_count > 0 ? "yellow" : "default"} />
         </div>
+        <button
+          onClick={() => navigate("/ai-findings")}
+          className={`w-full text-left rounded-2xl border p-4 flex items-center justify-between transition-colors hover:opacity-90 ${
+            openAiFindings.some(f => f.severity === "critical") ? "bg-chiuba-red-light border-red-200" : "bg-white border-gray-100"
+          }`}
+        >
+          <div>
+            <div className="text-xs font-semibold text-chiuba-text-secondary uppercase tracking-wide mb-1.5">Open AI Findings</div>
+            <div className={`text-2xl font-extrabold ${openAiFindings.some(f => f.severity === "critical") ? "text-chiuba-red" : "text-chiuba-text"}`}>{openAiFindings.length}</div>
+          </div>
+          {openAiFindings.length > 0 && (
+            <div className="flex gap-1.5">
+              {["critical", "high", "notable", "informational"].map(sev => {
+                const count = openAiFindings.filter(f => f.severity === sev).length;
+                return count > 0 ? <Badge key={sev} tone={sev === "critical" || sev === "high" ? "red" : sev === "notable" ? "yellow" : "gray"}>{sev}: {count}</Badge> : null;
+              })}
+            </div>
+          )}
+        </button>
         <div className="flex flex-wrap gap-2">
           {Object.keys(invariants).length === 0 ? (
             <span className="text-xs text-chiuba-text-secondary">No ledger integrity checks recorded yet.</span>

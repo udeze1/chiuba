@@ -14,6 +14,8 @@ import { ChargebacksListPage } from "./pages/ChargebacksListPage";
 import { SystemHealthPage } from "./pages/SystemHealthPage";
 import { OperationalOutcomesPage } from "./pages/OperationalOutcomesPage";
 import { MaintenanceModePage } from "./pages/MaintenanceModePage";
+import { AiFindingsListPage } from "./pages/AiFindingsListPage";
+import { AiFindingDetailPage } from "./pages/AiFindingDetailPage";
 
 export default function App() {
   return (
@@ -39,6 +41,8 @@ export default function App() {
             <Route path="/system/health" element={<SystemHealthPage />} />
             <Route path="/system/operational-outcomes" element={<OperationalOutcomesPage />} />
             <Route path="/system/maintenance" element={<MaintenanceModePage />} />
+            <Route path="/ai-findings" element={<AiFindingsListPage />} />
+            <Route path="/ai-findings/:findingId" element={<AiFindingDetailPage />} />
           </Route>
         </Routes>
       </AuthProvider>

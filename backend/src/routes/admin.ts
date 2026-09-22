@@ -29,6 +29,11 @@ import {
   submitForConfirmation, resolveLeader, linkMember, resolveDispute,
   checkpointBlockingReason, activateMigration, type CheckpointStatus,
 } from "../lib/groupMigration";
+import {
+  getFindings, getFindingById, acknowledgeFinding, dismissFinding, escalateFinding, resolveFinding,
+  type AiDomain, type AiFindingStatus,
+} from "../lib/ai/aiFindings";
+import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -71,6 +76,14 @@ import {
 //   manage_risk_policies  — create/activate risk policies
 //   release_withdrawal    — release/reject a manual-review-held withdrawal
 //   manage_aml_cases      — assign/resolve AML cases
+//   review_str            — review (escalate/dismiss) and mark-submitted an
+//                          auto-drafted Suspicious Transaction Report — the
+//                          human workflow around generateStr()'s existing
+//                          auto-draft, added as pre-AI critical-gap Task 4
+//                          (docs/AI_OPERATIONAL_LAYER_PRE_AI_TASKS.md).
+//                          Submission is a deliberate, separate, always-human
+//                          action — nothing (including any future AI layer)
+//                          may reach mark-submitted without it.
 //   resolve_fraud         — resolve a fraud flag
 //   manage_disputes       — open/assign/resolve/close a dispute case
 //   manage_risk_flags     — create/resolve a manual risk flag
@@ -94,6 +107,17 @@ import {
 //                          platform-wide broadcast (incident/outage notice,
 //                          feature announcement, or policy/terms update) to
 //                          every active user — the /admin/broadcasts route.
+//   review_ai_findings    — AI Operational Layer V1, Phase 3: view and act
+//                          (acknowledge/dismiss/escalate/resolve) on an AI
+//                          finding — the /admin/ai-findings/* routes. This
+//                          key ONLY ever touches ai_findings.status — never
+//                          the underlying reconciliation_run/aml_case/
+//                          fraud_flag/trust_engine/user record a finding
+//                          concerns. Deliberately NOT the same key as
+//                          manage_aml_cases/resolve_fraud/review_str — an AI
+//                          finding's own lifecycle is explicitly separate
+//                          from, and never a substitute for, the real
+//                          deterministic-system action those keys gate.
 // Read-only (GET) routes are deliberately left ungated beyond requireAdmin —
 // broad visibility across roles is normal (a support_admin should be able to
 // see a user's KYC status even if they can't approve it); it's mutation that
@@ -177,6 +201,105 @@ router.get("/users/:userId", async (req, res) => {
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch user" });
+  }
+});
+
+// Read-only surface for the real Trust Engine row (trust.ts's own
+// authoritative trust_engine table) — distinct from the `trust` field on
+// GET /users/:userId above, which reads financial_identity_snapshots.trust_score,
+// a derived, 0-100-rescaled COPY of chiuba_trust_score taken at Financial
+// Identity's own last computation, not the live Trust Engine record itself.
+// That existing field is left untouched here (it serves Financial Identity's
+// own purpose and has its own consumers) — this route exists specifically so
+// an operator (and, later, an AI explainability layer) can read the real,
+// authoritative score/band/inputs_snapshot directly, never the derived copy.
+//
+// Read-only: a plain .select() against trust_engine, explicit column list
+// (not select("*")), no .insert()/.update()/.upsert() anywhere in this
+// handler. trust_engine's only writer remains triggerTrust() in trust.ts —
+// unchanged by this route. window_type is filtered to "30_day", the same
+// canonical window trust.ts's own triggerTrust() writes by default and
+// financialIdentity.ts already reads from for its own derived copy.
+router.get("/users/:userId/trust-engine", async (req, res) => {
+  const { userId } = req.params;
+  try {
+    const { data, error } = await supabase
+      .from("trust_engine")
+      .select(
+        "user_id,window_type,window_start,window_end,computed_at,updated_at," +
+        // Authoritative score/band — chiuba_trust_score is 0-1 (NOT 0-100;
+        // do not confuse with financial_identity_snapshots.trust_score,
+        // which is this same value rescaled to 0-100 at a possibly-earlier
+        // computation time).
+        "chiuba_trust_score,trust_band,risk_state,display_score,display_band,display_maturity,display_message," +
+        // Version / explainability
+        "trust_model_version,computation_version,inputs_snapshot,idempotency_key," +
+        // Confidence
+        "confidence_score,confidence_band," +
+        // Hard caps / rails
+        "score_velocity_cap,velocity_cap_hit,max_single_drop,maturity_unlocked_score," +
+        "max_rise_30_days,max_rise_90_days,max_rise_180_days,max_rise_365_days," +
+        // Recovery / violation state
+        "in_recovery_mode,recovery_cap,recovery_mode_entered_at,clean_cycles_after_failure," +
+        "severe_violation,severe_violation_at," +
+        // Emergency Fund debt penalty (monotonic, never reversed)
+        "ef_debt_penalty_events_applied,ef_debt_penalty_total," +
+        // Trend / history
+        "previous_trust_score,score_delta,score_trend,score_velocity," +
+        // Maturity / cold start
+        "account_age_days,maturity_stage,maturity_stage_entered_at,maturity_stage_duration," +
+        "minimum_circles_completed,is_cold_start,minimum_inputs_reached,cold_start_cleared_at," +
+        // Cross-context validation
+        "group_savings_stable,utilities_stable,inflow_rhythm_stable,cross_context_score,cross_context_bonus,behavioral_diversity_met," +
+        // Diminishing returns
+        "total_circles_completed,circle_multiplier,diminishing_returns_active," +
+        // Raw composite (pre-dampening/pre-cap) inputs — full transparency alongside inputs_snapshot
+        "behavioral_weight,capacity_weight,behavioral_score,capacity_score,raw_trust_score," +
+        // Operational outputs derived from the score
+        "early_payout,emergency_access,emergency_loan_limit," +
+        // Reliability prediction — V2-only, currently always 0 (see trust.ts)
+        "reliability_prediction,prediction_basis"
+      )
+      .eq("user_id", userId)
+      .eq("window_type", "30_day")
+      .maybeSingle();
+
+    if (error) throw error;
+
+    res.json({
+      success:     true,
+      userId,
+      scoreScale:  "0-1", // explicit, to prevent the exact 0-1 vs 0-100 confusion already found with the Financial Identity derived copy
+      trustEngine: data ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch trust engine record" });
+  }
+});
+
+// AI Operational Layer V1, Phase 2/3 — Trust Intelligence's primary
+// interaction mode is pull-based (architecture doc Section 3.3.D): an
+// admin viewing the trust-engine data above can request an on-demand
+// explanation of it. Synchronous (awaited) since this is a direct human
+// request, not a background trigger — reads the same trust_engine row
+// already on screen, never recomputes or disagrees with the stored score.
+router.post("/users/:userId/trust-engine/explain", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+
+  const { userId } = req.params;
+
+  try {
+    await investigateTrustFinding({ userId, triggerHint: "on_demand", triggerEventId: null });
+
+    const findings = await getFindings({ domain: "trust" });
+    const latest = findings.find(f => f.entity_type === "user" && f.entity_id === userId) ?? null;
+
+    res.json({ success: true, finding: latest });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate trust explanation" });
   }
 });
 
@@ -2609,6 +2732,278 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Resolution failed" });
   }
+});
+
+// ── STR (SUSPICIOUS TRANSACTION REPORT) REVIEW ────────────────────────────────
+// generateStr() (lib/compliance.ts) already auto-drafts a real str_reports row
+// when the fraud engine escalates a case to CRITICAL severity — status:'draft',
+// with a note baked into `details` that submission to CBN requires human
+// compliance review first. Until this pass, nothing anywhere let a human ever
+// see, review, or act on that draft — pre-AI critical-gap Task 4
+// (docs/AI_OPERATIONAL_LAYER_PRE_AI_TASKS.md). "Reviewed" and "submitted" are
+// deliberately kept as two separate, independently-audited actions — a human
+// confirming an STR is genuine is a different fact from a human confirming it
+// was actually sent to the regulator, and submission must always remain its
+// own deliberate action (an AI-assisted investigation summary may inform a
+// review decision later; it must never be able to reach mark-submitted).
+//
+// Status lifecycle (enforced by the 20260930 migration's CHECK constraint):
+//   draft -> pending_review (review: escalate) -> submitted (mark-submitted)
+//   draft -> dismissed (review: dismiss)                     [terminal]
+// mark-submitted only succeeds from pending_review — a status still 'draft'
+// cannot be marked submitted without a human review step happening first.
+//
+// GET  /admin/str-reports                — list, filterable by status
+// GET  /admin/str-reports/:id             — detail
+// POST /admin/str-reports/:id/review      — escalate to pending_review, or dismiss
+// POST /admin/str-reports/:id/mark-submitted — record real submission to CBN
+
+router.get("/str-reports", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_str")) {
+    res.status(403).json({ error: "Missing permission: review_str" });
+    return;
+  }
+
+  const { status } = req.query as Record<string, string | undefined>;
+
+  try {
+    let query = supabase
+      .from("str_reports")
+      .select("id, user_id, risk_reference_id, reason, status, created_at, reviewed_by, reviewed_at, submitted_by, submitted_at")
+      .order("created_at", { ascending: true });
+    if (status) query = query.eq("status", status);
+
+    const { data, error } = await query;
+    if (error) throw error;
+
+    res.json({ success: true, count: (data ?? []).length, reports: data ?? [] });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch STR reports" });
+  }
+});
+
+router.get("/str-reports/:reportId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_str")) {
+    res.status(403).json({ error: "Missing permission: review_str" });
+    return;
+  }
+
+  const { reportId } = req.params;
+
+  try {
+    const { data, error } = await supabase.from("str_reports").select("*").eq("id", reportId).maybeSingle();
+    if (error) throw error;
+    if (!data) {
+      res.status(404).json({ error: "STR report not found" });
+      return;
+    }
+
+    res.json({ success: true, report: data });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch STR report" });
+  }
+});
+
+router.post("/str-reports/:reportId/review", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_str")) {
+    res.status(403).json({ error: "Missing permission: review_str" });
+    return;
+  }
+
+  const { reportId } = req.params;
+  const { decision, notes } = req.body as { decision: "escalate" | "dismiss"; notes: string };
+
+  if (!decision || !["escalate", "dismiss"].includes(decision) || !notes) {
+    res.status(400).json({ error: "decision ('escalate' or 'dismiss') and notes are required" });
+    return;
+  }
+
+  try {
+    const { data: report } = await supabase.from("str_reports").select("status, user_id").eq("id", reportId).maybeSingle();
+    if (!report) {
+      res.status(404).json({ error: "STR report not found" });
+      return;
+    }
+    if (report.status !== "draft") {
+      res.status(409).json({ error: `Cannot review a report already in status '${report.status}' — only 'draft' reports can be reviewed.` });
+      return;
+    }
+
+    const newStatus = decision === "escalate" ? "pending_review" : "dismissed";
+    const reviewedAt = new Date().toISOString();
+
+    const { error: updateError } = await supabase.from("str_reports").update({
+      status:        newStatus,
+      reviewed_by:   req.userId,
+      reviewed_at:   reviewedAt,
+      review_notes:  notes,
+    }).eq("id", reportId);
+    if (updateError) throw updateError;
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "review_str_report",
+      targetEntityType: "str_report", targetEntityId: reportId,
+      beforeState: { status: report.status },
+      afterState:  { status: newStatus },
+      reason: notes,
+    });
+
+    res.json({ success: true, message: `STR report ${newStatus === "pending_review" ? "escalated for submission" : "dismissed"}.` });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Review failed" });
+  }
+});
+
+router.post("/str-reports/:reportId/mark-submitted", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_str")) {
+    res.status(403).json({ error: "Missing permission: review_str" });
+    return;
+  }
+
+  const { reportId } = req.params;
+  const { notes } = req.body as { notes: string };
+
+  if (!notes) {
+    res.status(400).json({ error: "notes (confirmation details — e.g. CBN reference) are required" });
+    return;
+  }
+
+  try {
+    const { data: report } = await supabase.from("str_reports").select("status").eq("id", reportId).maybeSingle();
+    if (!report) {
+      res.status(404).json({ error: "STR report not found" });
+      return;
+    }
+    // Enforces the real lifecycle at the application layer too (not just the
+    // DB CHECK constraint, which only validates the status VALUE, not the
+    // transition): submission can only follow a real prior human review that
+    // explicitly escalated this report — never straight from 'draft', and
+    // never repeatable once already 'submitted'.
+    if (report.status !== "pending_review") {
+      res.status(409).json({ error: `Cannot mark submitted from status '${report.status}' — a report must be reviewed and escalated (status 'pending_review') first.` });
+      return;
+    }
+
+    const submittedAt = new Date().toISOString();
+
+    const { error: updateError } = await supabase.from("str_reports").update({
+      status:        "submitted",
+      submitted_by:  req.userId,
+      submitted_at:  submittedAt,
+    }).eq("id", reportId);
+    if (updateError) throw updateError;
+
+    await logAdminAction({
+      actorId: req.userId, actionType: "submit_str_report",
+      targetEntityType: "str_report", targetEntityId: reportId,
+      beforeState: { status: "pending_review" },
+      afterState:  { status: "submitted" },
+      reason: notes,
+    });
+
+    res.json({ success: true, message: "STR report marked submitted." });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark submitted" });
+  }
+});
+
+// ── AI OPERATIONAL LAYER V1 — FINDINGS QUEUE ─────────────────────────────────
+// (docs/AI_OPERATIONAL_LAYER_V1_ARCHITECTURE.md, Sections 6/9) —
+// GET  /admin/ai-findings              — list, filterable by domain/status/severity
+// GET  /admin/ai-findings/:id          — detail
+// POST /admin/ai-findings/:id/acknowledge — human has seen it, no verdict yet
+// POST /admin/ai-findings/:id/dismiss     — human reviewed, no action warranted
+// POST /admin/ai-findings/:id/escalate    — human wants a domain owner to act
+// POST /admin/ai-findings/:id/resolve     — human completed the follow-up action
+//
+// Every one of these five actions touches ONLY the ai_findings row's own
+// status field — never the underlying reconciliation_run/aml_case/
+// trust_engine/user record the finding is about. Resolving a finding does
+// not resolve an aml_case; dismissing a finding does not clear a fraud
+// flag. Those remain their own, separate, human-operated actions through
+// their own existing routes above — exactly as the architecture doc's
+// prohibitions require.
+router.get("/ai-findings", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+
+  const { domain, status, severity } = req.query as Record<string, string | undefined>;
+
+  try {
+    const findings = await getFindings({
+      domain: domain as AiDomain | undefined,
+      status: status as AiFindingStatus | undefined,
+      severity,
+    });
+    res.json({ success: true, count: findings.length, findings });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch AI findings" });
+  }
+});
+
+router.get("/ai-findings/:findingId", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+
+  try {
+    const finding = await getFindingById(req.params.findingId);
+    if (!finding) {
+      res.status(404).json({ error: "AI finding not found" });
+      return;
+    }
+    res.json({ success: true, finding });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch AI finding" });
+  }
+});
+
+router.post("/ai-findings/:findingId/acknowledge", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+  const ok = await acknowledgeFinding(req.params.findingId, req.userId!);
+  if (!ok) { res.status(404).json({ error: "AI finding not found or update failed" }); return; }
+  res.json({ success: true, message: "AI finding acknowledged." });
+});
+
+router.post("/ai-findings/:findingId/dismiss", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+  const { reason } = req.body as { reason: string };
+  if (!reason) { res.status(400).json({ error: "reason is required" }); return; }
+  const ok = await dismissFinding(req.params.findingId, req.userId!, reason);
+  if (!ok) { res.status(404).json({ error: "AI finding not found or update failed" }); return; }
+  res.json({ success: true, message: "AI finding dismissed." });
+});
+
+router.post("/ai-findings/:findingId/escalate", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+  const { reason } = req.body as { reason?: string };
+  const ok = await escalateFinding(req.params.findingId, req.userId!, reason);
+  if (!ok) { res.status(404).json({ error: "AI finding not found or update failed" }); return; }
+  res.json({ success: true, message: "AI finding escalated." });
+});
+
+router.post("/ai-findings/:findingId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_ai_findings")) {
+    res.status(403).json({ error: "Missing permission: review_ai_findings" });
+    return;
+  }
+  const { notes } = req.body as { notes: string };
+  if (!notes) { res.status(400).json({ error: "notes are required" }); return; }
+  const ok = await resolveFinding(req.params.findingId, req.userId!, notes);
+  if (!ok) { res.status(404).json({ error: "AI finding not found or update failed" }); return; }
+  res.json({ success: true, message: "AI finding resolved." });
 });
 
 // ── COMPLIANCE GOVERNANCE ─────────────────────────────────────────────────────

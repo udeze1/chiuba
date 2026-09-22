@@ -37,6 +37,9 @@ import { runCapitalRetentionPipeline, reconcileCapitalIntelligence } from "./cap
 import { detectRecurringObligations } from "./obligations";
 import { runCrossAccountIntelligence } from "./crossAccountIntelligence";
 import { expireStaleCheckpoints } from "./groupMigration";
+import { processAiRelevantEvents } from "./ai/aiEventConsumer";
+import { runFraudAmlSweep } from "./ai/fraudAmlIntelligence";
+import { runSecurityCorrelationSweep } from "./ai/securityIntelligence";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -252,6 +255,45 @@ const JOBS: JobDef[] = [
     run:         async () => {
       const result = await processPendingEvents(200);
       return { success: result.failed === 0, errors: result.failed > 0 ? [`${result.failed} event(s) failed to process`] : [] };
+    },
+  },
+  {
+    name:        "ai_event_consumer",
+    schedule:    "*/2 * * * *",      // every 2 minutes — a second, independent subscriber to `events`
+                                      // (see aiEventConsumer.ts's own header), deliberately not on the
+                                      // same 1-minute cadence as event_processing above so the two are
+                                      // never mistaken for coordinated/coupled jobs
+    timezone:    "Africa/Lagos",
+    description: "AI Operational Layer V1, Phase 2 — dispatches real reconciliation/treasury/trust/security trigger events to the read-only AI investigation modules. Writes only to ai_findings/ai_investigation_runs.",
+    timeoutMs:   60 * 1000,
+    run:         async () => {
+      const result = await processAiRelevantEvents();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
+  },
+  {
+    name:        "ai_fraud_aml_sweep",
+    schedule:    "30 3 * * *",       // 3:30am WAT — open slot, after cross_account_intelligence (2:20am) and
+                                      // sanctions_rescreening, ahead of daily_analytics's own 3-job block
+    timezone:    "Africa/Lagos",
+    description: "AI Operational Layer V1, Phase 2 — daily sweep over open str_reports drafts, severity>=3 fraud_flags, and stale aml_cases (architecture doc Section 3.2.D). Never resolves a case or flag, never drafts/submits an STR.",
+    timeoutMs:   10 * 60 * 1000,
+    run:         async () => {
+      const result = await runFraudAmlSweep();
+      return { success: result.errors.length === 0, errors: result.errors };
+    },
+  },
+  {
+    name:        "ai_security_correlation_sweep",
+    schedule:    "15 * * * *",       // hourly, quarter past — the domain's primary analytical value per
+                                      // architecture doc Section 3.4.D (event-triggered alone under-uses
+                                      // what's already captured)
+    timezone:    "Africa/Lagos",
+    description: "AI Operational Layer V1, Phase 2 — hourly correlation sweep across admin_actions (highest-risk action types) and new cross_account_signals rows. Never freezes, restricts, or revokes anything.",
+    timeoutMs:   10 * 60 * 1000,
+    run:         async () => {
+      const result = await runSecurityCorrelationSweep();
+      return { success: result.errors.length === 0, errors: result.errors };
     },
   },
   {

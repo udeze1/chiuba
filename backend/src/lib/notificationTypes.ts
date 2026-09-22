@@ -40,7 +40,12 @@ export type NotificationCategory =
   | "group_contributions"   | "payouts"            | "group_activity"
   | "low_balance"           | "transaction_alerts" | "security_alerts"
   | "monthly_statements"    | "receipts"           | "promotions"
-  | "account_verification"  | "support_updates";
+  | "account_verification"  | "support_updates"
+  // Added for RT-03/RT-04 (pre-AI critical-gap Task 1) — genuinely distinct
+  // from every category above, which are all personal-finance categories
+  // about the recipient's OWN account. This one is a platform-operational
+  // alert to an admin, not a consumer notification.
+  | "system_alerts";
 
 // The DECISION — content and reasoning, written once, never mutated.
 // Per-channel outcomes live on NotificationDeliveryRow below, not here.

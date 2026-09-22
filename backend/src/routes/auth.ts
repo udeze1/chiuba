@@ -493,6 +493,31 @@ router.post("/login", async (req, res) => {
     });
 
     if (error || !data.session) {
+      // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-20.
+      // Fire-and-forget, never blocks or delays the response, and never
+      // changes it: the exact same generic 401 is returned below regardless
+      // of whether this resolves a real user, preserving the existing
+      // anti-enumeration behavior of this route untouched. Only emitted
+      // when loginEmail resolves to a real, existing user — an attempt
+      // against a wholly unknown identifier is not attributable to anyone
+      // and is deliberately left uninstrumented (see events.ts's own
+      // comment on this event type).
+      if (loginEmail) {
+        Promise.resolve(supabase.from("users").select("id").eq("email", loginEmail).maybeSingle())
+          .then(({ data: candidate }) => {
+            if (candidate?.id) {
+              emitEvent({
+                eventType: "failed_login_attempt",
+                aggregateId: candidate.id,
+                aggregateType: "user",
+                payload: { method: email ? "email" : "phone" },
+                source: "auth",
+              }).catch((err: Error) => console.error("[EVENTS] failed_login_attempt failed:", err.message));
+            }
+          })
+          .catch((err: Error) => console.error("[EVENTS] failed_login_attempt user lookup failed:", err.message));
+      }
+
       res.status(401).json({ error: "Invalid credentials" });
       return;
     }
@@ -649,6 +674,23 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
 
     const result = await otpProvider.verifyPhoneOtp(phone, otp);
     if (!result.success || !result.userId) {
+      // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-21.
+      // Same fire-and-forget, response-unchanged, resolved-user-only
+      // discipline as failed_login_attempt above.
+      Promise.resolve(supabase.from("users").select("id").eq("phone_number", phone).maybeSingle())
+        .then(({ data: candidate }) => {
+          if (candidate?.id) {
+            emitEvent({
+              eventType: "otp_verification_failed",
+              aggregateId: candidate.id,
+              aggregateType: "user",
+              payload: { channel: "phone" },
+              source: "auth",
+            }).catch((err: Error) => console.error("[EVENTS] otp_verification_failed failed:", err.message));
+          }
+        })
+        .catch((err: Error) => console.error("[EVENTS] otp_verification_failed user lookup failed:", err.message));
+
       res.status(400).json({ error: "Invalid or expired code" });
       return;
     }
@@ -754,6 +796,23 @@ router.post("/verify-email-otp", otpVerifyLimiter, async (req, res) => {
 
     const result = await otpProvider.verifyEmailOtp(email, otp);
     if (!result.success || !result.userId) {
+      // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-21.
+      // Same fire-and-forget, response-unchanged, resolved-user-only
+      // discipline as failed_login_attempt/the phone-OTP branch above.
+      Promise.resolve(supabase.from("users").select("id").eq("email", email).maybeSingle())
+        .then(({ data: candidate }) => {
+          if (candidate?.id) {
+            emitEvent({
+              eventType: "otp_verification_failed",
+              aggregateId: candidate.id,
+              aggregateType: "user",
+              payload: { channel: "email" },
+              source: "auth",
+            }).catch((err: Error) => console.error("[EVENTS] otp_verification_failed failed:", err.message));
+          }
+        })
+        .catch((err: Error) => console.error("[EVENTS] otp_verification_failed user lookup failed:", err.message));
+
       res.status(400).json({ error: "Invalid or expired code" });
       return;
     }
@@ -1137,6 +1196,19 @@ router.post("/change-email", authMiddleware, async (req, res) => {
     const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId);
     if (userErr) throw userErr;
 
+    // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-22.
+    // This route previously wrote nothing to any audit trail on success — a
+    // real, confirmed gap (unlike change-pin, which already emits
+    // pin_changed). Fire-and-forget, matches pin_changed's exact convention.
+    emitEvent({
+      eventType: "email_changed",
+      aggregateId: req.userId!,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: req.userId!,
+      source: "auth",
+    }).catch(err => console.error("[EVENTS] email_changed failed:", (err as Error).message));
+
     res.json({ success: true, email: newEmail });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update email address" });
@@ -1183,6 +1255,17 @@ router.post("/change-phone", authMiddleware, async (req, res) => {
       supabase.from("users").update({ phone_number: newPhone }).eq("id", req.userId),
       supabase.from("profiles").update({ phone_number: newPhone }).eq("user_id", req.userId),
     ]);
+
+    // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-23.
+    // Same gap and same fix as change-email above.
+    emitEvent({
+      eventType: "phone_changed",
+      aggregateId: req.userId!,
+      aggregateType: "user",
+      payload: {},
+      initiatedBy: req.userId!,
+      source: "auth",
+    }).catch(err => console.error("[EVENTS] phone_changed failed:", (err as Error).message));
 
     res.json({ success: true, phone: newPhone });
   } catch (err: unknown) {

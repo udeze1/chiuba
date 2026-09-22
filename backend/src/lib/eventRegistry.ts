@@ -162,6 +162,21 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   "SR-17": { id: "SR-17", name: "Re-authentication required", pillar: "cross", classification: "Alert", isInternal: false, priority: "low", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
   "SR-18": { id: "SR-18", name: "Account temporarily restricted (pending review)", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Steady Hand + Open Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
   "SR-19": { id: "SR-19", name: "Additional verification required", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand + Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
+  // SR-20/21/22/23 — AI Operational Layer V1, Phase 1 (Security
+  // Instrumentation). Deliberately Internal, same reasoning as MM-20/MM-21:
+  // a failed login/OTP attempt or a completed email/phone change should not
+  // itself generate a new user-facing push (a real product decision, not
+  // bundled into this instrumentation pass — email/phone change COULD
+  // become a real SR-style reassurance notification later, mirroring
+  // SR-13's own "PIN changed" precedent, but that's a separate, explicit
+  // decision for whoever owns the notification voice/ritual work next).
+  // These exist purely so the AI Security Intelligence domain has a real,
+  // sourced, timestamped signal to read and correlate — see auth.ts's real
+  // emitEvent() call sites for exactly when each fires and why.
+  "SR-20": { id: "SR-20", name: "Failed login attempt", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
+  "SR-21": { id: "SR-21", name: "OTP verification failed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
+  "SR-22": { id: "SR-22", name: "Email address changed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
+  "SR-23": { id: "SR-23", name: "Phone number changed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
 
   // ── E · Support & Care (SC) — no "support" toggle exists among the 9; forced fit ──
   "SC-01": { id: "SC-01", name: "Support ticket created", pillar: "cross", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Instant Receipt", recipient: "Ticket owner", preferenceCategory: "support_updates", categoryConfidence: "clean" },
@@ -181,6 +196,43 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   "RT-04": { id: "RT-04", name: "Settlement dispute detected", pillar: "money", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
   "RT-05": { id: "RT-05", name: "Treasury liquidity critical/stressed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
   "RT-06": { id: "RT-06", name: "Scheduler job failure", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
+  // RT-07/RT-08 — pre-AI critical-gap Task 1 (docs/AI_OPERATIONAL_LAYER_PRE_AI_TASKS.md).
+  // Deliberately NEW ids, not RT-03/RT-05 above, even though those two are
+  // already named "Reconciliation critical mismatch" / "Treasury liquidity
+  // critical/stressed" — near-identical meaning to what this pass needs.
+  // Left untouched on purpose: whether their Internal classification is a
+  // deliberate permanent design decision (the original spec choosing these
+  // should never reach a human) or simply an unfinished placeholder can't be
+  // verified from the code alone, and flipping a frozen registry entry's
+  // classification is exactly the kind of "repurpose dormant infrastructure"
+  // risk this task was explicitly told to avoid for the similarly-dormant
+  // MM-21. A fresh, additive, non-colliding pair of ids is the conservative,
+  // reversible choice — worth a deliberate human decision later on whether
+  // RT-03/RT-05 should eventually be activated instead of these.
+  //
+  // Recipient is every active admin_users row (opsAlerts.ts's
+  // alertOpsAdmins()), not an end user — the one deliberate exception to
+  // this file's otherwise-consumer-facing recipient list. "Alert"
+  // classification (not "System", unlike RT-01/02) since these require real
+  // investigation, matching the same classification MM-08/MM-13 (critical
+  // manual-review holds) already use for urgent, actionable items.
+  "RT-07": { id: "RT-07", name: "Reconciliation critical finding", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
+  "RT-08": { id: "RT-08", name: "Treasury liquidity critical", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
+
+  // AI-01/02/03 — AI Operational Layer V1, Phase 2 (architecture doc Section
+  // 7). The AI layer's own lifecycle events, fired by aiEscalation.ts —
+  // never by a domain orchestration module directly, same separation as
+  // opsAlerts.ts/RT-07/RT-08 above. AI-01 (finding created) and AI-03
+  // (analysis failed) are Internal — a routine or low-severity finding, or
+  // an investigation that itself failed, is not something a human needs
+  // pushed to them; it's still fully visible in the Operational Dashboard's
+  // AI Findings queue regardless of whether it ever reached a notification
+  // channel. AI-02 (finding critical) is the one non-Internal entry — it is
+  // what alertOpsAdmins() fans out through, mirroring RT-07/RT-08 exactly,
+  // when and only when a validated finding's own severity is "critical".
+  "AI-01": { id: "AI-01", name: "AI finding created", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
+  "AI-02": { id: "AI-02", name: "AI finding — critical severity", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
+  "AI-03": { id: "AI-03", name: "AI investigation analysis failed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
 
   // ── G · Relationship & Lifecycle (RL) ────────────────────────────────────
   "RL-01": { id: "RL-01", name: "Welcome message after registration", pillar: "cross", classification: "Relationship", isInternal: false, priority: "normal", ritual: "Handshake", recipient: "New account holder", preferenceCategory: "promotions", categoryConfidence: "uncertain" },
@@ -217,22 +269,28 @@ export function isInternalEvent(eventId: string): boolean {
 // Sanity check, run at import time in dev/test — catches a typo'd ID or a
 // count drift immediately rather than at first runtime lookup failure.
 //
-// 139, not the original 131: GS-43 (Group Savings milestone/badge earned)
+// 145, not the original 131: GS-43 (Group Savings milestone/badge earned)
 // was added during the Group Savings production-readiness pass, GS-44
 // through GS-48 (Emergency Fund debt created/covered-default/reminder/
 // repaid/reserve-low) were added for Emergency Fund Debt Attribution &
-// Recovery, and GS-49/50 (migration confirmation requested / dispute
-// resolved) were added for Existing-Group Migration — each a real new
-// product feature that genuinely needs its own canonical event, per
-// CLAUDE.md §17's change policy ("implementing a new product feature that
-// explicitly depends on it" is a valid reason to touch frozen work). Not a
-// redesign of the existing 131. Migration activation itself deliberately
-// reuses the existing "group_activated" (GS-03) event rather than adding a
-// third — see docs/MIGRATION_IMPLEMENTATION_PLAN.md Phase 6.
+// Recovery, GS-49/50 (migration confirmation requested / dispute resolved)
+// were added for Existing-Group Migration, RT-07/RT-08 (reconciliation
+// critical finding / treasury liquidity critical) were added for pre-AI
+// critical-gap Task 1, and SR-20 through SR-23 (failed login / OTP failed /
+// email changed / phone changed) were added for AI Operational Layer V1
+// Phase 1 (Security Instrumentation), and AI-01 through AI-03 (finding
+// created / finding critical / analysis failed) were added for AI
+// Operational Layer V1 Phase 2 — each a real new product feature that
+// genuinely needs its own canonical event, per CLAUDE.md §17's change
+// policy ("implementing a new product feature that explicitly depends on
+// it" is a valid reason to touch frozen work). Not a redesign of the
+// existing 131. Migration activation itself deliberately reuses the
+// existing "group_activated" (GS-03) event rather than adding a third —
+// see docs/MIGRATION_IMPLEMENTATION_PLAN.md Phase 6.
 const REGISTERED_COUNT = Object.keys(EVENT_REGISTRY).length;
-if (REGISTERED_COUNT !== 139) {
+if (REGISTERED_COUNT !== 148) {
   throw new Error(
-    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 139 (131 frozen + GS-43 + GS-44..48 + GS-49/50). ` +
+    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 148 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + RT-07/RT-08 + SR-20..23 + AI-01..03). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

@@ -67,6 +67,21 @@ type EventType =
   | "account_reengagement_nudge" | "membership_milestone_reached"
   | "account_frozen"  | "account_unfrozen" | "fraud_flag_resolved"
   | "pin_changed" | "biometric_setting_changed" | "security_setup_incomplete"
+  // AI Operational Layer V1, Phase 1 — Security Instrumentation. All 4
+  // Internal (never user-facing — see eventRegistry.ts's entries for these);
+  // emitted only when the attempt/change resolves to a real, existing user —
+  // never invented for an unresolvable identifier. Pure observability
+  // signals for the AI Security Intelligence domain to read/correlate later;
+  // no new detection, threshold, or alerting logic lives here.
+  | "failed_login_attempt" | "otp_verification_failed"
+  | "email_changed" | "phone_changed"
+  // AI Operational Layer V1, Phase 2 — the AI layer's own three lifecycle
+  // events (architecture doc Section 7). ai_finding_created/failed stay
+  // Internal (observability only, same as the Phase 1 security events
+  // above); ai_finding_critical is the one non-Internal event in this
+  // group — it is what alertOpsAdmins() fans out through the existing
+  // Critical-priority notification ladder, mirroring RT-07/RT-08 exactly.
+  | "ai_finding_created" | "ai_finding_critical" | "ai_analysis_failed"
   // Admin decisions that change compliance/risk/dispute standing (Layer 16)
   | "aml_case_resolved" | "dispute_resolved"
   | "risk_flag_created" | "risk_flag_resolved"
@@ -88,6 +103,10 @@ type EventType =
   // Existing-Group Migration (GS-49/50). Activation itself reuses the
   // existing "group_activated" value — no new event needed for it.
   | "migration_confirmation_requested" | "migration_dispute_resolved"
+  // Ops/Admin alerts (RT-03/RT-04) — pre-AI critical-gap Task 1. Fanned out
+  // once per active admin_users row by opsAlerts.ts's alertOpsAdmins(),
+  // mirroring broadcasts.ts's own per-recipient emitEvent() pattern exactly.
+  | "reconciliation_critical_finding" | "treasury_liquidity_critical"
   // Historical — valid DB enum values, retained for existing records
   | "contribution_initiated" | "contribution_completed"
   | "payout_triggered"

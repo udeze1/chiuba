@@ -710,6 +710,25 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "chargeback_resolved":
       return { userId: event.aggregate_id, canonicalEventId: "MM-24", templateVariables: { amount: fmtAmount(event.amount) } };
 
+    // RT-07/RT-08 — Ops/Admin alerts (pre-AI critical-gap Task 1). Emitted
+    // once per active admin by opsAlerts.ts's alertOpsAdmins() — aggregate_id
+    // is already that specific admin's own user_id (same fan-out pattern
+    // broadcasts.ts uses for its own "one emitEvent() per recipient" model,
+    // VERIFIED against opsAlerts.ts's own call shape). Not RT-03/RT-05 — see
+    // eventRegistry.ts's comment on why those pre-existing, near-identically-
+    // named Internal entries were deliberately left untouched.
+    case "reconciliation_critical_finding":
+      return { userId: event.aggregate_id, canonicalEventId: "RT-07", templateVariables: { run_id: String(payload.runId ?? ""), critical_count: String(payload.criticalCount ?? "") } };
+    case "treasury_liquidity_critical":
+      return { userId: event.aggregate_id, canonicalEventId: "RT-08", templateVariables: { health_status: String(payload.healthStatus ?? ""), liquidity_ratio: String(payload.liquidityRatio ?? "") } };
+
+    // AI-02 — AI Operational Layer V1, Phase 2. Fired only by
+    // aiEscalation.ts, only for a validated finding whose own severity is
+    // "critical" — same fan-out shape as RT-07/RT-08 above (aggregate_id is
+    // one admin_users.user_id per recipient, from alertOpsAdmins()).
+    case "ai_finding_critical":
+      return { userId: event.aggregate_id, canonicalEventId: "AI-02", templateVariables: { domain: String(payload.domain ?? ""), finding_type: String(payload.findingType ?? "") } };
+
     default:
       return null; // no mapping yet — safe no-op, not an error
   }

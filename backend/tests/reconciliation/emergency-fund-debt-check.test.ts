@@ -57,11 +57,26 @@ afterEach(async () => {
 // job is the reconciliation check's own correctness at volume, not
 // debt-creation business logic.
 
-async function setupBatchFixtures(count: number): Promise<{
+async function setupBatchFixtures(count: number, opts: { testExcludedUser?: boolean } = {}): Promise<{
   groupId: string; memberId: string; userId: string;
   debtIds: string[]; contributionIds: string[]; disbursementTxIds: string[];
 }> {
   const user = await createTestUser(`efd-batch-${Date.now()}`, { withPhone: true });
+
+  // createTestUser() always names the profile "ZZ_TEST_FIXTURE (...)" (see
+  // tests/helpers/testUser.ts) — which getTestUserIds() (reconciliation.ts)
+  // now correctly excludes from checkEmergencyFundDebt(), per the R-039 fix.
+  // The two tests below are testing the CHECK'S OWN detection logic (batch
+  // correctness, genuine-anomaly detection), not the exclusion filter, so by
+  // default their fixture user is renamed to something that does NOT match
+  // the ZZ_TEST% convention — keeping their fixture data "real-looking" to
+  // the check, exactly as before this fix existed. Only the dedicated
+  // exclusion test below passes testExcludedUser: true to keep the real
+  // ZZ_TEST_FIXTURE name and prove the opposite: that a genuinely
+  // test-named user's debt anomalies are now correctly excluded.
+  if (!opts.testExcludedUser) {
+    await supabase.from("profiles").update({ full_name: `EFD Batch Fixture ${Date.now()}` }).eq("user_id", user.userId);
+  }
 
   const { data: group, error: groupError } = await supabase
     .from("groups")
@@ -186,5 +201,42 @@ describe("Reconciliation — checkEmergencyFundDebt batching", () => {
     const falseFlaggedUntouched = (mismatches ?? []).filter(m => untouchedIds.some(id => m.description.includes(id)));
     expect(falseFlaggedUntouched).toEqual([]);
     void contributionIds;
+  }, 180000);
+});
+
+// R-039 — checkEmergencyFundDebt() was the one sibling check in this file
+// missing the standard getTestUserIds()/ZZ_TEST exclusion filter every other
+// check already has (checkTransactionStates, checkGroupPools,
+// checkUnbalancedTransactions). Regression coverage proving both directions
+// at once: a genuinely broken debt row belonging to a ZZ_TEST-named user is
+// now excluded (noise reduction), while an identically-broken debt row
+// belonging to a real (non-test-named) user is still flagged (detection is
+// not weakened) — same run, same fixture shape, only the user's profile
+// name differs.
+describe("Reconciliation — checkEmergencyFundDebt test-user exclusion (R-039)", () => {
+  it("excludes a ZZ_TEST-named user's broken debt row, while still flagging an identically-broken debt row for a real user", async () => {
+    // A real (non-test-named) user with a genuinely broken repayment-log variance.
+    const real = await setupBatchFixtures(1);
+    await supabase.from("group_emergency_fund_debts").update({ repaid_amount: 15 }).eq("id", real.debtIds[0]);
+
+    // A ZZ_TEST-named user with the exact same kind of genuinely broken
+    // repayment-log variance — this is the row that must now be excluded.
+    const test = await setupBatchFixtures(1, { testExcludedUser: true });
+    await supabase.from("group_emergency_fund_debts").update({ repaid_amount: 15 }).eq("id", test.debtIds[0]);
+
+    const summary = await runReconciliation("emergency_fund_debt");
+    expect(summary.status).toBe("completed");
+
+    const { data: mismatches } = await supabase
+      .from("reconciliation_mismatches")
+      .select("issue_type, description")
+      .eq("run_id", summary.runId)
+      .eq("issue_type", "emergency_fund_debt_repayment_log_mismatch");
+
+    const realFlagged = (mismatches ?? []).some(m => m.description.includes(real.debtIds[0]));
+    const testFlagged = (mismatches ?? []).some(m => m.description.includes(test.debtIds[0]));
+
+    expect(realFlagged, "a real user's genuine debt anomaly must still be detected").toBe(true);
+    expect(testFlagged, "a ZZ_TEST-named user's debt row must now be excluded from evaluation").toBe(false);
   }, 180000);
 });

@@ -10,7 +10,7 @@ export type Database = {
   // Allows to automatically instantiate createClient with right options
   // instead of createClient<Database, { PostgrestVersion: 'XX' }>(URL, KEY)
   __InternalSupabase: {
-    PostgrestVersion: "14.4"
+    PostgrestVersion: "14.5"
   }
   graphql_public: {
     Tables: {
@@ -184,6 +184,152 @@ export type Database = {
             columns: ["role_id"]
             isOneToOne: false
             referencedRelation: "admin_roles"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_findings: {
+        Row: {
+          acknowledged_at: string | null
+          acknowledged_by: string | null
+          created_at: string
+          domain: string
+          entity_id: string | null
+          entity_type: string | null
+          evidence: Json
+          finding_type: string
+          id: string
+          model_version: string | null
+          narrative: string
+          org_id: string
+          prompt_version: string | null
+          recommended_action: string | null
+          related_event_id: string | null
+          resolution_notes: string | null
+          resolved_at: string | null
+          resolved_by: string | null
+          severity: string
+          status: string
+        }
+        Insert: {
+          acknowledged_at?: string | null
+          acknowledged_by?: string | null
+          created_at?: string
+          domain: string
+          entity_id?: string | null
+          entity_type?: string | null
+          evidence?: Json
+          finding_type: string
+          id?: string
+          model_version?: string | null
+          narrative: string
+          org_id?: string
+          prompt_version?: string | null
+          recommended_action?: string | null
+          related_event_id?: string | null
+          resolution_notes?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          severity: string
+          status?: string
+        }
+        Update: {
+          acknowledged_at?: string | null
+          acknowledged_by?: string | null
+          created_at?: string
+          domain?: string
+          entity_id?: string | null
+          entity_type?: string | null
+          evidence?: Json
+          finding_type?: string
+          id?: string
+          model_version?: string | null
+          narrative?: string
+          org_id?: string
+          prompt_version?: string | null
+          recommended_action?: string | null
+          related_event_id?: string | null
+          resolution_notes?: string | null
+          resolved_at?: string | null
+          resolved_by?: string | null
+          severity?: string
+          status?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_findings_related_event_id_fkey"
+            columns: ["related_event_id"]
+            isOneToOne: false
+            referencedRelation: "events"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      ai_investigation_runs: {
+        Row: {
+          completed_at: string | null
+          domain: string
+          error_message: string | null
+          finding_id: string | null
+          id: string
+          input_tokens: number | null
+          latency_ms: number | null
+          model_provider: string | null
+          model_version: string | null
+          org_id: string
+          output_tokens: number | null
+          started_at: string
+          status: string
+          trigger_event_id: string | null
+          trigger_type: string
+        }
+        Insert: {
+          completed_at?: string | null
+          domain: string
+          error_message?: string | null
+          finding_id?: string | null
+          id?: string
+          input_tokens?: number | null
+          latency_ms?: number | null
+          model_provider?: string | null
+          model_version?: string | null
+          org_id?: string
+          output_tokens?: number | null
+          started_at?: string
+          status: string
+          trigger_event_id?: string | null
+          trigger_type: string
+        }
+        Update: {
+          completed_at?: string | null
+          domain?: string
+          error_message?: string | null
+          finding_id?: string | null
+          id?: string
+          input_tokens?: number | null
+          latency_ms?: number | null
+          model_provider?: string | null
+          model_version?: string | null
+          org_id?: string
+          output_tokens?: number | null
+          started_at?: string
+          status?: string
+          trigger_event_id?: string | null
+          trigger_type?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "ai_investigation_runs_finding_id_fkey"
+            columns: ["finding_id"]
+            isOneToOne: false
+            referencedRelation: "ai_findings"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "ai_investigation_runs_trigger_event_id_fkey"
+            columns: ["trigger_event_id"]
+            isOneToOne: false
+            referencedRelation: "events"
             referencedColumns: ["id"]
           },
         ]
@@ -6808,8 +6954,13 @@ export type Database = {
           details: Json | null
           id: string
           reason: string | null
+          review_notes: string | null
+          reviewed_at: string | null
+          reviewed_by: string | null
           risk_reference_id: string | null
           status: string | null
+          submitted_at: string | null
+          submitted_by: string | null
           user_id: string | null
         }
         Insert: {
@@ -6817,8 +6968,13 @@ export type Database = {
           details?: Json | null
           id?: string
           reason?: string | null
+          review_notes?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
           risk_reference_id?: string | null
           status?: string | null
+          submitted_at?: string | null
+          submitted_by?: string | null
           user_id?: string | null
         }
         Update: {
@@ -6826,8 +6982,13 @@ export type Database = {
           details?: Json | null
           id?: string
           reason?: string | null
+          review_notes?: string | null
+          reviewed_at?: string | null
+          reviewed_by?: string | null
           risk_reference_id?: string | null
           status?: string | null
+          submitted_at?: string | null
+          submitted_by?: string | null
           user_id?: string | null
         }
         Relationships: []
@@ -8726,6 +8887,12 @@ export type Database = {
         | "emergency_fund_reserve_low"
         | "migration_confirmation_requested"
         | "migration_dispute_resolved"
+        | "reconciliation_critical_finding"
+        | "treasury_liquidity_critical"
+        | "failed_login_attempt"
+        | "otp_verification_failed"
+        | "email_changed"
+        | "phone_changed"
       evidence_type:
         | "contribution_pattern"
         | "payout_behavior"
@@ -8804,6 +8971,7 @@ export type Database = {
         | "promotions"
         | "account_verification"
         | "support_updates"
+        | "system_alerts"
       notification_channel_role_type: "primary" | "secondary" | "escalation"
       notification_channel_type:
         | "push"
@@ -8946,12 +9114,12 @@ export type Tables<
   DefaultSchemaTableNameOrOptions extends
     | keyof (DefaultSchema["Tables"] & DefaultSchema["Views"])
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof (DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"] &
         DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Views"])
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -8975,11 +9143,11 @@ export type TablesInsert<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -9000,11 +9168,11 @@ export type TablesUpdate<
   DefaultSchemaTableNameOrOptions extends
     | keyof DefaultSchema["Tables"]
     | { schema: keyof DatabaseWithoutInternals },
-  TableName extends DefaultSchemaTableNameOrOptions extends {
+  TableName extends (DefaultSchemaTableNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaTableNameOrOptions["schema"]]["Tables"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaTableNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -9025,11 +9193,11 @@ export type Enums<
   DefaultSchemaEnumNameOrOptions extends
     | keyof DefaultSchema["Enums"]
     | { schema: keyof DatabaseWithoutInternals },
-  EnumName extends DefaultSchemaEnumNameOrOptions extends {
+  EnumName extends (DefaultSchemaEnumNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[DefaultSchemaEnumNameOrOptions["schema"]]["Enums"]
-    : never = never,
+    : never) = never,
 > = DefaultSchemaEnumNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -9042,11 +9210,11 @@ export type CompositeTypes<
   PublicCompositeTypeNameOrOptions extends
     | keyof DefaultSchema["CompositeTypes"]
     | { schema: keyof DatabaseWithoutInternals },
-  CompositeTypeName extends PublicCompositeTypeNameOrOptions extends {
+  CompositeTypeName extends (PublicCompositeTypeNameOrOptions extends {
     schema: keyof DatabaseWithoutInternals
   }
     ? keyof DatabaseWithoutInternals[PublicCompositeTypeNameOrOptions["schema"]]["CompositeTypes"]
-    : never = never,
+    : never) = never,
 > = PublicCompositeTypeNameOrOptions extends {
   schema: keyof DatabaseWithoutInternals
 }
@@ -9256,6 +9424,12 @@ export const Constants = {
         "emergency_fund_reserve_low",
         "migration_confirmation_requested",
         "migration_dispute_resolved",
+        "reconciliation_critical_finding",
+        "treasury_liquidity_critical",
+        "failed_login_attempt",
+        "otp_verification_failed",
+        "email_changed",
+        "phone_changed",
       ],
       evidence_type: [
         "contribution_pattern",
@@ -9343,6 +9517,7 @@ export const Constants = {
         "promotions",
         "account_verification",
         "support_updates",
+        "system_alerts",
       ],
       notification_channel_role_type: ["primary", "secondary", "escalation"],
       notification_channel_type: ["push", "sms", "whatsapp", "email", "in_app"],

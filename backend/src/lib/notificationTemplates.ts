@@ -138,6 +138,19 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   // ── F · Reliability & Trust — system-level (RT) ──────────────────────────
   "RT-01": { copy: "CHiUBA is undergoing scheduled maintenance until {time}. Some features may be temporarily unavailable.", variables: ["time"] },
   "RT-02": { copy: "We’re aware of an issue affecting {feature} and are working on it. We’ll update everyone once it’s resolved.", variables: ["feature"] },
+  // RT-07/RT-08 — Ops/Admin alerts, not consumer copy. Plain and factual
+  // rather than the warm consumer voice the rest of this file uses (Section
+  // 7's own scope), since the recipient is an operator investigating a
+  // real finding, not a customer being reassured. (Not RT-03/RT-05 — see
+  // eventRegistry.ts's comment on why those pre-existing, near-identically-
+  // named Internal entries were deliberately left untouched.)
+  "RT-07": { copy: "Reconciliation run {run_id} found {critical_count} critical mismatch(es) — immediate investigation required.", variables: ["run_id", "critical_count"] },
+  "RT-08": { copy: "Treasury liquidity is {health_status} (ratio {liquidity_ratio}) — immediate investigation required.", variables: ["health_status", "liquidity_ratio"] },
+
+  // AI-02 — AI Operational Layer V1, Phase 2. Same Ops/Admin plain-copy
+  // convention as RT-07/RT-08 above — the AI layer's own critical-severity
+  // finding alert, never a consumer-facing message.
+  "AI-02": { copy: "AI finding ({domain}, {finding_type}) flagged as critical — review in the Operational Dashboard.", variables: ["domain", "finding_type"] },
 
   // ── G · Relationship & Lifecycle (RL) ────────────────────────────────────
   "RL-01": { copy: "Welcome to CHiUBA, {first_name}. Your money, your groups, your community — all in one place.", variables: ["first_name"] },
@@ -161,18 +174,21 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "RW-07": { copy: "You just earned {reward_name} — a thank-you for sticking with CHiUBA.", variables: ["reward_name"] },
 };
 
-// Sanity check, run at import time — 139 total (131 frozen + GS-43 +
-// GS-44..48 + GS-49/50) − 14 Internal = 125 expected. Was hardcoded to 117
-// until GS-43's template was added here (2026-07-29) — eventRegistry.ts's
-// own count moved 131→132 when GS-43 was added, but this file's assertion
-// was never updated to match, which is exactly how its template went
-// missing unnoticed: nothing here ever caught the drift, because 117 was
-// still "correct" by this file's own (stale) check. Bumping both counts in
-// lockstep here specifically to not repeat that mistake — now for GS-49/50.
+// Sanity check, run at import time — 148 total (131 frozen + GS-43 +
+// GS-44..48 + GS-49/50 + RT-07/RT-08 + SR-20..23 + AI-01..03) − 20 Internal
+// = 128 expected. Was hardcoded to 117 until GS-43's template was added
+// here (2026-07-29) — eventRegistry.ts's own count moved 131→132 when
+// GS-43 was added, but this file's assertion was never updated to match,
+// which is exactly how its template went missing unnoticed: nothing here
+// ever caught the drift, because 117 was still "correct" by this file's
+// own (stale) check. Bumping both counts in lockstep here specifically to
+// not repeat that mistake — now for AI Operational Layer V1 (SR-20..23,
+// all 4 Internal, added no template here; AI-01/AI-03, Internal, added no
+// template here; AI-02, non-Internal, added one template here).
 const TEMPLATE_COUNT = Object.keys(NOTIFICATION_TEMPLATES).length;
-if (TEMPLATE_COUNT !== 125) {
+if (TEMPLATE_COUNT !== 128) {
   throw new Error(
-    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 125 (139 events − 14 Internal). ` +
+    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 128 (148 events − 20 Internal). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

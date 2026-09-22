@@ -2,6 +2,8 @@ import { supabase } from "./supabase";
 import { writeAuditLog } from "./compliance";
 import { creditAccount, debitAccount } from "./ledger";
 import { getMfbMirrorAccount } from "./platformAccounts";
+import { ingestSystemEvent } from "./systemIntelligence";
+import { alertOpsAdmins } from "./opsAlerts";
 
 // ── Layer 12 — Treasury & Liquidity Engine ────────────────────────────────────
 //
@@ -496,6 +498,29 @@ export async function snapshotTreasury(): Promise<TreasuryPosition> {
       `[TREASURY] ${pos.healthStatus.toUpperCase()}: ratio=${pos.liquidityRatio} ` +
       `float=₦${pos.totalFloat} locked=₦${pos.lockedReserves} pending_out=₦${pos.pendingOutflows}`
     );
+
+    // Pre-AI critical-gap Task 1 — before this, a stressed/critical liquidity
+    // state reached only the console.error above, with no
+    // ingestSystemEvent() call at all (a strictly worse gap than
+    // reconciliation.ts's equivalent branch, which at least had that half).
+    // Both pieces added together: the System Intelligence ingest (matching
+    // reconciliation's own pattern) and the real human alert fan-out to
+    // every active admin, through the same notification infrastructure —
+    // see opsAlerts.ts's own header comment. Neither blocks the snapshot
+    // computation itself on a failure.
+    ingestSystemEvent({
+      event_type:   "treasury_liquidity_stress",
+      source_layer: 12,
+      source_table: "liquidity_health_snapshots",
+      entity_type:  "treasury_position",
+      severity:     pos.healthStatus === "critical" ? "critical" : "high",
+      metadata:     { healthStatus: pos.healthStatus, liquidityRatio: pos.liquidityRatio, totalFloat: pos.totalFloat, lockedReserves: pos.lockedReserves, pendingOutflows: pos.pendingOutflows },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] treasury_liquidity_stress failed:", (err as Error).message));
+
+    if (pos.healthStatus === "critical") {
+      alertOpsAdmins("treasury_liquidity_critical", { healthStatus: pos.healthStatus, liquidityRatio: pos.liquidityRatio, totalFloat: pos.totalFloat })
+        .catch(err => console.error("[OPS_ALERTS] treasury_liquidity_critical failed:", (err as Error).message));
+    }
   }
 
   return pos;

@@ -14,6 +14,13 @@ const OPTIONAL_WITH_DEFAULTS: Record<string, string> = {
   NODE_ENV:          "development",
   CHIUBA_ORG_ID:     "chiuba-main",
   VFD_MOCK_MODE:     "true",
+  // AI Operational Layer V1 — deliberately opt-in, same convention as
+  // SMS_MOCK_MODE/EMAIL_MOCK_MODE below (not VFD's REQUIRED_IN_PRODUCTION):
+  // production must be able to boot with the AI layer still in mock mode
+  // indefinitely, since real model credentials are a separate, later,
+  // explicitly-authorized rollout step (architecture doc Section 16, Phase
+  // 7) — not a launch requirement.
+  AI_MOCK_MODE:      "true",
 };
 
 // Production-only requirements (enforced when NODE_ENV=production)
@@ -76,6 +83,9 @@ export function validateEnv(): void {
     if (!process.env.TERMII_API_KEY)                  missing.push("TERMII_API_KEY (required because EMAIL_MOCK_MODE=false)");
     if (!process.env.TERMII_EMAIL_CONFIGURATION_ID)    missing.push("TERMII_EMAIL_CONFIGURATION_ID (required because EMAIL_MOCK_MODE=false)");
     if (!process.env.TERMII_EMAIL_TEMPLATE_ID)         missing.push("TERMII_EMAIL_TEMPLATE_ID (required because EMAIL_MOCK_MODE=false)");
+  }
+  if (process.env.AI_MOCK_MODE === "false") {
+    if (!process.env.ANTHROPIC_API_KEY) missing.push("ANTHROPIC_API_KEY (required because AI_MOCK_MODE=false)");
   }
   // EXPO_ACCESS_TOKEN is deliberately not required even when PUSH_MOCK_MODE=false —
   // it's only needed if this Expo project has "Enhanced Security" (access-token-gated

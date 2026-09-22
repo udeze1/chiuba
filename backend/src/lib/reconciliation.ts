@@ -5,6 +5,7 @@ import { verifyLedgerChainIntegrity } from "./ledger";
 import { paymentProvider } from "./payments";
 import { emitEvent } from "./events";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { alertOpsAdmins } from "./opsAlerts";
 import { getMfbMirrorAccount } from "./platformAccounts";
 import { CUSTOMER_FLOAT_ACCOUNT_TYPES } from "./treasury";
 
@@ -238,6 +239,15 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       severity:     "critical",
       metadata:     { runType, criticalCount, mismatchCount },
     }).catch(err => console.error("[SYSTEM_INTELLIGENCE] reconciliation_critical_mismatches failed:", (err as Error).message));
+
+    // Pre-AI critical-gap Task 1 — the human alert path this critical
+    // finding previously never reached beyond the console.error/system-event
+    // above. Real notification fan-out to every active admin, through the
+    // existing notification infrastructure (see opsAlerts.ts's own header
+    // comment for the full architecture). Never blocks the reconciliation
+    // run itself on a delivery failure.
+    alertOpsAdmins("reconciliation_critical_finding", { runId, runType, criticalCount, mismatchCount })
+      .catch(err => console.error("[OPS_ALERTS] reconciliation_critical_finding failed:", (err as Error).message));
   }
 
   return {
@@ -573,6 +583,61 @@ const INTERNAL_PAIR_TYPES = new Set(["transfer", "payout", "emergency_fund_disbu
 const SPLIT_CREDIT_TYPES  = new Set(["contribution"]); // 1 debit, N credits summing to the debit
 const SINGLE_ENTRY_TYPES  = new Set(["deposit", "withdrawal", "airtime", "data", "bill", "reversal"]);
 
+// A NULL initiated_by transaction is legitimate ONLY for transaction_type
+// "suspense_credit" — an unmatched inbound webhook credit genuinely has no
+// identifiable initiating user (see webhooks.ts's staging insert, which
+// sets initiated_by: null deliberately). Every other real transaction-
+// creation code path sets a concrete initiated_by — see payoutEngine.ts's
+// own comment: "transactions.initiated_by needs one concrete real user id."
+// A NULL-initiated_by row of any OTHER type is therefore either a test
+// fixture inserted directly (bypassing every real transaction-creation path
+// — confirmed live: emergency-fund-debt-check.test.ts's setupBatchFixtures()
+// creates exactly this shape, and its own header comment documents this as
+// a known historical fixture leak, now already fixed going forward via its
+// own afterEach cleanup) or, in principle, a genuine defect — this check
+// must never silently swallow that second possibility by guessing. Real
+// test fixtures across this codebase consistently self-label via a
+// ZZ-prefixed or "TEST"-labeled reference (ZZEFD-, ZZORIG-, ZZRCV-, ZZRWD-,
+// ZZPAY-, ZZEFR-, INTEGRITY-TEST- are all real examples found live) — that
+// is the one safe, existing, non-invented signal available to exclude a
+// NULL-initiated_by row here.
+//
+// Deliberately NOT excluded by this filter: a NULL-initiated_by row with NO
+// reference at all — a real, larger, historical-orphan population
+// (confirmed live: ~3,254 emergency_fund_disbursement rows tracing to the
+// same test fixture leak above, plus smaller counts of other types from
+// similar test/verification scripts). There is no safe, principled,
+// non-guessed way to distinguish that population from a genuine
+// "success_without_ledger" defect of the same shape from inside this
+// function — amount or empty-metadata pattern-matching would be exactly the
+// kind of guess that could hide a real future defect. That population is a
+// known, already-tracked data-hygiene item (see docs/KNOWN_TECHNICAL_DEBT.md,
+// "Pre-existing reconciliation mismatches and accumulated ZZ_TEST artifacts
+// need a cleanup pass") — the correct remedy is a human-reviewed cleanup
+// pass, or resolveMismatch() on the specific known rows, not a broader
+// code-level exclusion here that would also blunt this check's ability to
+// ever catch a NEW occurrence of the same shape.
+//
+// Exported as a pure, DB-free function specifically so it's directly
+// unit-testable — checkUnbalancedTransactions()'s own live runtime against
+// this project's real transaction volume is measured in many minutes (the
+// same characteristic R-038 already documents for a full reconciliation
+// sweep), making an end-to-end test of this exact predicate impractical to
+// run repeatedly. The predicate itself is pure and DB-free; only the
+// testUserIds set requires a DB read, done once by the caller.
+export function isTestReference(reference: string | null): boolean {
+  return !!reference && (/^ZZ/i.test(reference) || /TEST/i.test(reference));
+}
+
+export function shouldEvaluateForUnbalancedCheck(
+  tx: { initiated_by: string | null; transaction_type: string | null; reference: string | null },
+  testUserIds: Set<string>
+): boolean {
+  if (tx.initiated_by) return !testUserIds.has(tx.initiated_by);
+  if (tx.transaction_type === "suspense_credit") return true; // the one legitimate real case — always evaluated, never excluded
+  return !isTestReference(tx.reference);
+}
+
 async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> {
   const [txsResult, testUserIds, mirrorAccount] = await Promise.all([
     supabase
@@ -590,9 +655,12 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
     return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
   }
 
-  // See getTestUserIds()'s comment — every real sample this pass traced to
-  // a test suite's own synthetic pool-funding shortcut, not a production defect.
-  const txs = txsResult.data.filter((tx: { initiated_by: string | null }) => !tx.initiated_by || !testUserIds.has(tx.initiated_by));
+  // See getTestUserIds()'s and shouldEvaluateForUnbalancedCheck()'s own
+  // comments above for the full reasoning behind this filter.
+  const txs = txsResult.data.filter(
+    (tx: { initiated_by: string | null; transaction_type: string | null; reference: string | null }) =>
+      shouldEvaluateForUnbalancedCheck(tx, testUserIds)
+  );
 
   let mismatchCount = 0;
   let criticalCount = 0;
@@ -1154,19 +1222,30 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
   // once the platform's total debt-row count crossed 1000, this exact
   // unbounded fetch silently dropped every row past the cut — invisible to
   // the check entirely, neither flagged nor cleared, not merely mis-flagged.
-  type DebtRow = { id: string; group_id: string; repaid_amount: number; disbursement_transaction_id: string; group_cycle_contribution_id: string; reconciliation_note: unknown };
-  const debts: DebtRow[] = [];
-  {
-    const PAGE_SIZE = 1000;
-    for (let offset = 0; ; offset += PAGE_SIZE) {
-      const { data: page } = await supabase
-        .from("group_emergency_fund_debts")
-        .select("id, group_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note")
-        .range(offset, offset + PAGE_SIZE - 1);
-      for (const row of page ?? []) debts.push(row as DebtRow);
-      if (!page || page.length < PAGE_SIZE) break;
-    }
-  }
+  type DebtRow = { id: string; group_id: string; user_id: string; repaid_amount: number; disbursement_transaction_id: string; group_cycle_contribution_id: string; reconciliation_note: unknown };
+  const rawDebts: DebtRow[] = [];
+  const [, testUserIds] = await Promise.all([
+    (async () => {
+      const PAGE_SIZE = 1000;
+      for (let offset = 0; ; offset += PAGE_SIZE) {
+        const { data: page } = await supabase
+          .from("group_emergency_fund_debts")
+          .select("id, group_id, user_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note")
+          .range(offset, offset + PAGE_SIZE - 1);
+        for (const row of page ?? []) rawDebts.push(row as DebtRow);
+        if (!page || page.length < PAGE_SIZE) break;
+      }
+    })(),
+    getTestUserIds(),
+  ]);
+
+  // Same convention every sibling check in this file already applies
+  // (checkTransactionStates, checkGroupPools, checkUnbalancedTransactions
+  // above) — group_emergency_fund_debts.user_id is NOT NULL (every debt is
+  // always attributed to a specific member; unlike transactions.initiated_by
+  // there is no legitimate-NULL case to reason about here), so this is a
+  // direct, unambiguous filter with no test-reference-style fallback needed.
+  const debts = rawDebts.filter(d => !testUserIds.has(d.user_id));
 
   if (debts.length === 0) return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
 

@@ -264,7 +264,7 @@ const JOBS: JobDef[] = [
                                       // same 1-minute cadence as event_processing above so the two are
                                       // never mistaken for coordinated/coupled jobs
     timezone:    "Africa/Lagos",
-    description: "AI Operational Layer V1, Phase 2 — dispatches real reconciliation/treasury/trust/security trigger events to the read-only AI investigation modules. Writes only to ai_findings/ai_investigation_runs.",
+    description: "AI Operational Layer V1, Phase 2/D2 — dispatches real reconciliation/treasury/trust/security trigger events to the read-only AI investigation modules, from a durable ai_consumer_checkpoints position (not a fixed lookback window) so downtime/restarts are always caught up on. Writes only to ai_findings/ai_investigation_runs/ai_consumer_checkpoints.",
     timeoutMs:   60 * 1000,
     run:         async () => {
       const result = await processAiRelevantEvents();

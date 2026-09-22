@@ -587,8 +587,8 @@ or authentication, and cannot execute anything it produces
 | Class | Items | Meaning |
 |---|---|---|
 | **FIXED** | F1–F6 | Closed 2026-09-21, tested, live-verified. Recorded below for history. |
-| **RESOLVED** | D1 (in progress — D2–D4 not yet started) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. |
-| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2 – AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
+| **RESOLVED** | D1, D2 (in progress — D3–D4 not yet started) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. |
+| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2's Fraud/AML residual, AI-D3, AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
 | **GATE before real Anthropic calls** | **F9** (+ the explicit enablement decision) | **HIGH PRIORITY. MUST be resolved before `AI_MOCK_MODE=false` is ever set.** |
 
 Origin of the F-numbers: the 2026-09-21 safety-boundary audit of the AI layer
@@ -731,23 +731,89 @@ new numbering scheme.
   permission-aware recipient filtering at that time, not before.
 - **Where:** `backend/src/lib/env.ts`, `backend/src/lib/ai/aiEscalation.ts`.
 
-### [ ] AI-D2 — Event consumer has no durable cursor; Fraud/AML detection is daily
+### [x] Resolved (2026-09-22) — AI-D2, event-consumer cursor half (D2 — Durable AI Event Processing)
+- **Original issue:** `aiEventConsumer.ts` looked back a fixed 15 minutes and
+  capped at 200 events per pass (the design said "own cursor/watermark").
+  Trigger events that arrived while the consumer was down or failing for
+  longer than 15 minutes were never investigated, silently. A live, read-only
+  count confirmed this had already happened, continuously: 909 AI-relevant
+  events existed with `ai_investigation_runs.trigger_event_id` NULL for every
+  one of them — the window had excluded all of them since the AI layer
+  launched, not a theoretical risk.
+- **Fix:** a new durable checkpoint, `ai_consumer_checkpoints`
+  (migration `20260930f`, one row today: `consumer_name='ai_event_consumer'`,
+  `last_event_created_at`/`last_event_id`). `processAiRelevantEvents()`
+  (`aiEventConsumer.ts`) now queries `events` at-or-after the checkpoint
+  (`.gte("created_at", …)`, deliberately not a compound `.or()` filter — see
+  that file's own comment on why), instead of a 15-minute window, and
+  processes events strictly sequentially: the checkpoint advances to an event
+  only immediately after that event's own dispatch completes without an
+  unexpected exception; a genuinely unexpected failure stops the loop at that
+  event (the checkpoint stays behind it) rather than skipping ahead, so the
+  same event — and everything after it in that batch — is retried, unchanged,
+  on the next tick. `hasInvestigationRunForEvent()`'s existing per-event dedup
+  is kept as a second, independent, deliberately redundant guard (covers a
+  checkpoint-write that itself fails to persist after an event was already
+  successfully handled).
+- **Seeding decision, explicit:** the checkpoint was seeded to the migration's
+  own apply time ("now"), not to the beginning of history. Retroactively
+  processing the pre-existing 909-event backlog (almost entirely historical
+  `trust_score_declining`/`trust_band_changed`/device-session signals from
+  development/test activity) would have burst-created a large,
+  operationally-meaningless batch of findings as a side effect of a
+  reliability fix — explicitly out of scope. This fix closes the
+  GOING-FORWARD gap only: from migration-apply time on, no AI-relevant event
+  is skipped again, however long the consumer is down for.
+- **Known, accepted operational trade-off:** a single event that always
+  throws (a genuine bug, not a normal transient failure — every domain
+  module already catches its own errors and resolves normally) would stall
+  the consumer on it indefinitely ("poison pill"). Documented, not
+  silently accepted; `errors` is returned and already feeds the scheduler's
+  existing `scheduled_job_failed` alerting on repeated job failure.
+- **Tests:** `backend/tests/ai/aiEventConsumer.test.ts` (new, 12 tests) covers
+  all 8 scenarios the D2 work item named: normal processing; events
+  accumulating during downtime (single-tick and multi-tick catch-up);
+  restart/recovery (checkpoint survives across calls); the checkpoint not
+  advancing on failure (and correctly resuming from exactly that point);
+  no silent loss across a downtime-then-failure-then-recovery sequence; no
+  duplicate finding on a replay (two independent guards, each tested); and
+  that the reconciliation/treasury fan-out collapse and the financial/`events`
+  tables themselves are unaffected. Mutation-tested (reverting the
+  stop-on-failure behavior, or the "seed to now not epoch" choice, fails
+  tests as expected). 91/91 AI + event-mapping tests pass; both typechecks
+  clean.
+- **Live verification (2026-09-22):** applied the migration to the linked
+  production database (`ai_consumer_checkpoints` confirmed to exist with
+  exactly the one seeded row); confirmed read-only that zero AI-relevant
+  events existed at/after the checkpoint; ran the real, unmodified
+  `processAiRelevantEvents()` once directly against production (not via the
+  scheduler) and confirmed it correctly did nothing (0 dispatched, checkpoint
+  unchanged) with `ai_findings`/`ai_investigation_runs` row counts unchanged
+  before and after (still 4/4).
+- **NOT resolved by this fix — remains open, see below:** Fraud/AML's own
+  daily-sweep cadence (a new severity-4 fraud flag can still wait up to ~24h
+  for its AI finding) — a separate concern from the events-table consumer's
+  cursor, since Fraud/AML was never an events-table consumer at all (see the
+  open entry immediately below).
+- **Where:** `supabase/migrations/20260930f_ai_consumer_checkpoints.sql`,
+  `backend/src/lib/ai/aiEventConsumer.ts`.
+
+### [ ] AI-D2 residual — Fraud/AML detection is sweep-based, up to ~24h latency
 - **Priority:** Medium.
-- **Production impact:** `aiEventConsumer.ts` looks back a fixed 15 minutes and
-  caps at 200 events per pass (the design said "own cursor/watermark"). Trigger
-  events that arrive while the consumer is down or failing for longer than 15
-  minutes are never investigated, and a run that fails is still recorded
-  against its `trigger_event_id` and therefore never retried. Separately,
-  Fraud/AML has no event trigger (none of `fraud_flags`/`aml_cases`/`str_reports`
-  creation emits an event), so it is swept daily at 03:30 — a new severity-4
-  fraud flag can wait up to ~24h for its AI finding. The deterministic
-  RT-07/RT-08 alerts and the underlying fraud/AML workflows are unaffected in
-  every case; the AI finding is an explanatory extra, not the alert.
-- **Where:** `processAiRelevantEvents()` in `aiEventConsumer.ts`;
-  `runFraudAmlSweep()` in `fraudAmlIntelligence.ts`.
-- **What would close it:** persist a watermark (or retry failed runs a bounded
-  number of times); optionally add real events for flag/case/STR creation
-  (new events go through the frozen registry — needs approval).
+- **Production impact:** none of `fraud_flags`/`aml_cases`/`str_reports`
+  creation emits an `events` row, so Fraud/AML was never an events-table
+  consumer and D2's checkpoint fix does not apply to it — it is, and remains,
+  a daily sweep at 03:30. A new severity-4 fraud flag can wait up to ~24h for
+  its AI finding. The deterministic fraud/AML workflows and any real alerting
+  they already have are entirely unaffected — the AI finding is an
+  explanatory extra, never the alert.
+- **Where:** `runFraudAmlSweep()` in `fraudAmlIntelligence.ts`.
+- **What would close it:** add real events for flag/case/STR creation — a new
+  canonical event through the frozen registry, needing its own explicit
+  authorization (out of scope for D2, which was specifically "the AI event
+  consumer," not a new detection trigger elsewhere); or shorten the sweep's
+  cron cadence, a much smaller, no-schema-change option if lower latency is
+  wanted without a new event type.
 
 ### [ ] AI-D3 — Dashboard shows evidence as static text and has no cross-links
 - **Priority:** Low.

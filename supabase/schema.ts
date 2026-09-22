@@ -188,6 +188,27 @@ export type Database = {
           },
         ]
       }
+      ai_consumer_checkpoints: {
+        Row: {
+          consumer_name: string
+          last_event_created_at: string | null
+          last_event_id: string | null
+          updated_at: string
+        }
+        Insert: {
+          consumer_name: string
+          last_event_created_at?: string | null
+          last_event_id?: string | null
+          updated_at?: string
+        }
+        Update: {
+          consumer_name?: string
+          last_event_created_at?: string | null
+          last_event_id?: string | null
+          updated_at?: string
+        }
+        Relationships: []
+      }
       ai_findings: {
         Row: {
           acknowledged_at: string | null
@@ -8893,6 +8914,9 @@ export type Database = {
         | "otp_verification_failed"
         | "email_changed"
         | "phone_changed"
+        | "ai_finding_created"
+        | "ai_finding_critical"
+        | "ai_analysis_failed"
       evidence_type:
         | "contribution_pattern"
         | "payout_behavior"
@@ -9430,6 +9454,9 @@ export const Constants = {
         "otp_verification_failed",
         "email_changed",
         "phone_changed",
+        "ai_finding_created",
+        "ai_finding_critical",
+        "ai_analysis_failed",
       ],
       evidence_type: [
         "contribution_pattern",

@@ -553,8 +553,9 @@ place to scan, not a partial one.
   something this team can close unilaterally.
 
 ### [ ] AI Operational Layer V1 — open items and the real-provider gate (pointer)
-- **Where:** the "AI Operational Layer V1" section below (F7, F8, AI-D1 – AI-D4
-  are tracked debt; **F9 is a HIGH-PRIORITY gate**).
+- **Where:** the "AI Operational Layer V1" section below (F1–F6 fixed;
+  D1–D4 resolved; F7, F8, and the AI-D4a–AI-D4f items D4 found are tracked
+  debt; **F9 is a HIGH-PRIORITY gate**).
 - **What:** V1 is complete for the observer-only, mock-provider architecture;
   the real Anthropic provider is OFF and must stay off until F9 (data privacy
   + prompt injection) is resolved. Listed here so a scan of platform-wide
@@ -587,8 +588,8 @@ or authentication, and cannot execute anything it produces
 | Class | Items | Meaning |
 |---|---|---|
 | **FIXED** | F1–F6 | Closed 2026-09-21, tested, live-verified. Recorded below for history. |
-| **RESOLVED** | D1, D2, D3 (in progress — D4 not yet started) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. |
-| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2's Fraud/AML residual, AI-D3's cross-link/Trust-UI residual, AI-D4 | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
+| **RESOLVED** | D1, D2, D3, D4 (all complete) | The 2026-09-22 sequential pass resolving the AI-D1–AI-D4 documentation-vs-code gaps found the day before, one at a time, each stopped and reported before the next began. D4 was a full architecture-reconciliation exercise, not a single fix — see its own entry below and the architecture doc's numbered inventory. |
+| **TRACKED TECHNICAL DEBT** | F7, F8, AI-D2's Fraud/AML residual, AI-D3's dashboard-UI residual, AI-D4a – AI-D4f | Real, accepted limitations. None can cause harm under the mock provider. F8's hazards become live the moment the real provider is enabled, so it should be sequenced with that step (see below) even though it is not itself the gate. |
 | **GATE before real Anthropic calls** | **F9** (+ the explicit enablement decision) | **HIGH PRIORITY. MUST be resolved before `AI_MOCK_MODE=false` is ever set.** |
 
 Origin of the F-numbers: the 2026-09-21 safety-boundary audit of the AI layer
@@ -877,44 +878,166 @@ new numbering scheme.
 - **Where:** `backend/src/lib/ai/aiEvidenceResolver.ts`,
   `backend/src/routes/admin.ts`, `ops-dashboard/src/pages/AiFindingDetailPage.tsx`.
 
-### [ ] AI-D3 residual — no on-demand Trust explanation UI or cross-links from other admin pages to AI findings
+### [ ] AI-D3 residual — no dashboard UI beyond the AI Findings queue (Trust explain, other-page cross-links, panels, and pages the original design named)
 - **Priority:** Low.
 - **Production impact:** none — every AI finding, for every domain, is still
-  fully visible in the AI Findings queue; this is purely a navigational
-  convenience gap. An admin working the STR / AML / Fraud Flags / User Detail
-  pages has no on-page indicator that a related AI finding exists, and must
-  go to the AI Findings queue separately to find it. The Trust domain's
-  on-demand `POST /admin/users/:userId/trust-engine/explain` route has no
-  button anywhere in the dashboard — it can only be called directly.
+  fully visible in the AI Findings queue; this is purely a navigational/UI
+  gap. Expanded during the D4 reconciliation pass (2026-09-22, architecture
+  doc's "D4 — Architecture Reconciliation" section, item #15) to explicitly
+  enumerate every dashboard surface the original architecture doc named that
+  was never built, not just the two found during D3:
+  - An AI-finding indicator/badge on a matching row of the STR / AML / Fraud
+    Flags / User Detail pages — an admin working those pages has no on-page
+    sign that a related AI finding exists.
+  - The Trust domain's on-demand `POST /admin/users/:userId/trust-engine/explain`
+    route has no button anywhere in the dashboard — API-only.
+  - A User Detail page with a Trust tab — doesn't exist at all (`GET /admin/users/:userId`
+    has zero frontend consumer today).
+  - A System Health page "AI Explanation" expandable row for Layer 11/12/19-sourced events.
+  - An Operational Outcomes page attachment showing an AI summary alongside
+    the existing Release/Reject actions.
+  - A Group Detail page AI-flag indicator for a member with an open Fraud/AML
+    or Security finding.
+  - A dedicated Reconciliation Mismatch Queue page (a real, pre-existing
+    dashboard gap independent of AI — the AI's explanation was meant to be
+    its first real occupant).
 - **Where:** `ops-dashboard/src/pages/AiFindingsListPage.tsx` (all AI findings
-  live only here); no consumer of the explain route exists in `ops-dashboard/src`.
-- **What would close it:** a small AI-finding indicator/badge on a matching
-  row of the STR / AML / Fraud Flags / User Detail pages (a straightforward,
-  additive frontend pass, not a backend change); an "Explain" button on the
-  User Detail Trust tab (which itself doesn't exist yet — see AI-D4).
+  live only here); no consumer of the explain route, and none of the six
+  pages/panels above, exist in `ops-dashboard/src`.
+- **What would close it:** a series of small, additive frontend passes — no
+  backend change needed for any of them except the User Detail page (which
+  needs a first real frontend consumer of the already-existing
+  `GET /admin/users/:userId` route).
 
-### [ ] AI-D4 — Designed but not built
-- **Priority:** Low.
-- **Production impact:** none today (no data-loss or safety effect); these are
-  hygiene and cost-control gaps that matter more once real usage exists.
-  Not built: the `manage_ai_operations` permission / manual re-analysis
-  trigger; the `ai_findings_cleanup` retention job (findings accumulate
-  indefinitely); the daily invocation budget; a separate `aiEvidence.ts`
-  (evidence assembly lives inside each domain module);
-  `ai_investigation_runs.latency_ms` (never populated) and cost estimates; the
-  structured `logger.ts` convention (the layer logs with `console.*`); the
-  `ai_readonly` Postgres role (the layer uses the shared service-role client,
-  matching every other domain module — a considered deviation). Evidence
-  coverage is narrower than the design: Security reads `sessions`/`devices`/
-  `risk_profiles`/`events`/`admin_actions`/`cross_account_signals` (not
-  `audit_logs` or `system_events_aggregated`); Fraud/AML reads the flag/case/STR
-  row plus cross-account signals (not transaction pattern or trust band);
-  Reconciliation analyzes the triggering run only (no cross-run recurrence).
-  Two code comments overstate the boundary ("only write surface" in migration
-  `20260930d`'s header, "Writes only to ai_findings/ai_investigation_runs" in
-  the `ai_event_consumer` job description) — the accurate statement is the
-  Boundary paragraph above; left unedited because one is an applied migration
-  and the other is in the frozen scheduler.
+### [x] Resolved (2026-09-22) — AI-D4 (D4 — Architecture Reconciliation)
+- **What this was:** not a single bug or gap like AI-D1–AI-D3 — a full,
+  systematic inventory of every item `docs/AI_OPERATIONAL_LAYER_V1_ARCHITECTURE.md`
+  originally designed that wasn't yet implemented exactly as designed,
+  classified item by item as **A** (implemented, docs were stale),
+  **B** (required for V1, implemented this pass), **C** (intentionally
+  superseded by a real decision), **D** (a genuine future enhancement, not
+  required now), or **E** (not applicable / out of D4's reach). The full,
+  authoritative, numbered inventory (21 items) lives in the architecture
+  doc's own **"D4 — Architecture Reconciliation (2026-09-22)"** section —
+  this entry is a summary and tracker, not a duplicate of it.
+- **Resolved as:** a reconciliation exercise, per the explicit instruction
+  governing it — "do NOT begin by implementing everything that appears
+  missing." One item was genuinely required and implemented; three items
+  were corrections to prior mischaracterizations (the design's own premise,
+  or this file's own prior wording, was wrong — not the code); the rest are
+  real, legitimate future items, each individually tracked below rather than
+  left in one vague "designed but not built" bucket.
+- **Implemented (Class B, item #3):** every §12 safety prohibition now has an
+  automated check, closing the architecture doc's own self-flagged
+  Definition-of-Done gap. `backend/tests/ai/aiRemediation.test.ts`'s
+  observer-only-boundary describe block gained 3 tests (Reconciliation,
+  Trust, Security — Fraud/AML already had one from the F1–F6 pass), each
+  proving the real domain module, run against a hostile provider, writes
+  only to `ai_findings`/`ai_investigation_runs` and leaves every source table
+  byte-for-byte unchanged. Mutation-tested: an illegal write deliberately
+  injected into `trustIntelligence.ts` was caught by its new test before
+  being reverted. Zero production code changed for this item.
+- **Corrected (Classes C/E, items #8, #9, #13):** three cases where the
+  *design's own premise*, or a prior debt-tracking note, was inaccurate
+  rather than the code being wrong:
+  - Reusing the existing `system_alerts` notification category for AI-02
+    instead of adding a new `ai_alerts` value — the correct minimal choice,
+    not a gap.
+  - `ai_aml_staleness_sweep` folded into `ai_fraud_aml_sweep`'s single daily
+    run instead of a second job — same coverage, deliberate consolidation.
+  - **The "structured `logger.ts` convention" claim was itself wrong.**
+    Verified during D4: `logger.ts` is used by exactly 2 files in the entire
+    backend (`errorHandler.ts`/`requestLogger.ts`, HTTP-middleware only),
+    while 39 files under `backend/src/lib/` — every domain module, including
+    every AI-layer sibling — use `console.*` with a `[MODULE_NAME]` bracket
+    tag directly, exactly what the AI layer already does. This corrects a
+    mischaracterization this file itself carried since the original F1–F6
+    pass.
+- **Tests/typechecks:** 105/105 AI + event-mapping tests pass (102 prior +
+  3 new); both typechecks clean.
+- **Live verification (2026-09-22, read-only):** confirmed D1
+  (`externalAiEscalationEnabled()` still `false` against the real env), D2
+  (checkpoint row unchanged), and D3 (`getFindings()` still returns all 4
+  real findings) all remain intact; confirmed the real provider is still
+  `mock`/`isMockMode: true`; confirmed `ai_findings`/`ai_investigation_runs`
+  row counts unchanged (4/4) before and after.
+- **Explicitly NOT done, by design (per the instructions governing this
+  pass):** no Class D item was implemented merely because it appeared in the
+  original design. F9 was not touched. The real Anthropic provider was not
+  enabled. Nothing financial, ledger, Trust Engine, Fraud/AML, security,
+  permission, RLS, or non-AI-notification related was changed.
+
+**Every Class-D item found, individually tracked (not left in one bucket):**
+
+### [ ] AI-D4a — Cost/observability instrumentation not built (`latency_ms`, cost estimate, invocation budget)
+- **Priority:** Low. Zero current consumer (no test/dashboard/decision
+  depends on either); genuinely useful once real usage volume exists.
+- **Where:** `ai_investigation_runs.latency_ms` (real column, always `NULL`
+  — `input_tokens`/`output_tokens` *are* populated); no daily invocation
+  budget exists anywhere in `lib/ai/*`.
+- **What would close it:** capture `Date.now()` around each domain module's
+  `aiProvider.investigate()` call and pass the delta into
+  `completeInvestigationRun()`; a budget mechanism mirroring the
+  notification Decision Engine's own precedent, sized against real usage
+  data once it exists (sizing it now would be guessing).
+
+### [ ] AI-D4b — No manual re-analysis trigger / `manage_ai_operations` permission
+- **Priority:** Low. The original design itself called this low-frequency,
+  seeded only to Superadmin — who already bypasses every `hasPermission()`
+  check via the `"*"` wildcard, so no admin is functionally blocked by its
+  absence today.
+- **Where:** no `manage_ai_operations` key exists anywhere in `backend/src`.
+- **What would close it:** a new permission key + a manual-trigger route,
+  if/when a real operational need for one arises.
+
+### [ ] AI-D4c — No `ai_findings_cleanup` retention job
+- **Priority:** Low. Findings accumulate indefinitely (4 today). The
+  substantial data-minimization gate is **F9** (what leaves the platform to
+  an external model), explicitly out of reach for this pass.
+- **Where:** no such job exists in `scheduler.ts`.
+- **What would close it:** a scheduled job expiring/archiving
+  `informational`-severity findings past a retention window, once real
+  volume makes it worth building.
+
+### [ ] AI-D4d — No dedicated `ai_readonly` Postgres role
+- **Priority:** Low. A **considered** deviation, re-confirmed during D4: no
+  module anywhere in this codebase — not `reconciliation.ts`, `treasury.ts`,
+  `fraud.ts`, none of them — uses a per-module scoped DB role; all share the
+  same service-role client the AI layer uses. Building one only for the AI
+  layer would make it inconsistent with every sibling module, not more
+  conservative.
+- **Where:** `backend/src/lib/ai/*` — reads via the shared `supabase` client.
+- **What would close it:** a genuine future hardening option for the *whole*
+  backend (a real architectural project, not an AI-specific fix), not
+  something to build ad hoc for one module.
+
+### [ ] AI-D4e — Domain evidence scope narrower than originally designed (Reconciliation cross-run recurrence; Fraud/AML transaction-pattern/trust-band; Security `audit_logs`/`system_events_aggregated`)
+- **Priority:** Low. Each domain's real, already-captured evidence sources
+  are unchanged and sufficient for V1's own stated purpose (explaining a
+  single trigger); these would each be a genuinely new data source read into
+  an evidence bundle — a real capability expansion, not a bug fix.
+- **Where:** `reconciliationIntelligence.ts` (no cross-run pattern
+  detection); `fraudAmlIntelligence.ts` (no `transactions`/trust-band read);
+  `securityIntelligence.ts` (no `audit_logs`/`system_events_aggregated` read).
+- **What would close it:** each is a standalone, separately-scoped future
+  pass — extending evidence assembly for one domain at a time, each its own
+  explicit authorization (matching how every other AI-layer data-source
+  expansion in this project's history has been handled).
+
+### [ ] AI-D4f — Two stale code comments about the AI layer's write surface
+- **Priority:** Low, cosmetic only — the real boundary is accurately stated
+  in the architecture doc's "Write surface, precisely" paragraph and is the
+  one enforced by tests.
+- **Where:** `supabase/migrations/20260930d_ai_operational_layer_tables.sql`'s
+  header comment ("This is the ONLY write surface the AI layer has") is
+  stale as of D2 (`ai_consumer_checkpoints` is now a second AI-owned table).
+  `scheduler.ts`'s `ai_event_consumer` job description was already corrected
+  during D2 and is current.
+- **Why not fixed:** deliberately left as is — this codebase's own
+  convention (every migration in `supabase/migrations/`) treats an
+  already-applied migration file as an immutable historical record;
+  corrections belong in tracking documentation, not retroactively edited SQL
+  comments.
 
 ### Gate before real Anthropic provider
 

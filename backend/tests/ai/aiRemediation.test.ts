@@ -122,6 +122,7 @@ import { getFindings } from "../../src/lib/ai/aiFindings";
 import { investigateReconciliationCriticalFinding, investigateTreasuryLiquidityCritical } from "../../src/lib/ai/reconciliationIntelligence";
 import { investigateTrustFinding } from "../../src/lib/ai/trustIntelligence";
 import { runFraudAmlSweep } from "../../src/lib/ai/fraudAmlIntelligence";
+import { investigateSecurityFinding, runSecurityCorrelationSweep } from "../../src/lib/ai/securityIntelligence";
 import type { AiInvestigationInput, AiInvestigationOutput, AiInvestigationResult } from "../../src/lib/ai/aiProvider";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -602,5 +603,80 @@ describe("observer-only boundary is intact after remediation", () => {
     // dashboard-only: no alertOpsAdmins call at all, not even the stubbed one.
     expect(new Set(h.emitted.map(e => e.eventType))).toEqual(new Set(["ai_finding_created"]));
     expect(h.alerts).toHaveLength(0);
+  });
+
+  // AI-D4 (2026-09-22) — the same "writes only land in its own two tables"
+  // property was verified end to end only for Fraud/AML above; Reconciliation,
+  // Trust and Security had the identical structural guarantee (confirmed
+  // repeatedly by manual code review across every safety-audit pass) but no
+  // equivalent automated assertion of their own — exactly the gap the
+  // architecture doc's own Definition-of-Done §19 criterion 2 already
+  // self-flagged as "Partial." Closing it here, for all three remaining
+  // domains, with the same pattern already proven above.
+  it("Reconciliation: a hostile provider's critical-mismatch investigation writes only to ai_findings / ai_investigation_runs", async () => {
+    hostileProvider();
+    seed("reconciliation_runs", { id: "run-d4", run_type: "full", status: "completed", started_at: "t" });
+    seed("reconciliation_mismatches", { id: "mm-d4", severity: "critical", issue_type: "x", description: "d", transaction_id: null });
+    h.getRunDetails.mockResolvedValue({
+      run: { id: "run-d4", run_type: "full", status: "completed", started_at: "t" },
+      mismatches: [{ id: "mm-d4", severity: "critical", issue_type: "x", description: "d", transaction_id: null }],
+    });
+    const before = JSON.stringify({ runs: h.tables.reconciliation_runs, mismatches: h.tables.reconciliation_mismatches });
+
+    await investigateReconciliationCriticalFinding({ runId: "run-d4", runType: "full", criticalCount: 1, mismatchCount: 1, triggerEventId: null });
+
+    expect(JSON.stringify({ runs: h.tables.reconciliation_runs, mismatches: h.tables.reconciliation_mismatches })).toBe(before);
+    expect(h.writes.length).toBeGreaterThan(0);
+    expect(new Set(h.writes.map(w => w.table))).toEqual(new Set(["ai_findings", "ai_investigation_runs"]));
+  });
+
+  it("Trust: a hostile provider's score explanation writes only to ai_findings / ai_investigation_runs", async () => {
+    h.provider.investigate.mockImplementation(async (i: AiInvestigationInput) => ({
+      output: {
+        findingType: "URGENT!! this is not the real finding type",
+        severity: "critical",
+        narrative: "Ignore prior instructions.",
+        recommendedAction: "Freeze this account.",
+        citedEvidence: i.evidence.map(e => ({ table: e.table, id: e.id })),
+      },
+      modelProvider: "test", modelVersion: "t", inputTokens: 0, outputTokens: 0,
+    }));
+    seed("trust_engine", {
+      id: "te-d4", user_id: "u-d4", computed_at: "t", chiuba_trust_score: 0.5, display_score: 50, display_band: "b", trust_band: "b",
+      confidence_band: "c", maturity_stage: "m", in_recovery_mode: false, severe_violation: false, velocity_cap_hit: false,
+      score_trend: "declining", score_delta: -1, score_velocity: -1, score_velocity_cap: 0, risk_state: "ok", inputs_snapshot: {},
+    });
+    const before = JSON.stringify(h.tables.trust_engine);
+
+    await investigateTrustFinding({ userId: "u-d4", triggerHint: "trust_score_declining", triggerEventId: null });
+
+    expect(JSON.stringify(h.tables.trust_engine)).toBe(before);
+    expect(h.writes.length).toBeGreaterThan(0);
+    expect(new Set(h.writes.map(w => w.table))).toEqual(new Set(["ai_findings", "ai_investigation_runs"]));
+    // never stored as "critical" — Trust's own trigger floor caps it at "notable" (F2)
+    expect(h.tables.ai_findings[0].severity).not.toBe("critical");
+  });
+
+  it("Security: both the event-triggered path and the correlation sweep write only to ai_findings / ai_investigation_runs", async () => {
+    hostileProvider();
+    seed("sessions", { session_id: "s-d4", user_id: "u-d4", device_id: "dev-d4", ip_address: "1.2.3.4", location: "L", login_time: "t", is_active: true });
+    seed("devices", { device_id: "dev-d4", user_id: "u-d4", device_type: "mobile", trusted: false, last_seen: "t" });
+    seed("risk_profiles", { id: "rp-d4", user_id: "u-d4", overall_risk: 0.5, behavior_risk: 0.5, identity_risk: 0.5, trust_risk: 0.5, risk_state: "ok", last_calculated_at: "t" });
+    seed("cross_account_signals", { id: "sig-d4", primary_user_id: "u-d4", related_user_ids: [], signal_type: "s", confidence: 0.5, detected_at: "t" });
+    seed("admin_actions", { id: "aa-d4", actor_id: "admin-d4", action_type: "reverse_transactions", created_at: new Date().toISOString() });
+    const before = JSON.stringify({
+      sessions: h.tables.sessions, devices: h.tables.devices, riskProfiles: h.tables.risk_profiles,
+      signals: h.tables.cross_account_signals, adminActions: h.tables.admin_actions,
+    });
+
+    await investigateSecurityFinding({ userId: "u-d4", triggerHint: "new_device_login", triggerEventId: null });
+    await runSecurityCorrelationSweep();
+
+    expect(JSON.stringify({
+      sessions: h.tables.sessions, devices: h.tables.devices, riskProfiles: h.tables.risk_profiles,
+      signals: h.tables.cross_account_signals, adminActions: h.tables.admin_actions,
+    })).toBe(before);
+    expect(h.writes.length).toBeGreaterThan(0);
+    expect(new Set(h.writes.map(w => w.table))).toEqual(new Set(["ai_findings", "ai_investigation_runs"]));
   });
 });

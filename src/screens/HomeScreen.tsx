@@ -58,6 +58,9 @@ function toDisplayTransaction(entry: StatementEntry): Transaction {
     amount: entry.amount.toLocaleString("en-NG", { minimumFractionDigits: 2 }),
     type: entry.entryType === "credit" ? "credit" : "debit",
     time: relativeTime(entry.createdAt),
+    // "all" is a filter-only pseudo-status on StatementStatusKey — never a
+    // real entry's own status — so entry.status is always a genuine one here.
+    status: entry.status === "all" ? undefined : entry.status,
   };
 }
 

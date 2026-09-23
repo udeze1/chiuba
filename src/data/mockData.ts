@@ -34,6 +34,11 @@ export type Transaction = {
   amount: string;
   type: "credit" | "debit";
   time: string;
+  // Optional — same vocabulary as StatementStatusKey (minus the "all" filter
+  // pseudo-value), inlined here rather than imported so this mock-data file
+  // stays self-contained. Undefined for any caller that doesn't have a real
+  // status yet; TransactionItem only renders a badge when it's present.
+  status?: "successful" | "pending" | "failed" | "reversed";
 };
 
 export function formatNaira(amount: number): string {

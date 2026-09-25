@@ -20,7 +20,24 @@ function detectApiBaseUrl(): string {
   if (host) {
     return `http://${host}:${BACKEND_PORT}`;
   }
-  return `http://localhost:${BACKEND_PORT}`; // web / simulator fallback
+
+  // Phase 9 (production readiness gate, mobile side) — docs/PRODUCTION_READINESS.md
+  // §19: a real app-store build has no Metro host to read and no reason
+  // EXPO_PUBLIC_API_BASE_URL would be set unless someone deliberately
+  // configured it at build time. Silently falling through to localhost here
+  // would mean a shipped production build quietly tries to reach the
+  // installing user's own phone — the exact "production API missing"
+  // failure this gate exists to catch. Fail loudly instead, but only for a
+  // real (non-__DEV__) build — Expo Go, dev client, and the simulator all
+  // set __DEV__ true and keep the localhost fallback below.
+  if (!__DEV__) {
+    throw new Error(
+      "CHiUBA: no backend URL configured for this production build. " +
+      "Set EXPO_PUBLIC_API_BASE_URL at build time — see docs/PRODUCTION_READINESS.md §19."
+    );
+  }
+
+  return `http://localhost:${BACKEND_PORT}`; // web / simulator fallback (dev only)
 }
 
 export const API_BASE_URL = detectApiBaseUrl();

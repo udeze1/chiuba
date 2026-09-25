@@ -16,6 +16,9 @@ import "dotenv/config";
 import { validateEnv } from "./lib/env";
 validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
 
+import { runProductionReadinessGate } from "./lib/productionReadinessGate";
+runProductionReadinessGate(); // ── Phase 9: refuse a production boot with unresolved go-live blockers
+
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";

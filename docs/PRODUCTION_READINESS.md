@@ -232,6 +232,19 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 
 ---
 
+## 21a. Production Readiness Gate — ✅ implemented (Phase 9, 2026-09-25)
+
+`backend/src/lib/productionReadinessGate.ts`, called from `index.ts` immediately after `validateEnv()`. A complete no-op outside `NODE_ENV=production` — never interferes with development. Two layers, on top of (never duplicating) `validateEnv()`'s existing checks:
+
+- **Automated:** refuses to boot if `SUPABASE_URL` is the known dev project's URL (a hardcoded, zero-false-positive check against the single worst possible mistake — production pointed at the shared dev database, §5/§7).
+- **Attested:** the items in this document that genuinely cannot be verified from inside the process (separate prod Supabase project, service-role key rotated, `schema.ts` regenerated, Supabase Auth's SMS provider really enabled, RLS re-verified on the new project, VFD credentials tested live not just present, a rollback tag created) must each be individually named in `PRODUCTION_READINESS_ATTESTED` (comma-separated ids) before production will boot at all. Missing any one refuses boot and prints exactly which. The full attested list is also printed on every successful production boot — a standing, visible record in the boot log, not a boolean nobody looks at again.
+
+Live-verified this pass: rejects the known dev URL, rejects an incomplete attestation list (prints exactly what's missing), passes clean with a full attestation list, and is a silent no-op in development — confirmed by actually booting the dev server afterward and observing zero gate output plus a normal `/health` 200.
+
+Mobile side: `src/lib/apiConfig.ts` now throws immediately, instead of silently falling back to `localhost`, if a real (non-`__DEV__`) build has no `EXPO_PUBLIC_API_BASE_URL` and no Metro dev host — the concrete fix for §19's "production API missing" gap. Expo Go / dev client / simulator usage (`__DEV__` true) is unaffected.
+
+**What this gate deliberately cannot do:** verify anything on Supabase's own dashboard (SMS provider, RLS, backups), verify a VFD credential is actually valid (only that it's present — `validateEnv()`'s job), or provision anything. It converts "did a human actually do this" from a silent assumption into an explicit, visible, per-item commitment — it doesn't replace the human doing it.
+
 ## 22. Consolidated Go-Live Blocker List
 
 🔴 **Critical — blocks a real launch:**

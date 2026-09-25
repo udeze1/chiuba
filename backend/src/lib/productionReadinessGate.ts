@@ -1,0 +1,137 @@
+// ── Production Readiness Gate ────────────────────────────────────────────────
+//
+// Phase 9 of the Onboarding Remediation / production-infrastructure plan.
+// Purpose (the plan's own words): "CHiUBA should not accidentally ship an
+// unfinished financial system because we forgot something." Not bureaucracy —
+// a last line of defense against booting a real, money-moving deployment on
+// top of a checklist item that was never actually resolved.
+//
+// Runs once, at boot, called from index.ts right after validateEnv() (Layer
+// 19) and before any other import executes. Layered strictly ON TOP of
+// validateEnv() — it never duplicates or re-implements what that function
+// already enforces (required vars present, VFD_MOCK_MODE explicitly "false"
+// in production, VFD_WEBHOOK_SECRET required). This file only adds checks
+// validateEnv() structurally cannot express.
+//
+// A complete no-op outside production — every check below is skipped
+// entirely when NODE_ENV !== "production", so this can never interfere with
+// normal development (Phase 9's own requirement).
+//
+// Two categories of check, and they are NOT the same kind of thing:
+//
+// 1. AUTOMATED — verifiable directly from config at boot. These fail loudly
+//    (process.exit(1)) with no way to override them, same discipline as
+//    validateEnv().
+//
+// 2. ATTESTED — real go-live blockers (see docs/PRODUCTION_READINESS.md §22)
+//    that CANNOT be verified from inside this process: whether a genuinely
+//    separate production Supabase project is in use (vs. the known dev one),
+//    whether the service-role key was actually rotated, whether Supabase
+//    Auth's SMS provider is really enabled with real credentials, whether
+//    VFD credentials have been tested against a live call and not just typed
+//    into an env var, whether RLS was independently re-verified on this
+//    specific project. No amount of code can check "did a human actually do
+//    this." Rather than silently trusting NODE_ENV=production to mean all of
+//    that happened, or building a fake check that can't actually verify
+//    anything, each item requires an explicit, individually-named entry in
+//    PRODUCTION_READINESS_ATTESTED — a deliberate, visible commitment, not a
+//    rubber stamp. Missing even one blocks boot, and the full list — pass or
+//    fail — is always printed, so it reads as a real checklist in the boot
+//    log, not a boolean nobody looks at again.
+
+// The one Supabase project this codebase has ever had, self-described as
+// dev-tier by its own name ("Chiuba-dev" — docs/INFRASTRUCTURE_ARCHITECTURE.md
+// §1). Hardcoded, not pattern-matched, deliberately: guessing at "looks like
+// a dev URL" would be fragile and either miss real mistakes or false-positive
+// on a legitimate new project. This one specific, known-bad value is a
+// zero-false-positive safety net against the single worst mistake this gate
+// can prevent — production accidentally pointed at the shared dev database,
+// alongside every mock-mode test account this project's history has ever
+// created (docs/PRODUCTION_READINESS.md §5).
+const KNOWN_DEV_SUPABASE_URL = "https://pjvspgmciblnmmulkena.supabase.co";
+
+type AttestationItem = { id: string; description: string };
+
+// Kept in sync with docs/PRODUCTION_READINESS.md §22 — each entry here is a
+// 🔴/🟠 item from that list which this codebase has no way to verify itself.
+const REQUIRED_ATTESTATIONS: AttestationItem[] = [
+  {
+    id: "separate-prod-supabase-project",
+    description: "SUPABASE_URL points at a genuinely separate production project, not the known dev one (belt-and-suspenders with the automated check above)",
+  },
+  {
+    id: "service-role-key-rotated",
+    description: "SUPABASE_SERVICE_ROLE_KEY was freshly rotated for this launch, not reused from development",
+  },
+  {
+    id: "schema-regenerated",
+    description: "schema.ts was regenerated against this production project's final schema",
+  },
+  {
+    id: "supabase-auth-sms-provider-enabled",
+    description: "Supabase Auth's own SMS provider (e.g. Twilio) is enabled with real, paid credentials — real OTP delivery will actually work, not just pass validation",
+  },
+  {
+    id: "rls-reverified-on-prod-project",
+    description: "RLS has been independently re-verified enabled on THIS specific Supabase project (RLS state does not carry over via migration replay — docs/PRODUCTION_READINESS.md §10)",
+  },
+  {
+    id: "vfd-credentials-tested-live",
+    description: "VFD credentials have been tested against a real live/sandbox call, not just typed into an env var — presence alone doesn't mean they're correct",
+  },
+  {
+    id: "rollback-tag-created",
+    description: "A git tag/checkpoint has been created at this exact deploy commit, so this release can be identified and rolled back to if needed",
+  },
+];
+
+function fail(lines: string[]): never {
+  console.error("\n[READINESS GATE] ❌ Production boot refused.\n");
+  lines.forEach(l => console.error(`  ${l}`));
+  console.error("\n  See docs/PRODUCTION_READINESS.md for the full checklist.\n");
+  process.exit(1);
+}
+
+export function runProductionReadinessGate(): void {
+  if (process.env.NODE_ENV !== "production") return; // zero interference with development
+
+  // ── Automated check: refuse the one known-catastrophic misconfiguration ──
+  if (process.env.SUPABASE_URL === KNOWN_DEV_SUPABASE_URL) {
+    fail([
+      "SUPABASE_URL is the known development project — production must not run",
+      "against the same database as every dev/test session this project has",
+      "ever had (docs/PRODUCTION_READINESS.md §5, §7). Point it at a real,",
+      "separate production Supabase project.",
+    ]);
+  }
+
+  // ── Attested checks: real blockers this process cannot verify itself ────
+  const attestedRaw = process.env.PRODUCTION_READINESS_ATTESTED ?? "";
+  const attested = new Set(
+    attestedRaw.split(",").map(s => s.trim()).filter(Boolean)
+  );
+  const missing = REQUIRED_ATTESTATIONS.filter(item => !attested.has(item.id));
+
+  if (missing.length > 0) {
+    fail([
+      "The following production-readiness items have not been attested via",
+      "PRODUCTION_READINESS_ATTESTED (a comma-separated list of item ids).",
+      "Each one is a real go-live blocker this codebase cannot verify on its",
+      "own — only a human can confirm it actually happened:",
+      "",
+      ...missing.map(item => `  [ ] ${item.id} — ${item.description}`),
+      "",
+      "Set PRODUCTION_READINESS_ATTESTED once every item above is genuinely",
+      "true, not before. Adding an id you haven't actually verified defeats",
+      "the entire point of this gate.",
+    ]);
+  }
+
+  // Always printed on a successful production boot — a visible, standing
+  // record in the boot log of exactly what this deploy is vouching for,
+  // not a boolean nobody looks at again.
+  console.log("\n[READINESS GATE] ✅ Production readiness gate passed.");
+  console.log("  Attested for this deploy:");
+  REQUIRED_ATTESTATIONS.forEach(item => console.log(`  [x] ${item.id} — ${item.description}`));
+  console.log("");
+}

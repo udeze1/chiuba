@@ -11,6 +11,7 @@ These map one-to-one to the `PaymentProvider` methods already built and mock-ver
 | Capability | Our code path | Why |
 |---|---|---|
 | Individual virtual account creation | `createVirtualAccount()` | One dedicated virtual account per user, provisioned after identity verification |
+| Liveness check + Image Match | `verifyLiveness()` | CBN-mandated liveness step in onboarding (added 2026-09-25) - currently mock-only (`vfdKYCProvider.verifyLiveness()`); real request/response shape unconfirmed, added here so it isn't missed when this conversation happens |
 | Name enquiry (account lookup) | `nameEnquiry()` | Recipient-name resolution before external transfers |
 | Outbound transfers (intra-VFD + interbank/NIP) | `transfer()` | Withdrawals and other-bank transfers |
 | Inbound credit webhooks | `POST /webhooks/vfd` | How deposits into virtual accounts are confirmed — the synchronous mock deposit call goes away entirely in live mode |

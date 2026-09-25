@@ -1,0 +1,281 @@
+# CHiUBA Production Readiness
+
+**Status:** Compiled 2026-09-25, Phase 8 of the Onboarding Remediation / production-infrastructure plan. Every claim below is either confirmed by reading a real file this session, cross-referenced against `docs/INFRASTRUCTURE_ARCHITECTURE.md` (2026-07-21) and `docs/VFD_SANDBOX_REQUEST.md` (2026-08-04) with deltas called out where current code has moved since, or explicitly marked as a decision only a human can make.
+
+**Purpose:** a single go-live checklist — for each of the 16 areas the production-readiness plan named, what's real today, what's missing, and who/what it's blocked on. This is a readiness *assessment*, not an infrastructure *description* — for full architectural detail (middleware stack, scheduler internals, logging design) see `docs/INFRASTRUCTURE_ARCHITECTURE.md`, which this document builds on rather than repeats.
+
+**This is documentation only.** Per this phase's own scope, nothing here provisions hosting, buys a domain, or stands up new infrastructure — it plans and records decisions. Phase 9 (the automated production-readiness gate) is expected to encode the 🔴/🟠 items in §22 as real startup checks once they're resolved.
+
+---
+
+## 0. How to read this
+
+| Marker | Meaning |
+|---|---|
+| ✅ | Real, working, production-ready as-is |
+| 🔴 CRITICAL | Blocks a real money-moving launch — no workaround |
+| 🟠 HIGH | Should be resolved before go-live; a workaround or partial mitigation exists today |
+| 🟡 MEDIUM | Can launch without it, should follow soon after |
+| ⚪ DECISION NEEDED | Not a bug or gap in code — needs a human (product/budget/vendor) decision |
+
+---
+
+## 1. Snapshot
+
+| # | Area | Status |
+|---|---|---|
+| 2 | Hosting (backend + ops-dashboard) | ⚪ No target chosen |
+| 3 | Process supervision | 🟠 Resolves with §2 |
+| 4 | Health checks | ✅ Real, unconsumed |
+| 5 | Environment separation | 🔴 One Supabase project serves everything |
+| 6 | Secrets management | 🟠 Plaintext `.env` only |
+| 7 | Supabase production project | 🔴 Doesn't exist |
+| 8 | Migrations | 🟠 Untracked-baseline drift risk |
+| 9 | Backups | ⚪ Unverified — dashboard setting, not repo-visible |
+| 10 | RLS | ✅ Verified enabled, needs re-verification on a new prod project |
+| 11 | Provider credentials | 🔴 VFD blocked; Termii/push/geo not blocking |
+| 12 | VFD sandbox → production | 🔴 Sandbox not yet received |
+| 13 | OTP production configuration | 🟠 Architecture correct; Supabase SMS provider disabled |
+| 14 | Liveness | 🔴 Mock only, same VFD blocker as §12 |
+| 15 | Webhooks | ✅ Real, correctly gated |
+| 16 | Reconciliation | ✅ Frozen, real, under-observed continuously |
+| 17 | Monitoring | 🟠 Nothing exists |
+| 18 | CI/CD | 🟡 Nothing exists |
+| 19 | Mobile production API configuration | 🔴 No production code path today |
+| 20 | EAS profiles | 🟠 No `eas.json`, no Build profile |
+| 21 | Rollback | 🟡 Partially real (ledger); deploy rollback resolves with §2 |
+
+---
+
+## 2. Hosting (backend + ops-dashboard) — ⚪ DECISION NEEDED
+
+**Current:** nothing chosen. Confirmed by repo search: no `Dockerfile`, `Procfile`, `render.yaml`, `fly.toml`, `vercel.json`, or `.github/workflows/`. This phase's own prompt asked to verify, not assume, "Render" — searched every doc and memory file for a prior Render decision and found none recorded. Treat it as genuinely open.
+
+**What the app actually needs**, read from real constraints, not preference:
+- The backend is a **long-running process**, not request-scoped — `backend/src/lib/scheduler.ts` runs 44 `node-cron` jobs in-process (event processing and notification dispatch run *every minute*). This rules out pure serverless/functions platforms (Vercel/Netlify Functions, AWS Lambda) for the backend unless the scheduler were externalized into a separate worker — a real architecture change, not a hosting swap, and out of scope here.
+- Needs to stay up continuously (not a "sleeps when idle" free tier) — a scheduler job that only fires when a request happens to wake the instance defeats jobs like `reconciliation_run` (nightly) and `group_missed_contribution_detection`.
+- Needs low latency to Supabase's `eu-west-1` region and to Nigerian end users — an EU-region host is the reasonable middle ground until traffic data says otherwise.
+- Needs simple, encrypted-at-rest secrets injection (§6) without standing up a separate vault on day one.
+- Budget-conscious — this is a pre-revenue app going live for the first time in one city (Enugu).
+
+**Recommendation, not a decision:** Render's **Web Service** tier (always-on, not the free instance class that sleeps) fits this shape directly — native long-running process supervision (covers §3 for free), a built-in HTTP health-check path (covers half of §4), EU region availability, and an environment-variable UI that's a real improvement over a plaintext file (§6) without needing a dedicated secrets manager yet. Render's own separate "Cron Jobs" product is **not** needed — the scheduler already runs in-process; provisioning Render Cron Jobs alongside it would just create duplicate/racing job execution.
+
+ops-dashboard is a static Vite build — any static host works; **Render Static Site** keeps billing/ops on one platform, which is a real simplicity win at this stage rather than a technical requirement.
+
+Alternatives considered and why they're not the recommendation: **Railway** — same shape as Render, comparable fit, no clear advantage found. **Fly.io** — better if true multi-region were needed; this app doesn't need that yet. **Raw AWS/GCP/Kubernetes** — explicitly ruled out per this phase's own instruction not to add infrastructure without a concrete reason; nothing about CHiUBA's current shape needs container orchestration.
+
+**This needs your sign-off before anything is provisioned.**
+
+---
+
+## 3. Process Supervision — 🟠 (resolves with §2)
+
+**Current:** `backend`'s `start` script is bare `node dist/index.js` — no PM2, no systemd unit, no supervisor. If the compiled process crashes, nothing restarts it (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §2).
+
+**Needed:** whichever PaaS §2 lands on, its web-service tier supervises the process natively (Render, Railway, and Fly all auto-restart a crashed process). No separate PM2 setup needed *unless* a self-hosted VM is ever chosen instead — worth stating explicitly so it isn't assumed solved by accident before a host is actually picked.
+
+---
+
+## 4. Health Checks — ✅ mostly ready
+
+**Current:** `GET /health` (`backend/src/index.ts:183-201`) does a real live DB round-trip and returns HTTP 503 on failure, with `{ status, env, paymentProvider, paymentMode, db: { status, latencyMs }, timestamp }`. Genuinely wired for a load balancer or uptime monitor — just not pointed at by one yet.
+
+**Needed:** point the chosen host's health-check config at this path (Render web services take a health-check path directly in their config), and add a free-tier external uptime monitor (see §17) hitting the same endpoint for alerting.
+
+---
+
+## 5. Environment Separation — 🔴 CRITICAL, DECISION NEEDED
+
+**Current:** **one** Supabase project ("Chiuba-dev," AWS `eu-west-1`) serves every environment there has ever been. There is no dev/staging/production split anywhere in the stack (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §1, §5).
+
+**Why this matters more than it would for a typical app:** CLAUDE.md §14 requires every financial record to be traceable and audit-reproducible. A shared database means real production transactions would sit alongside every mock-mode test account this project's `backend/scripts/verify_*.ts` history has ever created — dozens of `MOCK VERIFIED USER` profiles, some tagged `ZZ_TEST_*`, most not. That's defensible for a dev database; it is not defensible as "the" audit trail for a live financial product.
+
+**Needed:** provision a genuinely separate production Supabase project before real money moves through this app. See §7/§8 for what "provision" actually requires — it is not a one-click clone, because of the untracked-baseline problem.
+
+---
+
+## 6. Secrets Management — 🟠 HIGH
+
+**Current:** a single `backend/.env`, git-ignored but unencrypted on disk. Already tracked as `docs/RECOMMENDATIONS.md` R-021. The service-role key in that file bypasses RLS entirely and has been used throughout this project's entire development history — the pre-launch blocker already recorded in project memory ("rotate service role key ... before go-live") applies regardless of hosting choice, since a key that's been in a dev `.env` for months should never become the production key.
+
+**Found this pass — a doc-hygiene gap, fixed directly (see §24):** `.env.example` is missing `VFD_WEBHOOK_SECRET` (required in production per `backend/src/lib/env.ts`'s `REQUIRED_IN_PRODUCTION`) and `STATEMENT_ENCRYPTION_KEY` (Download Statement's AES key, read directly but never validated or documented). Anyone provisioning a new environment from `.env.example` alone would silently miss both.
+
+**Needed minimum for launch:** host-native secret injection (Render's environment-variable UI, encrypted at rest, never committed) is a real, meaningful uplift over the current plaintext file without requiring a dedicated vault yet. A full secrets manager (Doppler/Vault/AWS Secrets Manager) can follow later, exactly as R-021 already scopes it.
+
+---
+
+## 7. Supabase Production Project — 🔴 CRITICAL, DECISION NEEDED
+
+**Current:** the only project that exists is self-described as dev-tier by its own name ("Chiuba-dev").
+
+**Needed:** provision a fresh production project rather than repurposing this one — the only approach consistent with §5's audit-trail reasoning. This is a bigger step than "click New Project" because of §8's untracked-baseline pattern: a straight `supabase db push` replay of the tracked migrations folder would **not** fully reproduce Chiuba-dev's actual live state (confirmed: three RLS-enablement gaps were previously found live but untracked — `docs/INFRASTRUCTURE_ARCHITECTURE.md` §5). A real schema diff/audit between tracked migrations and Chiuba-dev's live schema is required before cutover, not optional.
+
+---
+
+## 8. Migrations — 🟠 HIGH
+
+**Current:** 61 tracked files in `supabase/migrations/`, with a confirmed, repeated pattern of live schema/RLS state existing with no corresponding migration (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §5, §9.6). `schema.ts` (the generated Postgres→TypeScript types file) is itself evidence of this gap, not a fix for it — regenerating it against the *final* production schema is already tracked as a separate pre-launch blocker in project memory, and should happen only once §7's new project reaches parity, not before.
+
+**Needed before cutover:** a full schema comparison between tracked migrations and Chiuba-dev's live reality (`supabase db diff` or equivalent), so nothing untracked is silently missing from the new production project.
+
+---
+
+## 9. Backups — ⚪ DECISION NEEDED / UNKNOWN
+
+**Current:** no repo-level backup automation exists, and whether Supabase's own managed backups/PITR (point-in-time recovery) are enabled for Chiuba-dev is a dashboard/billing-plan setting entirely invisible from the codebase (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §9.3).
+
+**Needed:** a human needs to check the Supabase dashboard directly and confirm the production project's plan tier includes PITR with a retention window that actually satisfies CLAUDE.md §14's "financial records must be reproducible during audits" requirement — this matters considerably more for CHiUBA than for a typical app, and shouldn't be left at whatever the default free/starter tier happens to offer.
+
+---
+
+## 10. RLS — ✅ verified, needs re-verification on a new project
+
+**Current:** RLS enabled platform-wide, verified during the Layer 18 Security Architecture review (2026-07-21) and re-verified 2026-08-13 (project memory — "RLS item resolved/re-verified ... do not re-flag"). No outstanding gap is known today, **on Chiuba-dev specifically**.
+
+**Needed:** RLS state is per-project. If §7's new production project is provisioned, this verification must be redone against that project independently — it cannot be assumed to carry over via migration replay, precisely because §8's untracked-baseline pattern is what caused the original RLS gaps to exist undetected in the first place.
+
+---
+
+## 11. Provider Credentials — 🔴 CRITICAL where it blocks money movement
+
+- **VFD** (payments + KYC + liveness) — sandbox not yet received. Full, already-compiled ask list: `docs/VFD_SANDBOX_REQUEST.md`. This is the single largest external blocker in this entire document; see §12.
+- **Termii** (SMS + Email) — Sender ID pending approval. `SMS_MOCK_MODE`/`EMAIL_MOCK_MODE` are deliberately designed (`backend/src/lib/env.ts`) to stay `"true"` indefinitely without blocking production boot — this does **not** block go-live the way VFD does, but real OTP delivery and real transactional messaging both depend on it eventually (§13).
+- **Expo push** — `EXPO_ACCESS_TOKEN` is optional, only needed if this Expo project ever turns on "Enhanced Security." No blocker today.
+- **Geolocation** (ip-api.com) — free tier, no API key required. No blocker.
+
+---
+
+## 12. VFD Sandbox → Production — 🔴 CRITICAL, external, blocked
+
+**Current:** 100% mock mode everywhere. The provider abstraction (`backend/src/lib/payments/PaymentProvider.ts`) is real and ready to receive a live implementation without touching route, ledger, or reconciliation code — confirmed via `docs/INFRASTRUCTURE_ARCHITECTURE.md` §8 and CLAUDE.md's frozen Transfers & Payments entry.
+
+**Needed:** VFD sandbox access (request already fully drafted — `docs/VFD_SANDBOX_REQUEST.md`) → fill in the `TODO`s in `VFDPaymentProvider.ts` (confined to that one file by design) → verify against sandbox → repeat for production credentials. **This is the single largest external blocker to a real money-moving launch** — every other item in this document can, in principle, be resolved without VFD; the app cannot move real money until this is done.
+
+---
+
+## 13. OTP Production Configuration — 🟠 HIGH, architecture already correct
+
+**Current:** the Onboarding Remediation Phase 1/2/3 work (live-verified — `backend/scripts/verify_onboarding_remediation_phase1.ts`, 24/24 checks) confirmed production OTP delegates entirely to **Supabase Auth's own native phone-OTP mechanism** (`signInWithOtp`/`verifyOtp`), not Termii — that architectural question is answered, not open.
+
+**What's actually missing:** Supabase's own SMS provider is present in config but disabled — `supabase/config.toml` shows Twilio scaffolded with `enabled = false`. This is a Supabase-dashboard-level setting, not a repo code change.
+
+**Needed:** enable a real SMS provider inside Supabase Auth's own settings (Twilio is already scaffolded, or any other Supabase-supported provider) with real credentials and cost approval — without this, `signInWithOtp({ phone })` in production has no real SMS channel to send through.
+
+---
+
+## 14. Liveness — 🔴 CRITICAL, external, blocked (same root cause as §12)
+
+**Current:** the CBN-mandated liveness check is live in the real onboarding flow (`e7d8d97`), but backed entirely by `vfdKYCProvider`'s mock `verifyLiveness()`. Real VFD Liveness/Image Match API integration is a `TODO` pending VFD's own documentation.
+
+**Found this pass — a real gap, fixed directly (see §24):** `docs/VFD_SANDBOX_REQUEST.md`'s capability ask-list does **not** currently include Liveness/Image Match at all — meaning if that VFD conversation happened today using only that document, this capability would be missed entirely. Added.
+
+**Needed:** same VFD sandbox blocker as §12, now explicitly including Liveness/Image Match in the ask.
+
+---
+
+## 15. Webhooks — ✅ real, correctly gated
+
+**Current:** VFD webhook signature verification is real — HMAC-SHA256 over the raw request body, constant-time compared (`VFDPaymentProvider.ts:159-175`). `env.ts` refuses to boot production at all while mock mode is still on, specifically because mock mode short-circuits this exact check to always pass (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §4, §8).
+
+**Needed:** a real `VFD_WEBHOOK_SECRET` once sandbox/production credentials exist (§11/§12). The code side is already production-ready.
+
+---
+
+## 16. Reconciliation — ✅ frozen, real, ready — one honest caveat
+
+**Current:** the reconciliation pipeline has grown from the originally-frozen 6 checks to 8 (the Platform Accounts pass added `checkMfbMirror`) — see CLAUDE.md's Reconciliation System and Platform Accounts frozen-baseline entries. Runs nightly (02:00 WAT) plus on-demand via admin trigger, with abandoned-run recovery and a single-active-run lock.
+
+**One honest caveat, not a defect:** `docs/INFRASTRUCTURE_ARCHITECTURE.md` §6 already notes that most scheduled jobs — reconciliation included — are better *tested via manual trigger* than *observed running unattended*, because the local dev server rarely stays up across an exact cron window. This job's first truly continuous, unattended run will be **in production itself**. Worth watching closely in the first week post-launch rather than assuming "it's scheduled and frozen" already means "proven under continuous real-world operation."
+
+---
+
+## 17. Monitoring — 🟠 HIGH, nothing exists yet
+
+**Current:** no APM, no error-tracking SaaS, no external alerting on an unhandled error (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §7 — confirmed absent across all three `package.json` files: no Sentry, Datadog, New Relic, Bugsnag, Rollbar, Prometheus, Grafana). Real internal observability exists (`system_state_metrics` every 30 min, `GET /system/status`) but nothing pages a human — an error is logged, never escalated.
+
+**Minimum recommended for launch** (not built in this documentation-only pass):
+- An uptime monitor (even a free tier) pointed at `GET /health`.
+- A lightweight error-tracking SaaS (Sentry's free tier is a realistic fit) wired into `globalErrorHandler` — small, contained, low-risk addition.
+- A full APM/Grafana-class stack is explicitly **not** recommended pre-launch — matches this phase's own "don't add unnecessary infrastructure" instruction. Revisit once real production traffic patterns exist to actually inform what's worth watching.
+
+---
+
+## 18. CI/CD — 🟡 MEDIUM
+
+**Current:** none. No `.github/workflows/` or equivalent for any CI provider (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §9.2). Every `tsc`/`vitest` check in this project's history has been run manually by whoever was in the session.
+
+**Needed minimum for launch:** doesn't strictly block a first launch — the manual discipline has held so far — but a GitHub Actions workflow running `tsc --noEmit` + `vitest run` on every push/PR is independent of the §2 hosting decision and worth adding regardless, as a regression backstop. A full auto-deploy pipeline (merge to `master` → deploy to the chosen host) is a natural follow-on once §2 is actually decided — not attempted in this documentation-only pass.
+
+---
+
+## 19. Mobile Production API Configuration — 🔴 CRITICAL, not implemented
+
+**Current:** `src/lib/apiConfig.ts` has **no production code path today.** It derives the API URL from Expo's dev Metro host (`Constants.expoConfig?.hostUri`) or an explicit `EXPO_PUBLIC_API_BASE_URL` override, falling back to `http://localhost:3000`. A real app-store build has no Metro host to read from, and no reason `EXPO_PUBLIC_API_BASE_URL` would be set at build time unless someone remembers to configure it — today, a production build of this app would silently try to reach `localhost` on the end user's own phone.
+
+**Needed:** once §2 produces a real backend URL, add an explicit production branch — e.g. an EAS build-time environment variable (ties directly to §20), or a hardcoded production fallback used specifically when `Constants.expoConfig?.hostUri` is absent and `__DEV__` is false — so a real app-store build reliably points at the real backend.
+
+---
+
+## 20. EAS Profiles — 🟠 HIGH, not implemented
+
+**Current:** no `eas.json` anywhere in the repo (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §8). Only **EAS Update** (over-the-air JS/asset updates) is wired, via `app.json`'s `extra.eas.projectId` — already used once to publish to the `preview` branch for out-of-network testers. There is no EAS **Build** profile, meaning this project cannot currently produce an installable App Store / Play Store binary through EAS at all.
+
+**Needed:** create `eas.json` with at minimum `development`/`preview`/`production` build profiles, and decide the production environment-variable injection strategy (ties to §19). Separately, actual App Store / Play Store developer accounts and store listings are a business/legal step, outside engineering scope, but worth flagging now given typical review-time lead times.
+
+---
+
+## 21. Rollback — 🟡 MEDIUM, two different meanings
+
+**Deploy rollback:** no hosting exists yet (§2), so there's nothing to roll a deploy back on today. This resolves itself once a host is chosen — Render (and Railway, Fly) all keep prior deploy history with one-click rollback built in, same as §3. At the git level, one freeze-checkpoint tag exists today (`v1-freeze-emergency-fund-debt`, 2026-08-02) as a known-good baseline; recommend tagging again at the actual go-live commit.
+
+**Financial/data rollback:** deliberately **not** "restore from a backup." CLAUDE.md §14's core rule — an immutable ledger, corrections only via reversing/compensating entries, never edits or deletes — already *is* CHiUBA's rollback model for money, and it's real and frozen (Transaction Engine; Wallet & Ledger). This section exists mainly to state explicitly that these are two different concepts so they're never conflated in an incident: never "restore the database to an earlier backup" to undo one bad transaction — that would violate §14 and silently erase every legitimate transaction that happened after it. A bad transaction gets a reversal entry, same as always.
+
+---
+
+## 22. Consolidated Go-Live Blocker List
+
+🔴 **Critical — blocks a real launch:**
+1. Choose and provision production hosting for backend + ops-dashboard — §2
+2. Provision a genuinely separate production Supabase project — §5, §7
+3. VFD sandbox access, then production credentials (payments + KYC + liveness) — §11, §12, §14
+4. Enable a real SMS provider inside Supabase Auth for OTP delivery — §13
+5. Add a real production API URL path to the mobile app — §19
+
+🟠 **High — should be resolved before go-live:**
+6. Rotate the Supabase service-role key before go-live (already tracked in project memory)
+7. Regenerate `schema.ts` against the final production schema, once §7 reaches parity (already tracked in project memory)
+8. Set `NODE_ENV=production` on the real deploy (already tracked in project memory)
+9. Re-verify RLS on the new production project specifically — don't assume it carries over — §7, §10
+10. Create `eas.json` with real build profiles — §20
+11. Host-native secrets injection at minimum; a full vault can follow later — §6
+12. Minimum viable monitoring: uptime check + error tracking — §17
+13. Full schema audit/diff before cutover, given the untracked-baseline pattern — §8
+
+🟡 **Medium — can launch without, should follow soon:**
+14. Basic CI: typecheck + test on every push — §18
+
+**Doc-hygiene fixes applied this pass** (see §24 — safe, mechanical, not launch-blocking themselves, but would have caused real confusion later):
+- `.env.example` was missing `VFD_WEBHOOK_SECRET` and `STATEMENT_ENCRYPTION_KEY`.
+- `docs/VFD_SANDBOX_REQUEST.md`'s capability ask-list didn't include Liveness/Image Match.
+
+---
+
+## 23. Explicitly Out of Scope For Now
+
+Per this phase's own instruction: no Docker, no Kubernetes, no raw AWS/GCP. A PaaS covers CHiUBA's actual current shape — one backend service, one static dashboard, one managed Postgres — without that operational complexity. Revisit only if a concrete requirement emerges that a PaaS genuinely can't fit (e.g. real multi-region latency requirements once there's traffic data to justify it), not speculatively.
+
+---
+
+## 24. Fixes Applied This Pass
+
+Same scope discipline as `docs/INFRASTRUCTURE_ARCHITECTURE.md` §10: this pass documents production readiness and fixes only what's a safe, mechanical, zero-behavior-risk correction — not anything requiring a hosting/vendor/budget decision only the user can make (all of §22's numbered items are explicitly **not** touched here).
+
+- **Fixed: `.env.example` missing two required variables.** Added `VFD_WEBHOOK_SECRET` (required in production per `env.ts`) and `STATEMENT_ENCRYPTION_KEY` (Download Statement's AES key, read directly but never previously documented), both with explanatory comments, no values.
+- **Fixed: `docs/VFD_SANDBOX_REQUEST.md` missing Liveness/Image Match from the capability ask-list.** Added as a new row so the real ask (§14 of this document) doesn't get missed when that VFD conversation happens.
+- **Not fixed, deliberately:** everything in §22 — each requires a decision, credential, or provisioning step only the user (or an external vendor) can make.
+
+---
+
+## Change Policy
+
+Same convention as `docs/INFRASTRUCTURE_ARCHITECTURE.md`: update this document only when a real production decision actually gets made (a host is chosen, VFD sandbox arrives, a production Supabase project is provisioned) — not speculatively. When an item in §22 is resolved, move it here with a done-date, the same way `docs/RECOMMENDATIONS.md` tracks implemented recommendations.

@@ -7,6 +7,7 @@ const USER_ID_KEY = "chiuba_user_id";
 const PHONE_KEY = "chiuba_phone";
 const PIN_HASH_KEY = "chiuba_pin_hash";
 const BIOMETRIC_ENABLED_KEY = "chiuba_biometric_enabled";
+const LIVENESS_VERIFIED_KEY = "chiuba_liveness_verified";
 
 export type Session = {
   accessToken: string;
@@ -56,6 +57,7 @@ export async function clearSession(): Promise<void> {
     SecureStore.deleteItemAsync(USER_ID_KEY),
     SecureStore.deleteItemAsync(PHONE_KEY),
     SecureStore.deleteItemAsync(PIN_HASH_KEY),
+    SecureStore.deleteItemAsync(LIVENESS_VERIFIED_KEY),
   ]);
 }
 
@@ -77,6 +79,21 @@ export async function verifyPin(pin: string): Promise<boolean> {
 
 export async function hasLocalPin(): Promise<boolean> {
   return (await SecureStore.getItemAsync(PIN_HASH_KEY)) !== null;
+}
+
+// Same local-flag pattern as hasLocalPin() above — set once POST
+// /auth/verify-liveness succeeds (LivenessCheckScreen), checked at app
+// startup (AuthProvider) so closing the app between VerifyIdentityScreen and
+// LivenessCheckScreen resumes at the liveness step, not CreatePin. A stale
+// false (e.g. a reinstall on a device that already verified server-side)
+// just means an unnecessary but harmless re-check — enforceRules() on the
+// backend is the real source of truth either way.
+export async function markLivenessVerified(): Promise<void> {
+  await SecureStore.setItemAsync(LIVENESS_VERIFIED_KEY, "true");
+}
+
+export async function hasCompletedLiveness(): Promise<boolean> {
+  return (await SecureStore.getItemAsync(LIVENESS_VERIFIED_KEY)) === "true";
 }
 
 // A real, device-local preference (SecurityScreen's "Biometric Login"

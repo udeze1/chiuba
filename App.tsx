@@ -23,7 +23,7 @@ import { SplashScreen } from "./src/screens/SplashScreen";
 function NavigationRoot() {
   const { resolvedAppearance } = useAppearance();
   const { tokens } = useTheme();
-  const { isLoading, isAuthenticated, pendingPinPhone } = useAuth();
+  const { isLoading, isAuthenticated, pendingLivenessPhone, pendingPinPhone } = useAuth();
   const [fontsLoaded] = useFonts({
     Nunito_400Regular,
     Nunito_500Medium,
@@ -51,12 +51,18 @@ function NavigationRoot() {
     return <SplashScreen appReady={!isLoading && fontsLoaded} onFinished={() => setSplashVisible(false)} />;
   }
 
-  const initialRouteName = isAuthenticated ? "MainTabs" : pendingPinPhone ? "CreatePin" : "Welcome";
+  const initialRouteName = isAuthenticated
+    ? "MainTabs"
+    : pendingLivenessPhone
+    ? "LivenessCheck"
+    : pendingPinPhone
+    ? "CreatePin"
+    : "Welcome";
 
   return (
     <DismissKeyboardView>
       <NavigationContainer theme={navigationTheme} linking={linking}>
-        <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingPinPhone ?? undefined} />
+        <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingLivenessPhone ?? pendingPinPhone ?? undefined} />
         <StatusBar style={resolvedAppearance === "dark" ? "light" : "dark"} />
       </NavigationContainer>
     </DismissKeyboardView>

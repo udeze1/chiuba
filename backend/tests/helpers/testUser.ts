@@ -55,6 +55,26 @@ export async function createTestUser(label: string, opts: { withDeviceToken?: bo
     throw new Error(`[testUser] Onboarding failed: ${rpcError.message}`);
   }
 
+  // create_user_onboarding doesn't touch identity_verification (that upsert
+  // lives in auth.ts's /auth/verify-identity route, which this helper
+  // deliberately bypasses — see this function's own header comment). Without
+  // this, every test-fixture user would read selfie_verified=false and get
+  // blocked by rules.ts's new liveness-verification rule the moment any test
+  // exercises a money-moving action — exactly the same reason phone_confirm/
+  // email_confirm above are hardcoded true rather than making every test
+  // walk a real OTP flow: a test fixture represents a FULLY set-up user by
+  // default, not one mid-onboarding.
+  await supabase.from("identity_verification").upsert({
+    user_id: userId,
+    bvn_verified: true,
+    nin_verified: true,
+    selfie_verified: true,
+    provider: "vfd",
+    verification_level: 1,
+    verification_status: "verified",
+    updated_at: new Date().toISOString(),
+  });
+
   // Onboarding always sets a phone number. Some tests need a user with NO
   // reachable channel at all (to exercise the real "no delivery target"
   // failure path, not a fabricated one) — null it out for those.

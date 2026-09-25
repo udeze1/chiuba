@@ -22,6 +22,7 @@ export type RootStackParamList = {
   GetStarted: undefined;
   VerifyNumber: { phoneNumber: string };
   VerifyIdentity: { phoneNumber: string };
+  LivenessCheck: { phoneNumber: string };
   CreatePin: { phoneNumber: string };
   MainTabs: NavigatorScreenParams<TabParamList>;
   OtherBankTransfer: { selectedRecipient?: { name: string; bank: string; accountNumber: string } };

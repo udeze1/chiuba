@@ -9,7 +9,7 @@ import { getKYCProvider } from "../lib/kyc";
 import { runSanctionsScreening } from "../lib/sanctionsScreening";
 import { paymentProvider } from "../lib/payments";
 import { otpProvider } from "../lib/otpProvider";
-import { otpRequestLimiter, otpVerifyLimiter } from "../middleware/rateLimiter";
+import { otpRequestLimiter, otpVerifyLimiter, livenessLimiter } from "../middleware/rateLimiter";
 import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } from "../lib/deviceTracking";
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
@@ -423,6 +423,54 @@ router.post("/verify-identity", async (req, res) => {
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Identity verification failed";
+    res.status(500).json({ error: message });
+  }
+});
+
+// POST /auth/verify-liveness
+// CBN Instant Payment Guidelines (12 March 2026) — a liveness check is
+// required before an online account can move money. Sits between
+// /auth/verify-identity and /auth/set-pin in the real onboarding sequence
+// (the account and session already exist by this point — same reason
+// /auth/set-pin below is authMiddleware-gated, not the pre-session pattern
+// /auth/verify-identity uses). Failure is never destructive: this never
+// deletes the account or the session — identity_verification.selfie_verified
+// simply stays false and the user can retry. rules.ts's enforceRules() is
+// what actually keeps an unverified account from moving money; this route
+// only ever writes to identity_verification.
+router.post("/verify-liveness", authMiddleware, livenessLimiter, async (req, res) => {
+  const { selfieImageBase64 } = req.body as { selfieImageBase64?: string };
+
+  if (!selfieImageBase64) {
+    res.status(400).json({ error: "selfieImageBase64 is required" });
+    return;
+  }
+
+  try {
+    const provider = getKYCProvider();
+    const result = await provider.verifyLiveness(selfieImageBase64);
+
+    if (!result.success) {
+      res.status(422).json({ error: result.message ?? "We couldn't verify your selfie. Please try again in good lighting, facing the camera directly." });
+      return;
+    }
+
+    const { error: upsertError } = await supabase.from("identity_verification").upsert({
+      user_id:             req.userId,
+      selfie_verified:     true,
+      liveness_score:      result.livenessScore,
+      provider:            "vfd",
+      provider_reference:  result.providerReference,
+      updated_at:          new Date().toISOString(),
+    });
+    if (upsertError) {
+      res.status(500).json({ error: `Could not record your verification: ${upsertError.message}` });
+      return;
+    }
+
+    res.json({ success: true, message: "Identity verification complete" });
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : "Liveness verification failed";
     res.status(500).json({ error: message });
   }
 });

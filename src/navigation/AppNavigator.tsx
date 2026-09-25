@@ -18,6 +18,7 @@ import { LoginScreen } from "../screens/onboarding/LoginScreen";
 import { GetStartedScreen } from "../screens/onboarding/GetStartedScreen";
 import { VerifyNumberScreen } from "../screens/onboarding/VerifyNumberScreen";
 import { VerifyIdentityScreen } from "../screens/onboarding/VerifyIdentityScreen";
+import { LivenessCheckScreen } from "../screens/onboarding/LivenessCheckScreen";
 import { CreatePinScreen } from "../screens/onboarding/CreatePinScreen";
 import { SavingPurposeScreen } from "../screens/groupsavings/SavingPurposeScreen";
 import { CreateGroupScreen } from "../screens/groupsavings/CreateGroupScreen";
@@ -197,6 +198,11 @@ export function AppNavigator({
       <Stack.Screen
         name="VerifyIdentity"
         component={VerifyIdentityScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="LivenessCheck"
+        component={LivenessCheckScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

@@ -36,6 +36,7 @@ export const ENFORCEMENT_RULES = {
   UTILITY_MANUAL_REVIEW:      "b1c2d3e4-0017-0000-0000-000000000017",
   EMERGENCY_FUND_DEBT_BLOCK:  "b1c2d3e4-0018-0000-0000-000000000018",
   EF_RELIANCE_FLAG:           "b1c2d3e4-0019-0000-0000-000000000019",
+  LIVENESS_VERIFICATION_REQUIRED: "b1c2d3e4-0020-0000-0000-000000000020",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -118,6 +119,21 @@ async function getUserRiskState(userId: string): Promise<string> {
   return data?.risk_state ?? "normal"; // no risk profile yet = nothing to restrict
 }
 
+// Fail-closed, deliberately, unlike getUserRiskState above: a missing row
+// here means liveness genuinely hasn't been done, not "nothing to restrict".
+// Every account that existed before this feature shipped was grandfathered
+// to true (migration 20261001_liveness_verification_backfill.sql) — this
+// only ever reads false for a signup that hasn't completed the new
+// LivenessCheckScreen step yet.
+async function getUserLivenessStatus(userId: string): Promise<boolean> {
+  const { data } = await supabase
+    .from("identity_verification")
+    .select("selfie_verified")
+    .eq("user_id", userId)
+    .maybeSingle();
+  return data?.selfie_verified ?? false;
+}
+
 async function getUserTrustScore(userId: string): Promise<number> {
   const { data } = await supabase
     .from("trust_engine")
@@ -197,9 +213,33 @@ export async function enforceRules(
 
   try {
 
-    // ── Rule 0: AML/Fraud risk-state restriction (takes priority over everything else) ─
+    // ── Rule 0 / Rule 0.5: AML/Fraud risk-state restriction, and liveness
+    // verification (CBN Instant Payment Guidelines, 12 March 2026 —
+    // mandatory liveness check before an online account can move money).
+    // Independent checks against different tables — dispatched together so
+    // their round trips overlap instead of adding up, but still evaluated
+    // and reported in the same order as if they'd run sequentially: risk-
+    // state restriction takes priority over everything else (Rule 0,
+    // unchanged), liveness is checked second (Rule 0.5). Liveness applies to
+    // the same action set as Rule 0, deliberately — this is an identity-
+    // fraud-prevention gate, not a CBN transaction-limit rule, so it applies
+    // to every action that moves money including internal "contribution"
+    // (an unverified selfie is exactly as much of a fraud risk moving money
+    // into a group pool as moving it externally). Every account that
+    // existed before this feature shipped was grandfathered to
+    // selfie_verified=true (migration
+    // 20261001_liveness_verification_backfill.sql, applied 2026-09-24,
+    // live-verified: 5,746/5,746 rows) — this only ever blocks a genuinely
+    // new signup that hasn't completed the new LivenessCheckScreen step yet.
+    // The normal onboarding flow already requires that step before a user
+    // can reach the home screen at all, so in practice this is a
+    // defense-in-depth backstop, not the primary UX mechanism.
     if (RESTRICTED_ACTIONS.has(action)) {
-      const riskState = await getUserRiskState(userId);
+      const riskStatePromise = getUserRiskState(userId);
+      const livenessPromise = getUserLivenessStatus(userId);
+
+      // Rule 0.
+      const riskState = await riskStatePromise;
       if (riskState === "restricted") {
         logBlock(userId, action, ENFORCEMENT_RULES.RISK_STATE_RESTRICTED, "critical", eventId, groupId,
           `risk_state=restricted — action blocked pending compliance review`);
@@ -209,6 +249,20 @@ export async function enforceRules(
           reason: "Your account is temporarily restricted from this action pending a review. You can still view your account and complete any verification steps. Contact support if you believe this is a mistake.",
           ruleId: ENFORCEMENT_RULES.RISK_STATE_RESTRICTED,
           riskSeverity: "critical",
+        };
+      }
+
+      // Rule 0.5.
+      const livenessVerified = await livenessPromise;
+      if (!livenessVerified) {
+        logBlock(userId, action, ENFORCEMENT_RULES.LIVENESS_VERIFICATION_REQUIRED, "high", eventId, groupId,
+          "selfie_verified=false — liveness check required before this account can move money");
+        return {
+          allowed: false,
+          decision: "block",
+          reason: "Please complete your identity verification (selfie check) to continue.",
+          ruleId: ENFORCEMENT_RULES.LIVENESS_VERIFICATION_REQUIRED,
+          riskSeverity: "high",
         };
       }
     }

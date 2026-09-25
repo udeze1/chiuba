@@ -72,7 +72,7 @@ export function VerifyIdentityScreen({
         });
       }
 
-      navigation.navigate("CreatePin", { phoneNumber });
+      navigation.navigate("LivenessCheck", { phoneNumber });
     } catch (err) {
       const message =
         err instanceof ApiError

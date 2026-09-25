@@ -140,3 +140,23 @@ export const otpVerifyLimiter = rateLimit({
   legacyHeaders:   false,
   message: { error: "Too many verification attempts. Try again in a few minutes." },
 });
+
+// ── Liveness verification — per USER ──────────────────────────────────────────
+// CBN Instant Payment Guidelines (12 March 2026) liveness check
+// (POST /auth/verify-liveness). Runs after authMiddleware, so it can be keyed
+// per user rather than per IP — the blanket authLimiter above (10/15min per
+// IP, applied to all of /auth) already guards this route too, but it's
+// IP-shared across every onboarding action, so on a shared/NAT'd network one
+// person's retries can eat another's budget. This adds a dedicated per-user
+// budget instead. 5/15min mirrors otpVerifyLimiter's generosity (a real user
+// can genuinely need a few retries for bad lighting/angle) while bounding
+// real cost — a real (non-mock) VFD liveness + image-match call is billed
+// per attempt, so unbounded retries are a direct cost vector, not just noise.
+export const livenessLimiter = rateLimit({
+  windowMs:     15 * 60 * 1000,
+  max:          5,
+  keyGenerator: userKey,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Too many verification attempts. Please try again in 15 minutes, or contact support if this continues." },
+});

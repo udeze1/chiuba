@@ -105,6 +105,24 @@ export function runProductionReadinessGate(): void {
     ]);
   }
 
+  // ── Automated check: rate-limit dev bypass must never reach production ──
+  // Phase 10 — rateLimiter.ts's isDevBypassActive() already hard-gates on
+  // NODE_ENV !== "production" and can never be defeated by this flag alone.
+  // This is defense in depth on top of that, not instead of it: refuse to
+  // even boot if RATE_LIMIT_DEV_BYPASS was left "true" in a production
+  // environment at all, since that's a real misconfiguration signal
+  // regardless of whether the flag itself would have been honored.
+  if (process.env.RATE_LIMIT_DEV_BYPASS === "true") {
+    fail([
+      "RATE_LIMIT_DEV_BYPASS is set to \"true\" in a production environment.",
+      "This flag exists only to ease repeated manual testing in development —",
+      "rateLimiter.ts's own bypass check already refuses to honor it in",
+      "production, but its presence here means this environment's variables",
+      "were not cleanly separated from a dev configuration. Remove it before",
+      "deploying to production.",
+    ]);
+  }
+
   // ── Attested checks: real blockers this process cannot verify itself ────
   const attestedRaw = process.env.PRODUCTION_READINESS_ATTESTED ?? "";
   const attested = new Set(

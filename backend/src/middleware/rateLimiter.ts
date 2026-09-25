@@ -17,11 +17,40 @@ const userKey = (req: Request): string =>
   // guarded routes) — ipKeyGenerator normalizes IPv6 addresses so they can't bypass the limit.
   req.userId ?? ipKeyGenerator(req.ip ?? "") ?? "anonymous";
 
+// ── Development-only bypass (Phase 10) ────────────────────────────────────────
+//
+// Repeated manual testing through the full onboarding flow (request-otp ->
+// verify-otp -> verify-identity -> verify-liveness -> set-pin) burns through
+// authLimiter's blanket 10/15min-per-IP budget in about two signup attempts
+// from the same dev machine — a real, frequently-hit friction point
+// (docs/TESTING.md's own manual test sequence), not a hypothetical one.
+//
+// This function is checked fresh on every single request (never cached) and
+// can only return true when BOTH conditions hold:
+//   1. NODE_ENV is not "production"
+//   2. RATE_LIMIT_DEV_BYPASS is exactly the string "true"
+// Condition 1 is unconditional — no value of RATE_LIMIT_DEV_BYPASS can ever
+// defeat it, so this flag alone cannot silently weaken production rate
+// limiting. Defense in depth beyond that: productionReadinessGate.ts
+// separately refuses to even BOOT production at all if
+// RATE_LIMIT_DEV_BYPASS is left set to "true" in the environment, treating
+// it as a misconfiguration signal rather than trusting condition 1 alone.
+//
+// Deliberately applied uniformly to every limiter below, not just the
+// onboarding-specific ones — a dev iterating on transfers/statements/admin
+// routes hits the exact same "same IP, many requests in a row" friction, and
+// one shared function is easier to audit than several different bypass
+// mechanisms.
+function isDevBypassActive(): boolean {
+  return process.env.NODE_ENV !== "production" && process.env.RATE_LIMIT_DEV_BYPASS === "true";
+}
+
 // ── Global default — all routes ────────────────────────────────────────────────
 // 200 req/min per IP. Stops bulk scraping and basic DDoS.
 export const generalLimiter = rateLimit({
   windowMs: 60 * 1000,
   max:      200,
+  skip:     isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many requests. Please slow down." },
@@ -33,6 +62,7 @@ export const generalLimiter = rateLimit({
 export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max:      10,
+  skip:     isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many authentication attempts. Try again in 15 minutes." },
@@ -45,6 +75,7 @@ export const transferLimiter = rateLimit({
   windowMs:     60 * 1000,
   max:          5,
   keyGenerator: userKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Transfer rate limit exceeded. Maximum 5 transfers per minute." },
@@ -60,6 +91,7 @@ export const groupPayoutLimiter = rateLimit({
   windowMs:     10 * 60 * 1000,
   max:          1,
   keyGenerator: userKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Group payout rate limit exceeded. Only 1 payout per 10 minutes." },
@@ -75,6 +107,7 @@ export const earlyAccessLimiter = rateLimit({
   windowMs:     10 * 60 * 1000,
   max:          1,
   keyGenerator: userKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Early access request rate limit exceeded. Only 1 request per 10 minutes." },
@@ -89,6 +122,7 @@ export const statementLimiter = rateLimit({
   windowMs:     15 * 60 * 1000,
   max:          5,
   keyGenerator: userKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many statement requests. Please try again in 15 minutes." },
@@ -99,6 +133,7 @@ export const statementLimiter = rateLimit({
 export const adminLimiter = rateLimit({
   windowMs: 60 * 1000,
   max:      60,
+  skip:     isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Admin rate limit exceeded." },
@@ -123,6 +158,7 @@ export const otpRequestLimiter = rateLimit({
   windowMs:     10 * 60 * 1000,
   max:          3,
   keyGenerator: otpIdentifierKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many verification code requests. Try again in a few minutes." },
@@ -136,6 +172,7 @@ export const otpVerifyLimiter = rateLimit({
   windowMs:     10 * 60 * 1000,
   max:          5,
   keyGenerator: otpIdentifierKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many verification attempts. Try again in a few minutes." },
@@ -156,6 +193,7 @@ export const livenessLimiter = rateLimit({
   windowMs:     15 * 60 * 1000,
   max:          5,
   keyGenerator: userKey,
+  skip:         isDevBypassActive,
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many verification attempts. Please try again in 15 minutes, or contact support if this continues." },

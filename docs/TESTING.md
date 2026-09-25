@@ -72,3 +72,12 @@ contribution). Everything you do this way is a real ledger entry.
   no local/offline mock database. Test accounts are never deleted (same
   policy as `backend/tests/helpers/testUser.ts`), so re-using one phone
   number across sessions is safe and expected.
+- **Hitting "Too many authentication attempts"?** Real rate limits are on in
+  development too (deliberately — see `docs/PRODUCTION_READINESS.md` §21a),
+  and repeating the full signup flow a few times in a row from the same
+  machine can genuinely exhaust `authLimiter`'s 10-requests-per-15-min-per-IP
+  budget. Set `RATE_LIMIT_DEV_BYPASS=true` in `backend/.env` to lift rate
+  limiting for local testing only — it's a no-op the moment `NODE_ENV`
+  becomes `production`, so it can't accidentally ship weakened. Leave it
+  unset/`false` day to day; only turn it on when you're actually mid a
+  repeated-testing session.

@@ -236,7 +236,7 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 
 `backend/src/lib/productionReadinessGate.ts`, called from `index.ts` immediately after `validateEnv()`. A complete no-op outside `NODE_ENV=production` — never interferes with development. Two layers, on top of (never duplicating) `validateEnv()`'s existing checks:
 
-- **Automated:** refuses to boot if `SUPABASE_URL` is the known dev project's URL (a hardcoded, zero-false-positive check against the single worst possible mistake — production pointed at the shared dev database, §5/§7).
+- **Automated:** refuses to boot if `SUPABASE_URL` is the known dev project's URL (a hardcoded, zero-false-positive check against the single worst possible mistake — production pointed at the shared dev database, §5/§7), and refuses to boot if `RATE_LIMIT_DEV_BYPASS` (Phase 10, §21b) is left `"true"` in a production environment at all.
 - **Attested:** the items in this document that genuinely cannot be verified from inside the process (separate prod Supabase project, service-role key rotated, `schema.ts` regenerated, Supabase Auth's SMS provider really enabled, RLS re-verified on the new project, VFD credentials tested live not just present, a rollback tag created) must each be individually named in `PRODUCTION_READINESS_ATTESTED` (comma-separated ids) before production will boot at all. Missing any one refuses boot and prints exactly which. The full attested list is also printed on every successful production boot — a standing, visible record in the boot log, not a boolean nobody looks at again.
 
 Live-verified this pass: rejects the known dev URL, rejects an incomplete attestation list (prints exactly what's missing), passes clean with a full attestation list, and is a silent no-op in development — confirmed by actually booting the dev server afterward and observing zero gate output plus a normal `/health` 200.
@@ -244,6 +244,28 @@ Live-verified this pass: rejects the known dev URL, rejects an incomplete attest
 Mobile side: `src/lib/apiConfig.ts` now throws immediately, instead of silently falling back to `localhost`, if a real (non-`__DEV__`) build has no `EXPO_PUBLIC_API_BASE_URL` and no Metro dev host — the concrete fix for §19's "production API missing" gap. Expo Go / dev client / simulator usage (`__DEV__` true) is unaffected.
 
 **What this gate deliberately cannot do:** verify anything on Supabase's own dashboard (SMS provider, RLS, backups), verify a VFD credential is actually valid (only that it's present — `validateEnv()`'s job), or provision anything. It converts "did a human actually do this" from a silent assumption into an explicit, visible, per-item commitment — it doesn't replace the human doing it.
+
+## 21b. Rate Limiting — ✅ verified intact, plus a controlled dev bypass (Phase 10, 2026-09-25)
+
+**Re-inspected from source** (`backend/src/middleware/rateLimiter.ts`), not assumed from prior docs — confirmed none of this session's earlier phases (Onboarding Remediation, dev infra, the readiness gate) touched this file, and every limit named in this phase's own checklist is real and still wired to a route:
+
+| Limit | Value | Keyed by |
+|---|---|---|
+| General | 200/min | IP |
+| Auth (blanket, all of `/auth`) | 10/15min | IP |
+| OTP request (doubles as resend cooldown) | 3/10min | phone/email |
+| OTP verify | 5/10min | phone/email |
+| Liveness | 5/15min | user |
+| Transfers | 5/min | user |
+| Group payouts | 1/10min | user (defined, not currently wired to a live route — payouts are fully system-driven) |
+| Statements | 5/15min | user |
+| Admin | 60/min | user/IP |
+
+**Found and fixed — a real development friction point, not hypothetical:** the blanket `authLimiter` (10/15min per IP) applies to every `/auth/*` call. One full manual signup pass (request-otp → verify-otp → verify-identity → verify-liveness → set-pin) is already 5 of those 10; two passes in a row from the same dev machine exhausts it. `docs/TESTING.md`'s own manual test sequence hits this directly.
+
+**Fix:** a single, narrow, shared bypass function (`isDevBypassActive()`) added to every limiter via `express-rate-limit`'s own `skip` option. It returns `true` only when **both** `NODE_ENV !== "production"` **and** `RATE_LIMIT_DEV_BYPASS === "true"` — the first condition is unconditional and can't be defeated by the flag, so this cannot silently weaken production regardless of how the flag is left set. Defense in depth: `productionReadinessGate.ts` separately refuses to boot production at all if the flag is left `"true"`, treating its mere presence as a misconfiguration signal (§21a).
+
+**Live-verified** (`backend/tests/middleware/rateLimitDevBypass.test.ts`, 4/4 passing): the real limit still applies with the flag unset (safe default); the bypass works when both conditions hold; **the bypass cannot activate when `NODE_ENV=production`, even with the flag deliberately left `"true"`** — the one test that actually matters; and any value other than the exact string `"true"` is treated as inactive. Also confirmed the gate's own new check rejects a production boot with the flag set, and that a normal dev boot with the change applied is unaffected (server started, `/health` returned 200 as before).
 
 ## 22. Consolidated Go-Live Blocker List
 

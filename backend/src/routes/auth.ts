@@ -20,6 +20,24 @@ const OTP_CODE_REGEX = /^\d{6}$/;
 
 const router = Router();
 
+// Onboarding Remediation Phase 1 — the schema's own convention
+// (profiles.phone_number, PHONE_REGEX above) is local format (0801234567);
+// Supabase Auth's `phone` field wants E.164 digits with no leading '+'
+// (2348012345678), since that's what it would actually dial for a real SMS
+// OTP. These are the single place that conversion happens, so every call
+// site (mock OTP identity resolution, phone-derivation in /verify-identity)
+// agrees on the same mapping. Deliberately NOT used by /auth/request-otp —
+// that route's own phone-format handling is a separate, already-flagged,
+// not-yet-fixed issue (the frontend currently sends "+234..." against a
+// local-format regex) — out of scope for this pass.
+function toE164NoPlus(localOrE164Phone: string): string {
+  const digits = localOrE164Phone.replace(/\D/g, "");
+  return digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`;
+}
+function toLocalFormat(e164NoPlusPhone: string): string {
+  return `0${e164NoPlusPhone.replace(/\D/g, "").replace(/^234/, "")}`;
+}
+
 // In mock/dev mode: auto-confirm phone/email so login works without real SMS
 // OTP or an email verification link. In production: require both.
 function isMockMode(): boolean {
@@ -30,45 +48,34 @@ type CreateAccountResult =
   | { success: true; userId: string; accountNumber: string; referralCode: string }
   | { success: false; statusCode: number; error: string };
 
-// Shared by /auth/register and /auth/verify-identity — creates the Supabase
-// auth user + all application records (users, profiles, accounts, kyc, etc.)
-// atomically via the create_user_onboarding RPC, rolling back the auth user
-// if the RPC (or, when verifiedIdentity is passed, virtual account creation)
-// fails so no orphaned auth record is left behind.
+// ── Auth identity vs. CHiUBA account (Onboarding Remediation Phase 1) ─────────
 //
-// verifiedIdentity is only passed by /auth/verify-identity, the one real
-// entry point in the app (confirmed by reading the actual frontend —
-// VerifyNumberScreen's own comment: a user "only exists after
-// /auth/verify-identity"; /auth/register is not wired into any onboarding
-// screen). Only then does this function provision a REAL VFD virtual
-// account — no placeholder account numbers for a verified user, per the
-// Transfers & Payments production build. /auth/register's unverified path
-// is left on the old synthetic generateAccountNumber() fallback, unchanged —
-// there is no identity to back a real VFD account at that point, and
-// building one anyway would be exactly the "placeholder account" this
-// design deliberately avoids.
-async function createUserAccount(input: {
+// Two things used to be conflated under one name: the Supabase Auth identity
+// (proof of phone control) and the CHiUBA financial account (profiles/
+// accounts/kyc_profiles). provisionChiubaAccount() is the part shared by both
+// real callers — it never creates or deletes an auth user; by the time it
+// runs, one already exists and, for /verify-identity's real onboarding path,
+// must survive any failure here so the user can resume without redoing OTP.
+//
+// create_user_onboarding is a single Postgres function, one transaction
+// (confirmed against its real, current SQL —
+// supabase/migrations/20260731_account_provider_fields.sql — before writing
+// this): six INSERTs (users/profiles/accounts/kyc_profiles/
+// identity_verification/authentication). Postgres itself rolls back all six
+// on any failure inside it, so no manual cleanup is needed here for that
+// failure mode. VA-provisioning failure happens strictly before any DB
+// write, so there's nothing to clean up there either. This function is NOT
+// idempotent for a given user_id (plain INSERTs, no upsert) — callers are
+// responsible for not invoking it twice for the same user; /verify-identity
+// below guards this explicitly.
+async function provisionChiubaAccount(input: {
+  userId: string;
   phone: string;
   email?: string | null;
-  password: string;
   fullName?: string | null;
   verifiedIdentity?: { type: "BVN" | "NIN"; providerReference: string } | null;
 }): Promise<CreateAccountResult> {
-  const { phone, email, password, fullName, verifiedIdentity } = input;
-
-  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
-    phone,
-    email: email ?? undefined,
-    password,
-    phone_confirm: isMockMode(),
-    email_confirm: isMockMode() && !!email,
-  });
-
-  if (authError || !authData.user) {
-    return { success: false, statusCode: 400, error: authError?.message ?? "Failed to create auth user" };
-  }
-
-  const userId = authData.user.id;
+  const { userId, phone, email, fullName, verifiedIdentity } = input;
 
   let accountNumber: string;
   let provider: string | null = null;
@@ -82,9 +89,6 @@ async function createUserAccount(input: {
       provider = paymentProvider.name;
       providerReference = virtualAccount.providerReference;
     } catch (vaError) {
-      // No real account to hand back — delete the auth user, same as an
-      // RPC failure below. Never leave an auth user with nothing behind it.
-      await supabase.auth.admin.deleteUser(userId);
       return { success: false, statusCode: 502, error: `Could not provision your account number: ${(vaError as Error).message}` };
     }
   } else {
@@ -109,12 +113,45 @@ async function createUserAccount(input: {
   });
 
   if (rpcError) {
-    // Application records failed — delete auth user to maintain consistency
-    await supabase.auth.admin.deleteUser(userId);
     return { success: false, statusCode: 500, error: `Onboarding failed: ${rpcError.message}` };
   }
 
   return { success: true, userId, accountNumber, referralCode };
+}
+
+// Used only by /auth/register below — the old, unverified path, confirmed
+// (again, this pass) to still not be wired into any onboarding screen.
+// Creates a fresh auth user first, then provisions the CHiUBA account under
+// it, deleting the auth user on any failure — preserved byte-for-byte in
+// behavior from the original createUserAccount(), since this route's users
+// are ephemeral/fresh each call, unlike /verify-identity's new OTP-first
+// flow where the auth identity must survive a failure to stay resumable.
+async function createUserAccount(input: {
+  phone: string;
+  email?: string | null;
+  password: string;
+  fullName?: string | null;
+  verifiedIdentity?: { type: "BVN" | "NIN"; providerReference: string } | null;
+}): Promise<CreateAccountResult> {
+  const { phone, email, password, fullName, verifiedIdentity } = input;
+
+  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
+    phone,
+    email: email ?? undefined,
+    password,
+    phone_confirm: isMockMode(),
+    email_confirm: isMockMode() && !!email,
+  });
+
+  if (authError || !authData.user) {
+    return { success: false, statusCode: 400, error: authError?.message ?? "Failed to create auth user" };
+  }
+
+  const result = await provisionChiubaAccount({ userId: authData.user.id, phone, email, fullName, verifiedIdentity });
+  if (!result.success) {
+    await supabase.auth.admin.deleteUser(authData.user.id);
+  }
+  return result;
 }
 
 // POST /auth/register
@@ -196,15 +233,25 @@ router.post("/register", async (req, res) => {
 
 // POST /auth/verify-identity
 // Verifies BVN/NIN through the KYC provider abstraction (backend/src/lib/kyc) and,
-// only on success, creates the account using the provider-verified legal name —
-// the app never asks the user to type a name, and nothing is created on failure.
-router.post("/verify-identity", async (req, res) => {
-  const { type, value, phoneNumber, email, referredByCode } = req.body as {
-    type?: "BVN" | "NIN"; value?: string; phoneNumber?: string; email?: string; referredByCode?: string;
+// only on success, attaches the CHiUBA financial account (profiles/accounts/kyc)
+// to the CALLER'S ALREADY-AUTHENTICATED identity — never creates a new auth
+// user itself.
+//
+// Onboarding Remediation Phase 1: the auth identity (auth.users + session) is
+// established earlier, at OTP verification (/auth/verify-otp) — this route
+// only ever adds data onto that existing identity. Phone and email are
+// derived from the authenticated session itself (supabase.auth.admin.getUserById),
+// never trusted from the request body — a valid session for one phone can no
+// longer be used to write a different phone's identity record, which the old
+// client-supplied phoneNumber/email fields allowed.
+router.post("/verify-identity", authMiddleware, async (req, res) => {
+  const { type, value, referredByCode, consents } = req.body as {
+    type?: "BVN" | "NIN"; value?: string; referredByCode?: string;
+    consents?: { policyVersion?: string; deviceId?: string };
   };
 
-  if (!phoneNumber || !type || (type !== "BVN" && type !== "NIN")) {
-    res.status(400).json({ error: "phoneNumber and type ('BVN' or 'NIN') are required" });
+  if (!type || (type !== "BVN" && type !== "NIN")) {
+    res.status(400).json({ error: "type ('BVN' or 'NIN') is required" });
     return;
   }
   if (!value || !/^\d{11}$/.test(value)) {
@@ -213,6 +260,32 @@ router.post("/verify-identity", async (req, res) => {
   }
 
   try {
+    const userId = req.userId;
+
+    // Idempotency guard — create_user_onboarding's INSERTs are not
+    // idempotent, and calling it twice for the same user_id would surface as
+    // a confusing 500 (duplicate-key violation). A profiles row already
+    // existing means this exact step already completed successfully for
+    // this identity; treat a retry as a clean, side-effect-free success
+    // rather than attempting it again.
+    const { data: existingProfile } = await supabase
+      .from("profiles")
+      .select("user_id")
+      .eq("user_id", userId)
+      .maybeSingle();
+    if (existingProfile) {
+      res.status(200).json({ success: true, alreadyVerified: true, message: "Identity already verified for this account" });
+      return;
+    }
+
+    const { data: authUserData, error: authUserError } = await supabase.auth.admin.getUserById(userId);
+    if (authUserError || !authUserData.user?.phone) {
+      res.status(401).json({ error: "Could not resolve your authenticated phone number. Please verify your number again." });
+      return;
+    }
+    const phoneNumber = toLocalFormat(authUserData.user.phone);
+    const email = authUserData.user.email ?? `${authUserData.user.phone}@chiuba.local`;
+
     const provider = getKYCProvider();
     const result = type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value);
 
@@ -221,41 +294,13 @@ router.post("/verify-identity", async (req, res) => {
       return;
     }
 
-    // Never stored, never returned — only used transiently below to sign in
-    // and issue a session. The PIN (set later via /auth/set-pin) becomes the
-    // account's real credential.
-    const placeholderPassword = crypto.randomBytes(24).toString("hex");
-
-    const accountResult = await createUserAccount({
-      phone: phoneNumber,
-      email,
-      password: placeholderPassword,
-      fullName: result.verifiedFullName,
-      verifiedIdentity: { type, providerReference: result.providerReference },
-    });
-    if (!accountResult.success) {
-      res.status(accountResult.statusCode).json({ error: accountResult.error });
-      return;
-    }
-    const { userId, accountNumber, referralCode } = accountResult;
-
-    // Legal consent — required before this account can be treated as
-    // registered, not a best-effort side effect. Placed immediately after
-    // account creation succeeds (recordConsents() needs a real userId) and
-    // before every other side effect below, so a failure here has the
-    // smallest possible blast radius. If it fails, revoke the just-created
-    // auth user so this account can never be logged into without a consent
-    // record on file — the same guarantee createUserAccount()'s own
-    // rollback above relies on, and the same "access revoked is the
-    // guarantee that matters, log the rest for investigation" posture this
-    // codebase already uses in DELETE /auth/account's PII-scrub failure
-    // handling. This does not clean up the profiles/accounts/kyc rows the
-    // onboarding RPC already committed — there is no cascade delete from
-    // auth.users to those tables (confirmed against the live schema), and
-    // building one is a larger change than this fix calls for. Expected to
-    // be rare (the RPC just succeeded, so the database is reachable); any
-    // occurrence needs human investigation, which the log below is for.
-    const consents = req.body?.consents as { policyVersion?: string; deviceId?: string } | undefined;
+    // Legal consent — required before ANY CHiUBA record is created, not a
+    // best-effort side effect. Moved to run BEFORE account provisioning
+    // (previously ran after, with a rollback that deleted the auth user on
+    // failure): under this architecture the auth identity must survive a
+    // failure here so the user can resume, and since nothing else has been
+    // written yet at this point, a consent failure now needs no rollback at
+    // all — there's nothing to unwind.
     try {
       await recordConsents({
         userId,
@@ -268,14 +313,30 @@ router.post("/verify-identity", async (req, res) => {
         marketingCommunications: false,
       });
     } catch (consentError) {
-      await supabase.auth.admin.deleteUser(userId);
-      console.error("[AUDIT FAILURE] Account created but consent recording failed — requires investigation:", {
+      console.error("[COMPLIANCE] Consent recording failed — identity verification not completed:", {
         userId,
         error: (consentError as Error).message,
       });
-      res.status(500).json({ error: "We couldn't complete your registration. Please try again." });
+      res.status(500).json({ error: "We couldn't record your consent. Please try again." });
       return;
     }
+
+    const accountResult = await provisionChiubaAccount({
+      userId,
+      phone: phoneNumber,
+      email,
+      fullName: result.verifiedFullName,
+      verifiedIdentity: { type, providerReference: result.providerReference },
+    });
+    if (!accountResult.success) {
+      // No rollback needed: provisionChiubaAccount() never partially writes
+      // (VA failure precedes any DB write; RPC failure is rolled back by
+      // Postgres itself) — the auth identity is untouched either way, and
+      // the user can simply retry.
+      res.status(accountResult.statusCode).json({ error: accountResult.error });
+      return;
+    }
+    const { accountNumber, referralCode } = accountResult;
 
     // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
     // fails verification; an invalid/unknown code is silently ignored.
@@ -383,17 +444,12 @@ router.post("/verify-identity", async (req, res) => {
       ]);
     }
 
-    let token: string | null = null;
-    let refreshToken: string | null = null;
-    if (email) {
-      const { data: signInData } = await createAuthClient().auth.signInWithPassword({
-        email,
-        password: placeholderPassword,
-      });
-      token = signInData?.session?.access_token ?? null;
-      refreshToken = signInData?.session?.refresh_token ?? null;
-    }
-
+    // No new session is issued here — the caller already authenticated at
+    // /auth/verify-otp, and that same session carries forward through this
+    // step and into Liveness/PIN. This also removes the old failure class
+    // where the frontend could navigate into an authenticated-only screen
+    // (LivenessCheck) with no session, if this re-sign-in silently failed —
+    // there is no re-sign-in left to fail.
     await emitEvent({
       eventType: "account_created",
       aggregateId: userId,
@@ -416,8 +472,6 @@ router.post("/verify-identity", async (req, res) => {
       userId,
       accountNumber,
       referralCode,
-      token,
-      refreshToken,
       verifiedFullName: result.verifiedFullName,
       message:          "Identity verified and account created",
     });
@@ -693,29 +747,68 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
 
   try {
     if (isMockMode() && otp === "000000") {
-      // Mock: look up user by phone and issue a session via email+password exchange
-      // The dev user must have been registered with an email
-      const { data: userData } = await supabase
-        .from("users")
-        .select("id, email")
-        .eq("phone_number", phone)
-        .single();
+      // Onboarding Remediation Phase 1 — mock-mode mirror of what real mode
+      // does (otpProvider.verifyPhoneOtp → Supabase's real
+      // signInWithOtp/verifyOtp): resolve-or-create the Supabase Auth
+      // identity for this phone and return a real session. Deliberately does
+      // NOT look up (or require) a `users`/`profiles` row — under this
+      // architecture neither exists yet for a brand-new phone at this point,
+      // and that is the correct, intended state (profiles/accounts/kyc are
+      // created later, at /auth/verify-identity). The identity_verification
+      // "mark phone as verified" write this replaced is likewise deferred —
+      // that table's row doesn't exist yet either pre-BVN/NIN, and
+      // create_user_onboarding will insert it fresh at that step.
+      const e164Phone = toE164NoPlus(phone);
+      const syntheticEmail = `${e164Phone}@chiuba.local`;
+      const placeholderPassword = crypto.randomBytes(24).toString("hex");
+      let userId: string;
+      let signInEmail = syntheticEmail;
 
-      if (!userData) {
-        res.status(404).json({ error: "No account found for this phone number" });
+      const { data: created, error: createError } = await supabase.auth.admin.createUser({
+        phone: e164Phone,
+        email: syntheticEmail,
+        password: placeholderPassword,
+        phone_confirm: true,
+        email_confirm: true,
+      });
+
+      if (created?.user) {
+        userId = created.user.id;
+      } else if (createError?.message?.toLowerCase().includes("registered")) {
+        // Phone already has an auth identity — either a genuine existing
+        // customer, or someone resuming an abandoned onboarding (OTP'd
+        // before, never finished BVN/NIN). Reuse it rather than erroring;
+        // /verify-identity's own idempotency guard (profiles-row check) is
+        // what actually distinguishes those two cases, not this route.
+        const { data: existingList, error: listError } = await supabase.auth.admin.listUsers();
+        const existing = existingList?.users.find(u => u.phone === e164Phone);
+        if (listError || !existing) {
+          res.status(500).json({ error: "Could not resolve your phone identity" });
+          return;
+        }
+        userId = existing.id;
+        signInEmail = existing.email ?? syntheticEmail;
+        await supabase.auth.admin.updateUserById(userId, { password: placeholderPassword });
+      } else {
+        res.status(500).json({ error: createError?.message ?? "Could not verify your phone number" });
         return;
       }
 
-      // Mark phone as verified
-      await supabase
-        .from("identity_verification")
-        .update({ phone_verified: true, updated_at: new Date().toISOString() })
-        .eq("user_id", userData.id);
+      const { data: signInData, error: signInError } = await createAuthClient().auth.signInWithPassword({
+        email: signInEmail,
+        password: placeholderPassword,
+      });
+      if (signInError || !signInData.session) {
+        res.status(500).json({ error: "Could not establish a session" });
+        return;
+      }
 
       res.json({
         success: true,
-        userId: userData.id,
-        message: "Phone verified (mock mode) — use /auth/login to get session token",
+        userId,
+        token: signInData.session.access_token,
+        refreshToken: signInData.session.refresh_token,
+        message: "Phone verified (mock mode)",
       });
       return;
     }

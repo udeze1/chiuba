@@ -14,7 +14,6 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-import { saveSession, syntheticEmail } from "../../lib/session";
 
 type Tab = "BVN" | "NIN";
 
@@ -42,35 +41,27 @@ export function VerifyIdentityScreen({
     else setNin(digits);
   }
 
+  // Onboarding Remediation Phase 1: this call is now authenticated (default
+  // auth: true) — the session was already established at the OTP step
+  // (VerifyNumberScreen), and the backend derives phone/email from that
+  // session itself rather than trusting body fields. No new token comes
+  // back here to conditionally save; the existing session simply carries
+  // forward. This also removes the prior failure class where a null
+  // token/refreshToken from a failed re-sign-in could still navigate into
+  // Liveness with no session — there's no re-sign-in step left to fail.
   async function handleContinue() {
     if (!canContinue || submitting) return;
     setSubmitting(true);
     setError("");
     try {
-      const data = await apiRequest<{
-        token: string | null;
-        refreshToken: string | null;
-        userId: string;
-      }>("/auth/verify-identity", {
+      await apiRequest("/auth/verify-identity", {
         method: "POST",
-        auth: false,
         body: {
           type: activeTab,
           value: currentValue,
-          phoneNumber,
-          email: syntheticEmail(phoneNumber),
           consents: { policyVersion: "1.0.0" },
         },
       });
-
-      if (data.token && data.refreshToken) {
-        await saveSession({
-          accessToken: data.token,
-          refreshToken: data.refreshToken,
-          userId: data.userId,
-          phone: phoneNumber,
-        });
-      }
 
       navigation.navigate("LivenessCheck", { phoneNumber });
     } catch (err) {

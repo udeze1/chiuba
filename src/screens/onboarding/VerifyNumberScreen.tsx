@@ -7,22 +7,26 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  ActivityIndicator,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { saveSession } from "../../lib/session";
 
 const OTP_LENGTH = 6;
-// Dev/mock-mode only: the backend's /auth/request-otp always returns this
-// fixed code (see backend/src/routes/auth.ts). There's no account row yet
-// for a brand-new signup, so /auth/verify-otp can't be called here — it
-// looks the user up by phone, which only exists after /auth/verify-identity
-// runs later in this flow (VerifyIdentityScreen, once BVN/NIN is verified).
-// This check is replaced by a real server-verified OTP once NODE_ENV=production
-// turns on Supabase's passwordless phone+OTP path.
-const MOCK_OTP = "000000";
+// Dev/mock-mode hint only — the backend's /auth/request-otp always returns
+// this fixed code in mock mode, and /auth/verify-otp's own mock branch still
+// checks the submitted code against it server-side (see backend/src/routes/
+// auth.ts) — this screen no longer decides validity itself. Onboarding
+// Remediation Phase 1: verification now always goes through the backend,
+// which resolves/creates the Supabase Auth identity and returns a real
+// session — mock and real mode share this same client-side path, they only
+// differ in what the backend does internally.
+const MOCK_OTP_HINT = "000000";
 
 export function VerifyNumberScreen({
   navigation,
@@ -32,6 +36,8 @@ export function VerifyNumberScreen({
   const { phoneNumber } = route.params;
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(""));
   const [timer, setTimer] = useState(45);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
   const inputRefs = useRef<(TextInput | null)[]>([]);
 
   const isComplete = otp.every((d) => d !== "");
@@ -58,6 +64,55 @@ export function VerifyNumberScreen({
       const next = [...otp];
       next[index - 1] = "";
       setOtp(next);
+    }
+  }
+
+  // Onboarding Remediation Phase 4 (minimal companion to Phase 1): the
+  // client no longer decides "is this code correct" — it submits to the
+  // backend and trusts the response. On success this is the FIRST point a
+  // real session exists (backend/src/routes/auth.ts's /auth/verify-otp),
+  // established before BVN/NIN runs, not after.
+  async function handleVerify() {
+    if (!isComplete || submitting) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const data = await apiRequest<{ userId: string; token: string; refreshToken: string }>(
+        "/auth/verify-otp",
+        { method: "POST", auth: false, body: { phone: phoneNumber, otp: otp.join("") } },
+      );
+      await saveSession({
+        accessToken: data.token,
+        refreshToken: data.refreshToken,
+        userId: data.userId,
+        phone: phoneNumber,
+      });
+      navigation.navigate("VerifyIdentity", { phoneNumber });
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't verify your code. Check your connection and try again.";
+      setError(message);
+      setOtp(Array(OTP_LENGTH).fill(""));
+      inputRefs.current[0]?.focus();
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  // Resend Code: previously only reset the UI timer without ever asking the
+  // backend for a new code. Now actually re-requests one — respects
+  // otpRequestLimiter's real cooldown/rate limit server-side, so this can
+  // legitimately fail (e.g. "Too many verification code requests") rather
+  // than always silently succeeding.
+  async function handleResend() {
+    setError("");
+    try {
+      await apiRequest("/auth/request-otp", { method: "POST", auth: false, body: { phone: phoneNumber } });
+      setTimer(45);
+      setOtp(Array(OTP_LENGTH).fill(""));
+      inputRefs.current[0]?.focus();
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't resend the code. Check your connection and try again.";
+      Alert.alert("Couldn't resend code", message);
     }
   }
 
@@ -122,13 +177,25 @@ export function VerifyNumberScreen({
                 Resend code in {timeStr}
               </Text>
             ) : (
-              <TouchableOpacity onPress={() => setTimer(45)}>
+              <TouchableOpacity onPress={handleResend}>
                 <Text style={[typography.label, { color: tokens.primary }]}>
                   Resend Code
                 </Text>
               </TouchableOpacity>
             )}
           </View>
+
+          {__DEV__ ? (
+            <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 12, textAlign: "center" }]}>
+              Dev mode: use {MOCK_OTP_HINT}
+            </Text>
+          ) : null}
+
+          {error ? (
+            <Text style={[typography.secondaryBody, { color: tokens.error, marginTop: 12, textAlign: "center" }]}>
+              {error}
+            </Text>
+          ) : null}
         </View>
 
         <View className="px-6 pb-8">
@@ -136,6 +203,7 @@ export function VerifyNumberScreen({
             className="rounded-full py-5 items-center"
             style={{
               backgroundColor: isComplete ? tokens.primary : tokens.disabled,
+              opacity: submitting ? 0.7 : 1,
               ...(isComplete
                 ? {
                     shadowColor: tokens.primary,
@@ -146,21 +214,19 @@ export function VerifyNumberScreen({
                   }
                 : {}),
             }}
-            onPress={() => {
-              if (!isComplete) return;
-              if (otp.join("") !== MOCK_OTP) {
-                Alert.alert("Incorrect code", `Use ${MOCK_OTP} in development mode.`);
-                return;
-              }
-              navigation.navigate("VerifyIdentity", { phoneNumber });
-            }}
+            onPress={handleVerify}
             activeOpacity={isComplete ? 0.8 : 1}
+            disabled={!isComplete || submitting}
           >
-            <Text
-              style={[typography.button, { color: isComplete ? tokens.onPrimary : tokens.textSecondary }]}
-            >
-              Verify Number
-            </Text>
+            {submitting ? (
+              <ActivityIndicator color={tokens.onPrimary} />
+            ) : (
+              <Text
+                style={[typography.button, { color: isComplete ? tokens.onPrimary : tokens.textSecondary }]}
+              >
+                Verify Number
+              </Text>
+            )}
           </TouchableOpacity>
         </View>
       </KeyboardAvoidingView>

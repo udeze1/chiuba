@@ -4,31 +4,42 @@ This is the exact sequence for testing the app live, end to end, with a real
 account against the real backend — not mocks. Follow it whenever you sit down
 to test a feature in Expo.
 
-## 1. Start the backend
+## 1. Start the backend and Expo together
 
 ```
-cd backend
 npm run dev
 ```
 
-Confirm it's actually up before opening the app:
+Run from the repo root, in one terminal. This starts the backend and Expo
+side by side (via `concurrently`), with output prefixed `[backend]` / `[app]`
+so you can tell which is which, plus a third `[health]` line that polls
+`http://localhost:3000/health` for you and prints a clear banner:
 
 ```
-curl http://localhost:3000/health
+✅ Backend is up — http://localhost:3000/health
 ```
 
-Should return `"status":"ok"`. Leave this running in its own terminal for the
-whole testing session.
-
-## 2. Start Expo
+or, if it goes down (crash, not just a nodemon restart — nodemon restarting
+on a file change is normal and won't trigger this):
 
 ```
-npx expo start
+❌ BACKEND DOWN — http://localhost:3000/health is not responding.
+   Check the [backend] output above for the real error.
 ```
+
+Leave this running for the whole testing session.
 
 Your phone and this machine must be on the **same Wi-Fi network**. The app
 auto-detects the right IP address from Expo's Metro connection (see
 `src/lib/apiConfig.ts`) — you never need to hand-configure an IP.
+
+**Running them separately** (e.g. to isolate a backend-only issue, or restart
+just one side) still works exactly as before:
+
+```
+cd backend && npm run dev      # terminal 1
+npx expo start                 # terminal 2 (repo root)
+```
 
 ## 3. Create a real account (one-time, per test identity)
 

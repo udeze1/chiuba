@@ -255,4 +255,90 @@ describe("getGroupEmergencyFundOwnership", () => {
     expect(result.unattributedAmount).toBe(1000);
     expect(result.invariantHolds).toBe(false);
   }, 30000);
+
+  it("2026-09-26 audit: includes a real emergency_fund_repayment transaction in the repayer's lifetime ownership basis, not just contributions", async () => {
+    const { groupId, poolAccountId, efAccountId } = await setupGroup(1);
+    const [a, b] = await Promise.all([createTestUser(`ef-repay-a-${Date.now()}`), createTestUser(`ef-repay-b-${Date.now()}`)]);
+    const [memberA, memberB] = await Promise.all([addMember(groupId, a.userId, "leader"), addMember(groupId, b.userId)]);
+
+    // A and B each contribute once — equal lifetime basis before any repayment.
+    await recordContribution({ groupId, poolAccountId, efAccountId, userId: a.userId, memberId: memberA, cycleNumber: 1 });
+    await recordContribution({ groupId, poolAccountId, efAccountId, userId: b.userId, memberId: memberB, cycleNumber: 1 });
+
+    // A repays a past debt in full — a real emergency_fund_repayment
+    // transaction moving A's own money into the EF account, distinct from a
+    // "contribution" record. This must count toward A's ownership basis.
+    const repaymentAmount = 2000;
+    const repaymentTxId = uuidv4();
+    const { error: repayTxError } = await supabase.from("transactions").insert({
+      id: repaymentTxId, transaction_type: "emergency_fund_repayment", status: "success",
+      total_amount: repaymentAmount, initiated_by: a.userId,
+      metadata: { group_id: groupId, test: "ownership-attribution-repayment-inclusion" },
+    });
+    if (repayTxError) throw new Error(`Failed to insert test repayment transaction: ${repayTxError.message}`);
+    createdTransactionIds.push(repaymentTxId);
+    await creditAccount({ accountId: efAccountId, transactionId: repaymentTxId, amount: repaymentAmount, description: "TEST EF repayment credit" });
+
+    const result = await getGroupEmergencyFundOwnership(groupId);
+    const byUser = new Map(result.members.map(m => [m.userId, m]));
+
+    // A's basis = original EF skim + the full repayment; B's is unchanged.
+    expect(byUser.get(a.userId)!.lifetimeContribution).toBe(EF_PER_CONTRIBUTION + repaymentAmount);
+    expect(byUser.get(b.userId)!.lifetimeContribution).toBe(EF_PER_CONTRIBUTION);
+
+    // Balance = 2 contributions' EF skim + the repayment; A now owns the
+    // majority share because their repayment is real money they put back in.
+    expect(result.efBalance).toBe(EF_PER_CONTRIBUTION * 2 + repaymentAmount);
+    expect(byUser.get(a.userId)!.shareAmount).toBeGreaterThan(byUser.get(b.userId)!.shareAmount);
+    expect(result.attributedTotal).toBe(result.efBalance);
+    expect(result.invariantHolds).toBe(true);
+  }, 30000);
+
+  it("2026-09-26 audit: a removed member forfeits their EF ownership share to remaining active members, but keeps their outstanding debt visible", async () => {
+    const { groupId, poolAccountId, efAccountId } = await setupGroup(1);
+    const [a, b] = await Promise.all([createTestUser(`ef-forfeit-a-${Date.now()}`), createTestUser(`ef-forfeit-b-${Date.now()}`)]);
+    const [memberA, memberB] = await Promise.all([addMember(groupId, a.userId, "leader"), addMember(groupId, b.userId)]);
+
+    // Equal contributions — a flat 50/50 split before removal.
+    await recordContribution({ groupId, poolAccountId, efAccountId, userId: a.userId, memberId: memberA, cycleNumber: 1 });
+    await recordContribution({ groupId, poolAccountId, efAccountId, userId: b.userId, memberId: memberB, cycleNumber: 1 });
+
+    // B has an outstanding debt, backed by a real contribution row (FK requirement).
+    const { data: bContribRow, error: bContribLookupError } = await supabase
+      .from("group_cycle_contributions").select("id").eq("group_id", groupId).eq("member_id", memberB).eq("cycle_number", 1).single();
+    if (bContribLookupError || !bContribRow) throw new Error(`Failed to find B's contribution row: ${bContribLookupError?.message}`);
+    const disbursementTxId = uuidv4();
+    await supabase.from("transactions").insert({
+      id: disbursementTxId, transaction_type: "emergency_fund_disbursement", status: "success", total_amount: 300,
+      metadata: { group_id: groupId, test: "ownership-attribution-forfeiture" },
+    });
+    createdTransactionIds.push(disbursementTxId);
+    const { data: debtRow } = await supabase.from("group_emergency_fund_debts").insert({
+      group_id: groupId, cycle_number: 1, member_id: memberB, user_id: b.userId,
+      group_cycle_contribution_id: bContribRow.id, disbursement_transaction_id: disbursementTxId,
+      original_amount: 300, repaid_amount: 0, status: "outstanding", reconciliation_note: {},
+    }).select("id").single();
+    createdDebtIds.push(debtRow!.id);
+
+    // B is removed from the group — their EF ownership must forfeit, their debt must not.
+    await supabase.from("group_members").update({ status: "removed" }).eq("id", memberB);
+
+    const result = await getGroupEmergencyFundOwnership(groupId);
+    const byUser = new Map(result.members.map(m => [m.userId, m]));
+
+    // A is the only active member left — the entire balance is now theirs,
+    // not just their original 50%. This IS the forfeiture: B's historical
+    // share was redistributed, not left unclaimed.
+    expect(byUser.get(a.userId)!.isActiveMember).toBe(true);
+    expect(byUser.get(a.userId)!.shareAmount).toBe(result.efBalance);
+
+    // B still appears (debt must never be hidden), with zero share and the
+    // debt fully intact — exit forfeits ownership, never debt.
+    expect(byUser.get(b.userId)!.isActiveMember).toBe(false);
+    expect(byUser.get(b.userId)!.shareAmount).toBe(0);
+    expect(byUser.get(b.userId)!.outstandingDebt).toBe(300);
+
+    expect(result.attributedTotal).toBe(result.efBalance);
+    expect(result.invariantHolds).toBe(true);
+  }, 30000);
 });

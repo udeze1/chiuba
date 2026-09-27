@@ -57,6 +57,7 @@ import {
   generateGroupAccountNumber,
   EMERGENCY_FUND_CONTRIBUTION_RATE,
 } from "../lib/groupAccounts";
+import { getGroupEmergencyFundOwnership } from "../lib/groupOwnership";
 
 // ─── POST /groups/create ──────────────────────────────────────────────────────
 // Creates group + pool account + leader membership atomically via Postgres RPC
@@ -2722,6 +2723,31 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
       repaidAt: d.repaid_at,
     }));
 
+    // Ownership audit (2026-09-26) — the real, first-class pro-rata
+    // attribution (getGroupEmergencyFundOwnership) wired into a real surface
+    // for the first time. Additive only: every field above this point is
+    // unchanged. Member names resolved the same way `debts` already does
+    // above, reusing that same profile lookup rather than a second query.
+    const ownershipResult = await getGroupEmergencyFundOwnership(groupId);
+    const ownerIds = ownershipResult.members.map(m => m.userId);
+    const namesNeeded = ownerIds.filter(id => !nameByUser.has(id));
+    if (namesNeeded.length > 0) {
+      const { data: extraProfiles } = await supabase.from("profiles").select("user_id, full_name").in("user_id", namesNeeded);
+      for (const p of extraProfiles ?? []) nameByUser.set(p.user_id, p.full_name ?? "Member");
+    }
+    const ownership = {
+      efBalance: ownershipResult.efBalance,
+      members: ownershipResult.members.map(m => ({
+        userId: m.userId,
+        memberName: nameByUser.get(m.userId) ?? "Member",
+        lifetimeContribution: m.lifetimeContribution,
+        shareAmount: m.shareAmount,
+        outstandingDebt: m.outstandingDebt,
+        isActiveMember: m.isActiveMember,
+      })),
+      invariantHolds: ownershipResult.invariantHolds,
+    };
+
     res.json({
       success: true,
       groupId,
@@ -2732,6 +2758,8 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
       disbursements: debits.map(e => ({ amount: e.amount, description: e.description, createdAt: e.created_at })),
       debts,
       myOutstandingDebts: debts.filter(d => d.userId === req.userId && d.status !== "repaid"),
+      ownership,
+      myOwnership: ownership.members.find(m => m.userId === req.userId) ?? null,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch emergency fund" });
@@ -2741,6 +2769,16 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
 // ─── POST /groups/:groupId/emergency-fund/repay ──────────────────────────────
 // Member-initiated only, never automatic — settling Emergency Fund debt
 // early, before it would otherwise be deducted from a future payout.
+//
+// Deliberately has no active-group-membership check (confirmed 2026-09-26
+// audit, unchanged here) — voluntarilyRepayDebt() below only verifies
+// debt.user_id === the caller. This is intentional, not an oversight: a
+// removed/former member's debt survives their exit untouched (ownership
+// forfeits on exit, debt never does — see groupOwnership.ts), and automatic
+// payout-deduction recovery structurally can never reach them again once
+// they're excluded from payout ranking. Voluntary repayment via this route
+// is the only recovery path left open to them, so it must keep working
+// after removal — do not add a membership gate here.
 router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, async (req, res) => {
   const { debtId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 

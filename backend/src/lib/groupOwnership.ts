@@ -128,26 +128,55 @@ export async function getGroupPoolOwnership(groupId: string): Promise<GroupPoolO
 // contributed far less than one who has been in since cycle 1, and a flat
 // per-head split would misattribute the difference).
 //
+// "Historical contribution" (2026-09-26 audit) means every real cash inflow
+// a member has personally put into this fund — both their 3% skim on each
+// regular contribution AND any emergency_fund_repayment they've made paying
+// back a past debt. A repayment is not a "contribution" record (it's its
+// own transaction_type, created by voluntarilyRepayDebt()/payout-deduction),
+// but it moves the exact same real money into the exact same EF account —
+// excluding it would mean a member who fully repays a debt gets zero
+// ownership credit for money that came specifically out of their own
+// pocket, silently diluting their true share into every other member's.
+//
 // Outstanding Emergency Fund DEBT (group_emergency_fund_debts — a member
 // who defaulted and had their shortfall covered) is reported separately,
 // never netted against ownership: contributing-to-the-reserve and owing-the-
 // reserve-money-back are two different economic facts, and silently netting
-// them would hide the debt.
+// them would hide the debt. Debt is also reported regardless of membership
+// status (below) — an exit forfeits a claim on the fund, never a debt owed
+// to it.
 //
-// Rounding: raw pro-rata shares are rounded to the nearest naira per member,
-// then the last member (by userId, for determinism) absorbs whatever whole-
-// naira remainder rounding left over, so SUM(members) always equals the
-// fund's balance exactly rather than drifting by a few kobo across many
-// members. If there is no historical contribution to attribute against (a
-// nonzero balance with zero recorded contributions — should not happen, but
-// not assumed away), the entire balance is reported as unattributedAmount
-// instead of being silently divided by zero.
+// Membership boundary (2026-09-26 audit): ownership is tied to CURRENT
+// active membership, not lifetime history. A member who voluntarily leaves
+// or is removed forfeits their accumulated share to the remaining group —
+// the correct default for a mutual reserve that exists to protect whoever
+// is still actually exposed to the rotation, not a redeemable individual
+// deposit. Their historical contribution is therefore excluded from BOTH
+// the numerator and denominator of the pro-rata split, which is exactly
+// what "forfeited to the remaining group" means in practice: the same fund
+// balance, now divided only among active members' relative shares, so it's
+// implicitly redistributed rather than sitting unclaimed. A departed member
+// with contribution history but no debt is omitted from `members` entirely
+// (nothing left to report); one with outstanding debt still appears, with
+// shareAmount 0 and isActiveMember false, so the debt is never hidden.
+//
+// Rounding: raw pro-rata shares (among active members only) are rounded to
+// the nearest naira per member, then the last member (by userId, for
+// determinism) absorbs whatever whole-naira remainder rounding left over,
+// so SUM(active members' shareAmount) always equals the fund's balance
+// exactly rather than drifting by a few kobo across many members. If there
+// is no active-member contribution history to attribute against (every
+// contributor has since left/been removed, or a nonzero balance with zero
+// recorded contributions — should not happen, but not assumed away), the
+// entire balance is reported as unattributedAmount instead of being
+// silently divided by zero or misattributed to the wrong members.
 
 export type MemberEmergencyFundOwnership = {
   userId: string;
-  lifetimeContribution: number; // this member's total historical EF skim, this group
-  shareAmount: number;          // pro-rata share of the CURRENT balance
-  outstandingDebt: number;      // group_emergency_fund_debts.remaining_amount, summed — reported, never netted into shareAmount
+  lifetimeContribution: number; // this member's total historical EF inflow (contributions + repayments), this group
+  shareAmount: number;          // pro-rata share of the CURRENT balance — 0 if not an active member (forfeited)
+  outstandingDebt: number;      // group_emergency_fund_debts.remaining_amount, summed — reported regardless of membership status, never netted into shareAmount
+  isActiveMember: boolean;      // false = has left/been removed; their historical contribution was excluded from the pro-rata split entirely
 };
 
 export type GroupEmergencyFundOwnershipResult = {
@@ -179,12 +208,33 @@ export async function getGroupEmergencyFundOwnership(groupId: string): Promise<G
     throw new Error(`getGroupEmergencyFundOwnership: failed to read contribution transactions: ${contribError.message}`);
   }
 
+  // Every successful debt repayment this group has ever had — a genuine
+  // second inflow source into the same EF account, distinct from
+  // "contribution" (see the comment block above this function). Unlike a
+  // contribution, where only the 3% skim (metadata.emergency_fund_amount)
+  // goes to the EF, a repayment's ENTIRE total_amount goes to the EF — it
+  // exists to pay the EF back, not to fund a pool + EF split.
+  const { data: repaymentTxs, error: repaymentError } = await supabase
+    .from("transactions")
+    .select("initiated_by, total_amount")
+    .eq("transaction_type", "emergency_fund_repayment")
+    .eq("status", "success")
+    .contains("metadata", { group_id: groupId });
+  if (repaymentError) {
+    throw new Error(`getGroupEmergencyFundOwnership: failed to read repayment transactions: ${repaymentError.message}`);
+  }
+
   const lifetimeByUser = new Map<string, number>();
   for (const tx of contribTxs ?? []) {
     if (!tx.initiated_by) continue;
     const meta = (tx.metadata ?? {}) as Record<string, unknown>;
     const efAmount = typeof meta.emergency_fund_amount === "number" ? meta.emergency_fund_amount : 0;
     lifetimeByUser.set(tx.initiated_by, (lifetimeByUser.get(tx.initiated_by) ?? 0) + efAmount);
+  }
+  for (const tx of repaymentTxs ?? []) {
+    if (!tx.initiated_by) continue;
+    const amount = typeof tx.total_amount === "number" ? tx.total_amount : 0;
+    lifetimeByUser.set(tx.initiated_by, (lifetimeByUser.get(tx.initiated_by) ?? 0) + amount);
   }
 
   const { data: debts, error: debtError } = await supabase
@@ -200,30 +250,72 @@ export async function getGroupEmergencyFundOwnership(groupId: string): Promise<G
     debtByUser.set(d.user_id, (debtByUser.get(d.user_id) ?? 0) + (d.remaining_amount ?? 0));
   }
 
-  const totalLifetimeContribution = [...lifetimeByUser.values()].reduce((s, v) => s + v, 0);
+  // Active-membership boundary — a member who has left/been removed
+  // forfeits their ownership claim (see the comment block above). Anyone
+  // with lifetime contribution history but no current group_members row at
+  // all (should not happen — a user can't have contributed without ever
+  // being a member — but not assumed away) is treated as inactive rather
+  // than throwing, same "surface it, don't hide it" posture as the rest of
+  // this function.
+  const { data: memberRows, error: memberError } = await supabase
+    .from("group_members")
+    .select("user_id, status")
+    .eq("group_id", groupId);
+  if (memberError) {
+    throw new Error(`getGroupEmergencyFundOwnership: failed to read group_members: ${memberError.message}`);
+  }
+  const activeStatusByUser = new Map<string, boolean>();
+  for (const m of memberRows ?? []) {
+    activeStatusByUser.set(m.user_id, m.status === "active");
+  }
+  const isActive = (userId: string): boolean => activeStatusByUser.get(userId) ?? false;
 
-  if (totalLifetimeContribution <= 0) {
-    // Nonzero balance with no attributable contribution history — do not
+  // The pro-rata split only ever runs over ACTIVE members' lifetime
+  // contribution — an inactive member's history is excluded from both the
+  // numerator and denominator, which is what "forfeited to the remaining
+  // group" means in practice: the same balance, now divided only among
+  // whoever is still actually exposed to the rotation.
+  const activeLifetimeByUser = new Map(
+    [...lifetimeByUser.entries()].filter(([userId]) => isActive(userId))
+  );
+  const totalActiveLifetimeContribution = [...activeLifetimeByUser.values()].reduce((s, v) => s + v, 0);
+
+  // Anyone who needs to appear in the result even though they're excluded
+  // from the pro-rata split: inactive members who still carry outstanding
+  // debt. An inactive member with history but no debt is simply omitted —
+  // there's nothing left to report once their claim is forfeited.
+  const inactiveDebtorIds = [...debtByUser.keys()].filter(userId => !isActive(userId));
+
+  if (totalActiveLifetimeContribution <= 0) {
+    // No active member has any attributable contribution history — do not
     // divide by zero, do not guess an attribution. Report the whole balance
-    // as unattributed so it's investigated, not hidden.
+    // as unattributed so it's investigated, not hidden. Former debtors
+    // still surface here (shareAmount 0, debt intact) rather than vanishing.
+    const members: MemberEmergencyFundOwnership[] = inactiveDebtorIds.map(userId => ({
+      userId,
+      lifetimeContribution: lifetimeByUser.get(userId) ?? 0,
+      shareAmount: 0,
+      outstandingDebt: debtByUser.get(userId) ?? 0,
+      isActiveMember: false,
+    }));
     return {
       groupId,
       efBalance: efAccount.balance,
-      members: [],
+      members,
       attributedTotal: 0,
       unattributedAmount: Math.round(efAccount.balance * 100) / 100,
       invariantHolds: Math.abs(efAccount.balance) < 0.01,
     };
   }
 
-  const userIds = [...lifetimeByUser.keys()].sort(); // deterministic order for the remainder absorption below
-  const rawShares = userIds.map(userId => {
-    const lifetimeContribution = lifetimeByUser.get(userId)!;
-    const raw = (lifetimeContribution / totalLifetimeContribution) * efAccount.balance;
+  const activeUserIds = [...activeLifetimeByUser.keys()].sort(); // deterministic order for the remainder absorption below
+  const rawShares = activeUserIds.map(userId => {
+    const lifetimeContribution = activeLifetimeByUser.get(userId)!;
+    const raw = (lifetimeContribution / totalActiveLifetimeContribution) * efAccount.balance;
     return { userId, lifetimeContribution, raw };
   });
 
-  const members: MemberEmergencyFundOwnership[] = rawShares.map((s, i) => {
+  const activeMembers: MemberEmergencyFundOwnership[] = rawShares.map((s, i) => {
     const isLast = i === rawShares.length - 1;
     const roundedSoFar = rawShares.slice(0, i).reduce((sum, r) => sum + Math.round(r.raw), 0);
     const shareAmount = isLast
@@ -234,10 +326,20 @@ export async function getGroupEmergencyFundOwnership(groupId: string): Promise<G
       lifetimeContribution: s.lifetimeContribution,
       shareAmount,
       outstandingDebt: debtByUser.get(s.userId) ?? 0,
+      isActiveMember: true,
     };
   });
 
-  const attributedTotal = members.reduce((s, m) => s + m.shareAmount, 0);
+  const forfeitedDebtorMembers: MemberEmergencyFundOwnership[] = inactiveDebtorIds.map(userId => ({
+    userId,
+    lifetimeContribution: lifetimeByUser.get(userId) ?? 0,
+    shareAmount: 0,
+    outstandingDebt: debtByUser.get(userId) ?? 0,
+    isActiveMember: false,
+  }));
+
+  const members = [...activeMembers, ...forfeitedDebtorMembers];
+  const attributedTotal = activeMembers.reduce((s, m) => s + m.shareAmount, 0);
   const unattributedAmount = Math.round((efAccount.balance - attributedTotal) * 100) / 100;
 
   return {

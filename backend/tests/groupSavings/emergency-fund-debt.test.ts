@@ -369,6 +369,43 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
     expect(joinCheck.ruleId).toBe("b1c2d3e4-0018-0000-0000-000000000018");
   }, 90000);
 
+  it("2026-09-26 audit: a removed member can still voluntarily repay their debt — the only recovery path left open to them, since automatic payout-deduction can never reach them again", async () => {
+    const { groupId, members, memberIds } = await setupGroup(2);
+    const [leader, memberB] = members;
+
+    await setupCycle({
+      groupId, cycleNumber: 1, memberIds, userIds: members.map(m => m.userId),
+      statuses: ["paid_on_time", "missed"], payoutRecipientUserId: leader.userId,
+    });
+    await executeGroupPayout({ groupId, recipientUserId: leader.userId, initiatedBy: null });
+
+    const { data: debt } = await supabase.from("group_emergency_fund_debts").select("*").eq("group_id", groupId).eq("user_id", memberB.userId).single();
+    expect(debt.status).not.toBe("repaid");
+
+    await removeDefaultingMember({ groupId, memberId: memberIds[1], reason: "ZZ test removal before repayment" });
+
+    const { data: memberRowAfterRemoval } = await supabase.from("group_members").select("status").eq("id", memberIds[1]).single();
+    expect(memberRowAfterRemoval!.status).toBe("removed");
+
+    // Fund the removed member's own wallet and repay in full — no
+    // membership-status gate should block this (2026-09-26 audit: confirmed
+    // deliberate, not a gap — see the route comment in groups.ts).
+    const account = await getUserAccount(memberB.userId);
+    const fundTxId = uuidv4();
+    await insertIdempotentTransaction({
+      id: fundTxId, reference: `REF-${Date.now()}-POSTREMOVAL`, transaction_type: "deposit",
+      status: "success", total_amount: debt.original_amount, currency: "NGN", initiated_by: memberB.userId, metadata: {},
+    });
+    await creditAccount({ accountId: account!.id, transactionId: fundTxId, amount: debt.original_amount, description: "ZZ test wallet funding post-removal" });
+
+    const repayResult = await voluntarilyRepayDebt({ userId: memberB.userId, debtId: debt.id, amount: debt.original_amount });
+    expect(repayResult.ok, JSON.stringify(repayResult)).toBe(true);
+
+    const { data: debtAfter } = await supabase.from("group_emergency_fund_debts").select("status, repaid_amount").eq("id", debt.id).single();
+    expect(debtAfter!.status).toBe("repaid");
+    expect(debtAfter!.repaid_amount).toBe(debt.original_amount);
+  }, 90000);
+
   it("scenario 8: worker retry — debt creation self-heals when the top-up already committed on a prior crashed run", async () => {
     const { groupId, groupName, members, memberIds } = await setupGroup(2);
     const [leader, memberB] = members;

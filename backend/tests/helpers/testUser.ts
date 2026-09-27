@@ -39,7 +39,19 @@ export async function createTestUser(label: string, opts: { withDeviceToken?: bo
   const userId = authData.user.id;
 
   const accountNumber = unique.slice(-10).padStart(10, "0");
-  const referralCode = `ZZT-${unique.slice(-6)}`;
+  // 2026-09-26: real, reproducible collisions found in this session's own
+  // regression runs (3 separate failures, "profiles_referral_code_key"),
+  // traced to Date.now()'s effective resolution on Windows being much
+  // coarser than 1ms — combined with `counter` resetting to 0 for every
+  // test file (vitest gives each file a fresh module instance), two
+  // different files' very first createTestUser() call can land in the same
+  // coarse timer tick with the same counter value, producing an identical
+  // 6-character slice. Unlike phone/email (enough entropy from the full
+  // `unique` string that this was never observed there), the referral code
+  // only ever used 6 characters. Adding real randomness on top of
+  // time+counter, same convention already used elsewhere in this codebase
+  // for generating unique test/transaction references.
+  const referralCode = `ZZT-${unique.slice(-4)}${Math.random().toString(36).slice(2, 6).toUpperCase()}`;
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { error: rpcError } = await (supabase as any).rpc("create_user_onboarding", {

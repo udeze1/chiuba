@@ -717,5 +717,12 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
     // (this checks a real unrelated action, not gated by the reliance flag).
     const contributeCheck = await enforceRules(memberB.userId, "contribution", { amount: CONTRIBUTION_AMOUNT, groupId });
     expect(contributeCheck.allowed).toBe(true);
-  }, 90000);
+  }, 180000); // 2026-09-27: raised from 90s after fixing checkAndFlagEfReliantMembers()'s
+  // pagination bug (rules.ts) — the corrected version now correctly scans this
+  // shared dev table's full, ever-growing row count (2,269+ rows, 34 real
+  // candidate users at time of writing) instead of a silently-truncated
+  // 1000-row slice, so it legitimately does more real work per run than the
+  // buggy version ever did. Production's own job timeout (scheduler.ts) is
+  // 5 minutes, far above this — this bump is purely to match the test's own
+  // now-correct, and still growing, real workload in this shared dataset.
 });

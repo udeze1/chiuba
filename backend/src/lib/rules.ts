@@ -919,12 +919,38 @@ export async function checkAndFlagEfReliantMembers(): Promise<{ flagged: number;
   const errors: string[] = [];
   let flagged = 0;
 
-  const { data: debtRows } = await supabase
-    .from("group_emergency_fund_debts")
-    .select("user_id");
+  // Real bug fixed 2026-09-27 (found investigating a reproducible test
+  // failure, confirmed against live data before touching this frozen file —
+  // see docs/archive for the full trace): a bare, unbounded .select() is
+  // silently capped at PostgREST's max_rows (1000, supabase/config.toml) —
+  // this table already has 2,269+ rows and grows daily, so this query was
+  // seeing only an arbitrary 1000-row slice of it, not the whole table.
+  // Confirmed live: the 1000 rows returned were the OLDEST in the table (up
+  // to 2026-08-14), meaning every debt created since then was invisible to
+  // this function — it could never flag reliance on any recent debt.
+  // Paginated explicitly, ordered by the primary key for a stable, complete
+  // scan regardless of concurrent inserts during the loop. No schema or RPC
+  // change; same aggregation logic and output shape as before, just fed the
+  // real, complete row set.
+  const PAGE_SIZE = 1000;
+  const debtRows: { user_id: string }[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data: page, error: pageError } = await supabase
+      .from("group_emergency_fund_debts")
+      .select("user_id")
+      .order("id", { ascending: true })
+      .range(from, from + PAGE_SIZE - 1);
+    if (pageError) {
+      errors.push(`Failed to read group_emergency_fund_debts (offset ${from}): ${pageError.message}`);
+      break;
+    }
+    if (!page || page.length === 0) break;
+    debtRows.push(...page);
+    if (page.length < PAGE_SIZE) break;
+  }
 
   const countByUser = new Map<string, number>();
-  for (const row of debtRows ?? []) {
+  for (const row of debtRows) {
     countByUser.set(row.user_id, (countByUser.get(row.user_id) ?? 0) + 1);
   }
 

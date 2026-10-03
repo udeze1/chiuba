@@ -242,8 +242,12 @@ export async function emitSignal(params: EmitSignalParams): Promise<void> {
     return;
   }
 
+  // Scoped per-user (not just per-transaction+rule) so two different users
+  // signaled from the same transaction (e.g. a transfer's sender and
+  // recipient) never collide on this unique key — only a genuine re-delivery
+  // of the SAME user's SAME event is meant to be caught here.
   const idempotencyKey = params.transactionId
-    ? `${params.transactionId}:${params.ruleId}`
+    ? `${params.transactionId}:${params.ruleId}:${params.userId}`
     : null;
 
   // ── Resolve utility counts ─────────────────────────────────────────────────

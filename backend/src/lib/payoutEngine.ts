@@ -158,47 +158,115 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
     let emergencyFundToppedUp = 0;
     if (poolAccount.balance < payoutAmount) {
-      const shortfall = payoutAmount - poolAccount.balance;
-      const emergencyFundAccount = await getGroupEmergencyFundAccount(groupId);
-      const efBalance = emergencyFundAccount?.balance ?? 0;
+      // Emergency Fund reliability fix, Bug A (2026-10-03): the old version
+      // computed topUpAmount from the POOL'S AGGREGATE shortfall and
+      // disbursed unconditionally on every call -- a retry of a still-
+      // underfunded cycle would drain MORE of the Emergency Fund for the
+      // exact same already-covered missed obligation(s), confirmed live.
+      //
+      // Fix: one EF coverage event per missed obligation, ever, enforced by
+      // an atomic per-row claim -- NOT a group+cycle-level lock, since
+      // multiple different members can legitimately miss in the same cycle
+      // and each one's coverage is independently eligible (confirmed from
+      // real data: a single disbursement can already span several missed
+      // members at once). The claim is the conditional UPDATE itself
+      // (WHERE status='missed' AND ef_coverage_claimed_at IS NULL) --
+      // database-enforced, survives concurrent callers and process
+      // restarts, not an in-memory flag.
+      const { data: missedForClaim } = await supabase
+        .from("group_cycle_contributions")
+        .select("id")
+        .eq("group_id", groupId)
+        .eq("cycle_number", currentCycle)
+        .eq("status", "missed")
+        .is("ef_coverage_claimed_at", null);
 
-      if (emergencyFundAccount && efBalance > 0) {
-        const topUpAmount = Math.min(shortfall, efBalance);
-        const efTransactionId = uuidv4();
-        await supabase.from("transactions").insert({
-          id: efTransactionId,
-          reference: `EFD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "emergency_fund_disbursement",
-          status: "success",
-          total_amount: topUpAmount,
-          currency: "NGN",
-          initiated_by: actorId,
-          metadata: { group_id: groupId, group_name: group.name, cycle: currentCycle, reason: "payout_shortfall_cover" },
-        });
-        await transferBetweenAccounts({
-          senderAccountId: emergencyFundAccount.id,
-          recipientAccountId: poolAccount.id,
-          transactionId: efTransactionId,
-          amount: topUpAmount,
-          description: `Emergency Fund cover for ${group.name}, cycle ${currentCycle}`,
-        });
-        emergencyFundToppedUp = topUpAmount;
-        poolAccount.balance += topUpAmount;
+      const claimedIds: string[] = [];
+      const claimTimestamp = new Date().toISOString();
+      for (const row of missedForClaim ?? []) {
+        const { data: claimed } = await supabase
+          .from("group_cycle_contributions")
+          .update({ ef_coverage_claimed_at: claimTimestamp })
+          .eq("id", row.id)
+          .eq("status", "missed")
+          .is("ef_coverage_claimed_at", null)
+          .select("id");
+        if (claimed && claimed.length > 0) claimedIds.push(row.id);
+      }
 
-        await emitEvent({
-          eventType: "emergency_fund_disbursed",
-          aggregateId: groupId,
-          aggregateType: "group",
-          // recipientUserId — the cycle's payout recipient is who this
-          // shortfall-cover actually benefits; the mapping resolves userId
-          // from here, not from aggregate_id (that's the group's id).
-          payload: { groupId, groupName: group.name, cycle: currentCycle, amount: topUpAmount, fullyCovered: topUpAmount >= shortfall, recipientUserId },
-          amount: topUpAmount,
-          transactionId: efTransactionId,
-          initiatedBy: initiatedBy ?? undefined,
-          destinationId: recipientUserId,
-          source: "groups",
-        });
+      // Scoped to exactly the obligations claimed by THIS call -- not the
+      // pool's whole aggregate gap, which could include members already
+      // covered by an earlier attempt (whose share the pool should already
+      // reflect) or a gap unrelated to a missed contribution at all.
+      if (claimedIds.length > 0) {
+        const amountNeededForNewClaims = claimedIds.length * netPerMemberContribution;
+        const emergencyFundAccount = await getGroupEmergencyFundAccount(groupId);
+        const efBalance = emergencyFundAccount?.balance ?? 0;
+        const topUpAmount = emergencyFundAccount ? Math.min(amountNeededForNewClaims, efBalance) : 0;
+
+        if (emergencyFundAccount && topUpAmount > 0) {
+          const efTransactionId = uuidv4();
+          try {
+            // Pending-first, same convention as every other real money
+            // movement in this codebase (e.g. wallet.ts's transfer route) --
+            // the prior version inserted this row as already "success"
+            // before the transfer was even attempted, so a thrown transfer
+            // would have left a real transaction row claiming success with
+            // no corresponding ledger movement behind it.
+            await supabase.from("transactions").insert({
+              id: efTransactionId,
+              reference: `EFD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+              transaction_type: "emergency_fund_disbursement",
+              status: "pending",
+              total_amount: topUpAmount,
+              currency: "NGN",
+              initiated_by: actorId,
+              metadata: { group_id: groupId, group_name: group.name, cycle: currentCycle, reason: "payout_shortfall_cover" },
+            });
+            await transferBetweenAccounts({
+              senderAccountId: emergencyFundAccount.id,
+              recipientAccountId: poolAccount.id,
+              transactionId: efTransactionId,
+              amount: topUpAmount,
+              description: `Emergency Fund cover for ${group.name}, cycle ${currentCycle}`,
+            });
+            await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", efTransactionId);
+
+            emergencyFundToppedUp = topUpAmount;
+            poolAccount.balance += topUpAmount;
+
+            await emitEvent({
+              eventType: "emergency_fund_disbursed",
+              aggregateId: groupId,
+              aggregateType: "group",
+              // recipientUserId — the cycle's payout recipient is who this
+              // shortfall-cover actually benefits; the mapping resolves userId
+              // from here, not from aggregate_id (that's the group's id).
+              payload: { groupId, groupName: group.name, cycle: currentCycle, amount: topUpAmount, fullyCovered: topUpAmount >= amountNeededForNewClaims, recipientUserId },
+              amount: topUpAmount,
+              transactionId: efTransactionId,
+              initiatedBy: initiatedBy ?? undefined,
+              destinationId: recipientUserId,
+              source: "groups",
+            });
+          } catch (efErr) {
+            // Atomicity: the transfer never happened (or we can't confirm it
+            // did), so this obligation was never actually covered. Release
+            // the claim so a future retry can cleanly re-attempt it, instead
+            // of permanently stranding it in a "claimed but never covered"
+            // state. Mark the transaction failed rather than leaving it
+            // pending forever.
+            await Promise.resolve(supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", efTransactionId)).catch(() => {});
+            await Promise.resolve(supabase.from("group_cycle_contributions").update({ ef_coverage_claimed_at: null }).in("id", claimedIds)).catch(() => {});
+            console.error("[EMERGENCY_FUND] top-up transfer failed, claim released for retry:", (efErr as Error).message);
+          }
+        }
+        // topUpAmount === 0 (EF empty or missing) is a legitimate, final
+        // outcome, not a failure to retry -- the claim stays, per the
+        // existing product rule that an EF coverage event happens at most
+        // once per missed obligation regardless of how much it could
+        // actually disburse. The resulting gap is captured as variance by
+        // reconcileEmergencyFundDebtsForCycle() below, exactly as today.
       }
     }
 

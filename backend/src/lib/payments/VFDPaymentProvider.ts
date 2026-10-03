@@ -156,13 +156,22 @@ export class VFDPaymentProvider implements PaymentProvider {
     return MOCK_MODE;
   }
 
-  // HMAC-SHA256 over the raw request body, hex-encoded, compared in constant
-  // time. This is the standard shape for VFD's webhook signing (adjust the
-  // header name / algorithm here if the real sandbox docs specify
-  // otherwise — nothing outside this file needs to change either way).
-  verifyWebhookSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean {
-    if (MOCK_MODE) return true; // nothing signs mock-mode test calls
-    if (!signatureHeader) return false;
+  // A static, dashboard-configured auth header — confirmed live 2026-10-02
+  // against VFD's real DEV sandbox W-01 webhook. VFD does NOT sign the
+  // request body (no HMAC, nothing computed) — it simply attaches whatever
+  // fixed header name/value was entered in VFD's dashboard to every
+  // delivery, verbatim. Header name (`x-auth-token`) and value prefix
+  // (`Bearer `) are CHiUBA's own choices, made when configuring VFD's
+  // dashboard — not something VFD dictates, so they're hardcoded here
+  // rather than env-configurable. `rawBody` is unused here (nothing is
+  // computed over it) but kept for interface compatibility with any future
+  // provider that does sign its payload.
+  verifyWebhookSignature(_rawBody: Buffer, headers: Record<string, string | string[] | undefined>): boolean {
+    if (MOCK_MODE) return true; // nothing authenticates mock-mode test calls
+
+    const headerValue = headers["x-auth-token"];
+    const authHeader = Array.isArray(headerValue) ? headerValue[0] : headerValue;
+    if (!authHeader) return false;
 
     const secret = process.env.VFD_WEBHOOK_SECRET;
     if (!secret) {
@@ -170,9 +179,9 @@ export class VFDPaymentProvider implements PaymentProvider {
       return false;
     }
 
-    const expected = crypto.createHmac("sha256", secret).update(rawBody).digest("hex");
+    const expected = `Bearer ${secret}`;
     const expectedBuf = Buffer.from(expected, "utf8");
-    const gotBuf = Buffer.from(signatureHeader, "utf8");
+    const gotBuf = Buffer.from(authHeader, "utf8");
     if (expectedBuf.length !== gotBuf.length) return false;
     return crypto.timingSafeEqual(expectedBuf, gotBuf);
   }
@@ -190,28 +199,47 @@ export class VFDPaymentProvider implements PaymentProvider {
     }
 
     const providerReference = (payload.reference ?? payload.providerReference ?? payload.txnRef) as string | undefined;
-    const rawStatus = String(payload.status ?? "").toLowerCase();
-    if (!providerReference || !rawStatus) return null;
+    if (!providerReference) return null;
 
-    const status: WebhookEvent["status"] =
-      rawStatus === "success" || rawStatus === "successful" || rawStatus === "completed" ? "success"
+    // Confirmed live 2026-10-02 against VFD's real DEV sandbox:
+    // `account_number` (snake_case) is the real field name for the credited
+    // virtual account number. The old camelCase guesses never matched
+    // anything real; kept as harmless fallbacks in case a payload variant
+    // ever uses them.
+    const destinationAccountNumber = (payload.account_number ?? payload.accountNumber ?? payload.virtualAccountNumber ?? payload.destinationAccountNumber) as string | undefined;
+
+    const rawStatus = String(payload.status ?? "").toLowerCase();
+
+    // Confirmed live 2026-10-02: a real inward-credit webhook has NO
+    // `status` field at all — VFD only ever notifies about credits that
+    // have already settled, so success is implicit, not stated. This check
+    // is scoped specifically to that confirmed shape (account number
+    // present, no status field) — not a general "missing status defaults
+    // to success" rule, which would wrongly assume success for some other,
+    // unrecognized/future payload shape that also happens to omit status.
+    const isConfirmedInwardCredit = !!destinationAccountNumber && !rawStatus;
+    if (!isConfirmedInwardCredit && !rawStatus) return null;
+
+    const status: WebhookEvent["status"] = isConfirmedInwardCredit
+      ? "success"
+      : rawStatus === "success" || rawStatus === "successful" || rawStatus === "completed" ? "success"
       : rawStatus === "failed" || rawStatus === "declined" ? "failed"
       : "pending";
 
-    // Provider-shape TODO: field name for the credited virtual account
-    // number is a reasonable guess (accountNumber/virtualAccountNumber),
-    // not yet verified against VFD's real webhook payload (sandbox not
-    // received — see the carry-forward note in WHAT_NOT_DONE_YET.md).
-    // Mock mode never exercises this path since VFDPaymentProvider has no
-    // way to synthesize an unprompted inbound webhook — it's tested via a
-    // manually-constructed WebhookEvent in verification, not this parser.
-    const destinationAccountNumber = (payload.accountNumber ?? payload.virtualAccountNumber ?? payload.destinationAccountNumber) as string | undefined;
+    // Confirmed live 2026-10-02: VFD sends amount as a numeric STRING
+    // (e.g. "500"), not a JSON number — the old strict `typeof === "number"`
+    // check silently dropped it every time.
+    const rawAmount = payload.amount;
+    const parsedAmount = typeof rawAmount === "number" ? rawAmount
+      : typeof rawAmount === "string" ? parseFloat(rawAmount)
+      : undefined;
+    const amount = parsedAmount !== undefined && !Number.isNaN(parsedAmount) ? parsedAmount : undefined;
 
     return {
-      eventType: String(payload.eventType ?? payload.type ?? "transaction.update"),
+      eventType: String(payload.eventType ?? payload.type ?? (isConfirmedInwardCredit ? "inward_credit" : "transaction.update")),
       providerReference,
       status,
-      amount: typeof payload.amount === "number" ? payload.amount : undefined,
+      amount,
       destinationAccountNumber,
       raw: payload,
     };

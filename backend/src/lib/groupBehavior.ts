@@ -375,33 +375,21 @@ async function computeForWindow(
     updated_at:       now.toISOString(),
   };
 
-  // ── Upsert ───────────────────────────────────────────────────────────────────
-  const { data: existing } = await (supabase as any)
+  // ── Atomic upsert ──────────────────────────────────────────────────────────
+  // One row per (user_id, window_type), enforced by a real DB constraint
+  // (group_behavior_metrics_user_id_window_type_key). Previously a
+  // select-then-branch, which let two concurrent computations for the same
+  // user both see "no existing row" and both attempt an INSERT, colliding on
+  // the now-removed idempotency_key column instead of being resolved as the
+  // (user_id, window_type) conflict they actually are -- confirmed
+  // reproducible on every concurrent test run before this fix.
+  const { error: upsertError } = await (supabase as any)
     .from("group_behavior_metrics")
-    .select("id")
-    .eq("user_id", userId)
-    .eq("window_type", windowType)
-    .maybeSingle();
-
-  if (existing?.id) {
-    const { error: updateError } = await (supabase as any)
-      .from("group_behavior_metrics")
-      .update(row)
-      .eq("id", existing.id);
-    if (updateError) {
-      console.error("[GROUP_BEHAVIOR] group_behavior_metrics update failed:", {
-        userId, windowType, error: updateError.message ?? updateError,
-      });
-    }
-  } else {
-    const { error: insertError } = await (supabase as any)
-      .from("group_behavior_metrics")
-      .insert(row);
-    if (insertError) {
-      console.error("[GROUP_BEHAVIOR] group_behavior_metrics insert failed:", {
-        userId, windowType, error: insertError.message ?? insertError,
-      });
-    }
+    .upsert(row, { onConflict: "user_id,window_type" });
+  if (upsertError) {
+    console.error("[GROUP_BEHAVIOR] group_behavior_metrics upsert failed:", {
+      userId, windowType, error: upsertError.message ?? upsertError,
+    });
   }
 }
 

@@ -220,10 +220,21 @@ export async function runMissedContributionDetection(): Promise<{ success: boole
       let newlyMissedCount = 0;
 
       for (const row of pendingRows ?? []) {
-        await supabase
+        // Atomic claim: the WHERE status='pending' makes this conditional
+        // UPDATE itself the authoritative concurrency guard -- only the
+        // caller whose UPDATE actually affects a row (confirmed via the
+        // returned row from .select()) may run the downstream side effects
+        // below. A second worker racing the same row gets zero rows back
+        // and skips entirely, rather than both proceeding on a stale
+        // in-memory read of "it's still pending".
+        const { data: claimed } = await supabase
           .from("group_cycle_contributions")
           .update({ status: "missed", updated_at: now.toISOString() })
-          .eq("id", row.id);
+          .eq("id", row.id)
+          .eq("status", "pending")
+          .select("id");
+
+        if (!claimed || claimed.length === 0) continue; // another worker already claimed this row
 
         const { data: member } = await supabase
           .from("group_members")

@@ -18,8 +18,6 @@ import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
 // caused it, tracks what they owe as a non-money obligation record, and
 // recovers it (voluntarily or via payout deduction).
 
-const UNIQUE_VIOLATION = "23505";
-
 export type ReconcileDebtsResult = { created: number; debtorUserIds: string[] };
 
 // The debt-creation entry point — called from executeGroupPayout() right
@@ -72,9 +70,37 @@ export async function reconcileEmergencyFundDebtsForCycle(params: {
   let created = 0;
 
   for (const row of missedRows) {
-    const { data: inserted, error } = await supabase
+    // Bug B fix (Emergency Fund reliability pass, 2026-10-03): this used to
+    // be INSERT-only, so a second real disbursement for the same cycle
+    // recomputed the correct sumToppedUp/reconciliation_note above, then
+    // silently discarded it the moment the INSERT hit the real unique
+    // constraint on group_cycle_contribution_id -- the existing debt row
+    // was never updated, so ledger reality could outrun debt-record reality.
+    // Upsert on that same real constraint instead: the EF-side totals
+    // (disbursement_transaction_id, original_amount, reconciliation_note)
+    // always get refreshed to the current truth, while repayment-progress
+    // columns (status, repaid_amount, remaining_amount, repaid_at) are
+    // deliberately NOT included in this payload, so Postgres leaves them
+    // untouched on conflict -- a member's voluntary/payout-deduction
+    // repayment progress can never be reset by a later EF-side reconcile.
+    //
+    // Pre-check below is for notification/trust-trigger timing only (fire
+    // once, on genuine first creation) -- it does not gate the upsert
+    // itself, which is unconditionally safe and correct under concurrency
+    // regardless of this check's outcome. A narrow race here could in
+    // theory double-fire the GS-44 notification/triggerTrust call if two
+    // reconcile passes for the same still-new row land at nearly the same
+    // instant; it cannot cause incorrect financial state either way.
+    const { data: existingBefore } = await supabase
       .from("group_emergency_fund_debts")
-      .insert({
+      .select("id")
+      .eq("group_cycle_contribution_id", row.id)
+      .maybeSingle();
+    const wasAlreadyTracked = !!existingBefore;
+
+    const { data: upserted, error } = await supabase
+      .from("group_emergency_fund_debts")
+      .upsert({
         group_id: groupId,
         cycle_number: cycleNumber,
         member_id: row.member_id,
@@ -88,13 +114,13 @@ export async function reconcileEmergencyFundDebtsForCycle(params: {
           sumExpectedDebt,
           varianceAmount,
         },
-      })
+      }, { onConflict: "group_cycle_contribution_id" })
       .select("id")
       .single();
+    const inserted = wasAlreadyTracked ? null : upserted;
 
     if (error) {
-      if (error.code === UNIQUE_VIOLATION) continue; // already created (retry/replay) — safe, expected
-      console.error("[EMERGENCY_FUND_DEBT] failed to insert debt row:", error.message);
+      console.error("[EMERGENCY_FUND_DEBT] failed to upsert debt row:", error.message);
       continue;
     }
     if (!inserted) continue;

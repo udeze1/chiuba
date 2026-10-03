@@ -44,9 +44,9 @@ export type WebhookEvent = {
   amount?: number;
   // The virtual account number funds landed on — only present on an
   // inbound-credit-style webhook (money arriving from an external bank
-  // transfer). Real-mode field name is a provider-shape TODO (see
-  // VFDPaymentProvider.parseWebhookEvent) — verify against VFD's actual
-  // webhook payload once sandbox credentials exist.
+  // transfer). Real field name confirmed live against VFD's DEV sandbox
+  // 2026-10-02: snake_case `account_number` (see
+  // VFDPaymentProvider.parseWebhookEvent).
   destinationAccountNumber?: string;
   raw: unknown;
 };
@@ -92,9 +92,14 @@ export interface PaymentProvider {
 
   // Webhook support — required for any provider whose real (non-mock) mode
   // notifies CHiUBA asynchronously rather than answering synchronously.
-  // verifySignature MUST be checked before parseWebhookEvent is trusted —
-  // an unsigned/invalid webhook must never reach transaction-state logic.
-  verifyWebhookSignature(rawBody: Buffer, signatureHeader: string | undefined): boolean;
+  // verifyWebhookSignature MUST be checked before parseWebhookEvent is
+  // trusted — an unauthenticated/invalid webhook must never reach
+  // transaction-state logic. Takes the full headers object (not a single
+  // pre-named header) since confirmed live 2026-10-02: VFD's real mechanism
+  // is a static, dashboard-configured auth header/value, not a signature
+  // computed over the body — a provider-specific header name, not a
+  // universal one this interface can assume.
+  verifyWebhookSignature(rawBody: Buffer, headers: Record<string, string | string[] | undefined>): boolean;
   parseWebhookEvent(rawBody: Buffer): WebhookEvent | null;
 
   // Lets generic, provider-name-agnostic code (health checks, logs, admin

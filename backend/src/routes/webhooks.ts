@@ -57,8 +57,7 @@ router.post("/:provider", async (req, res) => {
     return;
   }
 
-  const signatureHeader = req.headers["x-webhook-signature"] as string | undefined;
-  if (!provider.verifyWebhookSignature(rawBody, signatureHeader)) {
+  if (!provider.verifyWebhookSignature(rawBody, req.headers)) {
     console.error(`[WEBHOOK] ${provider.name}: signature verification failed`);
     ingestSystemEvent({
       event_type:   "webhook_signature_verification_failed",
@@ -66,7 +65,7 @@ router.post("/:provider", async (req, res) => {
       source_table: "payment_references",
       entity_type:  "webhook",
       severity:     "high",
-      metadata:     { provider: provider.name, hadSignatureHeader: !!signatureHeader },
+      metadata:     { provider: provider.name },
     }).catch(err => console.error("[SYSTEM_INTELLIGENCE] webhook_signature_verification_failed failed:", (err as Error).message));
     res.status(401).json({ error: "Invalid signature" });
     return;

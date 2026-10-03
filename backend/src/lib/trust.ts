@@ -509,24 +509,17 @@ export async function triggerTrust(userId: string): Promise<void> {
     updated_at:          now.toISOString(),
   };
 
-  // Upsert: one row per (user_id, window_type) — same pattern as capacity_metrics
-  const { data: existing } = await supabase
+  // Atomic upsert: one row per (user_id, window_type), enforced by a real DB
+  // constraint (trust_engine_user_id_window_type_key). Previously a
+  // select-then-branch, which let two concurrent first-time computations for
+  // the same user both see "no existing row" and both attempt an INSERT,
+  // colliding on the unrelated idempotency_key column instead of being
+  // resolved as the (user_id, window_type) conflict they actually are.
+  const { error: upsertError } = await supabase
     .from("trust_engine")
-    .select("id")
-    .eq("user_id", userId)
-    .eq("window_type", windowType)
-    .maybeSingle();
-
-  if (existing?.id) {
-    const { error: updateError } = await supabase.from("trust_engine").update(row).eq("id", existing.id);
-    if (updateError) {
-      console.error("[TRUST] trust_engine update failed:", { userId, windowType, error: updateError.message ?? updateError });
-    }
-  } else {
-    const { error: insertError } = await supabase.from("trust_engine").insert(row);
-    if (insertError) {
-      console.error("[TRUST] trust_engine insert failed:", { userId, windowType, error: insertError.message ?? insertError });
-    }
+    .upsert(row, { onConflict: "user_id,window_type" });
+  if (upsertError) {
+    console.error("[TRUST] trust_engine upsert failed:", { userId, windowType, error: upsertError.message ?? upsertError });
   }
 
   // IG-08 / IG-09 — only on a real prior score to compare against (never on

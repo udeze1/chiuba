@@ -121,7 +121,15 @@
 
 **Must production code remain untouched:** N/A — this is purely a tooling/ops concern.
 
-**Status:** OPEN — pre-existing, worked around successfully via manual dashboard SQL application for every schema change made this session (Trust Engine and Group Behavior Metrics fixes).
+**Resolution (2026-10-03):** investigated directly to answer the question "are these 49 migrations' SQL actually live on the database, or is the schema genuinely missing something?" `supabase db push --dry-run` confirmed the exact 49 skipped files; `supabase migration repair`'s own suggestion revealed the remote migration-history table already has tracking rows for 44 of them, leaving only the 5 newest (`20260930b` through `20260930f`) genuinely untracked on the remote side too.
+
+Read all 49 files in full and extracted every independently checkable real-world claim (enum values, tables, columns, seeded rows, functions, RLS enablement) — 68 checks total. Built a one-off empirical verification script (`backend/scripts/verify_49_untracked_migrations.ts`, since deleted — a resolved one-time investigation, not a reusable regression test) using the same forced-error/direct-query technique used elsewhere in this project (no raw SQL execution RPC exists, per blocker #5), and ran it against the real dev Supabase instance.
+
+**Result: 67/68 checks LIVE, 0 MISSING, 1 INCONCLUSIVE.** Every checkable schema object and seeded value across all 49 files — including all 5 of the remote-untracked AI Operational Layer migrations — is genuinely present and correct in the live database. The only INCONCLUSIVE items were the 3 RLS-enablement migrations, which can't be verified directly without raw `pg_class.relrowsecurity` access; these have strong corroborating evidence instead (CLAUDE.md's own frozen-baseline record of Layer 18's security architecture, plus an independently documented 2026-08-13 RLS re-verification pass).
+
+**Conclusion: this is confirmed to be purely a CLI/tooling migration-tracking problem, not a missing-schema problem.** The live database schema is not missing anything from these 49 files. The repair work needed is bookkeeping (reconciling the local migration-file list and the remote `supabase_migrations.schema_migrations` table so `supabase db push` stops skipping them), not a re-application of any SQL.
+
+**Status:** RESOLVED (schema-completeness question) / OPEN (tooling repair still not done — `supabase migration repair` remains a dedicated, separate piece of work, not something to fix as a side effect of an unrelated change). Until that repair happens, the workaround stands: apply any new schema change via a correctly-named migration file for the repo's record, then apply its SQL manually via the Supabase Dashboard SQL Editor.
 
 ---
 

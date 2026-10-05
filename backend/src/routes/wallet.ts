@@ -26,6 +26,9 @@ import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
+import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
+import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
 
 const router = Router();
 router.use(authMiddleware);
@@ -594,7 +597,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
 // ─── POST /wallet/deposit ─────────────────────────────────────────────────────
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }
-router.post("/deposit", blockDuringMaintenance, async (req, res) => {
+router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!amount || typeof amount !== "number" || amount <= 0) {
@@ -758,7 +761,7 @@ router.post("/deposit", blockDuringMaintenance, async (req, res) => {
 // identity — deliberately not built in this pass.
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
-router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, res) => {
+router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { recipientAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -973,7 +976,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, async (req, re
 // ─── POST /wallet/withdraw ────────────────────────────────────────────────────
 // Withdraw to a Nigerian bank account via VFD
 // Body: { bankCode, bankAccountNumber, amount, description? }
-router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
+router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { bankCode, bankAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -1043,6 +1046,10 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
           },
         });
       } catch (err) {
+        if (isNewDeviceCapExceeded(err)) {
+          res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+          return;
+        }
         console.error("[wallet/withdraw] hold tx insert error:", (err as Error).message);
         res.status(500).json({ error: "Failed to create transaction record" });
         return;
@@ -1117,6 +1124,10 @@ router.post("/withdraw", blockDuringMaintenance, async (req, res) => {
         },
       });
     } catch (err) {
+      if (isNewDeviceCapExceeded(err)) {
+        res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
       console.error("[wallet/withdraw] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;

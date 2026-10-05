@@ -138,13 +138,31 @@ export async function trackLoginDeviceAndSession(params: TrackLoginParams): Prom
 export async function removeDevice(userId: string, deviceId: string): Promise<{ success: boolean; error?: string }> {
   const { data: device } = await supabase
     .from("devices")
-    .select("device_id")
+    .select("device_id, is_bound")
     .eq("device_id", deviceId)
     .eq("user_id", userId)
     .maybeSingle();
 
   if (!device) {
     return { success: false, error: "Device not found" };
+  }
+
+  if (device.is_bound) {
+    // CBN device binding: the bound device's row is never hard-deleted. Its
+    // activated_at is the permanent record that this user has been bound
+    // before — if the row vanished, the next binding would look like a first
+    // one (no OTP-gated replacement, no 24h cap), which is exactly the loophole
+    // "remove my device, then bind another" would open. Unbind instead: end its
+    // sessions and clear the flag, keeping the row as history.
+    await supabase.from("sessions").update({ is_active: false }).eq("device_id", deviceId);
+    const { error: unbindError } = await supabase
+      .from("devices")
+      .update({ is_bound: false, unbound_at: new Date().toISOString() })
+      .eq("device_id", deviceId);
+    if (unbindError) return { success: false, error: unbindError.message };
+
+    await emitEvent({ eventType: "device_removed", aggregateId: userId, aggregateType: "user", payload: {}, source: "auth" });
+    return { success: true };
   }
 
   // sessions.device_id -> devices.device_id has no ON DELETE action (plain

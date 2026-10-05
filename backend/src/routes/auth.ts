@@ -13,6 +13,11 @@ import { otpRequestLimiter, otpVerifyLimiter, livenessLimiter } from "../middlew
 import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } from "../lib/deviceTracking";
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
+import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
+import {
+  issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
+  getBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
+} from "../lib/deviceBinding";
 
 const PHONE_REGEX = /^0[7-9]\d{9}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -40,8 +45,22 @@ function toLocalFormat(e164NoPlusPhone: string): string {
 
 // In mock/dev mode: auto-confirm phone/email so login works without real SMS
 // OTP or an email verification link. In production: require both.
-function isMockMode(): boolean {
-  return process.env.VFD_MOCK_MODE === "true" || process.env.NODE_ENV !== "production";
+
+// Development-only helper for the mock-OTP branch of /verify-otp (never reached
+// unless isMockOtpEnabled()). admin.listUsers() returns only ONE page (50 users by
+// default), so scanning just that page silently failed to find any customer past the
+// first 50 — a dev database with thousands of users could not sign an existing
+// customer in through the mock OTP at all. Pages through every user instead.
+async function findAuthUserByPhone(e164Phone: string): Promise<{ user: { id: string; email?: string | null } | null; failed: boolean }> {
+  const perPage = 1000;
+  for (let page = 1; page <= 100; page++) {
+    const { data, error } = await supabase.auth.admin.listUsers({ page, perPage });
+    if (error || !data) return { user: null, failed: true };
+    const hit = data.users.find(u => u.phone === e164Phone);
+    if (hit) return { user: hit, failed: false };
+    if (data.users.length < perPage) break;
+  }
+  return { user: null, failed: false };
 }
 
 type CreateAccountResult =
@@ -139,8 +158,8 @@ async function createUserAccount(input: {
     phone,
     email: email ?? undefined,
     password,
-    phone_confirm: isMockMode(),
-    email_confirm: isMockMode() && !!email,
+    phone_confirm: isMockOtpEnabled(),
+    email_confirm: isMockOtpEnabled() && !!email,
   });
 
   if (authError || !authData.user) {
@@ -182,7 +201,7 @@ router.post("/register", async (req, res) => {
     // Phone+password may require explicit Supabase config, so we use email+password (reliable in all configs)
     // If no email provided in dev mode, token is null — user must call /auth/login separately
     let token: string | null = null;
-    if (isMockMode() && email) {
+    if (isMockOtpEnabled() && email) {
       const { data: signInData } = await createAuthClient().auth.signInWithPassword({
         email,
         password,
@@ -624,6 +643,42 @@ router.post("/login", async (req, res) => {
       return;
     }
 
+    // CBN device binding. A device proof, or an already-bound account, sends this
+    // login through activation: same bound device → fine; a different device is
+    // refused here (password alone never replaces a device — that takes the
+    // phone-OTP step-up at /verify-otp) and the just-created session is ended.
+    // Accounts with no bound device and no proof behave exactly as before.
+    const loginProofRaw = (req.body as { device?: unknown }).device;
+    const alreadyBound = await getBoundDevice(data.user.id);
+    const bindingApplies = loginProofRaw !== undefined || alreadyBound !== null;
+    if (bindingApplies) {
+      const sessionExpiresIso = data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null;
+      // Keep the session row + new-location detection (SR-16) the existing
+      // tracking provides; activation then attaches the device to that row.
+      await trackLoginDeviceAndSession({
+        userId: data.user.id,
+        ip: req.ip ?? null,
+        sessionExpiresAt: sessionExpiresIso,
+        sessionId: decodeSupabaseSessionId(data.session.access_token),
+      }).catch(err => console.error("[DEVICE_TRACKING] login tracking failed:", (err as Error).message));
+
+      const loginBinding = await bindDeviceOnSessionIssue({
+        userId: data.user.id,
+        rawProof: loginProofRaw,
+        context: `login:${phone ?? email}`,
+        allowReplacement: false,
+        accessToken: data.session.access_token,
+        ip: req.ip ?? null,
+        sessionExpiresAt: sessionExpiresIso,
+        skipIfNoUserRow: false,
+      });
+      if (!loginBinding.ok) {
+        await supabase.auth.admin.signOut(data.session.access_token, "local").catch(() => undefined);
+        res.status(loginBinding.status).json({ error: loginBinding.error, code: loginBinding.code });
+        return;
+      }
+    }
+
     // Record login timestamp + audit log
     await Promise.all([
       supabase.from("users").update({ last_login_at: new Date().toISOString() }).eq("id", data.user.id),
@@ -642,15 +697,17 @@ router.post("/login", async (req, res) => {
     const { deviceFingerprint, deviceType, osVersion } = req.body as {
       deviceFingerprint?: string; deviceType?: "ios" | "android"; osVersion?: string;
     };
-    trackLoginDeviceAndSession({
-      userId: data.user.id,
-      ip: req.ip ?? null,
-      deviceFingerprint,
-      deviceType,
-      osVersion,
-      sessionExpiresAt: data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null,
-      sessionId: decodeSupabaseSessionId(data.session.access_token),
-    }).catch(err => console.error("[DEVICE_TRACKING] login tracking failed:", (err as Error).message));
+    if (!bindingApplies) {
+      trackLoginDeviceAndSession({
+        userId: data.user.id,
+        ip: req.ip ?? null,
+        deviceFingerprint,
+        deviceType,
+        osVersion,
+        sessionExpiresAt: data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null,
+        sessionId: decodeSupabaseSessionId(data.session.access_token),
+      }).catch(err => console.error("[DEVICE_TRACKING] login tracking failed:", (err as Error).message));
+    }
 
     res.json({
       success: true,
@@ -710,9 +767,9 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
   }
 
   try {
-    if (isMockMode()) {
+    if (isMockOtpEnabled()) {
       // Mock mode: return a predictable OTP for testing
-      res.json({ success: true, message: "OTP sent (mock mode)", mockOtp: "000000" });
+      res.json({ success: true, message: "OTP sent (mock mode)", mockOtp: MOCK_OTP_CODE });
       return;
     }
 
@@ -746,7 +803,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
   }
 
   try {
-    if (isMockMode() && otp === "000000") {
+    if (isMockOtpEnabled() && otp === MOCK_OTP_CODE) {
       // Onboarding Remediation Phase 1 — mock-mode mirror of what real mode
       // does (otpProvider.verifyPhoneOtp → Supabase's real
       // signInWithOtp/verifyOtp): resolve-or-create the Supabase Auth
@@ -780,8 +837,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
         // before, never finished BVN/NIN). Reuse it rather than erroring;
         // /verify-identity's own idempotency guard (profiles-row check) is
         // what actually distinguishes those two cases, not this route.
-        const { data: existingList, error: listError } = await supabase.auth.admin.listUsers();
-        const existing = existingList?.users.find(u => u.phone === e164Phone);
+        const { user: existing, failed: listError } = await findAuthUserByPhone(e164Phone);
         if (listError || !existing) {
           res.status(500).json({ error: "Could not resolve your phone identity" });
           return;
@@ -803,12 +859,32 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
         return;
       }
 
+      // CBN device binding (see bindDeviceOnSessionIssue). Existing customers
+      // must present a device proof; brand-new signups have no users row yet.
+      const mockBinding = await bindDeviceOnSessionIssue({
+        userId,
+        rawProof: (req.body as { device?: unknown }).device,
+        context: `otp:${phone}`,
+        allowReplacement: true,
+        accessToken: signInData.session.access_token,
+        ip: req.ip ?? null,
+        sessionExpiresAt: signInData.session.expires_at ? new Date(signInData.session.expires_at * 1000).toISOString() : null,
+        skipIfNoUserRow: true,
+      });
+      if (!mockBinding.ok) {
+        await supabase.auth.admin.signOut(signInData.session.access_token, "local").catch(() => undefined);
+        res.status(mockBinding.status).json({ error: mockBinding.error, code: mockBinding.code });
+        return;
+      }
+
       res.json({
         success: true,
         userId,
         token: signInData.session.access_token,
         refreshToken: signInData.session.refresh_token,
         message: "Phone verified (mock mode)",
+        ...(mockBinding.activation ? { deviceActivation: mockBinding.activation } : {}),
+        ...(mockBinding.restrictedUntil ? { newDeviceRestrictedUntil: mockBinding.restrictedUntil } : {}),
       });
       return;
     }
@@ -836,6 +912,24 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       return;
     }
 
+    // CBN device binding — the OTP just verified is the new-device step-up, so
+    // a different device than the bound one is a replacement activation here.
+    // Checked before any side effect below so a rejected sign-in changes nothing.
+    const realBinding = await bindDeviceOnSessionIssue({
+      userId: result.userId,
+      rawProof: (req.body as { device?: unknown }).device,
+      context: `otp:${phone}`,
+      allowReplacement: true,
+      accessToken: result.token ?? null,
+      ip: req.ip ?? null,
+      skipIfNoUserRow: true,
+    });
+    if (!realBinding.ok) {
+      if (result.token) await supabase.auth.admin.signOut(result.token, "local").catch(() => undefined);
+      res.status(realBinding.status).json({ error: realBinding.error, code: realBinding.code });
+      return;
+    }
+
     await supabase
       .from("identity_verification")
       .update({ phone_verified: true, updated_at: new Date().toISOString() })
@@ -859,6 +953,8 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       token: result.token ?? null,
       refreshToken: result.refreshToken ?? null,
       userId: result.userId,
+      ...(realBinding.activation ? { deviceActivation: realBinding.activation } : {}),
+      ...(realBinding.restrictedUntil ? { newDeviceRestrictedUntil: realBinding.restrictedUntil } : {}),
     });
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "OTP verification failed";
@@ -881,8 +977,8 @@ router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
   }
 
   try {
-    if (isMockMode()) {
-      res.json({ success: true, message: "OTP sent (mock mode)", mockOtp: "000000" });
+    if (isMockOtpEnabled()) {
+      res.json({ success: true, message: "OTP sent (mock mode)", mockOtp: MOCK_OTP_CODE });
       return;
     }
 
@@ -919,7 +1015,7 @@ router.post("/verify-email-otp", otpVerifyLimiter, async (req, res) => {
   }
 
   try {
-    if (isMockMode() && otp === "000000") {
+    if (isMockOtpEnabled() && otp === MOCK_OTP_CODE) {
       const { data: userData } = await supabase
         .from("users")
         .select("id")
@@ -1273,6 +1369,74 @@ router.get("/identity-documents", authMiddleware, async (req, res) => {
   }
 });
 
+// ── CBN device binding ───────────────────────────────────────────────────────
+// GET /auth/device/challenge — a short-lived, HMAC-signed challenge the phone
+// signs with its device key. Unauthenticated (it is needed before sign-in);
+// stateless, so it costs nothing to issue; covered by the blanket /auth limiter.
+router.get("/device/challenge", (_req, res) => {
+  try {
+    res.json({ success: true, ...issueDeviceChallenge() });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Could not issue a challenge" });
+  }
+});
+
+// POST /auth/device/bind — authenticated. Binds (or re-confirms) THIS device for
+// the signed-in session. Allowed outcomes: first-ever binding for the account
+// (new signup, or an existing account's first launch of the updated app), or
+// the same device that is already bound. A different device than the bound one
+// is refused with NEW_DEVICE_VERIFICATION_REQUIRED — replacing a device takes a
+// fresh OTP at /auth/verify-otp, never a bare bearer token.
+router.post("/device/bind", authMiddleware, async (req, res) => {
+  try {
+    const proof = parseDeviceProof(req.body);
+    if (proof === null || proof === "invalid") {
+      res.status(400).json({ error: "A device proof is required", code: "INVALID_DEVICE_PROOF" });
+      return;
+    }
+    const verification = verifyDeviceProof(proof, `bind:${req.userId}`);
+    if (!verification.ok) {
+      res.status(400).json({ error: "We couldn't verify this device. Please try again.", code: "INVALID_DEVICE_PROOF" });
+      return;
+    }
+    if (await consumeChallengeNonce(proof.challenge, req.userId, "bind") === "replayed") {
+      res.status(400).json({ error: "We couldn't verify this device. Please try again.", code: "INVALID_DEVICE_PROOF" });
+      return;
+    }
+
+    const token = req.headers.authorization?.replace("Bearer ", "") ?? null;
+    const activation = await activateDevice({
+      userId: req.userId,
+      proof,
+      fingerprint: verification.fingerprint,
+      allowReplacement: false,
+      accessToken: token,
+      ip: req.ip ?? null,
+    });
+
+    if (activation.outcome === "verification_required") {
+      res.status(403).json({
+        error: "This looks like a new device. Please verify with a code sent to your phone to continue.",
+        code: "NEW_DEVICE_VERIFICATION_REQUIRED",
+      });
+      return;
+    }
+    if (activation.outcome === "user_not_found") {
+      res.status(409).json({ error: "Your account setup isn't finished yet", code: "ACCOUNT_NOT_READY" });
+      return;
+    }
+
+    const restriction = await getNewDeviceRestriction(req.userId);
+    res.json({
+      success: true,
+      outcome: activation.outcome,
+      newDeviceRestrictedUntil: restriction?.windowEndsAt ?? null,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Could not bind this device" });
+  }
+});
+
 // ── Devices (SR-09/SR-11/SR-12/SR-16) ────────────────────────────────────────
 // Real logic lives in deviceTracking.ts; POST /login is the actual writer
 // (via trackLoginDeviceAndSession). These are the self-service "Security
@@ -1281,7 +1445,7 @@ router.get("/devices", authMiddleware, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("devices")
-      .select("device_id, device_type, os_version, last_seen, trusted, created_at")
+      .select("device_id, device_type, os_version, last_seen, trusted, created_at, is_bound, activated_at")
       .eq("user_id", req.userId)
       .order("last_seen", { ascending: false });
     if (error) throw error;

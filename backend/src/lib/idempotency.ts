@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
+import { NEW_DEVICE_CAP_DB_MESSAGE, NewDeviceCapExceededError } from "./deviceBinding";
 
 // transactions.idempotency_key has carried a UNIQUE constraint since it was
 // first added, but no money-movement route ever read or wrote it — nothing
@@ -59,6 +60,10 @@ export async function insertIdempotentTransaction(
   if (!error && data) {
     return { isReplay: false, transaction: { transactionId: data.id, status: data.status, reference: data.reference } };
   }
+
+  // The new-device cap trigger rejected this insert (CBN: ₦20,000 cumulative
+  // external outflow in the first 24h after a device replacement).
+  if (error?.message === NEW_DEVICE_CAP_DB_MESSAGE) throw new NewDeviceCapExceededError();
 
   const idempotencyKey = payload.idempotency_key as string | null | undefined;
   if (error?.code === UNIQUE_VIOLATION && idempotencyKey) {

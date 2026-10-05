@@ -16,6 +16,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { saveSession } from "../../lib/session";
+import { buildDeviceProof } from "../../lib/deviceKey";
 
 const OTP_LENGTH = 6;
 // Dev/mock-mode hint only — the backend's /auth/request-otp always returns
@@ -77,9 +78,13 @@ export function VerifyNumberScreen({
     setSubmitting(true);
     setError("");
     try {
-      const data = await apiRequest<{ userId: string; token: string; refreshToken: string }>(
+      // CBN device binding: the code just entered is the new-device
+      // verification, so this request also carries this phone's device proof
+      // (signed over a server challenge, pinned to this phone number).
+      const device = await buildDeviceProof(`otp:${phoneNumber}`);
+      const data = await apiRequest<{ userId: string; token: string; refreshToken: string; newDeviceRestrictedUntil?: string }>(
         "/auth/verify-otp",
-        { method: "POST", auth: false, body: { phone: phoneNumber, otp: otp.join("") } },
+        { method: "POST", auth: false, body: { phone: phoneNumber, otp: otp.join(""), device } },
       );
       await saveSession({
         accessToken: data.token,
@@ -87,6 +92,12 @@ export function VerifyNumberScreen({
         userId: data.userId,
         phone: phoneNumber,
       });
+      if (data.newDeviceRestrictedUntil) {
+        Alert.alert(
+          "New device activated",
+          "For your security, this phone can send up to ₦20,000 in total to outside Chiuba during its first 24 hours. Moves between Chiuba accounts and group savings are not affected. Your other phone has been signed out.",
+        );
+      }
       navigation.navigate("VerifyIdentity", { phoneNumber });
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't verify your code. Check your connection and try again.";

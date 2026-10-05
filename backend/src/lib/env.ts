@@ -4,6 +4,8 @@
 // If any required variable is missing, the process crashes immediately with a
 // clear message — no silent partial startup that looks healthy but is broken.
 
+import { otpModeConfigError } from "./otpMode";
+
 const REQUIRED: string[] = [
   "SUPABASE_URL",
   "SUPABASE_SERVICE_ROLE_KEY",
@@ -75,6 +77,18 @@ export function validateEnv(): void {
     console.error("\n[ENV] ❌ VFD_MOCK_MODE must be explicitly \"false\" in production.");
     console.error("       Mock mode short-circuits webhook signature verification to always pass.");
     console.error("       Set VFD_MOCK_MODE=false and restart.\n");
+    process.exit(1);
+  }
+
+  // The mock OTP (000000), the mockOtp hint and registration auto-confirmation
+  // are development-only. Refuse to boot a deployment whose OTP-related
+  // environment is misconfigured or ambiguous (see otpMode.ts) — a sandbox or
+  // production process must never come up with the bypass reachable.
+  const otpProblem = otpModeConfigError();
+  if (otpProblem) {
+    console.error(`\n[ENV] ❌ ${otpProblem}`);
+    console.error("       The mock OTP is development-only: OTP_MOCK_MODE=true requires APP_ENV=development.");
+    console.error("       Fix the environment and restart.\n");
     process.exit(1);
   }
 

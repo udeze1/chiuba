@@ -13,6 +13,7 @@ import {
   EMERGENCY_FUND_DEBT_CONFIG,
 } from "../config/groupSavingsConfig";
 import { getOutstandingDebtSummary } from "./emergencyFundDebt";
+import { getNewDeviceRestriction, getExternalOutflowSince, NEW_DEVICE_OUTFLOW_CAP, NEW_DEVICE_WINDOW_HOURS } from "./deviceBinding";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -37,6 +38,7 @@ export const ENFORCEMENT_RULES = {
   EMERGENCY_FUND_DEBT_BLOCK:  "b1c2d3e4-0018-0000-0000-000000000018",
   EF_RELIANCE_FLAG:           "b1c2d3e4-0019-0000-0000-000000000019",
   LIVENESS_VERIFICATION_REQUIRED: "b1c2d3e4-0020-0000-0000-000000000020",
+  NEW_DEVICE_OUTFLOW_CAP:     "b1c2d3e4-0021-0000-0000-000000000021",
 } as const;
 
 // ── Risk-state restricted actions (AML/Fraud enforcement) ────────────────────
@@ -173,7 +175,11 @@ async function getGroupHealthScore(groupId: string): Promise<number> {
   return data?.group_health_score ?? 0;
 }
 
-// Sum all outgoing transactions today (transfers, withdrawals, contributions, utility payments)
+// Sum all outgoing transactions today (transfers, withdrawals, contributions, utility payments).
+// These are the values actually STORED in transactions.transaction_type — note
+// "withdrawal", not "withdraw" (which is only the RuleAction name passed to
+// enforceRules). The query used "withdraw" until 2026-10-04, which matched no
+// row, so successful withdrawals never counted toward the tier daily limit.
 async function getDailyOutflow(userId: string): Promise<number> {
   const startOfDay = new Date();
   startOfDay.setHours(0, 0, 0, 0);
@@ -183,7 +189,7 @@ async function getDailyOutflow(userId: string): Promise<number> {
     .select("total_amount")
     .eq("initiated_by", userId)
     .eq("status", "success")
-    .in("transaction_type", ["transfer", "withdraw", "contribution", "airtime", "bill", "data"])
+    .in("transaction_type", ["transfer", "withdrawal", "contribution", "airtime", "bill", "data"])
     .gte("created_at", startOfDay.toISOString());
 
   return (data ?? []).reduce((sum, t) => sum + (t.total_amount ?? 0), 0);
@@ -327,6 +333,34 @@ export async function enforceRules(
             decision: "block",
             reason: `Wallet limit reached. Your Tier ${effectiveTier} account maximum is ₦${limits.maxBalance.toLocaleString()}. You can receive up to ₦${canAccept.toLocaleString()} more. Upgrade your KYC tier to increase your limit.`,
             ruleId: balanceRuleId,
+            riskSeverity: "high",
+          };
+        }
+      }
+    }
+
+    // ── Rule 1.1: CBN new-device cap — ₦20,000 cumulative EXTERNAL outflow for
+    // the first 24 hours after a replacement device activation (CBN instant-
+    // payment guidelines, device binding). Only actions that leave CHiUBA
+    // count: withdraw (external bank transfer), airtime, data, bill. Internal
+    // CHiUBA-to-CHiUBA "transfer", group "contribution"/payouts and deposits
+    // are deliberately not covered — same internal-ledger reasoning as Rule 1
+    // above. Restriction state lives on the bound device (deviceBinding.ts);
+    // a first binding or a re-recognised same device never restricts. Throws
+    // on a lookup error, so the catch below fails safe (blocks) — never open.
+    if (["withdraw", "airtime", "data", "bill"].includes(action) && amount > 0) {
+      const restriction = await getNewDeviceRestriction(userId);
+      if (restriction) {
+        const used = await getExternalOutflowSince(userId, restriction.windowStartedAt);
+        if (used + amount > NEW_DEVICE_OUTFLOW_CAP) {
+          const remaining = Math.max(0, NEW_DEVICE_OUTFLOW_CAP - used);
+          logBlock(userId, action, ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP, "high", eventId, groupId,
+            `New-device cap. External outflow since activation: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
+          return {
+            allowed: false,
+            decision: "block",
+            reason: `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total to outside Chiuba during its first ${NEW_DEVICE_WINDOW_HOURS} hours. You have ₦${remaining.toLocaleString()} left until ${new Date(restriction.windowEndsAt).toUTCString()}. Moves between Chiuba accounts and group savings aren't affected.`,
+            ruleId: ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP,
             riskSeverity: "high",
           };
         }

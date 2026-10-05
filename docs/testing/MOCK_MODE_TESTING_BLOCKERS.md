@@ -221,6 +221,32 @@ Read all 49 files in full and extracted every independently checkable real-world
 
 ---
 
+## 12. Physical-device verification of CHiUBA device binding has not been done
+
+**Not a VFD/mock blocker.** This entry is unrelated to `VFD_MOCK_MODE`, payment providers, or blockers #1-#11 above (all preserved unchanged). It records what the automated device-binding suite (`backend/tests/security/device-binding.test.ts`, 29 tests against real Supabase) structurally **cannot** show, because it simulates a phone as a bare P-256 private key in Node. It is also tracked separately from the eight device-binding code fixes (daily-limit type mismatch, atomic cap, mock OTP lockdown, Android reinstall, key protection, per-request signing, session-token restore, end-to-end tests), which are code work, not device testing.
+
+**What cannot currently be verified:** that the device credential behaves on real iOS and Android hardware as the implementation (`docs/CBN_DEVICE_BINDING_IMPLEMENTATION.md`) assumes.
+
+**Specific unverified behaviours (nothing below has been tested on a physical phone; none may be reported as passing until it is):**
+
+1. **iOS Keychain after delete + reinstall.** Assumed from platform documentation: a `expo-secure-store` item written with `WHEN_UNLOCKED_THIS_DEVICE_ONLY` survives deleting and reinstalling the app on the same iPhone, so the reinstalled app presents the same device key and is recognised as the already-bound device (no OTP, no ₦20,000 cap). Unverified: whether this holds for the exact Expo/SecureStore version in `package.json`, for Expo Go vs a dev client vs a standalone build (the bundle identifier differs between them, and Keychain access is scoped per app), and after an OS update or device restore.
+2. **Android delete + reinstall.** Assumed: the key is erased with the app, so the reinstalled app generates a new key, is treated as a new device, and is put through OTP plus the 24-hour cap. Unverified: whether any Android configuration (Auto Backup, Keystore behaviour on specific OEMs) ever restores the key or leaves it behind, and what the user actually sees at each step.
+3. **Device-key persistence.** Unverified on hardware: that the key is stable across normal app restarts, force-quits, OS upgrades and reboots; that it is created exactly once (not regenerated on a failed read, which would silently make the phone look "new"); and how the app behaves when the secure store is unavailable (locked device, biometric changes, corrupted keystore).
+4. **Session restoration.** Unverified: what happens to the stored access/refresh tokens and PIN hash across reinstall and backup/restore. Specifically whether an iCloud/iTunes backup restored onto a different phone carries a live session (session secrets are now stored device-only through `secureItems.ts`, with a safe migration for existing installs, so the expectation is that a restored phone has no session; unverified on a device, and backups made before the upgrade may still hold old tokens), and how `LoginScreen` → `ensureDeviceBound()` behaves for a restored session with no matching key (expected: `NEW_DEVICE_VERIFICATION_REQUIRED`, sign-out, OTP flow).
+5. **End-to-end user experience** of the new-device alert, the signed-out old phone, and the blocked-money messaging on a real network.
+
+**What is already covered by automation (and so is not the blocker):** proof cryptography with the real client signing code against the server verifier, atomic server-side activation and unbinding, session revocation, the money-route gate with per-request device signing and replay protection, the ₦20,000 cap logic (including under concurrency), device-only session-storage logic against a faithful fake of `expo-secure-store`, the dev-only mock OTP gate, and the real OTP and device flows end to end over HTTP. None of that exercises real iOS/Android secure-storage behaviour.
+
+**What environment/capability is required:** at least one physical iPhone and one physical Android phone, a build that matches what will ship (a development client or standalone build, not only Expo Go, since SecureStore/Keychain behaviour is per app identity), and the ability to inspect the dev database's `devices`/`sessions` rows during each step.
+
+**Must production code remain untouched while testing:** observation only; any fix found is separate approved work.
+
+**What to test later:** (a) iPhone: bind, delete app, reinstall, unlock: confirm same device, no OTP, no cap. (b) iPhone: restore a backup to a second phone: confirm no independent money authorization. (c) Android: bind, delete app, reinstall, sign in: confirm new device, OTP, cap applies. (d) Both: kill/restart, reboot, OS update, and secure-store-unavailable cases: confirm the key is not silently regenerated. (e) Two phones, one account: confirm the first phone is signed out and refused for money movement after the second activates.
+
+**Status:** OPEN, not tested. No physical-device test has been run; the iOS Keychain and Android behaviours above are documented platform expectations only. Recorded 2026-10-04.
+
+---
+
 ## Index of entries
 
 | # | Blocker | Status |
@@ -236,3 +262,4 @@ Read all 49 files in full and extracted every independently checkable real-world
 | 9 | `VFDPaymentProvider.ts` not wired to real flows | OPEN — deliberate |
 | 10 | Orphaned scheduler mutates sandbox data unsupervised | OPEN — high priority |
 | 11 | Accumulated test-data volume times out full-lifecycle-simulation | OPEN — inconclusive, not proven a regression |
+| 12 | Physical-device verification of device binding (iOS Keychain/Android reinstall, key persistence, session restore) | OPEN — not tested; not a VFD blocker |

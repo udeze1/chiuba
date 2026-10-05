@@ -1,11 +1,14 @@
 import { API_BASE_URL } from "./apiConfig";
 import { getSession, updateTokens, clearSession } from "./session";
+import { requiresDeviceSignature } from "./requestSigningPolicy";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  code?: string; // machine-readable reason from the backend (e.g. NEW_DEVICE_VERIFICATION_REQUIRED), when it sends one
+  constructor(status: number, message: string, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -15,23 +18,55 @@ type RequestOptions = {
   auth?: boolean; // defaults to true — set false for /auth/register, /login, etc.
 };
 
-async function rawRequest(path: string, options: RequestOptions, token?: string) {
+async function rawRequest(path: string, options: RequestOptions, token?: string, forceSign = false) {
+  const method = options.method ?? "GET";
+  const bodyText = options.body !== undefined ? JSON.stringify(options.body) : undefined;
+
+  // CBN device binding: money-movement requests carry a device signature over
+  // the exact bytes sent. Signed freshly on EVERY send (each attempt needs its
+  // own single-use challenge), so a retry after a token refresh is re-signed.
+  // Imported lazily: deviceKey.ts itself uses apiRequest for the challenge.
+  let signatureHeaders: Record<string, string> = {};
+  if (token && (forceSign || requiresDeviceSignature(method, path))) {
+    const { signRequestHeaders } = await import("./deviceKey");
+    signatureHeaders = await signRequestHeaders(method, path, bodyText ?? "");
+  }
+
   const res = await fetch(`${API_BASE_URL}${path}`, {
-    method: options.method ?? "GET",
+    method,
     headers: {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...signatureHeaders,
     },
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    body: bodyText,
   });
 
   const text = await res.text();
   const data = text ? JSON.parse(text) : {};
 
   if (!res.ok) {
-    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, typeof data.code === "string" ? data.code : undefined);
   }
   return data;
+}
+
+// Sends once; if the backend asks for (or rejects) the device signature in a way
+// a fresh signature fixes, signs and retries exactly once. Safe for payments:
+// the signature check runs before the route handler, so a refused request never
+// executed — and a retry carries the same idempotency key anyway.
+//   DEVICE_SIGNATURE_REQUIRED  the server wanted a signature client policy didn't predict
+//   DEVICE_SIGNATURE_EXPIRED   the challenge aged out (slow network)
+//   DEVICE_SIGNATURE_REPLAY    the challenge was already used (duplicate delivery)
+async function sendWithSignatureRecovery(path: string, options: RequestOptions, token: string): Promise<unknown> {
+  try {
+    return await rawRequest(path, options, token);
+  } catch (err) {
+    const recoverable = err instanceof ApiError && err.status === 403 &&
+      (err.code === "DEVICE_SIGNATURE_REQUIRED" || err.code === "DEVICE_SIGNATURE_EXPIRED" || err.code === "DEVICE_SIGNATURE_REPLAY");
+    if (!recoverable) throw err;
+    return rawRequest(path, options, token, true);
+  }
 }
 
 // One retry after a silent token refresh on 401 — everything else (network
@@ -49,7 +84,7 @@ export async function apiRequest<T = unknown>(path: string, options: RequestOpti
   }
 
   try {
-    return (await rawRequest(path, options, session.accessToken)) as T;
+    return (await sendWithSignatureRecovery(path, options, session.accessToken)) as T;
   } catch (err) {
     if (err instanceof ApiError && err.status === 401) {
       const refreshed = await apiRequest<{ token: string; refreshToken: string }>("/auth/refresh", {
@@ -64,7 +99,7 @@ export async function apiRequest<T = unknown>(path: string, options: RequestOpti
       }
 
       await updateTokens(refreshed.token, refreshed.refreshToken);
-      return (await rawRequest(path, options, refreshed.token)) as T;
+      return (await sendWithSignatureRecovery(path, options, refreshed.token)) as T;
     }
     throw err;
   }

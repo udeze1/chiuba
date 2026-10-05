@@ -13,6 +13,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { derivePassword, savePinHash } from "../../lib/session";
+import { ensureDeviceBound } from "../../lib/deviceKey";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
@@ -150,6 +151,10 @@ export function CreatePinScreen({
       });
 
       await savePinHash(pinValue);
+
+      // CBN device binding: a new account's first device is bound here, right
+      // after onboarding (never throws; the money routes enforce the real gate).
+      await ensureDeviceBound();
 
       navigation.reset({
         index: 0,

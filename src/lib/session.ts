@@ -1,5 +1,6 @@
 import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
+import { createDeviceOnlyItems } from "./secureItems";
 
 const ACCESS_TOKEN_KEY = "chiuba_access_token";
 const REFRESH_TOKEN_KEY = "chiuba_refresh_token";
@@ -8,6 +9,21 @@ const PHONE_KEY = "chiuba_phone";
 const PIN_HASH_KEY = "chiuba_pin_hash";
 const BIOMETRIC_ENABLED_KEY = "chiuba_biometric_enabled";
 const LIVENESS_VERIFIED_KEY = "chiuba_liveness_verified";
+
+// Everything that can authorise or unlock a session (tokens, user id, phone,
+// PIN hash, liveness flag) is kept device-only — excluded from iCloud/iTunes
+// backups and never migrated to another phone — via secureItems.ts, which also
+// migrates existing installs' legacy items safely on first read. The biometric
+// preference below is not sensitive and stays in ordinary SecureStore.
+const items = createDeviceOnlyItems(
+  {
+    get: (name) => SecureStore.getItemAsync(name),
+    set: (name, value, deviceOnly) =>
+      SecureStore.setItemAsync(name, value, deviceOnly ? { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY } : undefined),
+    delete: (name) => SecureStore.deleteItemAsync(name),
+  },
+  (message) => console.warn("[SESSION_STORE]", message),
+);
 
 export type Session = {
   accessToken: string;
@@ -18,19 +34,19 @@ export type Session = {
 
 export async function saveSession(session: Session): Promise<void> {
   await Promise.all([
-    SecureStore.setItemAsync(ACCESS_TOKEN_KEY, session.accessToken),
-    SecureStore.setItemAsync(REFRESH_TOKEN_KEY, session.refreshToken),
-    SecureStore.setItemAsync(USER_ID_KEY, session.userId),
-    SecureStore.setItemAsync(PHONE_KEY, session.phone),
+    items.write(ACCESS_TOKEN_KEY, session.accessToken),
+    items.write(REFRESH_TOKEN_KEY, session.refreshToken),
+    items.write(USER_ID_KEY, session.userId),
+    items.write(PHONE_KEY, session.phone),
   ]);
 }
 
 export async function getSession(): Promise<Session | null> {
   const [accessToken, refreshToken, userId, phone] = await Promise.all([
-    SecureStore.getItemAsync(ACCESS_TOKEN_KEY),
-    SecureStore.getItemAsync(REFRESH_TOKEN_KEY),
-    SecureStore.getItemAsync(USER_ID_KEY),
-    SecureStore.getItemAsync(PHONE_KEY),
+    items.read(ACCESS_TOKEN_KEY),
+    items.read(REFRESH_TOKEN_KEY),
+    items.read(USER_ID_KEY),
+    items.read(PHONE_KEY),
   ]);
   if (!accessToken || !refreshToken || !userId || !phone) return null;
   return { accessToken, refreshToken, userId, phone };
@@ -38,8 +54,8 @@ export async function getSession(): Promise<Session | null> {
 
 export async function updateTokens(accessToken: string, refreshToken: string): Promise<void> {
   await Promise.all([
-    SecureStore.setItemAsync(ACCESS_TOKEN_KEY, accessToken),
-    SecureStore.setItemAsync(REFRESH_TOKEN_KEY, refreshToken),
+    items.write(ACCESS_TOKEN_KEY, accessToken),
+    items.write(REFRESH_TOKEN_KEY, refreshToken),
   ]);
 }
 
@@ -47,17 +63,19 @@ export async function updateTokens(accessToken: string, refreshToken: string): P
 // cached phone (used by derivePassword() if this device ever needs to
 // re-derive a Supabase password) in sync with the real, just-changed value.
 export async function updateStoredPhone(phone: string): Promise<void> {
-  await SecureStore.setItemAsync(PHONE_KEY, phone);
+  await items.write(PHONE_KEY, phone);
 }
 
 export async function clearSession(): Promise<void> {
+  // The device key (deviceKey.ts) is deliberately NOT cleared here: signing out
+  // must not change which device this is.
   await Promise.all([
-    SecureStore.deleteItemAsync(ACCESS_TOKEN_KEY),
-    SecureStore.deleteItemAsync(REFRESH_TOKEN_KEY),
-    SecureStore.deleteItemAsync(USER_ID_KEY),
-    SecureStore.deleteItemAsync(PHONE_KEY),
-    SecureStore.deleteItemAsync(PIN_HASH_KEY),
-    SecureStore.deleteItemAsync(LIVENESS_VERIFIED_KEY),
+    items.remove(ACCESS_TOKEN_KEY),
+    items.remove(REFRESH_TOKEN_KEY),
+    items.remove(USER_ID_KEY),
+    items.remove(PHONE_KEY),
+    items.remove(PIN_HASH_KEY),
+    items.remove(LIVENESS_VERIFIED_KEY),
   ]);
 }
 
@@ -67,18 +85,18 @@ export async function clearSession(): Promise<void> {
 // a server call, and even then only as a derived value).
 export async function savePinHash(pin: string): Promise<void> {
   const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
-  await SecureStore.setItemAsync(PIN_HASH_KEY, hash);
+  await items.write(PIN_HASH_KEY, hash);
 }
 
 export async function verifyPin(pin: string): Promise<boolean> {
-  const stored = await SecureStore.getItemAsync(PIN_HASH_KEY);
+  const stored = await items.read(PIN_HASH_KEY);
   if (!stored) return false;
   const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
   return hash === stored;
 }
 
 export async function hasLocalPin(): Promise<boolean> {
-  return (await SecureStore.getItemAsync(PIN_HASH_KEY)) !== null;
+  return (await items.read(PIN_HASH_KEY)) !== null;
 }
 
 // Same local-flag pattern as hasLocalPin() above — set once POST
@@ -89,11 +107,11 @@ export async function hasLocalPin(): Promise<boolean> {
 // just means an unnecessary but harmless re-check — enforceRules() on the
 // backend is the real source of truth either way.
 export async function markLivenessVerified(): Promise<void> {
-  await SecureStore.setItemAsync(LIVENESS_VERIFIED_KEY, "true");
+  await items.write(LIVENESS_VERIFIED_KEY, "true");
 }
 
 export async function hasCompletedLiveness(): Promise<boolean> {
-  return (await SecureStore.getItemAsync(LIVENESS_VERIFIED_KEY)) === "true";
+  return (await items.read(LIVENESS_VERIFIED_KEY)) === "true";
 }
 
 // A real, device-local preference (SecurityScreen's "Biometric Login"

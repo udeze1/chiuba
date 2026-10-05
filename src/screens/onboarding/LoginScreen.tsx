@@ -9,7 +9,8 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as LocalAuthentication from "expo-local-authentication";
 import type { RootStackScreenProps } from "../../navigation/types";
-import { verifyPin as verifyStoredPin, getSession, isBiometricLoginEnabled } from "../../lib/session";
+import { verifyPin as verifyStoredPin, getSession, isBiometricLoginEnabled, clearSession } from "../../lib/session";
+import { ensureDeviceBound } from "../../lib/deviceKey";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 
@@ -63,6 +64,25 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
     } catch {}
   }
 
+  // CBN device binding: confirm (or, for an account's first launch of this
+  // version, establish) this phone as the account's bound device on every unlock.
+  // If the account is bound to a different phone, the stored session is stale —
+  // sign out and send the user through the OTP sign-in, which is the only way
+  // to move an account to a new device.
+  async function proceedToApp() {
+    const bound = await ensureDeviceBound();
+    if (bound === "verification_required") {
+      await clearSession();
+      Alert.alert(
+        "Verify this device",
+        "Your account is active on another phone. For your security, sign in again with a verification code to use Chiuba on this phone.",
+        [{ text: "OK", onPress: () => navigation.replace("GetStarted") }],
+      );
+      return;
+    }
+    navigation.replace("MainTabs", { screen: "Home" });
+  }
+
   async function triggerBiometric() {
     try {
       const session = await getSession();
@@ -75,7 +95,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
         disableDeviceFallback: false,
       });
       if (result.success) {
-        navigation.replace("MainTabs", { screen: "Home" });
+        await proceedToApp();
       }
     } catch {}
   }
@@ -109,7 +129,7 @@ export function LoginScreen({ navigation }: RootStackScreenProps<"Login">) {
 
     const isCorrect = await verifyStoredPin(entered);
     if (isCorrect) {
-      navigation.replace("MainTabs", { screen: "Home" });
+      await proceedToApp();
     } else {
       setShake(true);
       setError("Wrong PIN. Try again.");

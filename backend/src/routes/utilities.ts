@@ -12,6 +12,9 @@ import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
+import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
+import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { createScheduledPayment, cancelScheduledPayment } from "../lib/scheduledPayments";
 import type { Response } from "express";
@@ -204,6 +207,10 @@ async function holdUtilityPaymentForReview(params: {
       metadata: { ...metadata, requiresManualReview: true, manualReviewReason: reason },
     });
   } catch (err) {
+    if (isNewDeviceCapExceeded(err)) {
+      res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+      return;
+    }
     console.error("[utilities] hold tx insert error:", (err as Error).message);
     res.status(500).json({ error: "Failed to create transaction record" });
     return;
@@ -282,7 +289,7 @@ router.get("/recent-numbers", async (req, res) => {
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
-router.post("/airtime", blockDuringMaintenance, async (req, res) => {
+router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { phone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!phone || !amount || !network) {
@@ -350,6 +357,10 @@ router.post("/airtime", blockDuringMaintenance, async (req, res) => {
         metadata: { phone, network: network.toUpperCase(), account_id: account.id },
       });
     } catch (err) {
+      if (isNewDeviceCapExceeded(err)) {
+        res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
       console.error("[utilities/airtime] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;
@@ -450,7 +461,7 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
 
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
-router.post("/data", blockDuringMaintenance, async (req, res) => {
+router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { phone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!phone || !planCode || !amount || !network) {
@@ -519,6 +530,10 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
         metadata: { phone, network: network.toUpperCase(), planCode, planName: label, account_id: account.id },
       });
     } catch (err) {
+      if (isNewDeviceCapExceeded(err)) {
+        res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
       console.error("[utilities/data] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;
@@ -575,7 +590,7 @@ router.post("/data", blockDuringMaintenance, async (req, res) => {
 // ─── POST /utilities/bill ─────────────────────────────────────────────────────
 // Body: { billType, customerId, amount, customerName? }
 // billType: "electricity" | "cable_tv" | "water" | "internet"
-router.post("/bill", blockDuringMaintenance, async (req, res) => {
+router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { billType, customerId, amount, customerName, idempotencyKey: clientIdempotencyKey } = req.body;
 
   const validBillTypes = ["electricity", "cable_tv", "water", "internet", "betting"];
@@ -646,6 +661,10 @@ router.post("/bill", blockDuringMaintenance, async (req, res) => {
         metadata: { billType, customerId, customerName: customerName ?? null, account_id: account.id },
       });
     } catch (err) {
+      if (isNewDeviceCapExceeded(err)) {
+        res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
       console.error("[utilities/bill] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;

@@ -186,6 +186,8 @@ that would need to be satisfied before it could be built.
 
 ### R-013 — Batch the SLA engine's per-ticket queries
 
+- **Status: ✅ IMPLEMENTED + CODE VERIFIED 2026-10-06 (Support P2).** `loadFirstAgentReplies()` in `supportIntelligence.ts` fetches first agent replies in one query per 100 tickets; `getSLADashboard()` and `runSLABreachDetection()` use it, `computeTicketSLA()` accepts the pre-fetched value (single-ticket callers unchanged). Tests: `backend/tests/support/sla-batching.test.ts`. The text below is the original rationale.
+
 - **Source:** Customer Support System (Layer 17) review, 2026-07-21
 - **Priority:** Medium
 - **Rationale:** `computeTicketSLA()` runs 1-2 queries per ticket (first-agent-message lookup, resolution-time lookup), and both `getSLADashboard()` and this pass's new `runSLABreachDetection()` call it in a loop over every open ticket — an N+1 pattern that predates this review but is now exercised twice as often (an on-demand admin dashboard load, plus a new 15-minute scheduler job). Not broken — correct results, just more round-trips than necessary — but worth flagging since the query volume scales with open-ticket count and now runs on a timer.
@@ -193,6 +195,8 @@ that would need to be satisfied before it could be built.
 - **Dependencies:** None technically — a self-contained refactor of `computeTicketSLA`/`getSLADashboard`'s internals in `supportIntelligence.ts`. Deferred this pass to avoid touching more of the SLA engine's tested logic than the actual gaps required.
 
 ### R-014 — Paginate `GET /support/admin/chargebacks`
+
+- **Status: ✅ IMPLEMENTED + CODE VERIFIED 2026-10-06 (Support P2).** `page`/`limit` (default 50, max 100), additive `total`/`page`/`limit`/`hasMore`, `count` keeps its old meaning; ops dashboard Chargebacks and Tickets pages got a Prev/Next pager. Same pass fixed a real boundary bug on all three paginated support lists (a page past the last row returned HTTP 500). Tests: `backend/scripts/verify_support_p2.ts`. The text below is the original rationale.
 
 - **Source:** Customer Support System (Layer 17) review, 2026-07-21
 - **Priority:** Low
@@ -202,6 +206,8 @@ that would need to be satisfied before it could be built.
 
 ### R-015 — Field-level encryption for ticket messages/descriptions
 
+- **Status: ✅ IMPLEMENTED + CODE VERIFIED 2026-10-06 (Support P0 pass).** `supportContentCrypto.ts`, `SUPPORT_CONTENT_ENCRYPTION_KEY` (required in production), legacy plaintext rows still readable. The text below is the original rationale.
+
 - **Source:** Customer Support System (Layer 17) review, 2026-07-21
 - **Priority:** Low
 - **Rationale:** `support_tickets.description` and `ticket_messages.message` are stored as plain text, unlike Download Statement's PDF/CSV blobs (encrypted at rest in Storage). Ticket content can reference real financial details (amounts, transaction context) or personal information a user includes when describing an issue.
@@ -209,6 +215,8 @@ that would need to be satisfied before it could be built.
 - **Dependencies:** A real design decision (field-level encryption changes how admin search/filtering over ticket content can work, if that's ever needed) — not a mechanical add-on like the two above. Given the given Layer 17 schema itself specifies plain `text` columns, this is a genuine scope question for the product owner, not an implied gap.
 
 ### R-016 — Real FAQ / knowledge-base content
+
+- **Status: ✅ IMPLEMENTED (static) + CODE VERIFIED 2026-10-06 (Support P2); content needs founder review and a device check.** A static in-app FAQ (`src/content/faq.ts`, `src/screens/support/FaqScreen.tsx`) behind Help & Support → FAQs. No CMS/backend, by design. The text below is the original rationale.
 
 - **Source:** Customer Support System (Layer 17) review, 2026-07-21
 - **Priority:** Low

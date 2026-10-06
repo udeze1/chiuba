@@ -42,6 +42,7 @@ const REQUIRED_IN_PRODUCTION: string[] = [
   "VFD_CLIENT_ID",
   "VFD_CLIENT_SECRET",
   "VFD_WEBHOOK_SECRET",
+  "SUPPORT_CONTENT_ENCRYPTION_KEY",   // support ticket text is encrypted at rest; sealSupportText() refuses to store plaintext in production
 ];
 
 export function validateEnv(): void {

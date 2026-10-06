@@ -61,6 +61,7 @@ import { BankTransferScreen } from "../screens/BankTransferScreen";
 import { ChangePinScreen } from "../screens/account/ChangePinScreen";
 import { NotificationsScreen } from "../screens/account/NotificationsScreen";
 import { HelpSupportScreen } from "../screens/support/HelpSupportScreen";
+import { FaqScreen } from "../screens/support/FaqScreen";
 import { FeedbackCentreScreen } from "../screens/support/FeedbackCentreScreen";
 import { SubmitFeedbackScreen } from "../screens/support/SubmitFeedbackScreen";
 import { MyFeedbackScreen } from "../screens/support/MyFeedbackScreen";
@@ -440,6 +441,11 @@ export function AppNavigator({
       <Stack.Screen
         name="HelpSupport"
         component={HelpSupportScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Faq"
+        component={FaqScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

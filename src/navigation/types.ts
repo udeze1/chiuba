@@ -111,6 +111,7 @@ export type RootStackParamList = {
   ChangePin: undefined;
   Notifications: undefined;
   HelpSupport: undefined;
+  Faq: undefined;
   ContactSupport: { topic?: string };
   MyTickets: undefined;
   TicketDetail: { ticketId: string };

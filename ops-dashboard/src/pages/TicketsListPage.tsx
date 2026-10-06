@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { Card, Badge, StatTile } from "../components/Card";
+import { Pager } from "../components/Pager";
+
+const PAGE_SIZE = 50;
 
 type TicketRow = {
   id: string;
@@ -32,6 +35,7 @@ export function TicketsListPage() {
   const navigate = useNavigate();
   const [tickets, setTickets] = useState<TicketRow[]>([]);
   const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
@@ -41,7 +45,7 @@ export function TicketsListPage() {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams({ limit: "50" });
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), page: String(page) });
       if (status) params.set("status", status);
       const res = await apiRequest<{ tickets: TicketRow[]; total: number }>(`/support/admin/tickets?${params.toString()}`);
       setTickets(res.tickets);
@@ -51,14 +55,18 @@ export function TicketsListPage() {
     } finally {
       setLoading(false);
     }
-  }, [status]);
+  }, [status, page]);
 
   useEffect(() => {
     load();
+  }, [load]);
+
+  // The SLA summary is independent of the page being viewed — fetch it once.
+  useEffect(() => {
     apiRequest<{ totalOpen: number; within_sla: number; at_risk: number; breached: number }>("/support/admin/sla")
       .then(setSla)
       .catch(() => {});
-  }, [load]);
+  }, []);
 
   return (
     <div className="p-8 max-w-6xl">
@@ -78,7 +86,7 @@ export function TicketsListPage() {
 
       <Card>
         <div className="flex flex-wrap items-center gap-3 mb-4">
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-lg border border-gray-200 text-sm px-3 py-2 font-medium text-chiuba-text">
+          <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="rounded-lg border border-gray-200 text-sm px-3 py-2 font-medium text-chiuba-text">
             <option value="">All statuses</option>
             <option value="Open">Open</option>
             <option value="In Progress">In Progress</option>
@@ -126,6 +134,7 @@ export function TicketsListPage() {
             </tbody>
           </table>
         )}
+        <Pager page={page} limit={PAGE_SIZE} total={total} onChange={setPage} />
       </Card>
     </div>
   );

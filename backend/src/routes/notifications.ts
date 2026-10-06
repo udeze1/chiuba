@@ -155,6 +155,43 @@ router.get("/unread-count", async (req, res) => {
   }
 });
 
+// GET /notifications/:id/deep-link — where a tapped push notification should go.
+// Same resolver the inbox list uses (resolveDeepLink); scoped to the caller's
+// own notifications so a push payload id can never reveal someone else's target.
+router.get("/:id/deep-link", async (req, res) => {
+  const { id } = req.params;
+  try {
+    const { data: n, error } = await supabase
+      .from("notifications")
+      .select("id, event_id, event_type")
+      .eq("id", id)
+      .eq("user_id", req.userId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!n) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+
+    let src: { aggregate_type: string; aggregate_id: string; payload: Record<string, unknown> | null } | undefined;
+    if (n.event_id) {
+      const { data: e } = await supabase
+        .from("events")
+        .select("aggregate_type, aggregate_id, payload")
+        .eq("id", n.event_id)
+        .maybeSingle();
+      if (e) src = { aggregate_type: e.aggregate_type, aggregate_id: e.aggregate_id, payload: e.payload as Record<string, unknown> | null };
+    }
+
+    res.json({
+      success: true,
+      deepLink: resolveDeepLink(n.event_type, src?.aggregate_type ?? null, src?.aggregate_id ?? null, src?.payload ?? null),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve notification link" });
+  }
+});
+
 // POST /notifications/:id/read — mark one notification read
 router.post("/:id/read", async (req, res) => {
   const { id } = req.params;
@@ -300,6 +337,60 @@ router.patch("/preferences", async (req, res) => {
     res.json({ success: true, category, enabled });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update notification preference" });
+  }
+});
+
+// ── Push token registration (notification delivery) ───────────────────────
+// Writes the existing device_tokens table (notificationQueue.ts's
+// fetchDeliveryTarget already reads exactly this table/columns for the "push"
+// channel). token is UNIQUE, so upserting on it also handles a phone changing
+// hands: the row moves to whoever registers it last, and the previous owner
+// stops receiving that device's pushes. Lives here, not under /auth, so it is
+// not charged against authLimiter's strict 10-per-15-min-per-IP budget (shared
+// carrier-NAT IPs would otherwise lock real users out of login).
+const EXPO_PUSH_TOKEN_REGEX = /^Expo(nent)?PushToken\[[^\]\s]+\]$/;
+
+router.post("/push-token", async (req, res) => {
+  const { token, platform } = req.body as { token?: string; platform?: string };
+  if (!token || typeof token !== "string" || !EXPO_PUSH_TOKEN_REGEX.test(token)) {
+    res.status(400).json({ error: "A valid Expo push token is required" });
+    return;
+  }
+  if (platform !== "ios" && platform !== "android") {
+    res.status(400).json({ error: "platform must be 'ios' or 'android'" });
+    return;
+  }
+
+  try {
+    const { error } = await supabase.from("device_tokens").upsert(
+      { user_id: req.userId!, token, platform, active: true, last_seen_at: new Date().toISOString() },
+      { onConflict: "token" },
+    );
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to register push token" });
+  }
+});
+
+// Deactivates (never deletes) this user's row for the given token — used on
+// logout so a signed-out phone stops receiving the previous user's pushes.
+router.delete("/push-token", async (req, res) => {
+  const { token } = req.body as { token?: string };
+  if (!token || typeof token !== "string") {
+    res.status(400).json({ error: "token is required" });
+    return;
+  }
+  try {
+    const { error } = await supabase
+      .from("device_tokens")
+      .update({ active: false })
+      .eq("user_id", req.userId!)
+      .eq("token", token);
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to deactivate push token" });
   }
 });
 

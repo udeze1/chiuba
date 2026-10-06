@@ -1,5 +1,5 @@
 import "./global.css";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import {
@@ -10,7 +10,7 @@ import {
   Nunito_800ExtraBold,
   Nunito_900Black,
 } from "@expo-google-fonts/nunito";
-import { NavigationContainer, DefaultTheme, DarkTheme } from "@react-navigation/native";
+import { NavigationContainer, DefaultTheme, DarkTheme, createNavigationContainerRef } from "@react-navigation/native";
 import { AppNavigator } from ".//src/navigation/AppNavigator";
 import { linking } from "./src/navigation/linking";
 import { AppearanceProvider, useAppearance } from "./src/theme/AppearanceProvider";
@@ -19,6 +19,10 @@ import { PrivacyProvider } from "./src/theme/PrivacyProvider";
 import { AuthProvider, useAuth } from "./src/context/AuthProvider";
 import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
 import { SplashScreen } from "./src/screens/SplashScreen";
+import { initPushNavigation, flushPendingPushTarget } from "./src/lib/pushNavigation";
+import type { RootStackParamList } from "./src/navigation/types";
+
+const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function NavigationRoot() {
   const { resolvedAppearance } = useAppearance();
@@ -33,6 +37,12 @@ function NavigationRoot() {
     Nunito_900Black,
   });
   const [splashVisible, setSplashVisible] = useState(true);
+
+  // A tapped push notification (support reply etc.) opens its exact destination.
+  // Whether the app was open, backgrounded or closed, the tap is kept pending
+  // until the user is unlocked; the container's onReady/onStateChange below
+  // re-checks it after every navigation change (e.g. Login -> Home).
+  useEffect(() => initPushNavigation(navigationRef), []);
 
   const navigationTheme = {
     ...(resolvedAppearance === "dark" ? DarkTheme : DefaultTheme),
@@ -61,7 +71,13 @@ function NavigationRoot() {
 
   return (
     <DismissKeyboardView>
-      <NavigationContainer theme={navigationTheme} linking={linking}>
+      <NavigationContainer
+        ref={navigationRef}
+        theme={navigationTheme}
+        linking={linking}
+        onReady={() => void flushPendingPushTarget(navigationRef)}
+        onStateChange={() => void flushPendingPushTarget(navigationRef)}
+      >
         <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingLivenessPhone ?? pendingPinPhone ?? undefined} />
         <StatusBar style={resolvedAppearance === "dark" ? "light" : "dark"} />
       </NavigationContainer>

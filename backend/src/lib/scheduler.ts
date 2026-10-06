@@ -22,6 +22,7 @@ import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settle
 import { runProductAnalytics } from "./productAnalytics";
 import { runExperimentAnalytics } from "./experiments";
 import { runSLABreachDetection } from "./supportIntelligence";
+import { runSupportDeliveryHealthCheck } from "./supportDeliveryHealth";
 import { processPendingEvents } from "./eventProcessor";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { runSecuritySetupReminders } from "./securitySetup";
@@ -487,6 +488,14 @@ const JOBS: JobDef[] = [
     description: "Layer 17: scans open/in_progress tickets for a newly-breached SLA and emits support_ticket_sla_breached (SC-08, Internal — ops/support-lead visibility only). Previously only computed on-demand via GET /support/admin/sla, never proactively detected.",
     timeoutMs:   2 * 60 * 1000,
     run:         () => runSLABreachDetection(),
+  },
+  {
+    name:        "support_delivery_health",
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Support P0: raises an open system_events_aggregated alert (deduplicated per entity) for support notifications (SC-01/02/04/05/09) with no successful delivery after 30 min, still 'queued' after 60 min, or whose support event was never processed after 15 min. Observer-only — reads notifications/notification_deliveries/events, writes only the alert row.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runSupportDeliveryHealthCheck(),
   },
   {
     name:        "migration_checkpoint_expiry",

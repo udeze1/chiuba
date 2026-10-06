@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { View, Text, ScrollView, TouchableOpacity } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -17,6 +17,7 @@ import { buildDetailsParams, type StatementEntry } from "./ActivityScreen";
 import { categoryVisual } from "../lib/statementDisplay";
 import { useProfile } from "../hooks/useProfile";
 import { UserAvatar } from "../components/UserAvatar";
+import { registerForPushNotifications, watchPushTokenChanges } from "../lib/pushRegistration";
 
 type PendingInvite = { id: string; groupName: string };
 
@@ -72,6 +73,13 @@ export function HomeScreen() {
   const [pendingInvites, setPendingInvites] = useState<PendingInvite[]>([]);
   const [recentEntries, setRecentEntries] = useState<StatementEntry[]>([]);
   const [transactionsError, setTransactionsError] = useState(false);
+
+  // Home is only reachable after PIN/biometric unlock, so this is the first
+  // moment a push token can be safely tied to the authenticated user.
+  useEffect(() => {
+    void registerForPushNotifications();
+    return watchPushTokenChanges();
+  }, []);
 
   useFocusEffect(
     useCallback(() => {

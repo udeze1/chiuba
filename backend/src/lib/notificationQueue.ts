@@ -133,7 +133,7 @@ async function dispatchOne(
     );
   }
 
-  const sendResult = await sendViaChannel(delivery.channel, target, context.renderedCopy);
+  const sendResult = await sendViaChannel(delivery.channel, target, context.renderedCopy, delivery.notification_id);
 
   if (sendResult.success) {
     await supabase
@@ -275,15 +275,22 @@ async function escalateToNextRole(
 // live SMS/push/email would have gone out blank. `message` is the
 // notification's actual rendered_copy (Stage 9's template output),
 // threaded through from dispatchOne() via fetchNotificationContext().
-async function sendViaChannel(
+export async function sendViaChannel(
   channel: string,
   target: string,
-  message: string
+  message: string,
+  notificationId: string
 ): Promise<{ success: boolean; failedReason: string | null }> {
   try {
     switch (channel) {
       case "push": {
-        const result = await notificationProviders.sendPush({ deviceToken: target, title: "CHiUBA", body: message });
+        const result = await notificationProviders.sendPush({
+          deviceToken: target, title: "CHiUBA", body: message,
+          // Tapping the push resolves this id through GET /notifications/:id/deep-link
+          // (the same server-side resolver the inbox uses) — never a raw ticket id
+          // or screen name in the payload.
+          data: { notificationId },
+        });
         return { success: result.success, failedReason: result.failedReason };
       }
       case "sms": {

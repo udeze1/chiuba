@@ -14,7 +14,7 @@ export function Footer() {
 
         <nav className="site-footer__links" aria-label="Footer">
           <a href="/#idea">About</a>
-          <a href="mailto:support@chiuba.com">Support</a>
+          <a href="mailto:chiuba369@gmail.com">Support</a>
         </nav>
 
         <p className="site-footer__copyright">© {year} CHiUBA. All rights reserved.</p>

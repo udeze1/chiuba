@@ -1,4 +1,5 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
+import * as Crypto from "expo-crypto";
 import {
   View,
   Text,
@@ -12,21 +13,11 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import * as DocumentPicker from "expo-document-picker";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-
-const MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024;
-const ALLOWED_MIME_TYPES = ["image/png", "image/jpeg", "image/jpg", "application/pdf"];
-
-type PickedAttachment = {
-  uri: string;
-  name: string;
-  mimeType: string;
-  size: number;
-};
+import { pickTicketAttachment, uploadTicketAttachment, type PickedAttachment } from "../../lib/ticketAttachment";
 
 const TOPICS = [
   "Transactions & Payments",
@@ -101,53 +92,26 @@ export function ContactSupportScreen({
   const [description, setDescription] = useState("");
   const [transactionId, setTransactionId] = useState("");
   const [submitting, setSubmitting] = useState(false);
+  const submitLock = useRef(false);
+  // One id per logical submission, reused on retries (lost response, dropped
+  // network) so the server can return the same ticket instead of a second one.
+  // Cleared after success so the next ticket gets a fresh id.
+  const requestId = useRef<string | null>(null);
   const [attachment, setAttachment] = useState<PickedAttachment | null>(null);
 
   const handlePickAttachment = async () => {
-    const result = await DocumentPicker.getDocumentAsync({
-      type: ALLOWED_MIME_TYPES,
-      copyToCacheDirectory: true,
-    });
-    if (result.canceled || !result.assets?.[0]) return;
-
-    const file = result.assets[0];
-    const mimeType = file.mimeType ?? "";
-    if (!ALLOWED_MIME_TYPES.includes(mimeType)) {
-      Alert.alert("Unsupported file", "Please choose a PNG, JPG, or PDF file.");
-      return;
-    }
-    if ((file.size ?? 0) > MAX_ATTACHMENT_BYTES) {
-      Alert.alert("File too large", "Attachments must be 5MB or smaller.");
-      return;
-    }
-
-    setAttachment({ uri: file.uri, name: file.name, mimeType, size: file.size ?? 0 });
+    const picked = await pickTicketAttachment();
+    if (picked) setAttachment(picked);
   };
 
   // Ticket creation always succeeds or fails as its own step — an attachment
   // upload failure afterward must never look like the whole submission
   // failed, since the ticket genuinely was created. Errors here surface as a
-  // softer, separate warning instead of blocking the success flow.
+  // softer, separate warning instead of blocking the success flow. (The same
+  // upload can be retried later from the ticket itself — TicketDetailScreen.)
   const uploadAttachment = async (ticketId: string) => {
     if (!attachment) return;
-
-    const { uploadUrl, path } = await apiRequest<{ uploadUrl: string; path: string }>(
-      `/support/upload-url?contentType=${encodeURIComponent(attachment.mimeType)}`
-    );
-
-    const fileResponse = await fetch(attachment.uri);
-    const blob = await fileResponse.blob();
-    const putResult = await fetch(uploadUrl, {
-      method: "PUT",
-      headers: { "Content-Type": attachment.mimeType },
-      body: blob,
-    });
-    if (!putResult.ok) throw new Error("Upload failed");
-
-    await apiRequest(`/support/tickets/${ticketId}/attachments`, {
-      method: "POST",
-      body: { fileUrl: path, fileType: attachment.mimeType },
-    });
+    await uploadTicketAttachment(ticketId, attachment);
   };
 
   const handleTopicSelect = (topic: string) => {
@@ -161,7 +125,12 @@ export function ContactSupportScreen({
       Alert.alert("Required", "Please describe your issue before submitting.");
       return;
     }
+    // A ref flips synchronously; `submitting` state doesn't re-render until
+    // after a second fast tap could already have fired this handler again.
+    if (submitLock.current) return;
+    submitLock.current = true;
     setSubmitting(true);
+    if (!requestId.current) requestId.current = Crypto.randomUUID();
     try {
       const created = await apiRequest<{ ticketId: string }>("/support/tickets", {
         method: "POST",
@@ -170,8 +139,10 @@ export function ContactSupportScreen({
           issue: selectedIssue,
           description: description.trim(),
           transactionId: transactionId.trim() || undefined,
+          clientRequestId: requestId.current,
         },
       });
+      requestId.current = null;
 
       let attachmentWarning = "";
       if (attachment) {
@@ -191,6 +162,7 @@ export function ContactSupportScreen({
       const message = err instanceof ApiError ? err.message : "Couldn't submit right now. Check your connection and try again.";
       Alert.alert("Submission failed", message);
     } finally {
+      submitLock.current = false;
       setSubmitting(false);
     }
   };

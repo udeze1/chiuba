@@ -15,6 +15,8 @@
 // production boot checks (a channel's credentials are only required once
 // that channel's own *_MOCK_MODE is explicitly set to "false").
 
+import { supabase } from "./supabase";
+
 const PUSH_MOCK_MODE = process.env.PUSH_MOCK_MODE !== "false";
 const SMS_MOCK_MODE = process.env.SMS_MOCK_MODE !== "false";
 const WHATSAPP_MOCK_MODE = process.env.WHATSAPP_MOCK_MODE !== "false";
@@ -95,10 +97,17 @@ export const notificationProviders = {
         }),
       });
 
-      const json = await response.json().catch(() => null) as { data?: { status?: string; id?: string; message?: string } } | null;
+      const json = await response.json().catch(() => null) as { data?: { status?: string; id?: string; message?: string; details?: { error?: string } } } | null;
       const ticket = json?.data;
 
       if (!response.ok || !ticket || ticket.status !== "ok") {
+        // Expo reports an uninstalled/unregistered device explicitly — deactivate
+        // that token so the queue stops selecting it (fetchDeliveryTarget only
+        // reads active=true rows). Never deletes; the row stays for history.
+        if (ticket?.details?.error === "DeviceNotRegistered") {
+          await supabase.from("device_tokens").update({ active: false }).eq("token", payload.deviceToken)
+            .then(() => undefined, () => undefined);
+        }
         return {
           success: false,
           providerReference: null,

@@ -10,6 +10,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
 import { clearSession } from "../lib/session";
+import { unregisterPushToken } from "../lib/pushRegistration";
 import { useProfile } from "../hooks/useProfile";
 import { useAvatarActions } from "../hooks/useAvatarActions";
 import { UserAvatar } from "../components/UserAvatar";
@@ -97,6 +98,7 @@ export function ProfileScreen() {
   async function handleLogout() {
     setLoggingOut(true);
     try {
+      await unregisterPushToken();
       await apiRequest("/auth/logout", { method: "POST" }).catch(() => {
         // Best-effort — logout must still succeed locally even if this call fails
         // (offline, expired token, etc). The client dropping its token is what matters.

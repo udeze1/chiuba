@@ -73,11 +73,36 @@ export type SLAStatus = {
   timeToResolutionBreach:    number | null;
 };
 
+// One query for the first agent reply of every ticket in `ticketIds` (chunked
+// so the IN list never outgrows a request URL) instead of one query per ticket.
+// Tickets with no agent reply are simply absent from the returned map.
+export async function loadFirstAgentReplies(ticketIds: string[]): Promise<Map<string, string>> {
+  const first = new Map<string, string>();
+  const CHUNK = 100;
+  for (let i = 0; i < ticketIds.length; i += CHUNK) {
+    const { data } = await supabase
+      .from("ticket_messages")
+      .select("ticket_id, created_at")
+      .in("ticket_id", ticketIds.slice(i, i + CHUNK))
+      .eq("sender_type", "agent")
+      .order("created_at", { ascending: true })
+      .limit(10000);
+    for (const row of data ?? []) {
+      if (!first.has(row.ticket_id)) first.set(row.ticket_id, row.created_at!); // ascending, so first seen = earliest
+    }
+  }
+  return first;
+}
+
 export async function computeTicketSLA(params: {
   ticketId:  string;
   priority:  string | null;
   status:    string;
   createdAt: string;
+  // Optional pre-fetched first-agent-reply time (null = known to have none).
+  // Left undefined, the function looks it up itself exactly as before — single
+  // ticket callers are unchanged; list callers pass the batched value.
+  firstAgentReplyAt?: string | null;
 }): Promise<SLAStatus> {
   const priority = (params.priority ?? "normal") as "high" | "normal" | "low";
   const targets  = SLA_HOURS[priority] ?? SLA_HOURS.normal;
@@ -88,16 +113,16 @@ export async function computeTicketSLA(params: {
   const resolutionDeadline    = new Date(created.getTime() + targets.resolution    * 3600000);
 
   // Get first agent message
-  const { data: firstAgentMsg } = await supabase
-    .from("ticket_messages")
-    .select("created_at")
-    .eq("ticket_id", params.ticketId)
-    .eq("sender_type", "agent")
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-
-  const firstResponseTime = firstAgentMsg?.created_at ?? null;
+  const firstResponseTime: string | null = params.firstAgentReplyAt !== undefined
+    ? params.firstAgentReplyAt
+    : (await supabase
+        .from("ticket_messages")
+        .select("created_at")
+        .eq("ticket_id", params.ticketId)
+        .eq("sender_type", "agent")
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle()).data?.created_at ?? null;
   let firstResponseMinutes: number | null = null;
   let firstResponseBreached = false;
 
@@ -175,9 +200,14 @@ export async function getSLADashboard(): Promise<{
     .eq("org_id", ORG_ID)
     .in("status", ["open", "in_progress"]);
 
+  const firstReplies = await loadFirstAgentReplies((openTickets ?? []).map(t => t.id));
+
   const results = await Promise.all(
     (openTickets ?? []).map(async t => {
-      const sla = await computeTicketSLA({ ticketId: t.id, priority: t.priority, status: t.status, createdAt: t.created_at! });
+      const sla = await computeTicketSLA({
+        ticketId: t.id, priority: t.priority, status: t.status, createdAt: t.created_at!,
+        firstAgentReplyAt: firstReplies.get(t.id) ?? null,
+      });
       return { ticket: t, sla };
     })
   );
@@ -213,10 +243,13 @@ export async function runSLABreachDetection(): Promise<{
     .eq("org_id", ORG_ID)
     .in("status", ["open", "in_progress"]);
 
+  const firstReplies = await loadFirstAgentReplies((openTickets ?? []).map(t => t.id));
+
   for (const ticket of openTickets ?? []) {
     try {
       const sla = await computeTicketSLA({
         ticketId: ticket.id, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at!,
+        firstAgentReplyAt: firstReplies.get(ticket.id) ?? null,
       });
       if (sla.slaStatus !== "breached") continue;
 

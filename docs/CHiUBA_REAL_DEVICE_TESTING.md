@@ -1,0 +1,243 @@
+# CHiUBA — Real-Device Testing (Required Final Gate)
+
+**Status:** Required final gate before production release. CHiUBA does not ship until this checklist has been completed by the founder, personally, on physical devices.
+
+## 1. Why we are moving to real-device testing
+
+Until now CHiUBA has been exercised through Expo Go and through testing performed by Claude Code (typechecks, automated tests, live backend verification scripts). That is valuable but it has hard limits:
+
+- Expo Go cannot reproduce the real native app: no custom native modules, no real Face ID / Android biometric prompt behaviour, no real permission dialogs as shipped.
+- Claude Code cannot hold a phone. It cannot feel a laggy screen, misread tap targets, a keyboard covering a button, a confusing message, or a notification that arrives at the wrong moment.
+- CHiUBA is a trust product. The experience on a real phone, on a real network, in a real person's hand is the product.
+
+Development builds (EAS `development` profile + `expo-dev-client`) give us the real native app, with live JS reload against our code.
+
+## 2. Guiding principle
+
+> Claude Code can verify code and automated tests. The founder must personally validate the real user experience on physical devices before production launch.
+
+Passing automated tests is necessary, not sufficient. Nothing is "launch-ready" until it has been used by a human on a real Android phone and a real iPhone.
+
+## 3. Android — development APK
+
+1. Build: `npx eas-cli build --profile development --platform android`
+2. When the build finishes, open the build link/QR from the EAS output on the Android phone (or download the `.apk`).
+3. Allow "install from this source" when Android asks, then install.
+4. Open the installed **chiuba** app (the dev client).
+
+Notes: the first build generates an Android keystore (EAS prompts). Biometric permissions (`USE_BIOMETRIC`, `USE_FINGERPRINT`) are included automatically.
+
+## 4. iOS — development build (physical iPhone)
+
+Prerequisites: Apple Developer Program membership, and the iPhone registered with EAS.
+
+1. Run in your own terminal (it asks for Apple login and device registration): `npx eas-cli build --profile development --platform ios`
+2. Register the iPhone when prompted (or beforehand with `eas device:create`).
+3. When the build finishes, open the install link on the iPhone and install the profile/app.
+4. On iOS 16+, enable **Developer Mode** (Settings → Privacy & Security → Developer Mode) and restart if prompted.
+5. Open the installed **chiuba** app.
+
+Notes: the Face ID prompt text comes from `NSFaceIDUsageDescription` in `app.json`.
+
+## 5. Running CHiUBA through the dev client
+
+1. On the computer: `npx expo start --dev-client`
+2. Phone and computer on the same network (or use a tunnel if needed).
+3. Open the installed CHiUBA dev build and connect to the dev server (scan the QR or pick the server from the list).
+4. Backend must be running and reachable from the phone (use the computer's LAN address / tunnel, not `localhost`).
+
+A new native build is only needed when native dependencies or native config change. JS/UI changes reload live.
+
+## 6. Final testing checklist
+
+Run every item on **both** Android and iPhone. Record device, OS version, and result. Note anything that felt confusing, slow, or untrustworthy — not just crashes.
+
+**Onboarding**
+- [ ] Splash → Get Started → sign-up flow completes with no dead ends
+- [ ] Back navigation behaves correctly at every step
+- [ ] Keyboard never hides inputs or primary buttons
+
+**OTP**
+- [ ] OTP is received and accepted
+- [ ] Wrong / expired OTP shows a clear message
+- [ ] Resend works and respects its cooldown
+
+**KYC / identity**
+- [ ] BVN/NIN submission flow completes
+- [ ] Liveness check works with real camera and lighting
+- [ ] Rejected / failed verification shows a clear recovery path
+
+**PIN**
+- [ ] Create PIN, confirm PIN, mismatch handling
+- [ ] Change PIN
+- [ ] Wrong-PIN attempts and lockout behave as designed
+
+**Face ID / biometrics**
+- [ ] Face ID (iPhone) permission prompt shows the correct text
+- [ ] Face ID / fingerprint (Android) unlock works
+- [ ] Biometric cancel / failure falls back to PIN cleanly
+- [ ] Behaviour after biometric enrollment changes and after app background/foreground
+
+**Wallet**
+- [ ] Balance is correct and matches history
+- [ ] Add Money (bank transfer) flow is clear
+- [ ] Transaction history and statements load and are accurate
+
+**Transfers**
+- [ ] CHiUBA-to-CHiUBA transfer, with correct recipient resolution
+- [ ] Other-bank transfer, fees shown before confirming
+- [ ] Insufficient balance, wrong PIN, and failed-transfer states
+
+**Group savings**
+- [ ] Create, invite, join, leave a group
+- [ ] Contribution (fee and amount clearly shown)
+- [ ] Payout / rotation visibility and Emergency Fund display
+- [ ] Group leader screens (follow-ups, reputation)
+
+**Payments**
+- [ ] Airtime, data, and bill payments
+- [ ] Success, pending, and failure states are unambiguous
+- [ ] Receipts / references are correct
+
+**Notifications**
+- [ ] Push notifications arrive when the app is closed, backgrounded, open
+- [ ] Tapping a notification deep-links to the right screen
+- [ ] Notification inbox and preferences work
+
+**Errors / retries**
+- [ ] Airplane mode / dropped connection mid-action → clear message, no duplicate money movement
+- [ ] Double-tap on money buttons does not duplicate a transaction
+- [ ] Retry after failure works; app recovers after being killed mid-flow
+
+**Other critical flows**
+- [ ] Login, logout, session expiry, re-login
+- [ ] Profile, avatar, change email/phone
+- [ ] Support tickets and Feedback Centre
+- [ ] Small screens, large screens, dark-mode device setting, large system font
+- [ ] Performance: cold start, screen transitions, scrolling feel
+
+## 7. Support & push notifications — verification classification
+
+The Customer Support P0/P1 work is built, but three different kinds of "done" apply. **Do not mix them up, and do not tick a REAL DEVICE or LAUNCH OPERATIONS item from code review, a simulator, or mock mode.**
+
+| Class | Meaning | Who |
+|---|---|---|
+| **IMPLEMENTED + CODE VERIFIED** | Built and tested technically against the backend / dev database. | Claude (already done; listed below for reference) |
+| **REAL DEVICE / HUMAN VERIFICATION** | Must be tested on physical Android and iPhone hardware, with real providers. | You, personally |
+| **LAUNCH OPERATIONS VERIFICATION** | People/process/access checks: who owns what, mailbox and phone access, alert monitoring. | You / the team |
+
+### 7.1 IMPLEMENTED + CODE VERIFIED (reference only — not a real-device result)
+Backend and dev-database checks that passed (`backend/scripts/verify_support_p0.ts`, `verify_support_p1.ts`, `backend/tests/support/ticket-idempotency.test.ts`, and the existing `verify_layer17_support.ts`):
+- Push-token registration route behaviour (validation, upsert, token moves between users, deactivation).
+- Duplicate-ticket protection enforced by a database unique index, proven with two real backend processes (Server A / Server B) receiving simultaneous identical requests: exactly one ticket and one set of side effects.
+- Ticket text encrypted at rest; agent customer-context block, its permission gate and audit row; assign validation; CORS allowlist.
+- Support-delivery health alerts raised (once) for a *synthetic* undelivered notification.
+- Tapped-push destination: the push payload carries `notificationId`, and `GET /notifications/:id/deep-link` resolves it to the exact ticket for its owner only.
+- **Support P2** (`backend/tests/support/sla-batching.test.ts`, `backend/scripts/verify_support_p2.ts`): the SLA dashboard and breach job fetch first agent replies in batches (identical results to the old per-ticket lookups, and O(tickets/100) queries instead of one per ticket); the chargebacks list is paginated (boundaries, last/empty page, clamping, filter totals, response backward-compatible); a page past the end of any paginated support list returns an empty page instead of HTTP 500 (a bug found by the P2 tests); stable ordering across pages. - **Support gap fixes** (`backend/scripts/verify_support_gaps.ts`, `backend/tests/support/customer-app-logic.test.ts`): the customer upload path for adding an attachment to an *existing* ticket (upload-url → PUT → record) works end to end, enforces ownership (404/403 for other users, 401 unauthenticated), refuses unsupported types, and the storage bucket enforces the real 5,000,000-byte limit (the app now uses that number); My Tickets paging returns 20/20/5 then an empty page for 45 tickets in order with no repeats, filters page correctly, and the app's merge logic ends cleanly. The two screens that use these (`TicketDetailScreen`, `MyTicketsScreen`) **typecheck only**.
+- The static FAQ screen and the ops-dashboard pager **typecheck only** — they have not been looked at on a device/browser, see 7.2.
+
+**Not covered by any of the above:** the app-side tap handling (`src/lib/pushNavigation.ts`), real push delivery, real SMS/email, the support phone and mailbox. Those are below.
+
+### 7.2 REAL DEVICE / HUMAN VERIFICATION
+
+**Configuration prerequisites (needed before the real tests can run)**
+- [ ] **Android Firebase/FCM:** *you* create the Firebase project and provide/configure the credentials — `google-services.json` referenced from `app.json` (`android.googleServicesFile`) and the FCM V1 service-account key uploaded to EAS (`eas credentials`). Without this an Android build cannot obtain a push token. *Not configured; not to be set up automatically.*
+- [ ] **iOS APNs:** an APNs key managed through EAS (`eas credentials`) and a provisioning profile with push enabled for the iPhone.
+- [ ] **Rebuild both development apps** after the native notification configuration is in place (`expo-notifications` is a new native dependency, so existing dev builds cannot be reused): `npx eas-cli build --profile development --platform android` / `--platform ios`.
+- [ ] **Turn off the relevant mock modes** on the backend used for the test: `PUSH_MOCK_MODE=false` (always), plus `SMS_MOCK_MODE=false` and `EMAIL_MOCK_MODE=false` for those channels. Confirm in the backend log that real sends happen. Mock mode never reaches a device.
+- [ ] Backend has `SUPPORT_CONTENT_ENCRYPTION_KEY` set, and `CORS_ALLOWED_ORIGINS` set to the ops-dashboard URL if it is served from a real origin.
+- [ ] The tests below run against the **actual deployed development environment** (deployed backend + ops dashboard + dev database), not only a laptop on localhost.
+
+**Push registration and delivery**
+- [ ] **Android — registration:** sign in, unlock, reach Home; the notification-permission prompt appears; allow it. A row for this user appears in `device_tokens` (active, platform `android`).
+- [ ] **iPhone — registration:** same; row with platform `ios`.
+- [ ] **Android — delivery:** a support reply arrives as a real push with the app closed, in the background, and open.
+- [ ] **iPhone — delivery:** same, all three states.
+- [ ] Deny the permission prompt: the app works normally, nothing crashes.
+- [ ] Log out: the token row for that user becomes inactive; later replies are **not** pushed to that phone.
+- [ ] Sign in as a *different* user on the same phone: the token moves to the new user; the previous user stops receiving pushes there.
+- [ ] Uninstall/reinstall and sign in: a fresh token registers; the stale one is deactivated after a failed send.
+
+**Tapping a push opens the exact ticket (REAL DEVICE — Android AND iPhone, each)**
+- [ ] Customer has a ticket; support replies. **App open** (foreground): tap the banner → opens that ticket's detail screen, with the reply visible.
+- [ ] **App in the background:** tap the push → the app comes forward on that exact ticket (not Home).
+- [ ] **App fully closed** (swiped away): tap the push → app launches, and after unlock lands on that exact ticket.
+- [ ] **Locked-out / app-locked cold start:** with the app closed and PIN/Face ID required, tap the push → the PIN/Face ID screen appears first; after a successful unlock the app goes **directly to that ticket**, not Home. Wrong-PIN attempts do not lose the destination.
+- [ ] Two tickets with two pushes: tapping each opens its own ticket, not the other.
+- [ ] Back from the ticket returns to Home (not a blank screen).
+- [ ] Tapping a push for a non-ticket notification opens the notification inbox and does not crash.
+- [ ] Tapping the same push twice does not stack duplicate screens.
+
+**Support loop, end to end**
+- [ ] Customer creates a ticket in the app (with an attachment).
+- [ ] The ticket appears in the ops dashboard with the **Customer** card (name, phone, email, KYC tier, recent transactions) correct for the **real customer account** — and only support agents (not read-only admins) see that card.
+- [ ] Support assigns it and replies from the ops dashboard.
+- [ ] The customer receives the notification on the phone (push and in-app inbox), opens it, reads the reply.
+- [ ] The customer replies; support sees it. Support resolves; the customer is notified and sees "Resolved".
+- [ ] **Duplicate-ticket protection on the real app:** double-tap Submit → one ticket. Submit with the network dropped, then retry → one ticket, and the customer is told clearly what happened. Submit the same ticket twice in quick succession against the deployed backend → one ticket.
+- [ ] The support/security changes behave correctly through the deployed development environment: ticket text readable in the app and ops dashboard (encrypted at rest), unlisted browser origins blocked, assigning a ticket to a non-admin rejected.
+
+**SMS and email**
+- [ ] **Real SMS delivery** once Termii/SMS configuration is ready (Sender ID approved, `SMS_MOCK_MODE=false`): a support notification arrives as a real SMS on a real phone.
+- [ ] **Real email sending and receiving using `chiuba369@gmail.com`:** send a test message *to* the address and confirm it arrives; send one *from* it and confirm it reaches a customer-like inbox (check spam). Only after this works add a `mailto:` row in the app (`SUPPORT_EMAIL` in `src/lib/supportContact.ts`). The email provider's real configuration (`EMAIL_MOCK_MODE=false`, Termii email IDs) is a separate step and must also be tested.
+
+**Support phone**
+- [ ] **Call 08062293037 from the CHiUBA support flow** — Help & Support → Call Us — on a physical Android and a physical iPhone; the number dialled is `+2348062293037`, shown as `0806 229 3037`, and it is answered. (This is currently the founder's own number; a dedicated support SIM will replace it before production launch, and the number is only to be changed on explicit instruction.)
+- [ ] The same call works from the **logged-out** Login Help screen.
+- [ ] A **logged-out / locked-out customer** (forgotten PIN, new phone, ended session) can reach support: by phone, and by email once verified.
+
+**FAQ and ops-dashboard paging (Support P2) — REAL DEVICE / HUMAN**
+- [ ] **Android and iPhone:** Help & Support → FAQs opens the FAQ screen; every section and question is readable (light and dark mode, large system font); tapping a question expands/collapses its answer; "Message Support" opens the ticket form; Back returns to Help & Support.
+- [ ] **Read every FAQ answer yourself** (`src/content/faq.ts`) and confirm it matches how CHiUBA really behaves and how you want to sound. Claude wrote it from what the app already states and deliberately quoted no fees or limits — check nothing promises more than the product does.
+- [ ] **Sign-in help text:** the FAQ says the sign-in screen has a help option and that support can be called while signed out — confirm on a real logged-out device.
+- [ ] **Ops dashboard in a real browser** (deployed dev environment): with more tickets than one page (50) the Support Tickets page shows the pager, Next/Previous work, changing the status filter returns to page 1, and a ticket on page 2 can be opened. Same for Chargebacks (needs >50 cases, or temporarily lower `PAGE_SIZE`).
+- [ ] The SLA tiles on the Support Tickets page still load, and breach alerts still arrive after the batching change.
+
+**Attachments and My Tickets paging (Support gap fixes) — REAL DEVICE, Android AND iPhone, each**
+- [ ] **Attach while creating a ticket:** pick a photo and a PDF from the real file picker; the ticket is created and the attachment shows on the ticket.
+- [ ] **Attach later from Ticket Detail:** open an existing ticket, tap the paperclip next to the reply box, choose a photo → a spinner shows, then the new attachment appears under ATTACHMENTS. Repeat with a PDF. Tapping an attachment opens it.
+- [ ] **Failed first upload, then add later:** create a ticket with the network dropped during the attachment upload; the ticket still exists and the message says you can add it later — then add it from Ticket Detail and confirm it works. (This is the exact promise Contact Support makes.)
+- [ ] **File rules on the real picker:** a file over 5MB, and a non-PNG/JPG/PDF file (e.g. a Word file, a GIF), are refused with a clear message and nothing is uploaded. A file just under 5MB uploads successfully.
+- [ ] Paperclip is **absent on a closed ticket**, and a failed upload (airplane mode) shows "Attachment not added" without crashing or leaving a half-added attachment.
+- [ ] The support agent can open the customer's new attachment from the ops dashboard.
+- [ ] **My Tickets beyond 20:** with a customer account that has more than 20 tickets, scroll to the bottom of My Tickets — a spinner appears and older tickets load, newest first, with no repeated or missing tickets, and it stops cleanly at the last one (no endless spinner).
+- [ ] The same with a status filter (e.g. Open) and with a customer who has fewer than 20 tickets (no spinner, no extra requests).
+- [ ] With the network off at the bottom of the list, "Couldn't load older tickets — tap to retry" appears, and tapping it works once the network is back.
+- [ ] **Known behaviour to decide on:** returning from a ticket to My Tickets reloads the list from the first page, so a customer who had scrolled deep loses their place. It was already like this before the paging change; decide whether that is acceptable for launch.
+- [ ] Server note to be aware of: the backend would still accept an attachment on a *closed* ticket if the API were called directly (the app hides the button). Decide whether that matters.
+
+**Failure and retry behaviour**
+- [ ] Customer with no push token or push disabled: the reply still appears in the in-app inbox; nothing crashes or duplicates.
+- [ ] Stop the notification worker briefly, send a reply, restart: the notification is delivered once.
+- [ ] Notification failure/retry: force a real push failure (e.g. revoke the token provider-side, or use an uninstalled device) and watch the retry ladder and next-channel escalation behave as designed, with no phantom channels.
+- [ ] **Support-delivery alerts with an actual failure:** after the real failure above, an open alert (`support_notification_undelivered`, `support_notification_stuck_queued` or `support_event_unprocessed`) appears on the ops dashboard's **System Health** page (it lists the `system_events_aggregated` rows) within ~30–60 minutes, only once, and can be resolved. Also check that a failed event emit shows `support_event_emit_failed`.
+
+### 7.3 LAUNCH OPERATIONS VERIFICATION (people and process, not software)
+- [ ] **Who monitors support-health alerts** (the open `support_*` rows in System Events) during launch, how often, and who covers when they are away. The alerts exist; nobody is yet assigned to watch them.
+- [ ] **What counts as an escalation**: define it (e.g. unanswered reply past SLA, any notification undelivered after 1 h, any alert marked high) and who is told, and how.
+- [ ] **Who handles urgent customer issues** involving **money** (failed/duplicate debits, missing credits), **KYC**, **account access** (lockouts, new-device) and **chargebacks** — a named owner for each, with a backup, and expected response times.
+- [ ] Support mailbox access: more than one trusted person can read and answer `chiuba369@gmail.com`, and it is checked on a schedule.
+- [ ] Support phone access: whoever answers 08062293037 knows the support runbook; a plan exists for when it goes unanswered; the dedicated support SIM/number is obtained and swapped in **before production launch** (only on your explicit instruction).
+- [ ] The FAQ content has been reviewed and approved by whoever owns support tone and accuracy, and there is a named person who updates `src/content/faq.ts` (a new app build is needed to change it) when policy changes.
+- [ ] **Who watches the ticket queue.** No one is notified automatically when a customer opens a ticket or replies: the staff-facing support events (SC-03, SC-06, SC-07, SC-08) are internal-only and never delivered, and the only staff alert path (`alertOpsAdmins`) is wired to reconciliation, treasury and AI findings — not support. A named person must check the ops dashboard's Support Tickets page on a schedule (and who covers nights/weekends), or a product decision must be made to add a staff alert. Agreed response times (the app promises 2–24 hours) must be staffed.
+- [ ] **Production deployment of the support changes** (none of this exists on production yet):
+  - apply `supabase/migrations/20261006120000_support_ticket_idempotency.sql` (adds `support_tickets.idempotency_key` and its unique index — this is the multi-instance duplicate-ticket guarantee) to the production database, noting the project's known "untracked baseline" migration caveat, and confirm the index exists;
+  - set `SUPPORT_CONTENT_ENCRYPTION_KEY` (production will not boot without it) — generate it, store it safely and back it up, because losing it makes every stored ticket unreadable;
+  - set `CORS_ALLOWED_ORIGINS` to the deployed ops-dashboard URL;
+  - set `PUSH_MOCK_MODE=false` (and the SMS/email modes when those providers are ready) so replies really reach customers.
+- [ ] **Record the change in project docs:** the Layer 17 (Customer Support) and Notification Inbox entries in `CLAUDE.md` still describe the pre-P0 system; add the support P0–P2 and gap-fix work (push registration/deep link, DB-backed ticket idempotency, encrypted ticket text, agent customer context, delivery-health alerts, pagination/batching, FAQ, attachment-later) to the frozen-baseline record, and commit the work (everything is currently uncommitted).
+- [ ] A written support runbook exists (hours, SLAs, tone, what agents may and may not do or promise).
+
+## 8. Release gate
+
+Production release is blocked until:
+
+- [ ] Section 7.2 (support & push, REAL DEVICE / HUMAN VERIFICATION) is completed in full
+- [ ] Section 7.3 (LAUNCH OPERATIONS VERIFICATION) is completed in full
+
+- [ ] Every checklist item above is passed (or consciously accepted) on a physical Android device
+- [ ] Every checklist item above is passed (or consciously accepted) on a physical iPhone
+- [ ] All issues found are fixed, re-tested on device, and logged
+- [ ] The founder signs off personally
+
+Sign-off: ____________________  Date: ____________

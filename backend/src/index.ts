@@ -156,7 +156,23 @@ app.use(compression());   // gzip — critical for mobile on Nigerian networks
 
 // ── Layer 18: Security ────────────────────────────────────────────────────────
 app.use(helmet());
-app.use(cors());
+// CORS is a browser-only control. The native app and provider webhooks send no
+// Origin header and are never affected; the only real browser client is the ops
+// dashboard. Production allows only CORS_ALLOWED_ORIGINS (comma-separated,
+// e.g. the deployed ops-dashboard URL); outside production any localhost origin
+// is also allowed so local dashboards / Expo web keep working.
+const allowedCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? "")
+  .split(",").map((o: string) => o.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (allowedCorsOrigins.includes(origin)) return callback(null, true);
+    if (process.env.NODE_ENV !== "production" && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+}));
 // verify stashes the exact raw bytes on req.rawBody — needed by
 // /webhooks/:provider to check a provider's signature against what it
 // actually signed, since the parsed-then-reserialized body can differ

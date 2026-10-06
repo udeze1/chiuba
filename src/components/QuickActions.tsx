@@ -33,7 +33,7 @@ export function QuickActions() {
     },
     {
       icon: "people-outline",
-      label: "Group Saving",
+      label: "Group Savings",
       sublabel: "Rosca",
       iconColor: "#7C3AED",
       onPress: () => navigation.navigate("SavingPurpose"),

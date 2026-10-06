@@ -589,11 +589,11 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
 
 // ─── POST /utilities/bill ─────────────────────────────────────────────────────
 // Body: { billType, customerId, amount, customerName? }
-// billType: "electricity" | "cable_tv" | "water" | "internet"
+// billType: "electricity" | "cable_tv" | "internet" | "betting"
 router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
   const { billType, customerId, amount, customerName, idempotencyKey: clientIdempotencyKey } = req.body;
 
-  const validBillTypes = ["electricity", "cable_tv", "water", "internet", "betting"];
+  const validBillTypes = ["electricity", "cable_tv", "internet", "betting"];
   if (!billType || !customerId || !amount) {
     res.status(400).json({ error: "billType, customerId, and amount are required" });
     return;

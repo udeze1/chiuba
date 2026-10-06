@@ -222,6 +222,13 @@ describe("Feature 3/9 — Step-Up Re-Auth & Account Restriction (SR-17, SR-18, S
   it("real flow: risk_state escalating to 'restricted' (a sanctions match) fires both SR-17 and SR-18, but never on the first-ever computation", async () => {
     const user = await createTestUser("sr1718-job");
 
+    // Fixture state this test's premise needs. The shared helper creates fully
+    // set-up users at verification_level 1 (changed 2026-09-25 with the liveness
+    // check), which scores identity_risk 0.25 ('watch'); the premise below is a
+    // brand-new, UNVERIFIED (Tier 0) user, so put the fixture in exactly that
+    // state. Fixture only — computeIdentityRisk and all risk logic are untouched.
+    await supabase.from("identity_verification").upsert({ user_id: user.userId, verification_level: 0 }, { onConflict: "user_id" });
+
     // First-ever computation for a brand-new, unverified (Tier 0) user
     // already lands on 'review' (identity_risk alone is 0.6) — but there's
     // no prior state to have crossed from, so nothing should fire yet. Same

@@ -86,14 +86,11 @@ export const TV_PACKAGES: TvPackage[] = [
 ];
 
 export const BILL_CATEGORIES: BillCategory[] = [
-  { id: "water", name: "Water", icon: "water-outline" },
   { id: "internet", name: "Internet", icon: "wifi-outline" },
   { id: "others", name: "Others", icon: "ellipsis-horizontal" },
 ];
 
 export const BILL_PROVIDERS: BillProvider[] = [
-  { id: "fctwb", name: "FCT Water Board", categoryId: "water" },
-  { id: "lswc", name: "Lagos Water Corporation", categoryId: "water" },
   { id: "spectranet", name: "Spectranet", categoryId: "internet" },
   { id: "smile", name: "Smile", categoryId: "internet" },
 ];

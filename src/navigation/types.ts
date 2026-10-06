@@ -17,7 +17,10 @@ export type TabParamList = {
 
 export type RootStackParamList = {
   Welcome: undefined;
-  Login: undefined;
+  // biometricRequest: a changing value (Date.now()) the Help screen passes back
+  // to ask Login to start Face ID / fingerprint straight away.
+  Login: { biometricRequest?: number } | undefined;
+  LoginHelp: undefined;
   LegalDocument: { doc: LegalDocKey };
   GetStarted: undefined;
   VerifyNumber: { phoneNumber: string };

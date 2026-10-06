@@ -63,7 +63,7 @@ export function VerifyIdentityScreen({
         },
       });
 
-      navigation.navigate("LivenessCheck", { phoneNumber });
+      navigation.replace("LivenessCheck", { phoneNumber });
     } catch (err) {
       const message =
         err instanceof ApiError

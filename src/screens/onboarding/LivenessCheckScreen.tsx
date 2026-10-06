@@ -66,7 +66,7 @@ export function LivenessCheckScreen({
         body: { selfieImageBase64: selfieBase64 },
       });
       await markLivenessVerified();
-      navigation.navigate("CreatePin", { phoneNumber });
+      navigation.replace("CreatePin", { phoneNumber });
     } catch (err) {
       const message =
         err instanceof ApiError

@@ -9,6 +9,8 @@ const PHONE_KEY = "chiuba_phone";
 const PIN_HASH_KEY = "chiuba_pin_hash";
 const BIOMETRIC_ENABLED_KEY = "chiuba_biometric_enabled";
 const LIVENESS_VERIFIED_KEY = "chiuba_liveness_verified";
+const DISPLAY_NAME_KEY = "chiuba_display_name";
+const PIN_FAILURES_KEY = "chiuba_pin_failures";
 
 // Everything that can authorise or unlock a session (tokens, user id, phone,
 // PIN hash, liveness flag) is kept device-only — excluded from iCloud/iTunes
@@ -76,7 +78,71 @@ export async function clearSession(): Promise<void> {
     items.remove(PHONE_KEY),
     items.remove(PIN_HASH_KEY),
     items.remove(LIVENESS_VERIFIED_KEY),
+    items.remove(DISPLAY_NAME_KEY),
+    items.remove(PIN_FAILURES_KEY),
   ]);
+}
+
+// The account holder's real name, cached on this phone (device-only, like the
+// session) so the Login screen can say whose account it is unlocking before
+// anything has been fetched. Sourced from GET /auth/me's profile.fullName —
+// never invented; null until a real name has been seen on this device.
+export async function saveDisplayName(name: string | null | undefined): Promise<void> {
+  const trimmed = name?.trim();
+  if (!trimmed) return;
+  await items.write(DISPLAY_NAME_KEY, trimmed);
+}
+
+export async function getDisplayName(): Promise<string | null> {
+  return items.read(DISPLAY_NAME_KEY);
+}
+
+// Local PIN attempt limit. The PIN only gates the already-issued session on
+// THIS phone, so this is a device-side brake (5 wrong tries → a lock that
+// doubles each further round, capped at 15 min) — it is not a server-side
+// lockout, and a server-side per-account limit does not exist yet.
+export const PIN_MAX_ATTEMPTS = 5;
+const PIN_LOCK_BASE_MS = 60_000;
+const PIN_LOCK_MAX_MS = 15 * 60_000;
+
+export type PinLockState = { failures: number; lockedUntil: number | null; attemptsLeft: number };
+
+function parsePinFailures(raw: string | null): { failures: number; lockedUntil: number } {
+  if (!raw) return { failures: 0, lockedUntil: 0 };
+  const [f, l] = raw.split("|");
+  const failures = Number.parseInt(f, 10);
+  const lockedUntil = Number.parseInt(l, 10);
+  return { failures: Number.isFinite(failures) ? failures : 0, lockedUntil: Number.isFinite(lockedUntil) ? lockedUntil : 0 };
+}
+
+function toPinLockState(failures: number, lockedUntil: number, now: number): PinLockState {
+  const locked = lockedUntil > now;
+  return {
+    failures,
+    lockedUntil: locked ? lockedUntil : null,
+    attemptsLeft: locked ? 0 : PIN_MAX_ATTEMPTS - (failures % PIN_MAX_ATTEMPTS),
+  };
+}
+
+export async function getPinLockState(now: number = Date.now()): Promise<PinLockState> {
+  const { failures, lockedUntil } = parsePinFailures(await items.read(PIN_FAILURES_KEY));
+  return toPinLockState(failures, lockedUntil, now);
+}
+
+export async function recordPinFailure(now: number = Date.now()): Promise<PinLockState> {
+  const prev = parsePinFailures(await items.read(PIN_FAILURES_KEY));
+  const failures = prev.failures + 1;
+  let lockedUntil = prev.lockedUntil;
+  if (failures % PIN_MAX_ATTEMPTS === 0) {
+    const rounds = failures / PIN_MAX_ATTEMPTS;
+    lockedUntil = now + Math.min(PIN_LOCK_BASE_MS * 2 ** (rounds - 1), PIN_LOCK_MAX_MS);
+  }
+  await items.write(PIN_FAILURES_KEY, `${failures}|${lockedUntil}`);
+  return toPinLockState(failures, lockedUntil, now);
+}
+
+export async function resetPinFailures(): Promise<void> {
+  await items.remove(PIN_FAILURES_KEY);
 }
 
 // The 4-digit app PIN never leaves the device — it only gates access to the
@@ -86,6 +152,8 @@ export async function clearSession(): Promise<void> {
 export async function savePinHash(pin: string): Promise<void> {
   const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
   await items.write(PIN_HASH_KEY, hash);
+  // A freshly chosen PIN (create / change / forgot-PIN reset) starts with a clean slate.
+  await items.remove(PIN_FAILURES_KEY);
 }
 
 export async function verifyPin(pin: string): Promise<boolean> {

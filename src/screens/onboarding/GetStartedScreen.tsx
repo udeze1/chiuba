@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -13,6 +13,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { getSession } from "../../lib/session";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 
@@ -22,6 +23,32 @@ export function GetStartedScreen({
   const { tokens } = useTheme();
   const [phoneNumber, setPhoneNumber] = useState("");
   const [sending, setSending] = useState(false);
+  // "Already have an account? Login": with a saved account on this phone it goes
+  // to the Login (PIN / Face ID) screen. Without one there is nothing to unlock,
+  // and the Login screen would just loop back here — a returning user on a new
+  // phone signs in with this same phone-number-plus-code screen, so we guide them.
+  const [hasSavedAccount, setHasSavedAccount] = useState(false);
+  const phoneInputRef = useRef<TextInput>(null);
+
+  function handleAlreadyHaveAccount() {
+    if (hasSavedAccount) {
+      navigation.popTo("Login");
+      return;
+    }
+    Alert.alert(
+      "Welcome back",
+      "Enter the phone number you signed up with and we'll send you a code to sign in on this phone.",
+      [{ text: "OK", onPress: () => phoneInputRef.current?.focus() }],
+    );
+  }
+  useEffect(() => {
+    getSession().then((s) => setHasSavedAccount(!!s)).catch(() => undefined);
+  }, []);
+
+  function goBack() {
+    if (navigation.canGoBack()) navigation.goBack();
+    else navigation.reset({ index: 0, routes: [{ name: "Welcome" }] });
+  }
 
   const isValid = phoneNumber.replace(/\s/g, "").length >= 10;
 
@@ -58,7 +85,7 @@ export function GetStartedScreen({
       >
         <View className="px-6 pt-4">
           <TouchableOpacity
-            onPress={() => navigation.goBack()}
+            onPress={goBack}
             className="h-10 w-10 items-center justify-center"
           >
             <Ionicons name="arrow-back" size={26} color={tokens.textPrimary} />
@@ -82,6 +109,7 @@ export function GetStartedScreen({
               </Text>
               <View className="h-6 w-px mr-3" style={{ backgroundColor: tokens.border }} />
               <TextInput
+                ref={phoneInputRef}
                 className="flex-1"
                 style={[typography.cardTitle, { color: tokens.textPrimary }]}
                 placeholder="Enter phone number"
@@ -136,7 +164,7 @@ export function GetStartedScreen({
             <Text style={[typography.body, { color: tokens.textSecondary }]}>
               Already have an account?{" "}
             </Text>
-            <TouchableOpacity onPress={() => navigation.navigate("Login")}>
+            <TouchableOpacity onPress={handleAlreadyHaveAccount}>
               <Text style={[typography.cardTitle, { color: tokens.primary }]}>
                 Login
               </Text>

@@ -1,5 +1,6 @@
 import "./global.css";
 import { useEffect, useState } from "react";
+import { Alert } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import { useFonts } from "expo-font";
 import {
@@ -19,6 +20,7 @@ import { PrivacyProvider } from "./src/theme/PrivacyProvider";
 import { AuthProvider, useAuth } from "./src/context/AuthProvider";
 import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
 import { SplashScreen } from "./src/screens/SplashScreen";
+import { onSessionEnded } from "./src/lib/authEvents";
 import { initPushNavigation, flushPendingPushTarget } from "./src/lib/pushNavigation";
 import type { RootStackParamList } from "./src/navigation/types";
 
@@ -37,6 +39,19 @@ function NavigationRoot() {
     Nunito_900Black,
   });
   const [splashVisible, setSplashVisible] = useState(true);
+
+  // apiClient clears the stored session and announces it when the server ends it
+  // (token can't be refreshed, or the session was revoked). Send the user to
+  // sign-in rather than leaving them on a screen whose requests all fail.
+  useEffect(
+    () =>
+      onSessionEnded(() => {
+        if (!navigationRef.isReady()) return;
+        navigationRef.reset({ index: 0, routes: [{ name: "GetStarted" }] });
+        Alert.alert("Signed out", "Your session has ended. Verify your phone number to sign in again.");
+      }),
+    [],
+  );
 
   // A tapped push notification (support reply etc.) opens its exact destination.
   // Whether the app was open, backgrounded or closed, the tap is kept pending
@@ -61,8 +76,10 @@ function NavigationRoot() {
     return <SplashScreen appReady={!isLoading && fontsLoaded} onFinished={() => setSplashVisible(false)} />;
   }
 
+  // A returning user (saved session + PIN + liveness) always lands on Login to
+  // unlock with PIN / Face ID — never straight into the app.
   const initialRouteName = isAuthenticated
-    ? "MainTabs"
+    ? "Login"
     : pendingLivenessPhone
     ? "LivenessCheck"
     : pendingPinPhone

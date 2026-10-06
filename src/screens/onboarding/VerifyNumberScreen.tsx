@@ -98,7 +98,7 @@ export function VerifyNumberScreen({
           "For your security, this phone can send up to ₦20,000 in total to outside Chiuba during its first 24 hours. Moves between Chiuba accounts and group savings are not affected. Your other phone has been signed out.",
         );
       }
-      navigation.navigate("VerifyIdentity", { phoneNumber });
+      navigation.replace("VerifyIdentity", { phoneNumber }); // the code is single-use — Back must not return to it
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't verify your code. Check your connection and try again.";
       setError(message);

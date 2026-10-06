@@ -1,6 +1,7 @@
 import { API_BASE_URL } from "./apiConfig";
 import { getSession, updateTokens, clearSession } from "./session";
 import { requiresDeviceSignature } from "./requestSigningPolicy";
+import { emitSessionEnded } from "./authEvents";
 
 export class ApiError extends Error {
   status: number;
@@ -95,11 +96,22 @@ export async function apiRequest<T = unknown>(path: string, options: RequestOpti
 
       if (!refreshed) {
         await clearSession();
+        emitSessionEnded();
         throw err;
       }
 
       await updateTokens(refreshed.token, refreshed.refreshToken);
-      return (await sendWithSignatureRecovery(path, options, refreshed.token)) as T;
+      try {
+        return (await sendWithSignatureRecovery(path, options, refreshed.token)) as T;
+      } catch (retryErr) {
+        // A brand-new token still refused with 401 means the session itself was
+        // ended server-side (e.g. revoked) — not something another refresh fixes.
+        if (retryErr instanceof ApiError && retryErr.status === 401) {
+          await clearSession();
+          emitSessionEnded();
+        }
+        throw retryErr;
+      }
     }
     throw err;
   }

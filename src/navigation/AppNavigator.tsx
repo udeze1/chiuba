@@ -15,6 +15,7 @@ import { TransferSuccessScreen } from "../screens/TransferSuccessScreen";
 import { LegalDocumentScreen } from "../screens/LegalDocumentScreen";
 import { WelcomeScreen } from "../screens/onboarding/WelcomeScreen";
 import { LoginScreen } from "../screens/onboarding/LoginScreen";
+import { LoginHelpScreen } from "../screens/onboarding/LoginHelpScreen";
 import { GetStartedScreen } from "../screens/onboarding/GetStartedScreen";
 import { VerifyNumberScreen } from "../screens/onboarding/VerifyNumberScreen";
 import { VerifyIdentityScreen } from "../screens/onboarding/VerifyIdentityScreen";
@@ -187,6 +188,11 @@ export function AppNavigator({
         options={{ animation: "fade" }}
       />
       <Stack.Screen
+        name="LoginHelp"
+        component={LoginHelpScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
         name="GetStarted"
         component={GetStartedScreen}
         options={{ animation: "slide_from_right" }}
@@ -246,7 +252,7 @@ export function AppNavigator({
       <Stack.Screen
         name="HowItWorks"
         component={HowItWorksScreen}
-        options={{ animation: "slide_from_right" }}
+        options={{ animation: "slide_from_right", fullScreenGestureEnabled: false }}
       />
       <Stack.Screen
         name="CreateGroup"

@@ -48,3 +48,7 @@ supabase/.temp/
 # generated native folders
 /ios
 /android
+
+# local machine files, not project source
+desktop.ini
+.mcp.json

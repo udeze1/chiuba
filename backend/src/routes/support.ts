@@ -4,6 +4,7 @@ import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
 import { logAdminAction, hasPermission } from "../lib/security";
+import { getSupportAttention } from "../lib/supportAttention";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
 import { chargePlatformExpense } from "../lib/ledger";
@@ -599,6 +600,18 @@ router.get("/chargebacks", async (req, res) => {
 // ── ADMIN-ONLY ENDPOINTS ─────────────────────────────────────────────────────
 // Guard applied once at the path prefix level — all /admin/* routes below are protected.
 router.use("/admin", requireAdmin);
+
+// GET /support/admin/attention — which tickets are waiting on staff (new, or the
+// customer replied last). Polled by the ops dashboard for its nav badge and the
+// "waiting" marker on the ticket list. Read-only, derived from existing data.
+router.get("/admin/attention", async (_req, res) => {
+  try {
+    const attention = await getSupportAttention(ORG_ID);
+    res.json({ success: true, ...attention });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute support attention" });
+  }
+});
 
 // GET /support/admin/tickets — all tickets across all users
 router.get("/admin/tickets", async (req, res) => {

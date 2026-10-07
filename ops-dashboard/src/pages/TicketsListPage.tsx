@@ -3,6 +3,7 @@ import { useNavigate } from "react-router-dom";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { Card, Badge, StatTile } from "../components/Card";
 import { Pager } from "../components/Pager";
+import { useSupportAttention } from "../lib/useSupportAttention";
 
 const PAGE_SIZE = 50;
 
@@ -39,6 +40,8 @@ export function TicketsListPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
+  const attention = useSupportAttention();
+  const waiting = new Map((attention?.tickets ?? []).map((a) => [a.ticketId, a]));
   const [sla, setSla] = useState<{ totalOpen: number; within_sla: number; at_risk: number; breached: number } | null>(null);
 
   const load = useCallback(async () => {
@@ -74,6 +77,15 @@ export function TicketsListPage() {
         <h1 className="text-2xl font-extrabold text-chiuba-text">Support Tickets</h1>
         <p className="text-sm text-chiuba-text-secondary mt-0.5">{total} ticket{total === 1 ? "" : "s"} platform-wide.</p>
       </div>
+
+      {attention && attention.awaitingStaff > 0 && (
+        <div className="mb-6 rounded-xl bg-chiuba-yellow-light border border-yellow-200 px-4 py-3 text-sm text-chiuba-text">
+          <span className="font-bold">{attention.awaitingStaff} ticket{attention.awaitingStaff === 1 ? "" : "s"} waiting for a staff reply</span>
+          {attention.unassigned > 0 && <> · {attention.unassigned} unassigned</>}
+          {attention.oldestWaitingMinutes !== null && <> · longest wait {attention.oldestWaitingMinutes} min</>}
+          . Look for the <span className="font-bold">Waiting</span> tag below.
+        </div>
+      )}
 
       {sla && (
         <div className="grid grid-cols-4 gap-4 mb-6">
@@ -121,7 +133,14 @@ export function TicketsListPage() {
                   className="border-b border-gray-50 last:border-0 hover:bg-chiuba-green-light/40 cursor-pointer transition-colors"
                 >
                   <td className="py-3 pr-3">
-                    <div className="font-semibold text-chiuba-text">{t.title}</div>
+                    <div className="font-semibold text-chiuba-text">
+                      {t.title}
+                      {waiting.has(t.id) && (
+                        <span className="ml-2 align-middle">
+                          <Badge tone="red">{waiting.get(t.id)!.reason === "new_ticket" ? "Waiting · new" : "Waiting · customer replied"}</Badge>
+                        </span>
+                      )}
+                    </div>
                     <div className="text-xs text-chiuba-text-secondary">{t.ref}</div>
                   </td>
                   <td className="py-3 pr-3 text-chiuba-text-secondary">{t.ticket_type}</td>

@@ -1,5 +1,7 @@
+import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { useSupportAttention } from "../lib/useSupportAttention";
 
 const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: string }[] }[] = [
   {
@@ -38,6 +40,14 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
 
 export function Layout() {
   const { logout } = useAuth();
+  // New support work shows as a badge on Tickets and a count in the browser tab,
+  // so staff notice it from any page (and from another tab).
+  const attention = useSupportAttention();
+  const awaiting = attention?.awaitingStaff ?? 0;
+
+  useEffect(() => {
+    document.title = awaiting > 0 ? `(${awaiting}) CHiUBA Ops` : "CHiUBA Ops";
+  }, [awaiting]);
 
   return (
     <div className="min-h-screen flex bg-gray-50">
@@ -73,6 +83,14 @@ export function Layout() {
                 >
                   <span>{item.icon}</span>
                   {item.label}
+                  {item.to === "/support/tickets" && awaiting > 0 && (
+                    <span
+                      className="ml-auto min-w-[1.5rem] rounded-full bg-red-500 px-2 py-0.5 text-center text-xs font-bold text-white"
+                      title={`${awaiting} ticket${awaiting === 1 ? "" : "s"} waiting for a staff reply`}
+                    >
+                      {awaiting}
+                    </span>
+                  )}
                 </NavLink>
               ))}
             </div>

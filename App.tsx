@@ -22,6 +22,7 @@ import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
 import { SplashScreen } from "./src/screens/SplashScreen";
 import { onSessionEnded } from "./src/lib/authEvents";
 import { initPushNavigation, flushPendingPushTarget } from "./src/lib/pushNavigation";
+import { releasePushTokenIfSignedOut } from "./src/lib/pushRegistration";
 import type { RootStackParamList } from "./src/navigation/types";
 
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
@@ -58,6 +59,13 @@ function NavigationRoot() {
   // until the user is unlocked; the container's onReady/onStateChange below
   // re-checks it after every navigation change (e.g. Login -> Home).
   useEffect(() => initPushNavigation(navigationRef), []);
+
+  // If the user signed out while offline, their push token is still registered to
+  // them. On every start with no one signed in, finish releasing it (needs no
+  // session — see pushRegistration.releasePushTokenIfSignedOut).
+  useEffect(() => {
+    if (!isLoading && !isAuthenticated) void releasePushTokenIfSignedOut();
+  }, [isLoading, isAuthenticated]);
 
   const navigationTheme = {
     ...(resolvedAppearance === "dark" ? DarkTheme : DefaultTheme),

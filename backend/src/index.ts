@@ -36,7 +36,7 @@ import groupRoutes from "./routes/groups";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
 import supportRoutes from "./routes/support";
-import notificationRoutes from "./routes/notifications";
+import notificationRoutes, { pushTokenReleaseRouter } from "./routes/notifications";
 import referralRoutes from "./routes/referrals";
 import webhookRoutes from "./routes/webhooks";
 import { paymentProvider } from "./lib/payments";
@@ -1374,6 +1374,9 @@ app.use("/product-analytics", productAnalyticsRoutes);
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);
+// Offline-logout push-token release: public by design (the app has no session by
+// then); authenticated by proof of possession of the token — see notifications.ts.
+app.use("/notifications/push-token/release", pushTokenReleaseRouter);
 app.use("/notifications", authMiddleware, notificationRoutes);
 app.use("/referrals", referralRoutes);
 // Provider webhooks — authenticated by request signature (see webhooks.ts),

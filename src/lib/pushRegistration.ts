@@ -3,6 +3,7 @@ import * as Notifications from "expo-notifications";
 import Constants from "expo-constants";
 import * as SecureStore from "expo-secure-store";
 import { apiRequest } from "./apiClient";
+import { getSession } from "./session";
 
 // Registers this device's Expo push token with the backend (POST
 // /notifications/push-token -> the existing device_tokens table that the notification
@@ -11,6 +12,10 @@ import { apiRequest } from "./apiClient";
 // docs/CHiUBA_REAL_DEVICE_TESTING.md).
 
 const LAST_TOKEN_KEY = "chiuba_push_token";
+// Proof-of-possession issued by the server for this exact registration. It lets
+// the app release the token after sign-out even with no session (see
+// releasePushTokenIfSignedOut and the backend's pushTokenReleaseRouter).
+const RELEASE_SECRET_KEY = "chiuba_push_release_secret";
 
 // Show a push as a normal banner even while the app is open.
 Notifications.setNotificationHandler({
@@ -29,8 +34,9 @@ function platformName(): "ios" | "android" | null {
 async function sendToBackend(token: string): Promise<void> {
   const platform = platformName();
   if (!platform) return;
-  await apiRequest("/notifications/push-token", { method: "POST", body: { token, platform } });
+  const res = await apiRequest<{ releaseSecret?: string }>("/notifications/push-token", { method: "POST", body: { token, platform } });
   await SecureStore.setItemAsync(LAST_TOKEN_KEY, token).catch(() => undefined);
+  if (res?.releaseSecret) await SecureStore.setItemAsync(RELEASE_SECRET_KEY, res.releaseSecret).catch(() => undefined);
 }
 
 // Asks for notification permission (only if not already decided), fetches the
@@ -91,7 +97,36 @@ export async function unregisterPushToken(): Promise<void> {
     if (!token) return;
     await apiRequest("/notifications/push-token", { method: "DELETE", body: { token } });
     await SecureStore.deleteItemAsync(LAST_TOKEN_KEY);
+    await SecureStore.deleteItemAsync(RELEASE_SECRET_KEY).catch(() => undefined);
   } catch {
-    /* best-effort */
+    // Offline or session already gone: the token and its release secret stay on
+    // the phone, and clearSession() / the next app launch finish the job via
+    // releasePushTokenIfSignedOut() — no session needed.
+  }
+}
+
+// Releases this phone's push token using only the secret the server issued for
+// it, so it works with no session at all. Safe by construction: it does nothing
+// while someone is signed in, and a stale secret (the token was registered
+// again by anyone since) is rejected by the server. Called when a session is
+// cleared (logout, switch account, session ended, wrong device) and on every
+// app start while signed out — which is what closes the offline-logout window.
+export async function releasePushTokenIfSignedOut(): Promise<void> {
+  try {
+    if (await getSession()) return;
+    const token = await SecureStore.getItemAsync(LAST_TOKEN_KEY);
+    const releaseSecret = await SecureStore.getItemAsync(RELEASE_SECRET_KEY);
+    if (!token) return;
+    if (!releaseSecret) {
+      // Registered before secrets existed: nothing to prove possession with.
+      // Drop the local record; the next sign-in re-registers with a secret.
+      await SecureStore.deleteItemAsync(LAST_TOKEN_KEY).catch(() => undefined);
+      return;
+    }
+    await apiRequest("/notifications/push-token/release", { method: "POST", body: { token, releaseSecret }, auth: false });
+    await SecureStore.deleteItemAsync(LAST_TOKEN_KEY);
+    await SecureStore.deleteItemAsync(RELEASE_SECRET_KEY);
+  } catch {
+    // Still offline: kept for the next attempt.
   }
 }

@@ -81,6 +81,11 @@ export async function clearSession(): Promise<void> {
     items.remove(DISPLAY_NAME_KEY),
     items.remove(PIN_FAILURES_KEY),
   ]);
+  // Whatever ends a session (logout, switch account, session ended, wrong
+  // device), this phone's push token must stop belonging to the account that
+  // just left. Fire-and-forget and offline-safe: if it can't be released now it
+  // is retried at the next app start. Imported lazily to avoid an import cycle.
+  void import("./pushRegistration").then((m) => m.releasePushTokenIfSignedOut()).catch(() => undefined);
 }
 
 // The account holder's real name, cached on this phone (device-only, like the

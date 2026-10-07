@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { supabase } from "../lib/supabase";
 import { EVENT_REGISTRY } from "../lib/eventRegistry";
 import { PREFERENCE_GATED_CHANNELS } from "../lib/notificationDecisionEngine";
@@ -379,6 +381,10 @@ router.patch("/preferences", async (req, res) => {
 // stops receiving that device's pushes. Lives here, not under /auth, so it is
 // not charged against authLimiter's strict 10-per-15-min-per-IP budget (shared
 // carrier-NAT IPs would otherwise lock real users out of login).
+function hashReleaseSecret(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex");
+}
+
 const EXPO_PUSH_TOKEN_REGEX = /^Expo(nent)?PushToken\[[^\]\s]+\]$/;
 
 router.post("/push-token", async (req, res) => {
@@ -393,12 +399,18 @@ router.post("/push-token", async (req, res) => {
   }
 
   try {
+    // A fresh release secret is issued on every registration; only its hash is
+    // stored. The app keeps it so it can release this token later even with no
+    // valid session (offline logout) — and because every registration (by
+    // anyone) replaces it, an old pending release can never switch off a newer
+    // registration of the same token. See pushTokenReleaseRouter below.
+    const releaseSecret = randomBytes(32).toString("hex");
     const { error } = await supabase.from("device_tokens").upsert(
-      { user_id: req.userId!, token, platform, active: true, last_seen_at: new Date().toISOString() },
+      { user_id: req.userId!, token, platform, active: true, last_seen_at: new Date().toISOString(), release_secret_hash: hashReleaseSecret(releaseSecret) },
       { onConflict: "token" },
     );
     if (error) throw error;
-    res.json({ success: true });
+    res.json({ success: true, releaseSecret });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to register push token" });
   }
@@ -423,6 +435,67 @@ router.delete("/push-token", async (req, res) => {
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to deactivate push token" });
   }
+});
+
+// ── Offline-logout release (public, mounted BEFORE authMiddleware) ──────────
+//
+// Scenario: a user logs out with no connection. The app drops its session, so
+// the authenticated DELETE above is impossible — and until something tells the
+// server, that phone's token stays active for the old account, meaning that
+// account's notifications keep lighting up a phone that now belongs to whoever
+// holds it. This endpoint lets the app finish the job later, with no session,
+// by proving it holds the token: it must present the release secret the server
+// issued for that exact registration.
+//
+//  - Wrong / stale / missing secret, or unknown token: nothing happens, and the
+//    response is identical to success (no way to probe which tokens exist).
+//  - A stale secret is harmless: any later registration of the token (by this
+//    user or the next person to sign in on the phone) rotates the secret.
+//  - Only the one token is touched; the user's other devices keep working.
+const releaseLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? "") ?? "anonymous",
+  message: { error: "Too many requests. Please slow down." },
+});
+
+export const pushTokenReleaseRouter = Router();
+
+export async function releasePushToken(token: unknown, releaseSecret: unknown): Promise<boolean> {
+  if (typeof token !== "string" || typeof releaseSecret !== "string" || !token || !releaseSecret) return false;
+  const { data } = await supabase
+    .from("device_tokens")
+    .select("id, release_secret_hash")
+    .eq("token", token)
+    .eq("active", true)
+    .maybeSingle();
+  const stored = data?.release_secret_hash;
+  if (!data || !stored) return false;
+
+  const a = Buffer.from(stored, "hex");
+  const b = Buffer.from(hashReleaseSecret(releaseSecret), "hex");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+
+  // Conditional on the hash we just verified: if the token was re-registered
+  // in the meantime, this matches nothing.
+  const { error } = await supabase
+    .from("device_tokens")
+    .update({ active: false })
+    .eq("id", data.id)
+    .eq("release_secret_hash", stored);
+  return !error;
+}
+
+pushTokenReleaseRouter.post("/", releaseLimiter, async (req, res) => {
+  const { token, releaseSecret } = (req.body ?? {}) as { token?: unknown; releaseSecret?: unknown };
+  try {
+    await releasePushToken(token, releaseSecret);
+  } catch (err) {
+    console.error("[PUSH_TOKEN_RELEASE] failed:", (err as Error).message);
+  }
+  res.json({ success: true });
 });
 
 export default router;

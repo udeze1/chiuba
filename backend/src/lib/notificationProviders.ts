@@ -130,6 +130,36 @@ export const notificationProviders = {
     }
   },
 
+  // Push receipts — Expo reports the real outcome of a ticket later. Keyed by
+  // ticket id; tickets Expo has no receipt for yet are simply absent.
+  async getPushReceipts(ticketIds: string[]): Promise<Record<string, { status: "ok" | "error"; message?: string; error?: string }>> {
+    if (PUSH_MOCK_MODE || ticketIds.length === 0) return {};
+    try {
+      const accessToken = process.env.EXPO_ACCESS_TOKEN;
+      const out: Record<string, { status: "ok" | "error"; message?: string; error?: string }> = {};
+      for (let i = 0; i < ticketIds.length; i += 1000) {
+        const response = await fetch("https://exp.host/--/api/v2/push/getReceipts", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json", "Accept": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({ ids: ticketIds.slice(i, i + 1000) }),
+        });
+        const json = await response.json().catch(() => null) as { data?: Record<string, { status?: string; message?: string; details?: { error?: string } }> } | null;
+        for (const [id, r] of Object.entries(json?.data ?? {})) {
+          out[id] = r.status === "ok"
+            ? { status: "ok" }
+            : { status: "error", message: r.message, error: r.details?.error };
+        }
+      }
+      return out;
+    } catch (err) {
+      console.error("[PUSH_RECEIPTS] getReceipts failed:", (err as Error).message);
+      return {};
+    }
+  },
+
   // SMS — Termii
   async sendSMS(payload: SMSSendPayload): Promise<ChannelSendResult> {
     if (SMS_MOCK_MODE) {

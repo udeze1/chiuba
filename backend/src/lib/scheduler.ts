@@ -23,6 +23,9 @@ import { runProductAnalytics } from "./productAnalytics";
 import { runExperimentAnalytics } from "./experiments";
 import { runSLABreachDetection } from "./supportIntelligence";
 import { runSupportDeliveryHealthCheck } from "./supportDeliveryHealth";
+import { runMoneyNotificationHealthCheck } from "./notificationDeliveryHealth";
+import { runSupportStaffAttentionCheck, SUPPORT_ORG_ID } from "./supportAttention";
+import { processPushReceipts } from "./notificationQueue";
 import { processPendingEvents } from "./eventProcessor";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { runSecuritySetupReminders } from "./securitySetup";
@@ -496,6 +499,30 @@ const JOBS: JobDef[] = [
     description: "Support P0: raises an open system_events_aggregated alert (deduplicated per entity) for support notifications (SC-01/02/04/05/09) with no successful delivery after 30 min, still 'queued' after 60 min, or whose support event was never processed after 15 min. Observer-only — reads notifications/notification_deliveries/events, writes only the alert row.",
     timeoutMs:   2 * 60 * 1000,
     run:         () => runSupportDeliveryHealthCheck(),
+  },
+  {
+    name:        "notification_push_receipts",
+    schedule:    "*/5 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Notifications R-2: polls Expo for the receipts of push tickets accepted 15+ minutes ago, deactivates tokens Expo reports as DeviceNotRegistered, marks deliveries provider-confirmed, and escalates a push that every device rejected. Provider-level truth only — a receipt is not proof a phone displayed the notification.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { await processPushReceipts(); return { success: true, errors: [] }; },
+  },
+  {
+    name:        "money_notification_health",
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Notifications R-3: raises an open system_events_aggregated alert (one per notification) for High/Critical money notifications with no successful delivery after 30 min, and one high-severity spike alert when 5+ occur within an hour. Observer-only.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runMoneyNotificationHealthCheck(),
+  },
+  {
+    name:        "support_staff_attention",
+    schedule:    "*/10 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Support R-5: raises an open ops alert for a ticket awaiting a staff reply (new, or customer replied) for 30+ min, and a queue-backlog alert at 10+ waiting. Observer-only; reads support_tickets/ticket_messages, writes only the alert row.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runSupportStaffAttentionCheck(SUPPORT_ORG_ID),
   },
   {
     name:        "migration_checkpoint_expiry",

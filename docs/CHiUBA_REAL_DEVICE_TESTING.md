@@ -228,9 +228,86 @@ Backend and dev-database checks that passed (`backend/scripts/verify_support_p0.
 - [ ] **Record the change in project docs:** the Layer 17 (Customer Support) and Notification Inbox entries in `CLAUDE.md` still describe the pre-P0 system; add the support P0–P2 and gap-fix work (push registration/deep link, DB-backed ticket idempotency, encrypted ticket text, agent customer context, delivery-health alerts, pagination/batching, FAQ, attachment-later) to the frozen-baseline record, and commit the work (everything is currently uncommitted).
 - [ ] A written support runbook exists (hours, SLAs, tone, what agents may and may not do or promise).
 
+## 7A. Notifications — full product verification (added by the Notifications audit)
+
+Section 7 covers the support flow. This section covers **every notification journey the product actually has** and the push mechanics under them. Record each result as **PASS / FAIL / NOT TESTED / BLOCKED** in the Result column. Nothing here has been run on a device yet — every row starts **NOT TESTED**.
+
+**What was code-verified (not a device result):** the in-app inbox, read/unread, preferences, push-token registration/deactivation routes, ownership of tapped-push resolution, malformed-id handling, retry/escalation/dead-letter, multi-device send fan-out, deep-link mapping (`backend/tests/notification/push-tap-and-delivery-hardening.test.ts` plus the existing notification suite). Mock mode never reaches a phone, so none of it proves delivery.
+
+**Preconditions** (same as 7.2): Firebase/FCM credentials and `google-services.json` (Android), APNs key via EAS (iPhone), rebuilt dev clients, `PUSH_MOCK_MODE=false` (and the SMS/email modes for those rows). *Android push is BLOCKED until Firebase is configured; iPhone until APNs is.*
+
+### 7A.1 Permission and registration (Android and iPhone, each)
+| # | Check | Result |
+|---|---|---|
+| 1 | Fresh install, sign in, unlock, reach Home: the OS permission prompt appears once. Allow → a row for this user appears in `device_tokens` (active, correct platform). | NOT TESTED |
+| 2 | Deny permission: app keeps working, no crash, no token row. Notifications still appear in the in-app inbox. Re-enable in OS settings, reopen the app → token registers. | NOT TESTED |
+| 3 | Two accounts, one phone: log in as A, log out, log in as B. The token row moves to B and A's is inactive; A's later notifications are **not** pushed to this phone. | NOT TESTED |
+| 4 | One account, two phones (or a phone and a tablet): **both** receive the same push. | NOT TESTED |
+| 5 | Reinstall the app and sign in: a new/refreshed token is registered; the old token is no longer used (or fails harmlessly). | NOT TESTED |
+| 6 | Log out while the phone is **offline**, then reconnect and use a different account: confirm what the first account can still see on the lock screen (known gap: the old token stays active until the next registration or a failed send — see "Remaining gaps"). | NOT TESTED |
+
+### 7A.2 Delivery states (Android and iPhone, each; send one real notification, e.g. MM-04 "Transfer received" from a second account)
+| # | State | Expected | Result |
+|---|---|---|---|
+| 7 | App open (foreground) | Banner shows; no crash; inbox count updates on refresh. Sound behaviour noted. | NOT TESTED |
+| 8 | App in background | System notification with title "CHiUBA" and the message; Android shows a heads-up banner (channel importance HIGH) and plays a sound; iPhone plays a sound. | NOT TESTED |
+| 9 | App swiped away (killed) | Notification still arrives. (Android Doze: also test after the phone has been idle ~30 min.) | NOT TESTED |
+| 10 | Quiet hours (9pm–7am WAT) | A Normal/High notification is held until 7am; a Critical one (e.g. PIN changed) arrives immediately. | NOT TESTED |
+| 11 | Notification text | Check what an amount/name looks like on the **lock screen**. Decide if that is acceptable (see "Remaining gaps": lock-screen content is a product decision). | NOT TESTED |
+| 12 | Badge count (iPhone) | Currently **not set** by the app — note the behaviour; not a pass/fail. | NOT TESTED |
+
+### 7A.3 Tap behaviour — destination must be exact (Android and iPhone, each; background, killed, and locked)
+For each journey: trigger it, tap the push in each of the three launch states, and confirm where you land. After a locked/cold start the PIN/Face ID screen must appear **first**; after unlocking you go **directly** to the destination (not Home). Wrong-PIN attempts do not lose the destination.
+
+| # | Journey (event) | Destination | Background | Killed | Locked cold start |
+|---|---|---|---|---|---|
+| 13 | Support reply / status change (SC-*) | Exact Ticket Detail | NOT TESTED | NOT TESTED | NOT TESTED |
+| 14 | Group event — contribution, payout, member joined, due reminder (GS-*) | That group's dashboard | NOT TESTED | NOT TESTED | NOT TESTED |
+| 15 | Emergency Fund event (GS-19…24, RL-05/06) | That group's Emergency Fund screen | NOT TESTED | NOT TESTED | NOT TESTED |
+| 16 | Money event — deposit, transfer received/sent/failed, withdrawal, airtime/data/bill (MM-*) | Activity tab | NOT TESTED | NOT TESTED | NOT TESTED |
+| 17 | Security event — new device, device removed, PIN changed, account restricted (SR-*) | Security screen | NOT TESTED | NOT TESTED | NOT TESTED |
+| 18 | KYC/verification event (IG-*) | BVN / NIN screen | NOT TESTED | NOT TESTED | NOT TESTED |
+| 19 | Any notification with no specific target (e.g. milestone, RL-04) | Notification inbox, no crash | NOT TESTED | NOT TESTED | NOT TESTED |
+| 20 | Group event for a group that was since **dissolved/left** | Lands somewhere sensible, no crash, no endless spinner | NOT TESTED | NOT TESTED | NOT TESTED |
+
+Also:
+| # | Check | Result |
+|---|---|---|
+| 21 | Two different pushes, tapped one after the other: each opens its own destination. | NOT TESTED |
+| 22 | Tap the same push twice: no duplicate screens stacked. | NOT TESTED |
+| 23 | Kill the app after following a tap, reopen from the icon: you are **not** sent to the old destination again (the app clears the last-tap record). | NOT TESTED |
+| 24 | Tap a push while the phone has no signal: after you unlock, the app retries a few times; if it still can't resolve it, you land on the app normally and the item is in the inbox. | NOT TESTED |
+| 25 | **Wrong user:** account A receives a push; log out and log in as B on the same phone; tap A's push. B must **not** see A's destination (the server answers "not found"). | NOT TESTED |
+| 26 | Tapping a push never bypasses login, PIN or Face ID, in any state, including after a session-ended sign-out. | NOT TESTED |
+
+### 7A.4 Inbox, read state, preferences
+| # | Check | Result |
+|---|---|---|
+| 27 | Notification arrives → inbox shows it unread; opening it (from the inbox or from the push tap) marks it read and the unread count drops. | NOT TESTED |
+| 28 | "Mark all read" clears the count; the count survives an app restart. | NOT TESTED |
+| 29 | Pagination: with 20+ notifications, scrolling loads more with no repeats. | NOT TESTED |
+| 30 | Preferences: turn **Receipts** off → such a notification no longer pushes but still appears in the inbox; turn it on again. | NOT TESTED |
+| 31 | **Security Alerts** switch is locked on and cannot be turned off (it appears disabled, labelled "Always on"). | NOT TESTED |
+| 32 | **Promotions** are off by default and only arrive after the user turns them on (marketing consent). | NOT TESTED |
+
+### 7A.5 Failure, retry and escalation (needs a real provider and a person watching)
+| # | Check | Result |
+|---|---|---|
+| 33 | Uninstall the app on one phone, send a notification: the other registered phone still receives it; the dead token fails without affecting the send. | NOT TESTED |
+| 34 | No token / permission denied, high-priority event: the notification escalates to SMS (needs `SMS_MOCK_MODE=false` and an approved Termii Sender ID — **BLOCKED** until then) and still appears in the inbox. | BLOCKED |
+| 35 | Stop the backend scheduler for a few minutes, trigger a notification, restart it: it is delivered **once**, not duplicated. | NOT TESTED |
+| 36 | Trigger the same event twice quickly (e.g. repeat a transfer request with the same idempotency key): only one notification. | NOT TESTED |
+| 37 | A Critical notification that cannot be delivered on any channel ends up in `notification_dead_letter` and raises a high-severity system event visible on the ops dashboard. | NOT TESTED |
+
+### 7A.6 Wrong-user and privacy spot checks
+- [ ] Notification text contains no full account numbers, PINs, OTPs or card/BVN data (spot-check every notification type you receive).
+- [ ] Nothing you tap on one account ever shows another account's data.
+
 ## 8. Release gate
 
 Production release is blocked until:
+
+- [ ] Section 7A (Notifications — full product verification) is completed on Android **and** iPhone
 
 - [ ] Section 7.2 (support & push, REAL DEVICE / HUMAN VERIFICATION) is completed in full
 - [ ] Section 7.3 (LAUNCH OPERATIONS VERIFICATION) is completed in full

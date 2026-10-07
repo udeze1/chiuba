@@ -364,12 +364,108 @@ What CHiUBA can now know: "accepted by Expo" → later **receipt ok** (Expo hand
 - [ ] Rebuild both dev clients (the app code for the token release changed).
 - [ ] Deploy the backend with the new scheduler jobs.
 
+## 7B. Airtime, Data, history, receipts and statements — what only a person with phones can verify
+
+**What is already verified by automated tests (not a device result):** against the dev database and the real routes, with the **mock** provider, the purchase → transaction record → history → statement chain; phone-number rules (app and server agree); the contact-picker permission/number branches (with a faked contacts module); that a held, still-processing, failed or reversed purchase is never shown as a success; statement and download are scoped to the owner (another user gets 404); CSV/PDF carry status and reference. **Not verified by anything yet:** how any of it looks or behaves on a physical phone, the real Android/iOS contact picker and permission dialogs, a real provider delivering airtime or data, a real PDF opening and sharing from a phone.
+
+**Cashback was removed** from Airtime and Data (it was a hardcoded display with no engine behind it). On device, confirm no screen anywhere still says "Cashback", "6%" or shows "+₦…" on amount/bundle cards.
+
+**Before running:** rebuild both dev clients — `expo-contacts` is a new native module and `app.json` changed (contacts permission text; `WRITE_CONTACTS` blocked on Android). Expo Go cannot run this.
+
+### 7B.1 Airtime (Android and iPhone, each)
+
+| # | Check | Result |
+|---|---|---|
+| 64 | Open Airtime. Screen is clean: network selector, number field with a contacts button, amount cards (₦100 … ₦2,000), custom amount, Pay, Wallet Balance. **No cashback banner, no "+₦" on cards.** Spacing and type are consistent with the rest of the app on a small and a large phone. | NOT TESTED |
+| 65 | The registered number is pre-filled. Wallet Balance matches the Home balance exactly; the eye icon hides/shows it and the choice matches Profile "Hide stats". While the balance loads it says "Loading…". | NOT TESTED |
+| 66 | Type a number by hand in each spelling: `08031234567`, `0803 123 4567`, `+2348031234567`. Each is accepted and tidies to `08031234567` when you leave the field. A green tick appears for a complete number. | NOT TESTED |
+| 67 | Enter an invalid number (`0803123`, `08812345678`) and tap an amount or Pay: a red message appears under the field and the payment sheet does **not** open. | NOT TESTED |
+| 68 | Custom amount below ₦50 or above ₦50,000: a clear message, no payment sheet. | NOT TESTED |
+| 69 | Switch network (MTN/Airtel/Glo/9mobile): the selection sticks and appears on the payment sheet. | NOT TESTED |
+| 70 | Tap a recent number: it fills the field (and network). | NOT TESTED |
+
+**Contacts — Android**
+
+| # | Check | Result |
+|---|---|---|
+| 71 | First tap on the contacts button: the system permission dialog appears. Allow → the system contact picker opens → choose a contact with one number → it fills the field in `080…` form. | NOT TESTED |
+| 72 | Choose a contact with **several numbers**: a "Which number should we top up?" sheet lists them; picking one fills the field. Cancel leaves the field unchanged. | NOT TESTED |
+| 73 | Choose a contact with **no mobile number** (landline only / empty): a calm message appears; the field is unchanged; typing still works. | NOT TESTED |
+| 74 | Back out of the picker: nothing changes, no error. | NOT TESTED |
+| 75 | Deny the permission once: message "Contacts access was declined. You can still type the number." Tap again: the dialog appears again. | NOT TESTED |
+| 76 | Deny with "Don't ask again" (or deny twice): the message offers **Open Settings**; it opens CHiUBA's settings page. Turn Contacts on there, come back, tap the button: it now works with no restart. | NOT TESTED |
+| 77 | Turn Contacts permission **off** in Android Settings after having allowed it, return to the app, tap the button: handled as denied (no crash, no blank screen). | NOT TESTED |
+| 78 | A contact number saved as `+234 803 …` or `0803-…` or with spaces is normalised correctly. | NOT TESTED |
+| 79 | Confirm in Settings → Apps → CHiUBA → Permissions that CHiUBA asks for **Contacts (read) only** — no write-contacts permission. | NOT TESTED |
+
+**Contacts — iPhone**
+
+| # | Check | Result |
+|---|---|---|
+| 80 | Tap the contacts button: the system contact picker opens directly (iOS needs no permission for the system picker). Choose a contact: the number fills the field. | NOT TESTED |
+| 81 | Multi-number contact, no-number contact, and back-out behave as in 72–74. | NOT TESTED |
+| 82 | Settings → CHiUBA: confirm there is no unexpected contacts permission requirement and that the app never lists your whole address book. | NOT TESTED |
+
+**Payment, result, retry**
+
+| # | Check | Result |
+|---|---|---|
+| 83 | Tap an amount with a valid number: the payment sheet shows amount, product ("MTN Airtime"), recipient, **no cashback section**, and Payment Method = Available Balance with the real balance. | NOT TESTED |
+| 84 | Amount greater than the balance: sheet shows "Insufficient Balance", Pay is disabled, with a top-up hint. | NOT TESTED |
+| 85 | Pay with a valid amount (mock provider): spinner, then the success screen. It shows Service, Mobile Number, Amount, New Balance — and no cashback line. Balance on Home is lower by exactly the amount. | NOT TESTED |
+| 86 | **Failure inside the sheet:** with the backend stopped, tap Pay. The sheet stays open and shows a clear red message *inside the sheet* ("Couldn't reach Chiuba…") and the button reads "Try Again · Pay ₦…". Start the backend, tap it: exactly **one** purchase is created (check History). | NOT TESTED |
+| 87 | Provider failure (backend with the mock provider forced to fail, or a real failure later): message says funds were reversed; balance unchanged; History shows the debit **and** the credit both as **Reversed**; Try Again creates a fresh purchase. | NOT TESTED |
+| 88 | A purchase held for security review (needs a rule that triggers it): the sheet closes and a yellow banner says it is held and no money left the wallet. The success screen does **not** appear. | NOT TESTED |
+| 89 | Double-tap Pay quickly: only one purchase and one debit. | NOT TESTED |
+| 90 | Kill the app right after tapping Pay, reopen: History shows the true state (success, pending or reversed) — never a missing or duplicate purchase. | NOT TESTED |
+
+**History and receipt (Airtime)**
+
+| # | Check | Result |
+|---|---|---|
+| 91 | After the purchase, History (Activity → Airtime & Data, and Home Recent) shows it with the right title, amount, status and time. | NOT TESTED |
+| 92 | Tap it: Transaction Details shows Successful status, amount, Recipient = the phone number, Narration with network, Reference ID, Date & Time, Fees "None", Channel. Values match the success screen and the backend record. | NOT TESTED |
+| 93 | From the success screen tap **View Receipt**: it shows Service, Mobile Number, Amount, Payment method, New balance, reference and time. Share and Download work (PDF opens in a viewer). | NOT TESTED |
+| 94 | A **pending** and a **failed** purchase (create via backend) read as "Pending" / "Failed" with a clear description like "Airtime ₦250 → 0803… (MTN)", never "Successful" and never just "Transaction". | NOT TESTED |
+| 95 | Back navigation from Details/Receipt returns to where you came from; the app never gets stuck. | NOT TESTED |
+
+### 7B.2 Data (Android and iPhone, each)
+
+| # | Check | Result |
+|---|---|---|
+| 96 | Open Data. The network/number card, contacts button and Wallet Balance row look and behave **identically** to Airtime (same card, same balance format, same hide/show). **No cashback banner, no "+₦" on bundles.** | NOT TESTED |
+| 97 | Contacts (every case in 71–82) works the same on the Data screen. | NOT TESTED |
+| 98 | Tap a bundle with an empty or invalid number: red message under the field, sheet does not open. With a valid number: sheet opens showing "MTN Data (1GB)", recipient, amount. | NOT TESTED |
+| 99 | Pay (mock provider): success screen shows Service "MTN Data (1GB)", number, amount, new balance. | NOT TESTED |
+| 100 | Failure, retry, reversed, held-for-review and double-tap: same behaviour as 84–90. | NOT TESTED |
+| 101 | History and Details for the data purchase: Narration shows the plan ("Data 1GB (1 Day) → 0803… (MTN)"), Recipient = number, correct status and reference. | NOT TESTED |
+| 102 | **Blocked — provider:** bundle list and prices are a fixed list in the app (the real provider catalog is not connected, VFD bills are on hold). On a real provider, confirm each bundle price matches what the provider charges. | BLOCKED |
+
+### 7B.3 Statement of Account (Android and iPhone, each; needs the backend scheduler running)
+
+| # | Check | Result |
+|---|---|---|
+| 103 | Open Download Statement; choose a date range and format (PDF, then CSV); request it. A "preparing" state appears; no spinner that never ends. | NOT TESTED |
+| 104 | The status poll reaches "ready" within about a minute (the scheduler runs the job). A failure shows a clear message and a way to retry. | NOT TESTED |
+| 105 | Download and **open** the PDF in a phone viewer: header shows the right name and account number and the period; the Airtime/Data purchase appears with description, amount and balance; a failed/pending/reversed one is labelled with its status; every row shows its reference; long descriptions do not overlap. | NOT TESTED |
+| 106 | Open the CSV (spreadsheet app): columns Date, Description, Category, Status, Reference, Debit, Credit, Fee, Balance After; amounts and statuses match History. | NOT TESTED |
+| 107 | **Share** the file through the system share sheet (WhatsApp/Email/Files) and open it from there. Filename reads `Chiuba-Statement-<start>-to-<end>`. | NOT TESTED |
+| 108 | Totals: Money In / Money Out in the PDF match the sum of the rows; the closing balance (if included) matches the app. | NOT TESTED |
+| 109 | An empty range gives a valid statement saying there are no transactions (does not crash or hang). | NOT TESTED |
+| 110 | A large range (a month with many transactions): generation finishes, the PDF has multiple readable pages. | NOT TESTED |
+| 111 | Request twice quickly: only one is generated (the second says it is already in progress). Wait 48 hours (or set the expiry): the old link says it has expired and offers a new request. | NOT TESTED |
+| 112 | **Wrong-user protection (two phones, two accounts):** note the request id of account A's statement. As account B, try to open that statement (by replaying the link/id against the API). B must get "not found" and never a file. B's own statement never contains A's transactions. | NOT TESTED |
+| 113 | Download with airplane mode on, and with a dropped connection mid-download: a clear error and a working retry, not a corrupted or empty file. | NOT TESTED |
+
+**Limits worth knowing before you test:** a scheduled-airtime purchase uses the same record path but has not been separately exercised in this pass.
+
 ## 8. Release gate
 
 Production release is blocked until:
 
 - [ ] Section 7A (Notifications — full product verification) is completed on Android **and** iPhone
 
+- [ ] Section 7B (Airtime, Data, history, receipts and statements) is completed on Android **and** iPhone
 - [ ] Section 7.2 (support & push, REAL DEVICE / HUMAN VERIFICATION) is completed in full
 - [ ] Section 7.3 (LAUNCH OPERATIONS VERIFICATION) is completed in full
 

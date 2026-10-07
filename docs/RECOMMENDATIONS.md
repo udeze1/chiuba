@@ -361,6 +361,10 @@ that would need to be satisfied before it could be built.
 - **Expected benefit:** Matches the single most consistent safety pattern across every real competitor in this exact product category — meaningfully reduces "sent to the wrong meter/account" support cases.
 - **Dependencies:** Genuinely blocked on a real backend capability (a provider verification/lookup integration per bill category) that doesn't exist yet — not a frontend gap, and not something to fake with a client-side-only "spinner that always succeeds," which would be exactly the mock-like experience this review was asked to remove, not add.
 
+### R-041 — Push notifications (or email) to support staff for new tickets and customer replies
+
+**Priority:** Low. **Context:** the Notifications remaining-gap pass (R-5) gave staff an "awaiting staff" badge and "Waiting" tags on the ops dashboard, plus scheduled ops alerts (`support_ticket_awaiting_staff`, `support_queue_backlog`). A push to staff phones was considered and deliberately not built: the ops team works in the web dashboard, so it would only help staff who also have the customer app installed with push credentials, and it needs a change to the frozen 148-event Canonical Event Registry (two new events, like RT-07/RT-08, fanned out to active `admin_users`). **Benefit:** awareness when nobody has the dashboard tab open. **Dependencies:** a product decision that staff carry the app (or an email channel for staff), working push/email credentials, and approval to extend the registry.
+
 ---
 
 ## Implemented Recommendations

@@ -244,7 +244,7 @@ Section 7 covers the support flow. This section covers **every notification jour
 | 3 | Two accounts, one phone: log in as A, log out, log in as B. The token row moves to B and A's is inactive; A's later notifications are **not** pushed to this phone. | NOT TESTED |
 | 4 | One account, two phones (or a phone and a tablet): **both** receive the same push. | NOT TESTED |
 | 5 | Reinstall the app and sign in: a new/refreshed token is registered; the old token is no longer used (or fails harmlessly). | NOT TESTED |
-| 6 | Log out while the phone is **offline**, then reconnect and use a different account: confirm what the first account can still see on the lock screen (known gap: the old token stays active until the next registration or a failed send — see "Remaining gaps"). | NOT TESTED |
+| 6 | Log out while the phone is **offline**, then reconnect and use a different account: confirm what the first account can still see on the lock screen — fixed in code (R-4): the app releases the token with no session at its next start. Full procedure in 7A.7. | NOT TESTED |
 
 ### 7A.2 Delivery states (Android and iPhone, each; send one real notification, e.g. MM-04 "Transfer received" from a second account)
 | # | State | Expected | Result |
@@ -253,7 +253,7 @@ Section 7 covers the support flow. This section covers **every notification jour
 | 8 | App in background | System notification with title "CHiUBA" and the message; Android shows a heads-up banner (channel importance HIGH) and plays a sound; iPhone plays a sound. | NOT TESTED |
 | 9 | App swiped away (killed) | Notification still arrives. (Android Doze: also test after the phone has been idle ~30 min.) | NOT TESTED |
 | 10 | Quiet hours (9pm–7am WAT) | A Normal/High notification is held until 7am; a Critical one (e.g. PIN changed) arrives immediately. | NOT TESTED |
-| 11 | Notification text | Check what an amount/name looks like on the **lock screen**. Decide if that is acceptable (see "Remaining gaps": lock-screen content is a product decision). | NOT TESTED |
+| 11 | Notification text | Check what an amount/name looks like on the **lock screen**. Amounts are now removed from everything that leaves the app (R-1); the name/context stays. Full procedure in 7A.7. | NOT TESTED |
 | 12 | Badge count (iPhone) | Currently **not set** by the app — note the behaviour; not a pass/fail. | NOT TESTED |
 
 ### 7A.3 Tap behaviour — destination must be exact (Android and iPhone, each; background, killed, and locked)
@@ -302,6 +302,67 @@ Also:
 ### 7A.6 Wrong-user and privacy spot checks
 - [ ] Notification text contains no full account numbers, PINs, OTPs or card/BVN data (spot-check every notification type you receive).
 - [ ] Nothing you tap on one account ever shows another account's data.
+
+### 7A.7 Remaining-gap pass (R-1 … R-5) — what only a person with phones can verify
+
+The backend behaviour for each item below is covered by automated tests against the dev database (`lock-screen-privacy`, `push-receipts-and-money-health`, `push-token-release`, `support/staff-attention`). Those tests mock the provider and never touch a phone, so every row here is **NOT TESTED** until you do it on hardware. Real push needs the 7A preconditions (FCM / APNs credentials, `PUSH_MOCK_MODE=false`).
+
+**R-1 — lock-screen privacy (Android and iPhone, each; lock the phone, then send each notification)**
+| # | Check | Result |
+|---|---|---|
+| 38 | Receive money from a second account (MM-04). The lock screen reads like "*Name* just sent you a transfer…" — the sender's name is visible, **no ₦ amount anywhere**. The authenticated inbox entry still shows the amount. | NOT TESTED |
+| 39 | Repeat for: deposit (MM-01), withdrawal (MM-06), a group contribution (GS-05), a group payout (GS-11), a failed payment (MM-27). No amount on the lock screen for any. | NOT TESTED |
+| 40 | Expand / long-press the notification and open the notification shade on Android; on iPhone check Notification Centre (and a paired Watch if you have one). No amount in any view. | NOT TESTED |
+| 41 | iPhone: Settings → Notifications → CHiUBA → Show Previews. With "Never" the lock screen shows no text at all (OS behaviour) — note it; with "When Unlocked" the text stays hidden until Face ID. | NOT TESTED |
+| 42 | SMS (once Termii is live): a money notification delivered by SMS also shows no amount on the lock screen. | BLOCKED |
+| 43 | No notification shows the generic line "You have a new update on CHiUBA — open the app for the details." for an event that should have friendly wording. (That line is the safety net; seeing it means an event is missing its lock-screen copy — report which one.) | NOT TESTED |
+
+**R-2 — delivery truth (needs a real Expo push and ~15–20 minutes of patience)**
+
+What CHiUBA can now know: "accepted by Expo" → later **receipt ok** (Expo handed it to Apple/Google) or **receipt error** (e.g. the app was uninstalled → the token is switched off and the next channel is tried). What it cannot know: whether the phone showed it. **A receipt is not proof of display.**
+
+| # | Check | Result |
+|---|---|---|
+| 44 | Send a real notification; ~15–20 min later the row in `notification_push_receipts` is `ok` and the delivery shows `delivered`. Separately confirm the phone received it **at the time you sent it** (the receipt is only the backend's view). | NOT TESTED |
+| 45 | Phone in aeroplane mode when sent, then turned back on later: record whether the push still arrives (APNs/FCM hold it); the receipt is `ok` either way. | NOT TESTED |
+| 46 | Notifications switched off for CHiUBA in OS settings: the receipt may still say `ok` — confirm nothing displays and the inbox still has the item. This is the boundary between provider truth and device truth. | NOT TESTED |
+| 47 | Uninstall the app, send a notification, wait ~20 min: receipt `error` / `DeviceNotRegistered`, that token becomes inactive, and (High/Critical tier) an SMS follow-up is queued. | NOT TESTED |
+| 48 | The `notification_push_receipts` scheduled job (every 5 min) is running in the real environment (check the scheduler runs table). | NOT TESTED |
+
+**R-3 — failed money notifications reach ops**
+
+| # | Check | Result |
+|---|---|---|
+| 49 | Make a High-tier money notification undeliverable for one test user (no device token, no phone). Within a few minutes an open `money_notification_undelivered` alert appears on the ops dashboard's **System Health** page, once. A momentary push failure that later succeeds raises nothing. | NOT TESTED |
+| 50 | Cause 5+ such failures within an hour (e.g. real push credentials deliberately broken): one high-severity `money_notification_failure_spike` alert appears. Decide who is told and how fast — today it is the dashboard only (no page or SMS to a person). | NOT TESTED |
+| 51 | Jobs `money_notification_health` (15 min) and `support_staff_attention` (10 min) are running in the real environment. | NOT TESTED |
+
+**R-4 — offline logout and the old push token (two accounts, one phone; do it on Android AND iPhone)**
+
+| # | Check | Result |
+|---|---|---|
+| 52 | Account A signed in with push working. Turn on aeroplane mode and **log out**. Turn connectivity back on and open the app *without signing in*. In `device_tokens`, A's token for this phone becomes inactive within a few seconds (the app releases it with its stored secret — no session needed). | NOT TESTED |
+| 53 | Same as 52 but **do not reopen the app**; sign in as account B instead. B's registration takes the token over; a notification sent to A from another account does **not** appear on this phone, and B's do. | NOT TESTED |
+| 54 | While offline-logged-out, and before reopening the app, trigger a notification for A. Record whether it appears on the lock screen — this is the residual window (between an offline logout and the next app start with internet). The text carries no amount (R-1). | NOT TESTED |
+| 55 | "Switch account" on the Login screen (online): the token is released immediately; nothing for the previous account reaches the phone afterwards. | NOT TESTED |
+| 56 | Force the session to end (revoke it server-side or let it expire) while the app is open: the app signs out and the previous account stops receiving pushes on this phone. | NOT TESTED |
+| 57 | Reinstall the app and sign in again: it registers a fresh token; pushes arrive on the new install only. | NOT TESTED |
+| 58 | One account, phone + tablet: log out of the phone only — the tablet keeps receiving. | NOT TESTED |
+| 59 | Clear the app's storage, then sign in: registration works (no leftover state breaks it). | NOT TESTED |
+
+**R-5 — staff awareness of new support work (ops dashboard in a real browser; a customer phone creates the tickets)**
+
+| # | Check | Result |
+|---|---|---|
+| 60 | Customer creates a ticket from the phone. Within ~1 minute the ops dashboard shows a red count on **Tickets**, the browser tab title shows "(1) CHiUBA Ops", and the ticket list shows a **Waiting · new** tag and the yellow banner — from any dashboard page and in a background tab. | NOT TESTED |
+| 61 | Staff replies: the count and tag disappear. The customer replies again from the phone: the ticket returns with **Waiting · customer replied**. | NOT TESTED |
+| 62 | Leave a ticket unanswered 30+ minutes: an open `support_ticket_awaiting_staff` alert appears on System Health (once). With 10+ waiting tickets: one `support_queue_backlog` alert. | NOT TESTED |
+| 63 | Decide the real-world owner: who watches the dashboard, in what hours, and what happens overnight. The software now shows the work; it cannot make someone look. (Staff push/email is recorded as R-041 in `docs/RECOMMENDATIONS.md`.) | NOT TESTED |
+
+**Before any of the above can be run in a real environment**
+- [ ] Apply `supabase/migrations/20261007120000_push_receipts_and_token_release.sql` (creates `notification_push_receipts` with RLS on; adds `device_tokens.release_secret_hash`) to that environment — it has been applied to the dev project only. Mind the project's "untracked baseline" migration caveat.
+- [ ] Rebuild both dev clients (the app code for the token release changed).
+- [ ] Deploy the backend with the new scheduler jobs.
 
 ## 8. Release gate
 

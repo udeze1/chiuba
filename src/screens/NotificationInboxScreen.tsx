@@ -26,6 +26,7 @@ type DeepLink =
   | { screen: "TicketDetail"; params: { ticketId: string } }
   | { screen: "Activity"; params: { initialFilter?: string } }
   | { screen: "BvnNin" }
+  | { screen: "Security" }
   | null;
 
 type Notification = {
@@ -325,6 +326,9 @@ export function NotificationInboxScreen({
         break;
       case "BvnNin":
         navigation.navigate("BvnNin");
+        break;
+      case "Security":
+        navigation.navigate("Security");
         break;
     }
   };

@@ -34,6 +34,9 @@ export type PushSendPayload = {
   title:        string;
   body:         string;
   data?:        Record<string, unknown>;
+  // Expo delivery priority. "high" wakes a dozing Android phone promptly;
+  // used for Critical/High tier notifications.
+  priority?:    "default" | "high";
 };
 
 export type SMSSendPayload = {
@@ -94,6 +97,11 @@ export const notificationProviders = {
           title: payload.title,
           body: payload.body,
           data: payload.data ?? {},
+          // Without `sound` an iPhone shows the banner silently; `channelId`
+          // targets the "default" Android channel the app creates at startup.
+          sound: "default",
+          channelId: "default",
+          priority: payload.priority ?? "default",
         }),
       });
 

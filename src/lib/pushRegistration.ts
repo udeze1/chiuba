@@ -43,7 +43,8 @@ export async function registerForPushNotifications(): Promise<string | null> {
     if (Platform.OS === "android") {
       await Notifications.setNotificationChannelAsync("default", {
         name: "default",
-        importance: Notifications.AndroidImportance.DEFAULT,
+        // HIGH so a payment or security alert shows as a heads-up banner, not a silent tray entry.
+        importance: Notifications.AndroidImportance.HIGH,
       });
     }
 

@@ -122,8 +122,13 @@ async function dispatchOne(
     return "dispatched";
   }
 
-  const target = await fetchDeliveryTarget(context.userId, delivery.channel);
-  if (!target) {
+  // Push goes to every active device the user has registered (a person with
+  // a phone and a tablet, or a stale newest token, must not block the rest).
+  // Every other channel has a single target.
+  const targets = delivery.channel === "push"
+    ? await fetchPushTargets(context.userId)
+    : [await fetchDeliveryTarget(context.userId, delivery.channel)].filter((t): t is string => !!t);
+  if (targets.length === 0) {
     // No target means retrying the *same* channel is pointless, but
     // escalating to the *next* channel is still exactly the right move —
     // e.g. push has no device token on file, but sms still might land.
@@ -133,7 +138,13 @@ async function dispatchOne(
     );
   }
 
-  const sendResult = await sendViaChannel(delivery.channel, target, context.renderedCopy, delivery.notification_id);
+  // Every target is tried; the delivery counts as sent once any one accepts
+  // it, and is failed (then retried) only if all of them refuse.
+  let sendResult: { success: boolean; failedReason: string | null } = { success: false, failedReason: null };
+  for (const target of targets) {
+    const r = await sendViaChannel(delivery.channel, target, context.renderedCopy, delivery.notification_id, context.priority);
+    if (r.success || !sendResult.success) sendResult = r;
+  }
 
   if (sendResult.success) {
     await supabase
@@ -279,13 +290,15 @@ export async function sendViaChannel(
   channel: string,
   target: string,
   message: string,
-  notificationId: string
+  notificationId: string,
+  priority?: NotificationPriority
 ): Promise<{ success: boolean; failedReason: string | null }> {
   try {
     switch (channel) {
       case "push": {
         const result = await notificationProviders.sendPush({
           deviceToken: target, title: "CHiUBA", body: message,
+          priority: priority === "critical" || priority === "high" ? "high" : "default",
           // Tapping the push resolves this id through GET /notifications/:id/deep-link
           // (the same server-side resolver the inbox uses) — never a raw ticket id
           // or screen name in the payload.
@@ -311,6 +324,20 @@ export async function sendViaChannel(
   } catch (err) {
     return { success: false, failedReason: (err as Error).message };
   }
+}
+
+// All of the user's active device tokens, most recently seen first (capped so
+// a pile of stale tokens can't turn one notification into dozens of sends).
+const MAX_PUSH_DEVICES = 5;
+async function fetchPushTargets(userId: string): Promise<string[]> {
+  const { data } = await supabase
+    .from("device_tokens")
+    .select("token")
+    .eq("user_id", userId)
+    .eq("active", true)
+    .order("last_seen_at", { ascending: false })
+    .limit(MAX_PUSH_DEVICES);
+  return (data ?? []).map((r) => r.token as string);
 }
 
 // Resolves a delivery target (device token / phone / email) for the channel.

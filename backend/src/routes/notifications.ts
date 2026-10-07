@@ -28,10 +28,15 @@ import type { NotificationCategory } from "../lib/notificationTypes";
 
 const router = Router();
 
+// A malformed id would make Postgres throw "invalid input syntax for type uuid"
+// (a 500). Treat it exactly like an id that isn't yours: not found.
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const EMERGENCY_FUND_EVENT_IDS = new Set(["GS-19", "GS-20", "GS-21", "GS-22", "GS-23", "GS-24", "RL-05", "RL-06"]);
 const KYC_EVENT_IDS = new Set(["IG-01", "IG-02", "IG-03", "IG-04", "IG-06", "IG-07"]);
 
 type DeepLink =
+  | { screen: "Security" }
   | { screen: "GroupDashboard"; params: { groupId: string } }
   | { screen: "EmergencyFund"; params: { groupId: string } }
   | { screen: "TicketDetail"; params: { ticketId: string } }
@@ -39,7 +44,7 @@ type DeepLink =
   | { screen: "BvnNin" }
   | null;
 
-function resolveDeepLink(
+export function resolveDeepLink(
   canonicalEventId: string,
   aggregateType: string | null,
   aggregateId: string | null,
@@ -63,6 +68,12 @@ function resolveDeepLink(
 
   if (KYC_EVENT_IDS.has(canonicalEventId)) {
     return { screen: "BvnNin" };
+  }
+
+  // Security & Risk events (new device, PIN changed, account restricted, ...)
+  // land on the Security screen, where the user can review devices and PIN.
+  if (canonicalEventId.startsWith("SR-")) {
+    return { screen: "Security" };
   }
 
   return null;
@@ -160,6 +171,10 @@ router.get("/unread-count", async (req, res) => {
 // own notifications so a push payload id can never reveal someone else's target.
 router.get("/:id/deep-link", async (req, res) => {
   const { id } = req.params;
+  if (!UUID_REGEX.test(id)) {
+    res.status(404).json({ error: "Notification not found" });
+    return;
+  }
   try {
     const { data: n, error } = await supabase
       .from("notifications")
@@ -195,6 +210,10 @@ router.get("/:id/deep-link", async (req, res) => {
 // POST /notifications/:id/read — mark one notification read
 router.post("/:id/read", async (req, res) => {
   const { id } = req.params;
+  if (!UUID_REGEX.test(id)) {
+    res.status(404).json({ error: "Notification not found" });
+    return;
+  }
   try {
     const { data, error } = await supabase
       .from("notifications")
@@ -260,6 +279,13 @@ const ALL_CATEGORIES: NotificationCategory[] = [
 // already was.
 const MARKETING_CATEGORIES: NotificationCategory[] = ["promotions"];
 
+// Security alerts (new device, PIN changed, account frozen...) are how a user
+// finds out their account is being tampered with. Switching them off would
+// silently suppress Critical-tier notifications entirely (the Decision
+// Engine's preference gate), so this category is always on and can't be
+// toggled by the user.
+const ALWAYS_ON_CATEGORIES: NotificationCategory[] = ["security_alerts"];
+
 // GET /notifications/preferences — non-marketing categories default true
 // unless every gated channel has an explicit disabling override; marketing
 // categories default false unless every gated channel has an explicit
@@ -275,6 +301,7 @@ router.get("/preferences", async (req, res) => {
 
     const preferences = Object.fromEntries(
       ALL_CATEGORIES.map(category => {
+        if (ALWAYS_ON_CATEGORIES.includes(category)) return [category, true];
         const rowsForCategory = (data ?? []).filter(r => r.category === category);
         if (MARKETING_CATEGORIES.includes(category)) {
           const allGatedChannelsEnabled =
@@ -304,6 +331,10 @@ router.patch("/preferences", async (req, res) => {
   }
   if (typeof enabled !== "boolean") {
     res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+  if (ALWAYS_ON_CATEGORIES.includes(category as NotificationCategory)) {
+    res.status(400).json({ error: "Security alerts protect your account and can't be turned off." });
     return;
   }
 

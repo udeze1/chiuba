@@ -33,11 +33,12 @@ type NotifToggleProps = {
   subtitle?: string;
   value: boolean;
   saving: boolean;
+  locked?: boolean;
   onToggle: (val: boolean) => void;
   tokens: ThemeTokens;
 };
 
-function NotifToggle({ title, subtitle, value, saving, onToggle, tokens }: NotifToggleProps) {
+function NotifToggle({ title, subtitle, value, saving, locked, onToggle, tokens }: NotifToggleProps) {
   return (
     <View className="flex-row items-center py-4">
       <View className="flex-1">
@@ -52,6 +53,7 @@ function NotifToggle({ title, subtitle, value, saving, onToggle, tokens }: Notif
         <Switch
           value={value}
           onValueChange={onToggle}
+          disabled={locked}
           trackColor={{ false: tokens.disabled, true: tokens.primary }}
           thumbColor="#FFFFFF"
         />
@@ -211,8 +213,9 @@ export function NotificationsScreen({
           </Text>
           <NotifToggle
             title="Security Alerts"
-            subtitle="Suspicious activity, sign-ins, freezes"
+            subtitle="Always on — suspicious activity, sign-ins, freezes"
             value={preferences.security_alerts}
+            locked
             saving={savingCategory === "security_alerts"}
             onToggle={(v) => handleToggle("security_alerts", v)}
             tokens={tokens}

@@ -19,7 +19,9 @@ function formatNaira(value: number): string {
   return `NGN ${value.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 }
 
-async function buildPdf(params: {
+const STATUS_LABEL: Record<string, string> = { successful: "Successful", pending: "Pending", failed: "Failed", reversed: "Reversed" };
+
+export async function buildPdf(params: {
   accountNumber: string;
   fullName: string;
   address: string | null;
@@ -62,23 +64,33 @@ async function buildPdf(params: {
 
     doc.font("Helvetica").fontSize(8.5);
     for (const entry of params.entries) {
-      if (doc.y > 780) doc.addPage();
-      const y = doc.y;
       const isCredit = entry.entryType === "credit";
       const sign = entry.entryType === null ? "" : isCredit ? "+" : "-";
+      // Second line under the description: the status (when it is not a plain
+      // success) and the reference — so a failed, pending or reversed row can
+      // never be mistaken for a completed one, and every row is traceable.
+      const meta = [entry.status !== "successful" ? STATUS_LABEL[entry.status] : null, entry.reference ? `Ref ${entry.reference}` : null]
+        .filter(Boolean).join(" · ");
+      const descHeight = doc.heightOfString(entry.description, { width: 175 });
+      const metaHeight = meta ? doc.heightOfString(meta, { width: 175 }) : 0;
+      const rowHeight = Math.max(descHeight + metaHeight, doc.currentLineHeight()) + 8;
+      if (doc.y + rowHeight > 790) doc.addPage();
+      const y = doc.y;
       doc.fillColor("#1F2937").text(new Date(entry.createdAt).toLocaleDateString("en-NG"), colX.date, y, { width: 75 });
       doc.text(entry.description, colX.desc, y, { width: 175 });
-      doc.text(entry.category.replace("_", " "), colX.category, y, { width: 95 });
+      if (meta) doc.fillColor(entry.status === "successful" ? "#6B7280" : "#B45309").fontSize(7.5).text(meta, colX.desc, y + descHeight, { width: 175 }).fontSize(8.5);
+      doc.fillColor("#1F2937").text(entry.category.replace("_", " "), colX.category, y, { width: 95 });
       doc.fillColor(isCredit ? "#07B33B" : "#1F2937").text(`${sign}${formatNaira(entry.amount)}`, colX.amount, y, { width: 75 });
       doc.fillColor("#6B7280").text(entry.balanceAfter !== null ? formatNaira(entry.balanceAfter) : "-", colX.balance, y, { width: 75 });
-      doc.moveDown(0.6);
+      doc.x = 40;
+      doc.y = y + rowHeight;
     }
 
     doc.end();
   });
 }
 
-function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntries>>): Buffer {
+export function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntries>>): Buffer {
   const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
   const header = ["Date", "Description", "Category", "Status", "Reference", "Debit", "Credit", "Fee", "Balance After"].join(",");
   const rows = entries.map((e) => {

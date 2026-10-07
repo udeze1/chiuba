@@ -58,9 +58,28 @@ function describeEntry(rawDescription: string | null, transactionType: string | 
 }
 
 function counterpartyFor(transactionType: string | null, isCredit: boolean, txMetadata: Record<string, unknown> | null): string | null {
+  // Airtime/data: the recipient is the phone number the top-up went to.
+  if (transactionType === "airtime" || transactionType === "data") {
+    return typeof txMetadata?.phone === "string" ? txMetadata.phone : null;
+  }
   if (transactionType !== "transfer") return null;
   const value = isCredit ? txMetadata?.sender_account_number : txMetadata?.recipient_account_number;
   return typeof value === "string" ? value : null;
+}
+
+// A pending/failed attempt never reached the ledger, so there is no ledger
+// description to show. Rebuild the wording the purchase routes write from the
+// transaction's own metadata instead of a bare "Transaction".
+function describeAttempt(transactionType: string | null, amount: number, md: Record<string, unknown> | null): string {
+  if (typeof md?.description === "string") return md.description;
+  const phone = typeof md?.phone === "string" ? md.phone : null;
+  const network = typeof md?.network === "string" ? ` (${md.network})` : "";
+  if (transactionType === "airtime" && phone) return `Airtime ₦${amount} → ${phone}${network}`;
+  if (transactionType === "data" && phone) {
+    const plan = typeof md?.planName === "string" ? md.planName : "Data";
+    return `Data ${plan} → ${phone}${network}`;
+  }
+  return "Transaction";
 }
 
 export async function getAccountCreatedAt(accountId: string): Promise<string | null> {
@@ -77,6 +96,22 @@ export type FetchStatementParams = {
   status?: StatementStatus | "all";
 };
 
+// Reads EVERY row of a query, one page at a time. A statement is a financial
+// record: it must never be silently cut off at an arbitrary row count (the
+// earlier fixed limits dropped rows from busy accounts and long date ranges
+// without any sign to the customer). A stable (created_at, id) order keeps
+// pages from skipping or repeating rows that share a timestamp.
+const PAGE_SIZE = 1000;
+export async function readAllPages<T>(page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>): Promise<T[]> {
+  const rows: T[] = [];
+  for (let from = 0; ; from += PAGE_SIZE) {
+    const { data, error } = await page(from, from + PAGE_SIZE - 1);
+    if (error) throw new Error(`Statement read failed: ${error.message}`);
+    rows.push(...(data ?? []));
+    if (!data || data.length < PAGE_SIZE) return rows;
+  }
+}
+
 export async function fetchStatementEntries(params: FetchStatementParams): Promise<StatementEntry[]> {
   const { accountId, userId, startDate, endDate, category = "all", status = "all" } = params;
 
@@ -84,14 +119,15 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
 
   // ── Completed movements: sourced from the ledger (successful + reversed) ──
   if (status === "all" || status === "successful" || status === "reversed") {
-    const { data: ledgerRows } = await supabase
+    const ledgerRows = await readAllPages((from, to) => supabase
       .from("ledger_entries")
       .select("id, entry_type, amount, fee_amount, balance_after, description, created_at, transaction_id, reference_id, reference_type, metadata")
       .eq("account_id", accountId)
       .gte("created_at", startDate)
       .lt("created_at", endDate)
       .order("created_at", { ascending: false })
-      .limit(500);
+      .order("id", { ascending: false })
+      .range(from, to));
 
     // A reversal's own transaction_id points at nothing in `transactions` (it's
     // a freshly-minted id passed to creditAccount for the compensating entry
@@ -99,18 +135,28 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
     const lookupId = (r: { transaction_id: string; reference_id: string | null; reference_type: string | null }) =>
       r.reference_type === "reversal" && r.reference_id ? r.reference_id : r.transaction_id;
 
-    const txIds = [...new Set((ledgerRows ?? []).map(lookupId))];
-    const { data: txRows } = txIds.length
-      ? await supabase.from("transactions").select("id, transaction_type, reference, metadata").in("id", txIds)
-      : { data: [] as { id: string; transaction_type: string; reference: string | null; metadata: unknown }[] };
-    const txById = new Map((txRows ?? []).map((t) => [t.id, t]));
+    const txIds = [...new Set(ledgerRows.map(lookupId))];
+    // Chunked: hundreds of ids in one .in() would exceed the request URL limit.
+    type TxRow = { id: string; transaction_type: string; reference: string | null; status: string | null; metadata: unknown };
+    const txRows: TxRow[] = [];
+    for (let i = 0; i < txIds.length; i += 200) {
+      const { data, error } = await supabase.from("transactions").select("id, transaction_type, reference, status, metadata").in("id", txIds.slice(i, i + 200));
+      if (error) throw new Error(`Statement read failed: ${error.message}`);
+      txRows.push(...((data ?? []) as TxRow[]));
+    }
+    const txById = new Map(txRows.map((t) => [t.id, t]));
 
-    for (const row of ledgerRows ?? []) {
+    for (const row of ledgerRows) {
       const tx = txById.get(lookupId(row));
       const txMetadata = (tx?.metadata as Record<string, unknown> | null) ?? null;
       const transactionType = tx?.transaction_type ?? null;
       const isCredit = row.entry_type === "credit";
-      const entryStatus: StatementStatus = row.reference_type === "reversal" ? "reversed" : "successful";
+      // An airtime/data purchase whose provider call failed is debited and then
+      // reversed: the original debit line belongs to a purchase that did NOT
+      // happen, so it reads "Reversed" like its compensating credit, not
+      // "Successful". Scoped to airtime/data; other types are unchanged.
+      const purchaseWasReversed = (transactionType === "airtime" || transactionType === "data") && tx?.status === "reversed";
+      const entryStatus: StatementStatus = row.reference_type === "reversal" || purchaseWasReversed ? "reversed" : "successful";
       const entryCategory = classifyCategory(transactionType);
 
       if (category !== "all" && entryCategory !== category) continue;
@@ -142,7 +188,7 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
   // to anchor it to the recipient's account.
   if (status === "all" || status === "pending" || status === "failed") {
     const wantedStatuses = status === "all" ? ["pending", "processing", "failed"] : status === "pending" ? ["pending", "processing"] : ["failed"];
-    const { data: pendingRows } = await supabase
+    const pendingRows = await readAllPages((from, to) => supabase
       .from("transactions")
       .select("id, transaction_type, reference, status, total_amount, metadata, created_at")
       .eq("initiated_by", userId)
@@ -150,9 +196,10 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
       .gte("created_at", startDate)
       .lt("created_at", endDate)
       .order("created_at", { ascending: false })
-      .limit(200);
+      .order("id", { ascending: false })
+      .range(from, to));
 
-    for (const row of pendingRows ?? []) {
+    for (const row of pendingRows) {
       const entryCategory = classifyCategory(row.transaction_type);
       if (category !== "all" && entryCategory !== category) continue;
 
@@ -169,8 +216,8 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
         amount: row.total_amount,
         feeAmount: 0,
         balanceAfter: null,
-        description: (row.metadata as Record<string, unknown> | null)?.description as string ?? "Transaction",
-        counterparty: null,
+        description: describeAttempt(row.transaction_type, row.total_amount, row.metadata as Record<string, unknown> | null),
+        counterparty: entryCategory === "airtime_data" ? counterpartyFor(row.transaction_type, false, row.metadata as Record<string, unknown> | null) : null,
         channel: CHANNEL,
         createdAt: row.created_at ?? new Date().toISOString(),
       });

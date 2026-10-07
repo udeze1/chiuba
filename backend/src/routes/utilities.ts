@@ -17,6 +17,7 @@ import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { createScheduledPayment, cancelScheduledPayment } from "../lib/scheduledPayments";
+import { normalizeNigerianMobile } from "../lib/phoneNumber";
 import type { Response } from "express";
 
 const router = Router();
@@ -290,10 +291,15 @@ router.get("/recent-numbers", async (req, res) => {
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
 router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
-  const { phone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
+  const { phone: rawPhone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
-  if (!phone || !amount || !network) {
+  if (!rawPhone || !amount || !network) {
     res.status(400).json({ error: "phone, amount, and network are required" });
+    return;
+  }
+  const phone = normalizeNigerianMobile(rawPhone);
+  if (!phone) {
+    res.status(400).json({ error: "Enter a valid Nigerian mobile number (e.g. 08012345678)" });
     return;
   }
   if (typeof amount !== "number" || amount < 50 || amount > 50_000) {
@@ -462,10 +468,15 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
 router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
-  const { phone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
+  const { phone: rawPhone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
-  if (!phone || !planCode || !amount || !network) {
+  if (!rawPhone || !planCode || !amount || !network) {
     res.status(400).json({ error: "phone, planCode, amount, and network are required" });
+    return;
+  }
+  const phone = normalizeNigerianMobile(rawPhone);
+  if (!phone) {
+    res.status(400).json({ error: "Enter a valid Nigerian mobile number (e.g. 08012345678)" });
     return;
   }
   if (typeof amount !== "number" || amount < 100) {

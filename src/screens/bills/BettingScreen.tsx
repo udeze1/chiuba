@@ -77,7 +77,6 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         recipientLabel: "Account ID",
         recipientValue: accountId,
         amount,
-        cashbackEarned: 0,
         newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
         reference: result.reference,
       });
@@ -293,7 +292,6 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         onPay={handlePay}
         submitting={submitting}
         amount={amount}
-        cashback={0}
         balance={balance}
         details={[
           { label: "Bookmaker", value: selectedBookmaker.name },

@@ -129,7 +129,6 @@ export type RootStackParamList = {
     recipientLabel: string;
     recipientValue: string;
     amount: number;
-    cashbackEarned: number;
     newBalance: number;
     reference: string;
   };

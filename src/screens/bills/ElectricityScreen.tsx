@@ -85,7 +85,6 @@ export function ElectricityScreen({ navigation }: RootStackScreenProps<"Electric
         recipientLabel: "Meter Number",
         recipientValue: meterNumber,
         amount,
-        cashbackEarned: 0,
         newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
         reference: result.reference,
       });
@@ -298,7 +297,6 @@ export function ElectricityScreen({ navigation }: RootStackScreenProps<"Electric
         onPay={handlePay}
         submitting={submitting}
         amount={amount}
-        cashback={0}
         balance={balance}
         details={[
           { label: "Provider", value: selectedProvider.fullName },

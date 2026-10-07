@@ -21,7 +21,8 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "allowBackup": false
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS"]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -32,7 +33,8 @@
       "@react-native-community/datetimepicker",
       "expo-sharing",
       "expo-status-bar",
-      "expo-notifications"
+      "expo-notifications",
+      ["expo-contacts", { "contactsPermission": "CHiUBA uses your contacts only when you tap the contacts button, so you can pick who to send airtime or data to." }]
     ],
     "extra": {
       "eas": {

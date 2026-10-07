@@ -40,7 +40,6 @@ export function PaymentSuccessScreen({
     recipientLabel,
     recipientValue,
     amount,
-    cashbackEarned,
     newBalance,
     reference,
   } = route.params;
@@ -92,20 +91,13 @@ export function PaymentSuccessScreen({
           </Text>
 
           <View className="w-full rounded-2xl p-6 mt-8" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+            <DetailRow label="Service" value={serviceName} tokens={tokens} />
             <DetailRow label={recipientLabel} value={recipientValue} tokens={tokens} />
             <DetailRow
               label="Amount"
               value={`₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               tokens={tokens}
             />
-            {cashbackEarned > 0 && (
-              <DetailRow
-                label="Cashback Earned"
-                value={`+₦${cashbackEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
-                valueColor={tokens.primary}
-                tokens={tokens}
-              />
-            )}
             <DetailRow
               label="New Balance"
               value={`₦${newBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
@@ -143,11 +135,10 @@ export function PaymentSuccessScreen({
               iconBg: "#EAF9EF",
               iconColor: "#07B33B",
               fields: [
+                { label: "Service", value: serviceName },
                 { label: recipientLabel, value: recipientValue },
                 { label: "Amount", value: `₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}` },
-                ...(cashbackEarned > 0
-                  ? [{ label: "Cashback earned", value: `+₦${cashbackEarned.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`, valueColor: "#07B33B" }]
-                  : []),
+                { label: "Payment method", value: "CHiUBA Wallet" },
                 { label: "New balance", value: `₦${newBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}` },
               ],
               reference,

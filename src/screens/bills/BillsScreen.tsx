@@ -84,7 +84,6 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
         recipientLabel: "Customer Number",
         recipientValue: customerNumber,
         amount,
-        cashbackEarned: 0,
         newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
         reference: result.reference,
       });
@@ -292,7 +291,6 @@ export function BillsScreen({ navigation }: RootStackScreenProps<"Bills">) {
           onPay={handlePay}
           submitting={submitting}
           amount={amount}
-          cashback={0}
           balance={balance}
           details={[
             { label: "Category", value: selectedCategory.name },

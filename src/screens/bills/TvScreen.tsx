@@ -93,7 +93,6 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
         recipientLabel: "IUC Number",
         recipientValue: iucNumber,
         amount,
-        cashbackEarned: 0,
         newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
         reference: result.reference,
       });
@@ -314,7 +313,6 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
           onPay={handlePay}
           submitting={submitting}
           amount={amount}
-          cashback={0}
           balance={balance}
           details={[
             { label: "Provider", value: selectedProvider.name },

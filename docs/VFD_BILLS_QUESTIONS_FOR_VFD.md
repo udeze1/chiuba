@@ -1,5 +1,7 @@
 # Questions for VFD — Bills Payment (DEV sandbox)
 
+**Update 2026-10-08:** answered verbally on a VFD call. See `docs/VFD_BILLS_ANSWERS.md`. **Still open, not blocking implementation:** Q2 (exact plan `paymentItem`/`amount`), Q5 (a way to force `09` in DEV), Q8 (duplicate reference, in writing), Q9 (whether `108` after a timeout can mean the payment went through), Q11 (token field name in the `/pay` response). They are production-validation items.
+
 **Status:** DRAFT, not yet sent. Every question below comes from something we actually observed in DEV on 2026-10-03 (evidence: `docs/VFD_BILLS_DEV_CATALOG_EVIDENCE.md`) or from a gap in `docs/VFD_BILLS_API_REFERENCE.md`. Ready to paste into email or support chat.
 
 ---

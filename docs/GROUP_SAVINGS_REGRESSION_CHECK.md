@@ -56,14 +56,11 @@ See the section at the end of this file's companion report; code paths: `payoutE
   after cover, nothing is paid and nothing moves.
 * **Emergency Fund cover** applies only to members already marked `missed`, once per missed obligation, up to the fund's
   balance. A fund too small to cover moves what it has into the pool anyway; the payout stays held; it is not taken again.
-* **Notified:** the recipient and the leader (event `payout_pool_insufficient`, GS-13, critical), on EVERY daily run
-  while it stays blocked. Plus a once-only "taking longer than expected" (GS-38) to the recipient after 24 hours overdue.
+* **Notified:** the recipient and the leader (event `payout_pool_insufficient`, GS-13, critical), once per person per cycle (fixed 2026-10-25: it used to repeat on every daily run). Plus a once-only "taking longer than expected" (GS-38) to the recipient after 24 hours overdue.
   When it finally pays, `payout_completed` tells the recipient.
 * **Released automatically** for the FULL amount on the first run after the pool is complete (a late payment is accepted).
 
-Gaps (proposals awaiting approval): the GS-13 copy says "the rest of the group's been notified too" but other members
-are not; it repeats daily with no amount, shortfall or date; removing a defaulting member shrinks the pot (net x
-remaining members).
+Fixed 2026-10-25 (approved): the GS-13 copy no longer claims the group was told; the alert goes once per person per cycle and states the exact shortfall (after Emergency Fund cover). No payout date is given because release depends on members paying. Still open for a policy decision: removing a defaulting member shrinks the pot (net x remaining members).
 
 ## Not covered here
 

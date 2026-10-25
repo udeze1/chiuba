@@ -47,6 +47,7 @@ vi.mock("../../src/middleware/rateLimiter", () => ({ earlyAccessLimiter: (_q: an
 import groupRoutes from "../../src/routes/groups";
 import { executeGroupPayout, runAutomaticGroupPayouts } from "../../src/lib/payoutEngine";
 import { runMissedContributionDetection, computeCycleDueDate, computeGraceEndsAt, generateCycleSchedule } from "../../src/lib/groupCycles";
+import { emitEvent } from "../../src/lib/events";
 import { db, events, faults, resetAll, balanceOf, entriesFor, txById, eventsOfType } from "../helpers/fakeMoney";
 
 let server: Server; let base: string;
@@ -515,35 +516,75 @@ describe("a short pool at payout time", () => {
     expect(to("payout_pool_insufficient").sort()).toEqual(["u1", "u3"]);   // recipient u1, leader u3; u2 hears nothing
   });
 
-  it("the notification the recipient gets says the payout is on hold, but carries no amount, no shortfall and no date", async () => {
-    await twoOfThreePaid();
-    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+  async function renderedFor(uid: string) {
     const { mapEventToNotification } = await import("../../src/lib/notificationEventMapping");
     const { NOTIFICATION_TEMPLATES } = await import("../../src/lib/notificationTemplates");
-    const ev = eventsOfType("payout_pool_insufficient").find(e => e.aggregateId === "u1")!;
-    const mapped = await mapEventToNotification({ id: "e1", event_type: "payout_pool_insufficient", aggregate_id: ev.aggregateId, aggregate_type: "user", payload: ev.payload, amount: null } as never);
-    expect(mapped).toMatchObject({ userId: "u1", canonicalEventId: "GS-13" });
-    expect(Object.keys((mapped as any).templateVariables)).toEqual(["group_name"]);
-    expect(NOTIFICATION_TEMPLATES["GS-13"].copy).toMatch(/on hold until the pool is fully funded/);
-  });
+    const ev = eventsOfType("payout_pool_insufficient").find(e => e.aggregateId === uid)!;
+    const mapped = (await mapEventToNotification({ id: "e1", event_type: "payout_pool_insufficient", aggregate_id: ev.aggregateId, aggregate_type: "user", payload: ev.payload, amount: null } as never)) as any;
+    const vars = mapped.templateVariables as Record<string, string>;
+    const text = NOTIFICATION_TEMPLATES["GS-13"].copy.replace(/\{(\w+)\}/g, (_m: string, k: string) => vars[k]);
+    return { mapped, text, copy: NOTIFICATION_TEMPLATES["GS-13"] };
+  }
 
-  it("the copy says 'the rest of the group has been notified too' (the claim the next test checks against the code)", async () => {
-    const { NOTIFICATION_TEMPLATES } = await import("../../src/lib/notificationTemplates");
-    expect(NOTIFICATION_TEMPLATES["GS-13"].copy).toMatch(/rest of the group/);
-  });
-
-  it.fails("KNOWN GAP: every active member hears about the hold, as the notification copy says (today only the recipient and the leader do)", async () => {
+  it("the alert states the exact shortfall, does not claim the group was told, and promises no date", async () => {
     await twoOfThreePaid();
     await runAutomaticGroupPayouts({ groupIds: ["g1"] });
-    expect(new Set(to("payout_pool_insufficient"))).toEqual(new Set(["u1", "u2", "u3"]));
+    const { mapped, text, copy } = await renderedFor("u1");
+    expect(mapped).toMatchObject({ userId: "u1", canonicalEventId: "GS-13" });
+    expect(eventsOfType("payout_pool_insufficient").find(e => e.aggregateId === "u1")!.payload.shortfall).toBe(net);   // 2,910 needed - 1,940 held
+    expect(text).toContain("the pool is ₦970 short");
+    expect(text).toMatch(/on hold/);
+    expect(text).toMatch(/goes out automatically once the pool is fully funded/);
+    expect(copy.copy).not.toMatch(/rest of the group|group.s been notified/);          // the old, inaccurate sentence is gone
+    expect(text).not.toMatch(/\{|undefined|NaN/);
+    expect(Object.keys(mapped.templateVariables).sort()).toEqual(["group_name", "shortfall_note"].sort());
+    expect(copy.variables.sort()).toEqual(["group_name", "shortfall_note"].sort());
   });
 
-  it("it is retried on every daily run, and the recipient and leader are notified again each time", async () => {
+  it("the shortfall is measured AFTER Emergency Fund cover", async () => {
+    await twoOfThreePaid();
+    efAccount().balance = 100;
+    await runMissedContributionDetection({ groupIds: ["g1"] });
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(eventsOfType("payout_pool_insufficient").find(e => e.aggregateId === "u1")!.payload.shortfall).toBe(net - 100);
+  });
+
+  it("an event without a shortfall (older events) still renders a sensible message", async () => {
+    const { mapEventToNotification } = await import("../../src/lib/notificationEventMapping");
+    const mapped = (await mapEventToNotification({ id: "e2", event_type: "payout_pool_insufficient", aggregate_id: "u1", aggregate_type: "user", payload: { groupName: "G" }, amount: null } as never)) as any;
+    expect(mapped.templateVariables).toEqual({ group_name: "G", shortfall_note: "the pool is not fully funded yet" });
+  });
+
+  it("only the recipient and the leader are alerted, and only ONCE for this cycle however many daily runs happen", async () => {
+    await twoOfThreePaid();
+    for (let i = 0; i < 4; i++) await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(to("payout_pool_insufficient").sort()).toEqual(["u1", "u3"]);           // one each; u2 hears nothing
+    expect(payoutTxs()).toHaveLength(0);                                             // retried every run, still held, nothing paid
+  });
+
+  it("when the recipient is also the leader, they get one alert, not two", async () => {
+    await twoOfThreePaid(); setLeader("u1");
+    for (let i = 0; i < 2; i++) await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(to("payout_pool_insufficient")).toEqual(["u1"]);
+  });
+
+  it("an alert from a different cycle or group does not suppress this cycle's alert", async () => {
+    await twoOfThreePaid();
+    for (const payload of [{ groupId: "g1", cycle: 99 }, { groupId: "other", cycle: 1 }])
+      for (const uid of ["u1", "u3"]) await emitEvent({ eventType: "payout_pool_insufficient", aggregateId: uid, aggregateType: "user", payload, source: "groups" } as never);
+    const before = to("payout_pool_insufficient").length;
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(to("payout_pool_insufficient").length).toBe(before + 2);
+  });
+
+  it("the money rules are untouched by the alert logic: same amount, still all-or-nothing, released in full later", async () => {
     await twoOfThreePaid();
     for (let i = 0; i < 3; i++) await runAutomaticGroupPayouts({ groupIds: ["g1"] });
-    expect(to("payout_pool_insufficient").filter(u => u === "u1")).toHaveLength(3);
-    expect(to("payout_pool_insufficient").filter(u => u === "u3")).toHaveLength(3);
-    expect(payoutTxs()).toHaveLength(0);
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE);
+    await contrib("u3", "late");
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE + full);
+    expect(eventsOfType("payout_completed")).toHaveLength(1);
   });
 
   it("a separate 'taking longer than expected' notice goes to the recipient once, after the payout is a day overdue", async () => {

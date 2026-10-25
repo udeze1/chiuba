@@ -60,7 +60,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "GS-10": { copy: "Your payout request for {group_name} is in — ₦{amount}, on its way to being processed.", variables: ["group_name", "amount"] },
   "GS-11": { copy: "Your payout from {group_name} just landed — ₦{amount}. Thank you for seeing the cycle through.", variables: ["group_name", "amount"] },
   "GS-12": { copy: "Your {group_name} payout of ₦{amount} didn’t quite go through — we’re already retrying, and you’ll hear from us shortly.", variables: ["group_name", "amount"] },
-  "GS-13": { copy: "{group_name}’s payout is on hold until the pool is fully funded — we’ll let you know the moment it’s ready. The rest of the group’s been notified too.", variables: ["group_name"] },
+  "GS-13": { copy: "{group_name}’s payout is on hold: {shortfall_note}. It goes out automatically once the pool is fully funded — we’ll let you know the moment it’s ready.", variables: ["group_name", "shortfall_note"] },
   "GS-14": { copy: "{group_name} could use your attention — a few contributions have slipped. A quick check-in with the group could help.", variables: ["group_name"] },
   "GS-15": { copy: "{member_name} has left {group_name}. The group continues as planned.", variables: ["member_name", "group_name"] },
   "GS-16": { copy: "{group_name} has officially closed. Here’s a summary of everything the group achieved together.", variables: ["group_name"] },

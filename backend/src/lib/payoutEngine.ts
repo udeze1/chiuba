@@ -405,11 +405,21 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
       const blockRecipients = [recipientUserId, ...(leaderForBlock?.user_id && leaderForBlock.user_id !== recipientUserId ? [leaderForBlock.user_id] : [])];
       for (const uid of blockRecipients) {
+        // At most one alert per person per group cycle (this runs on every daily retry). Same dedup pattern as
+        // payout_delayed. The payout itself is released automatically and the recipient is told when it lands.
+        const { data: alreadyTold } = await supabase
+          .from("events")
+          .select("id")
+          .eq("event_type", "payout_pool_insufficient")
+          .eq("aggregate_id", uid)
+          .contains("payload", { groupId, cycle: currentCycle })
+          .maybeSingle();
+        if (alreadyTold) continue;
         await emitEvent({
           eventType: "payout_pool_insufficient",
           aggregateId: uid,
           aggregateType: "user",
-          payload: { groupId, groupName: group.name, cycle: currentCycle },
+          payload: { groupId, groupName: group.name, cycle: currentCycle, shortfall: payoutAmount - poolAccount.balance },
           initiatedBy: initiatedBy ?? undefined,
           source: "groups",
         }).catch(err => console.error("[EVENTS] payout_pool_insufficient failed:", (err as Error).message));

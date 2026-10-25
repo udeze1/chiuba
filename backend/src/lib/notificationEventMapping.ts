@@ -698,8 +698,18 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     // GS-13 — group pool insufficient, payout blocked. Emitted once per
     // recipient (recipient + leader, per the Canonical Registry) — aggregate_id
     // is already the correct recipient at each of those individual emits.
-    case "payout_pool_insufficient":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-13", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "payout_pool_insufficient": {
+      // The shortfall (payout amount minus what the pool holds after Emergency Fund cover) is exact at emit time. No
+      // payout date is given: release depends on members paying, so no date can be promised reliably.
+      const shortfall = Number(payload.shortfall);
+      return {
+        userId: event.aggregate_id, canonicalEventId: "GS-13",
+        templateVariables: {
+          group_name: String(payload.groupName ?? "your group"),
+          shortfall_note: Number.isFinite(shortfall) && shortfall > 0 ? `the pool is ₦${fmtAmount(shortfall)} short` : "the pool is not fully funded yet",
+        },
+      };
+    }
 
     // MM-23 — chargeback opened.
     case "chargeback_opened":

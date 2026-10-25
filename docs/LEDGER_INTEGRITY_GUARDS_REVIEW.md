@@ -1,0 +1,86 @@
+# Ledger integrity guards — review pack (D4 / D5)
+
+**Status: PROPOSED. Not applied to any database.** Prepared 2026-10-25 for founder review.
+Files: `supabase/proposed/20261026000000_ledger_integrity_guards.sql` (up) and `…down.sql` (rollback).
+They live outside `supabase/migrations/` on purpose, so no tool can apply them by accident.
+Tests: `backend/tests/transactions/ledger-guards.proposed.test.ts`, and the whole of
+`ledger-rpc.isolated.test.ts` re-run with `LEDGER_GUARDS=1`.
+
+## Why
+
+| Finding | Evidence |
+|---|---|
+| **D4a** The 9 money-movement functions accept fractional amounts. A 1.5 transfer turned ₦2,000 into ₦2,001 in isolation, because each side is rounded separately when assigned to the `bigint` columns. | Isolated test. Today the routes stop fractions only incidentally: the `transactions.total_amount` column is `bigint`, so the claim row's insert fails first. |
+| **D4b** `ledger_entries` accepts a directly inserted row with inconsistent balances. 15 such rows exist (the ₦777 fixtures of 2026-09-21). | Live read-only query; isolated test. |
+| **D4c** The same transaction can post the same entry type to the same account twice. 3 such groups exist (test data, 2026-08-05). | Live read-only query; isolated test. |
+| **D5** None of the core money tables (`accounts`, `ledger_entries`, `transactions`, `payment_references`, `transaction_attempts`, `settlement_batches`) is created by any tracked migration, and 9 constraints on them exist live but in no tracked migration. A database built from the migrations folder alone would not work. | Migration grep; catalog comparison. |
+
+## What the migration changes
+
+0. **Fingerprint check.** Aborts, changing nothing, unless all 9 functions match the live versions it was written
+   against (md5 of `pg_get_functiondef`). Run against the live catalog on 2026-10-25 (a read-only `DO` block):
+   passed. It also means the file cannot be applied twice, or over a function someone has since changed.
+2. **D5 constraint recorder.** `ADD CONSTRAINT` only if missing, for 9 constraints. **On the current database every
+   step is a no-op** (all 9 exist live).
+3. **D4a.** Each of the 9 functions gains one to three lines at the top: a whole, positive number of naira or an
+   exception (`22023`). Every original line is preserved (checked by the generator). Zero, negative, fractional and
+   `NULL` amounts are refused. For the contribution split, all three parts must be positive (the minimum
+   contribution is ₦500, so the Emergency Fund share is always at least ₦15).
+4. **D4b.** A `BEFORE INSERT` trigger on `ledger_entries`: the entry's arithmetic must hold (`after = before ± amount`)
+   and `balance_before` must equal the account's current balance. The money functions already satisfy this (they hold
+   a row lock and insert before they update the balance); all 32 isolated tests, including 200 randomized transfers,
+   pass with the trigger on.
+5. **D4c.** `UNIQUE (transaction_id, account_id, entry_type) WHERE created_at >= 2026-08-06`. Partial, because the
+   3 existing duplicate groups are test data from 2026-08-05 and ledger rows can never be changed or deleted.
+   There have been no duplicates since 2026-08-05.
+6. **Optional (4b).** `UNIQUE (provider, provider_reference)` on `payment_references` (0 duplicates among 193 rows).
+   Every route that inserts a payment reference ignores the insert's error, so a violation can only drop a duplicate
+   reference; it cannot fail a payment. Delete this section if you do not want it.
+
+## Impact
+
+- **No data is changed, deleted or re-validated.** Existing rows, including the 15 fixture rows and the duplicates, are untouched.
+- **Locks.** `CREATE TRIGGER` and `CREATE INDEX` take a short write lock on `ledger_entries` (19,044 rows, 11 MB:
+  milliseconds). On a much larger table, build the indexes with `CREATE INDEX CONCURRENTLY` outside a transaction.
+- **Behavior change.** Anything that today relies on silent rounding will start failing loudly. I found none in the
+  code: all 39 ledger call sites pass whole numbers (fees and rewards are `Math.round`ed, amounts come from `bigint`
+  columns), and no fractional values exist in the numeric debt tables. **One exception that is a separate problem:
+  inbound webhook amounts are not rounded** (see D8 in the report); those already fail today.
+- **Failure mode if something unexpected trips a guard:** the money movement is refused and rolled back whole
+  (no partial posting), the caller gets an error, and the transaction is left `pending`/`failed` as it would be for
+  any ledger failure. No balance changes.
+
+## Rollback and its limits
+
+`…down.sql` drops the trigger, both indexes and the helper, and restores the 9 original function bodies. The tests
+prove the 9 fingerprints return to exactly their pre-migration values and that data written while the guards were
+active is untouched. Limits:
+
+- The constraints recorded in step 2 are **not** dropped (they already existed live).
+- Rolling back **reopens** D4a/b/c; it does not undo anything the guards prevented.
+- Rolling back is itself a `CREATE OR REPLACE` of 9 financial functions: do it in a quiet window, and re-run the
+  isolated suite against the result.
+- If a function is changed after this migration is applied, the down file would overwrite that change; regenerate it first.
+
+## Known limits of the guards (honest)
+
+- The trigger cannot see the requested amount, only the stored one, so the function-level check (D4a) is what
+  stops fractions. The trigger catches inconsistent rows, not every possible bad row: a directly inserted entry that
+  is internally consistent and starts from the real balance is accepted, but the account balance would then disagree
+  with the ledger and reconciliation reports it (tested and recorded as `KNOWN LIMIT`).
+- The service-role key can still disable the guards (drop the trigger). They stop mistakes and bugs, not a
+  compromised key. Rotating that key remains a separate launch item.
+- Row-lock concurrency was not exercised (the test database is single-connection).
+
+## What this does NOT fix (D5)
+
+The missing base schema. The right fix is a baseline dump of the schema (`supabase db dump`), which needs `pg_dump`
+(Docker or a direct database connection); neither is available on this machine. Until then a production database
+cannot be created from the repository. This is an external-tooling dependency for the production-database task.
+
+## Decisions needed
+
+1. Approve adopting the migration (`git mv` into `supabase/migrations/`, apply to the dev database first, re-run the
+   isolated suite and a read-only reconciliation).
+2. Keep or drop the optional `payment_references` uniqueness.
+3. Approve the partial-index start date (2026-08-06).

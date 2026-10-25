@@ -20,6 +20,10 @@ import path from "node:path";
 // at which point switch them to plain `it`.
 
 const FIX = path.join(__dirname, "..", "fixtures", "ledger");
+const PROPOSED = path.join(__dirname, "..", "..", "..", "supabase", "proposed", "20261026000000_ledger_integrity_guards.sql");
+// LEDGER_GUARDS=1 re-runs this whole suite with the PROPOSED ledger-integrity migration applied, to prove it
+// breaks none of the existing money movements and closes the KNOWN GAP tests below.
+const GUARDED = process.env.LEDGER_GUARDS === "1";
 let db: PGlite;
 
 beforeAll(async () => {
@@ -28,6 +32,10 @@ beforeAll(async () => {
   await db.exec(fs.readFileSync(path.join(FIX, "live_rpcs.sql"), "utf8"));
   await db.exec(`CREATE TRIGGER trg_prevent_ledger_mutation BEFORE DELETE OR UPDATE ON ledger_entries
                  FOR EACH ROW EXECUTE FUNCTION prevent_ledger_mutation();`);
+  if (GUARDED) {
+    await db.exec(fs.readFileSync(path.join(FIX, "schema_extra.sql"), "utf8"));
+    await db.exec(fs.readFileSync(PROPOSED, "utf8"));
+  }
 }, 60_000);
 
 afterAll(async () => { await db?.close(); });
@@ -382,21 +390,23 @@ describe("voluntary Emergency Fund debt repayment", () => {
 async function refuses(fn: () => Promise<unknown>): Promise<boolean> {
   try { await fn(); return false; } catch { return true; }
 }
+// With LEDGER_GUARDS=1 these must PASS (the proposed migration closes them); without it they are expected failures.
+const gap = GUARDED ? it : it.fails;
 describe("KNOWN GAP (database layer, defence in depth; the routes currently prevent each of these)", () => {
-  it.fails("KNOWN GAP: a fractional amount is refused (today the functions round each side separately and create money)", async () => {
+  gap("KNOWN GAP: a fractional amount is refused (today the functions round each side separately and create money)", async () => {
     const a = await account(); const b = await account(); await fund(a, 1000);
     const t = await tx("transfer", 1);
     expect(await refuses(() => db.query(`SELECT * FROM process_wallet_transfer($1, $2, $3, $4::numeric)`, [a, b, t, "1.5"]))).toBe(true);
   });
 
-  it.fails("KNOWN GAP: the same transaction cannot post the same entry type to the same account twice", async () => {
+  gap("KNOWN GAP: the same transaction cannot post the same entry type to the same account twice", async () => {
     const a = await account(); await fund(a, 1000);
     const t = await tx("withdrawal", 10);
     await db.query(`SELECT * FROM process_ledger_debit($1, $2, 10)`, [a, t]);
     expect(await refuses(() => db.query(`SELECT * FROM process_ledger_debit($1, $2, 10)`, [a, t]))).toBe(true);
   });
 
-  it.fails("KNOWN GAP: a directly inserted ledger row whose balances do not follow from the account is refused", async () => {
+  gap("KNOWN GAP: a directly inserted ledger row whose balances do not follow from the account is refused", async () => {
     const a = await account(); const t = await tx("transfer", 777);
     expect(await refuses(() => db.query(
       `INSERT INTO ledger_entries (transaction_id, account_id, entry_type, amount, balance_before, balance_after, entry_hash, previous_hash)

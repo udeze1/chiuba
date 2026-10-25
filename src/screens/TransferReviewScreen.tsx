@@ -16,6 +16,7 @@ import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { generateIdempotencyKey } from "../lib/idempotency";
+import { describeTransferOutcome, type TransferResponse } from "../lib/transferOutcome";
 
 const cardShadow = {
   shadowColor: "#000",
@@ -56,7 +57,7 @@ export function TransferReviewScreen({
     setProcessing(true);
     try {
       const result = type === "chiuba"
-        ? await apiRequest<{ reference: string }>("/wallet/transfer", {
+        ? await apiRequest<TransferResponse>("/wallet/transfer", {
             method: "POST",
             body: {
               recipientAccountNumber: accountNumber,
@@ -65,7 +66,7 @@ export function TransferReviewScreen({
               idempotencyKey,
             },
           })
-        : await apiRequest<{ reference: string }>("/wallet/withdraw", {
+        : await apiRequest<TransferResponse>("/wallet/withdraw", {
             method: "POST",
             body: {
               bankCode,
@@ -76,11 +77,23 @@ export function TransferReviewScreen({
             },
           });
 
+      // Only a real success reaches the success screen. A transfer that is still processing, held for review,
+      // failed or reversed (including a replay of an earlier attempt) must say so, and a processing transfer must
+      // tell the customer not to try again.
+      const outcome = describeTransferOutcome(result);
+      if (outcome.kind === "pending") {
+        Alert.alert(outcome.title, outcome.message, [{ text: "OK", onPress: () => navigation.popToTop() }]);
+        return;
+      }
+      if (outcome.kind === "failed") {
+        Alert.alert("Transfer Not Completed", outcome.message);
+        return;
+      }
       navigation.replace("TransferSuccess", {
         type,
         accountName,
         amount,
-        reference: result.reference,
+        reference: result.reference ?? "",
       });
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't complete the transfer. Check your connection and try again.";

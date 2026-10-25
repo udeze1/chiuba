@@ -1,5 +1,7 @@
 import { createHash } from "crypto";
 import { supabase } from "./supabase";
+import { getChiubaOperatingAccount } from "./platformAccounts";
+import { isTpvType } from "./tpv";
 import { ingestSystemEvent } from "./systemIntelligence";
 
 // ── Layer 15 — Analytics & Intelligence Layer ─────────────────────────────────
@@ -133,13 +135,23 @@ export async function computeFinancialMetrics(date?: string): Promise<void> {
   const dateBucket = date ?? watDateBucket();
   const { dayStart, dayEnd } = watDayRange(dateBucket);
 
-  const { data: txs } = await supabase
-    .from("transactions")
-    .select("transaction_type, total_amount, status")
-    .gte("created_at", dayStart)
-    .lte("created_at", dayEnd);
+  // Page through the whole day. A single un-paged select returns at most 1,000
+  // rows (the project default), which silently under-counts a busy day.
+  const rows: { id: string; transaction_type: string; total_amount: number | null; status: string }[] = [];
+  for (let from = 0; ; from += 1000) {
+    const { data: page, error: pageErr } = await supabase
+      .from("transactions")
+      .select("id, transaction_type, total_amount, status")
+      .gte("created_at", dayStart)
+      .lte("created_at", dayEnd)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, from + 999);
+    if (pageErr) { console.error("[ANALYTICS] computeFinancialMetrics read failed:", pageErr.message); return; }
+    rows.push(...(page ?? []));
+    if (!page || page.length < 1000) break;
+  }
 
-  const rows         = txs ?? [];
   const successRows  = rows.filter(t => t.status === "success");
   const failedRows   = rows.filter(t => t.status === "failed");
   const reversedRows = rows.filter(t => t.status === "reversed");
@@ -153,17 +165,36 @@ export async function computeFinancialMetrics(date?: string): Promise<void> {
   const savingsContributions = roscaContributions;
   const utilityVolume        = sum(successRows, "airtime") + sum(successRows, "data") + sum(successRows, "bill");
   const transferVolume       = sum(successRows, "transfer");
-  // Real revenue = fee transactions (the fee engine shipped in the Transfers
-  // & Payments pass — withdrawal fees post as their own `fee`-type
-  // transaction). Found hardcoded to 0 here despite fees being live money;
-  // fee-reversal is a separate `fee_reversal` type and correctly excluded
-  // (a reversed fee isn't revenue).
-  const revenue               = sum(successRows, "fee");
-  const transactionVolume    = successRows.reduce((s, t) => s + (t.total_amount ?? 0), 0);
-  const transactionCount     = successRows.length;
-  const failedCount          = failedRows.length;
-  const reversedCount        = reversedRows.length;
-  const totalAttempted       = rows.length;
+  // Gross revenue = platform fees CHiUBA actually collected: the credits posted
+  // to the chiuba_operating ledger account for this day's successful `fee`
+  // transactions. A `fee` row with no operating-account credit (e.g. a
+  // synthetic/test row) is NOT revenue. Before, this summed the fee
+  // transactions' amounts without checking the ledger, which a dev-data check
+  // found overstated revenue (₦244,700 reported vs ₦4,700 in the ledger).
+  // Reversed fees are not netted out here (gross); fee_reversal rows stay excluded.
+  const operatingAccount = await getChiubaOperatingAccount();
+  if (!operatingAccount) { console.error("[ANALYTICS] computeFinancialMetrics: no active chiuba_operating account; revenue cannot be verified, skipping this run"); return; }
+  const feeTxIds = successRows.filter(t => t.transaction_type === "fee").map(t => t.id);
+  let revenue = 0;
+  for (let i = 0; i < feeTxIds.length; i += 200) {
+    const { data: credits, error: creditErr } = await supabase
+      .from("ledger_entries")
+      .select("amount")
+      .eq("account_id", operatingAccount.id)
+      .eq("entry_type", "credit")
+      .in("transaction_id", feeTxIds.slice(i, i + 200));
+    if (creditErr) { console.error("[ANALYTICS] computeFinancialMetrics revenue lookup failed:", creditErr.message); return; }
+    revenue += (credits ?? []).reduce((acc, c) => acc + Number(c.amount ?? 0), 0);
+  }
+  // Volume, counts and rates cover customer money movements only (tpv.ts). They
+  // used to include fee, refund, reversal, reward and Emergency Fund rows, which
+  // inflated the volume and flattered the success rate (fee rows always succeed).
+  const tpvSuccess           = successRows.filter(t => isTpvType(t.transaction_type));
+  const transactionVolume    = tpvSuccess.reduce((s, t) => s + (t.total_amount ?? 0), 0);
+  const transactionCount     = tpvSuccess.length;
+  const failedCount          = failedRows.filter(t => isTpvType(t.transaction_type)).length;
+  const reversedCount        = reversedRows.filter(t => isTpvType(t.transaction_type)).length;
+  const totalAttempted       = rows.filter(t => isTpvType(t.transaction_type)).length;
   const successRate          = totalAttempted > 0
     ? Math.round((transactionCount / totalAttempted) * 10000) / 10000
     : 1;

@@ -84,3 +84,41 @@ cannot be created from the repository. This is an external-tooling dependency fo
    isolated suite and a read-only reconciliation).
 2. Keep or drop the optional `payment_references` uniqueness.
 3. Approve the partial-index start date (2026-08-06).
+
+## Staging plan (nothing has been staged yet)
+
+No separate staging database exists: the only Supabase project is the dev one. The tests below prove the SQL on the
+live function definitions in an isolated Postgres; they do not replace trying it on a real database. Recommended order:
+
+1. Create a throwaway Supabase project (or restore a backup of dev into one). Do **not** use the dev project first.
+2. Run the Part 0 fingerprint check; it must pass (it already passes against dev as of 2026-10-25).
+3. Apply the migration. Re-run `backend/tests/transactions/ledger-guards.proposed.test.ts` and
+   `LEDGER_GUARDS=1 npx vitest run tests/transactions/ledger-rpc.isolated.test.ts`.
+4. Drive real traffic through every function on that project (deposit, transfer, withdrawal, fee, contribution,
+   payout with and without Emergency Fund debt, voluntary repayment) and run a full reconciliation.
+5. Apply the rollback, confirm the 9 function fingerprints equal the pre-migration values, re-run the reconciliation.
+6. Only then consider the dev project, and then production.
+
+## Production-schema reconstruction (blocks any production database, independent of this migration)
+
+`accounts`, `ledger_entries`, `transactions`, `payment_references`, `transaction_attempts` and `settlement_batches`
+are created by no tracked migration. A production database cannot be built from `supabase/migrations/`. The fix is a
+schema baseline taken from the live database (`supabase db dump --schema public`, or `pg_dump`), reviewed, and
+committed as the first migration, with the later migrations replayed on top. That needs `pg_dump` (Docker or a direct
+database connection), which this machine does not have. This migration's step 1 is written to be safe on either
+a baseline-built or an existing database, but it cannot create tables that do not exist.
+
+## Rollback risks (summary)
+
+* Rolling back rewrites 9 financial functions: do it in a quiet window and re-run the isolated suite on the result.
+* It reopens fractional amounts, duplicate postings and inconsistent direct inserts. It does not undo anything the
+  guards prevented.
+* If any of the 9 functions changes after the migration is applied, the down file would overwrite that change.
+* If a guard rejects a movement the code did not anticipate, that movement fails whole and is rolled back (no partial
+  posting, no balance change); the remedy is the rollback, and customers cannot move that money until it is applied.
+
+## Interaction with D2 and D8
+
+D8 keeps fractional amounts away from the ledger at the webhook, so the amount guard does not change any inbound
+behaviour. D2's reversal and fee postings use whole-naira amounts under keyed transaction ids, so the duplicate-posting
+index is consistent with them (a second posting for the same keyed transaction would be refused rather than posted).

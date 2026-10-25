@@ -45,6 +45,51 @@ import { getSuspenseAccount } from "../lib/platformAccounts";
 
 const router = Router();
 
+// ── Credit claims (D1, 2026-10-25) ─────────────────────────────────────────────
+// A provider can deliver the same webhook more than once, sometimes at nearly the same moment, and a delivery
+// can die half-way. Whoever credits a customer must therefore first WIN A CLAIM on the deposit transaction.
+// The claim is an atomic compare-and-set on transactions.updated_at (WHERE status = 'pending' AND updated_at =
+// the value just read): of any number of overlapping callers exactly one matches, the rest match zero rows.
+// A claim is a lease: while it is fresh (CLAIM_LEASE_MS) nobody else may take over, so a slow first attempt is
+// never credited twice; once it is stale the row can be taken over, which is how a crashed attempt is finished.
+// Whoever takes over still checks the ledger first, so money that already moved is never posted again.
+const CLAIM_LEASE_MS = 5 * 60 * 1000;
+
+type ClaimResult = "claimed" | "busy" | "resolved";
+
+async function claimDepositCredit(transactionId: string, opts: { recovery: boolean }): Promise<ClaimResult> {
+  const { data: row, error: readError } = await supabase
+    .from("transactions")
+    .select("status, created_at, updated_at")
+    .eq("id", transactionId)
+    .maybeSingle();
+  if (readError) throw new Error(`Could not read deposit ${transactionId} to claim it: ${readError.message}`);
+  if (!row || row.status !== "pending") return "resolved";
+
+  // A row nobody has touched since it was inserted has updated_at = created_at. Anything else has been claimed.
+  const untouched = row.updated_at === row.created_at;
+  const leaseExpired = Date.now() - new Date(row.updated_at as string).getTime() >= CLAIM_LEASE_MS;
+  // Recovery (finishing someone else's attempt) is only allowed once their lease has run out.
+  if (opts.recovery ? !leaseExpired : !untouched && !leaseExpired) return "busy";
+
+  const { data: won, error } = await supabase
+    .from("transactions")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", transactionId)
+    .eq("status", "pending")
+    .eq("updated_at", row.updated_at as string)
+    .select("id");
+  if (error) throw new Error(`Could not claim deposit ${transactionId}: ${error.message}`);
+  return won && won.length === 1 ? "claimed" : "busy";
+}
+
+// 409, not 200: another delivery holds the claim. A provider that retries on non-200 will come back, find the
+// deposit finished (alreadyProcessed) or, if the first attempt died, take it over after the lease.
+function respondInProgress(res: Response): void {
+  res.set("Retry-After", "60");
+  res.status(409).json({ received: true, matched: true, inProgress: true });
+}
+
 router.post("/:provider", async (req, res) => {
   const provider = getProviderByName(req.params.provider);
   if (!provider) {
@@ -214,6 +259,18 @@ router.post("/:provider", async (req, res) => {
       return;
     }
 
+    // Win the claim before looking at the ledger or posting anything: two overlapping deliveries can both see
+    // "pending, no ledger entry" and would otherwise both credit the customer.
+    const depositClaim = await claimDepositCredit(transaction.id, { recovery: false });
+    if (depositClaim === "resolved") {
+      res.status(200).json({ received: true, matched: true, alreadyProcessed: true });
+      return;
+    }
+    if (depositClaim === "busy") {
+      respondInProgress(res);
+      return;
+    }
+
     const { data: existingEntry } = await supabase
       .from("ledger_entries")
       .select("id")
@@ -335,6 +392,10 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
   const userId = account.owner_id;
   const transactionId = uuidv4();
   const reference = `DEP-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+  // Deterministic claim on the provider's own reference (same idea as the Suspense path's
+  // suspense-credit-<ref>): however many times, and however concurrently, the provider delivers this
+  // transfer, only one deposit row can ever exist for it.
+  const idempotencyKey = `inbound-credit-${provider.name}-${event.providerReference}`;
 
   // First-ever-transaction (MM-15) detection, checked before this one is recorded.
   const { count: priorTransactionCount } = await supabase
@@ -361,7 +422,7 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
   const isLargeDeposit = amount > 500_000 || (avgDeposit > 0 && amount > avgDeposit * 5);
 
   try {
-    await supabase.from("transactions").insert({
+    const txInsert = await insertIdempotentTransaction({
       id: transactionId,
       reference,
       transaction_type: "deposit",
@@ -369,8 +430,28 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
       total_amount: amount,
       currency: "NGN",
       initiated_by: userId,
+      idempotency_key: idempotencyKey,
       metadata: { account_id: account.id, source: "inbound_webhook", providerReference: event.providerReference },
     });
+
+    if (txInsert.isReplay) {
+      // This transfer already has a deposit row (an earlier or overlapping delivery created it). Never credit
+      // from here unless that attempt is finished or provably dead; see resumeInboundCredit.
+      await resumeInboundCredit(provider, event, res, {
+        transactionId: txInsert.transaction.transactionId, status: txInsert.transaction.status,
+        userId, accountId: account.id, amount,
+      });
+      return;
+    }
+
+    // We created the row, so we are the one delivery that may credit it: take the claim immediately, before
+    // the payment reference exists, so no other delivery can start crediting it in the meantime.
+    const ownClaim = await claimDepositCredit(transactionId, { recovery: false });
+    if (ownClaim !== "claimed") {
+      respondInProgress(res);
+      return;
+    }
+
     await supabase.from("payment_references").insert({
       transaction_id: transactionId,
       provider: provider.name,
@@ -387,65 +468,7 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
       referenceType: "deposit",
     });
 
-    await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
-    // Unprompted credit — no prior forecast exists to fulfill (CHiUBA never
-    // initiated this deposit), just record the real external inflow.
-    triggerLiquidityEvent({ eventType: "deposit_received", amount, referenceId: transactionId, referenceType: "transaction" });
-
-    // Compliance check AFTER the credit — see the function comment above for why.
-    const depositRule = await enforceRules(userId, "deposit", { amount });
-    if (!depositRule.allowed) {
-      console.warn(`[WEBHOOK] ${provider.name}: inbound credit ${transactionId} for user ${userId} flagged by enforceRules (${depositRule.reason}) — credited anyway, flagged for compliance review`);
-      await writeAuditLog({
-        action: "inbound_credit_compliance_flag",
-        userId,
-        entityId: transactionId,
-        entityType: "transaction",
-        metadata: { reason: depositRule.reason, decision: depositRule.decision, amount },
-      });
-    }
-
-    const depositEvent = await emitEvent({
-      eventType: "transfer_completed",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { transactionId, account_id: account.id, amount, type: "deposit", balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter, source: "inbound_webhook" },
-      amount,
-      transactionId,
-      initiatedBy: userId,
-      source: "webhook",
-    });
-
-    await Promise.all([
-      recordOutcome({ transactionId, eventId: depositEvent.id, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
-      emitSignal({ userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
-    ]);
-
-    if (isFirstTransaction) {
-      await emitEvent({
-        eventType: "first_transaction_completed",
-        aggregateId: userId,
-        aggregateType: "user",
-        payload: { transactionId, amount },
-        amount,
-        transactionId,
-        initiatedBy: userId,
-        source: "webhook",
-      }).catch(err => console.error("[EVENTS] first_transaction_completed failed:", (err as Error).message));
-    }
-    if (isLargeDeposit) {
-      await emitEvent({
-        eventType: "large_deposit_received",
-        aggregateId: userId,
-        aggregateType: "user",
-        payload: { transactionId, amount },
-        amount,
-        transactionId,
-        initiatedBy: userId,
-        source: "webhook",
-      }).catch(err => console.error("[EVENTS] large_deposit_received failed:", (err as Error).message));
-    }
-
+    await finishInboundCredit(provider, { userId, accountId: account.id, transactionId, amount, ledgerResult, isFirstTransaction, isLargeDeposit });
     res.status(200).json({ received: true, matched: true, resolved: "success", credited: true, inbound: true });
   } catch (err: unknown) {
     console.error(`[WEBHOOK] ${provider.name}: inbound credit processing error:`, (err as Error).message);
@@ -462,6 +485,130 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
     // will catch a transaction left pending here on its next run.
     res.status(200).json({ received: true, error: "processing_failed" });
   }
+}
+
+type InboundCreditContext = {
+  userId: string; accountId: string; transactionId: string; amount: number;
+  ledgerResult: { balanceBefore: number; balanceAfter: number };
+  isFirstTransaction: boolean; isLargeDeposit: boolean;
+};
+
+// Everything that follows a successful ledger credit for an inbound deposit. Shared by the delivery that created
+// the deposit and by a later delivery that finishes it, so both end in exactly the same state.
+async function finishInboundCredit(provider: PaymentProvider, c: InboundCreditContext): Promise<void> {
+  const { userId, accountId, transactionId, amount, ledgerResult } = c;
+  await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
+  // Unprompted credit — no prior forecast exists to fulfill (CHiUBA never
+  // initiated this deposit), just record the real external inflow.
+  triggerLiquidityEvent({ eventType: "deposit_received", amount, referenceId: transactionId, referenceType: "transaction" });
+
+  // Compliance check AFTER the credit — see the function comment above for why.
+  const depositRule = await enforceRules(userId, "deposit", { amount });
+  if (!depositRule.allowed) {
+    console.warn(`[WEBHOOK] ${provider.name}: inbound credit ${transactionId} for user ${userId} flagged by enforceRules (${depositRule.reason}) — credited anyway, flagged for compliance review`);
+    await writeAuditLog({
+      action: "inbound_credit_compliance_flag",
+      userId,
+      entityId: transactionId,
+      entityType: "transaction",
+      metadata: { reason: depositRule.reason, decision: depositRule.decision, amount },
+    });
+  }
+
+  const depositEvent = await emitEvent({
+    eventType: "transfer_completed",
+    aggregateId: userId,
+    aggregateType: "user",
+    payload: { transactionId, account_id: accountId, amount, type: "deposit", balanceBefore: ledgerResult.balanceBefore, balanceAfter: ledgerResult.balanceAfter, source: "inbound_webhook" },
+    amount,
+    transactionId,
+    initiatedBy: userId,
+    source: "webhook",
+  });
+
+  await Promise.all([
+    recordOutcome({ transactionId, eventId: depositEvent.id, operationType: "deposit", product: "daily_utilities", status: "success", amount }),
+    emitSignal({ userId, eventId: depositEvent.id, eventType: "transfer_completed", ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "stability", rawSignal: 0.3, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities", transactionId }),
+  ]);
+
+  if (c.isFirstTransaction) {
+    await emitEvent({
+      eventType: "first_transaction_completed",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { transactionId, amount },
+      amount,
+      transactionId,
+      initiatedBy: userId,
+      source: "webhook",
+    }).catch(err => console.error("[EVENTS] first_transaction_completed failed:", (err as Error).message));
+  }
+  if (c.isLargeDeposit) {
+    await emitEvent({
+      eventType: "large_deposit_received",
+      aggregateId: userId,
+      aggregateType: "user",
+      payload: { transactionId, amount },
+      amount,
+      transactionId,
+      initiatedBy: userId,
+      source: "webhook",
+    }).catch(err => console.error("[EVENTS] large_deposit_received failed:", (err as Error).message));
+  }
+}
+
+// A delivery for a transfer that already has a deposit row. Credits only if the earlier attempt is provably dead
+// (its claim lease ran out), never while it may still be running, and never if the money already moved.
+async function resumeInboundCredit(
+  provider: PaymentProvider,
+  event: WebhookEvent,
+  res: Response,
+  ctx: { transactionId: string; status: string; userId: string; accountId: string; amount: number },
+): Promise<void> {
+  if (ctx.status !== "pending") {
+    res.status(200).json({ received: true, matched: true, resolved: ctx.status, alreadyProcessed: true, inbound: true });
+    return;
+  }
+
+  const claim = await claimDepositCredit(ctx.transactionId, { recovery: true });
+  if (claim === "resolved") {
+    res.status(200).json({ received: true, matched: true, alreadyProcessed: true, inbound: true });
+    return;
+  }
+  if (claim === "busy") {
+    respondInProgress(res);
+    return;
+  }
+
+  // We hold the claim on a deposit an earlier attempt never finished. Complete whatever is missing.
+  const { data: existingRef } = await supabase.from("payment_references").select("id").eq("transaction_id", ctx.transactionId).limit(1).maybeSingle();
+  if (!existingRef) {
+    await supabase.from("payment_references").insert({
+      transaction_id: ctx.transactionId,
+      provider: provider.name,
+      provider_reference: event.providerReference,
+      status: "success",
+      response_payload: event.raw as Record<string, unknown>,
+    });
+  }
+
+  const { data: existingEntry } = await supabase.from("ledger_entries").select("id").eq("transaction_id", ctx.transactionId).limit(1).maybeSingle();
+  if (existingEntry) {
+    // The money already moved; only the status was never closed out.
+    await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", ctx.transactionId);
+    res.status(200).json({ received: true, matched: true, resolved: "success", alreadyCredited: true, inbound: true });
+    return;
+  }
+
+  const ledgerResult = await creditAccount({
+    accountId: ctx.accountId,
+    transactionId: ctx.transactionId,
+    amount: ctx.amount,
+    description: `Inbound transfer confirmed via ${provider.name} webhook`,
+    referenceType: "deposit",
+  });
+  await finishInboundCredit(provider, { userId: ctx.userId, accountId: ctx.accountId, transactionId: ctx.transactionId, amount: ctx.amount, ledgerResult, isFirstTransaction: false, isLargeDeposit: false });
+  res.status(200).json({ received: true, matched: true, resolved: "success", credited: true, inbound: true, recovered: true });
 }
 
 // ── Suspense staging for unresolvable inbound credits ──────────────────────

@@ -15,12 +15,20 @@ export const db = {
   transaction_attempts: [] as Row[], scheduled_payments: [] as Row[], operational_outcomes: [] as Row[],
 };
 export type Table = keyof typeof db;
+/** Failure injection: ledger operations that throw once, and a table update that fails (returns an error) on its Nth call. */
+export const faults = {
+  ledger: {} as Record<string, number>,                       // e.g. { split: 1 } => the next split throws once
+  failUpdate: null as null | { table: string; nth: number; seen: number },
+};
+export const resetFaults = () => { faults.ledger = {}; faults.failUpdate = null; };
+const ledgerFault = (op: string) => { if ((faults.ledger[op] ?? 0) > 0) { faults.ledger[op] -= 1; throw new Error(`injected ${op} failure`); } };
 export const events: Row[] = [];
 export const signals: Row[] = [];
 export const reserves = { locked: [] as string[], released: [] as Array<{ id: string; reason: string }> };
 export const liquidity: Row[] = [];
 
 export function resetAll() {
+  resetFaults();
   for (const k of Object.keys(db) as Table[]) db[k] = [];
   events.length = 0; signals.length = 0; reserves.locked = []; reserves.released = []; liquidity.length = 0;
   provider.reset();
@@ -30,13 +38,23 @@ const contains = (value: any, pattern: Record<string, unknown>) => !!value && Ob
 
 export function from(table: string) {
   const rows = (db as Record<string, Row[]>)[table] ?? ((db as Record<string, Row[]>)[table] = []);
-  let op: "select" | "insert" | "update" = "select";
+  let op: "select" | "insert" | "update" | "upsert" = "select";
+  let upsertOn: string[] = [];
+  let range: [number, number] | null = null;
   let payload: Row = {};
   const filters: Array<(r: Row) => boolean> = [];
   let head = false, wantRow = false, one: "single" | "maybe" | null = null, max = Infinity;
 
   const run = async () => {
     await sleep();
+    if ((op === "insert" || op === "upsert") && Array.isArray(payload)) {
+      for (const item of payload as Row[]) {
+        const existing = op === "upsert" ? rows.find(r => upsertOn.every(k => r[k] === item[k])) : undefined;
+        if (existing) Object.assign(existing, item);
+        else rows.push({ id: item.id ?? `${table}-${rows.length + 1}-${Math.random().toString(36).slice(2, 6)}`, ...item });
+      }
+      return { data: null, error: null, count: null };
+    }
     if (op === "insert") {
       if (table === "transactions" && payload.idempotency_key && rows.some(r => r.idempotency_key === payload.idempotency_key)) {
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "transactions_idempotency_key_key"' }, count: null };
@@ -46,7 +64,12 @@ export function from(table: string) {
       rows.push(row);
       return { data: wantRow ? row : null, error: null, count: null };
     }
-    const matched = rows.filter(r => filters.every(f => f(r))).slice(0, max);
+    let matched = rows.filter(r => filters.every(f => f(r))).slice(0, max);
+    if (range) matched = matched.slice(range[0], range[1] + 1);
+    if (op === "update" && faults.failUpdate && faults.failUpdate.table === table) {
+      faults.failUpdate.seen += 1;
+      if (faults.failUpdate.seen === faults.failUpdate.nth) return { data: null, error: { message: "injected update failure" }, count: null };
+    }
     if (op === "update") { matched.forEach(r => Object.assign(r, payload)); return { data: wantRow ? matched.map(r => ({ id: r.id })) : null, error: null, count: null }; }
     if (head) return { data: null, error: null, count: matched.length };
     if (one === "maybe") return matched.length > 1 ? { data: null, error: { code: "PGRST116", message: "multiple rows returned" }, count: null } : { data: matched[0] ?? null, error: null, count: null };
@@ -57,6 +80,8 @@ export function from(table: string) {
   const b: any = {
     select: (_c?: string, opts?: { head?: boolean }) => { if (opts?.head) head = true; if (op !== "select") wantRow = true; return b; },
     insert: (p: Row) => { op = "insert"; payload = p; return b; },
+    upsert: (p: Row, o?: { onConflict?: string }) => { op = "upsert"; payload = p; upsertOn = (o?.onConflict ?? "id").split(","); return b; },
+    range: (from: number, to: number) => { range = [from, to]; return b; },
     update: (p: Row) => { op = "update"; payload = p; return b; },
     eq: (c: string, v: unknown) => { filters.push(r => r[c] === v); return b; },
     neq: (c: string, v: unknown) => { filters.push(r => r[c] !== v); return b; },
@@ -89,6 +114,18 @@ export async function post(type: "debit" | "credit", p: { accountId: string; tra
   return { balanceBefore: before, balanceAfter: a.balance, entryId: `le-${db.ledger_entries.length}` };
 }
 export const fakeLedger = {
+  // one debit + two credits, all or nothing (like process_group_contribution_split)
+  creditAccountsSplit: async (p: any) => {
+    ledgerFault("split");
+    if (p.poolAmount + p.emergencyFundAmount !== p.totalAmount) throw new Error("Split amounts must sum to total");
+    const sender = acct(p.senderAccountId);
+    if (sender.balance < p.totalAmount) throw new Error("Insufficient funds");
+    const sb = sender.balance;
+    await post("debit", { accountId: p.senderAccountId, transactionId: p.transactionId, amount: p.totalAmount });
+    const pb = acct(p.poolAccountId).balance; await post("credit", { accountId: p.poolAccountId, transactionId: p.transactionId, amount: p.poolAmount });
+    const eb = acct(p.emergencyFundAccountId).balance; await post("credit", { accountId: p.emergencyFundAccountId, transactionId: p.transactionId, amount: p.emergencyFundAmount });
+    return { senderBalanceBefore: sb, senderBalanceAfter: sender.balance, poolBalanceBefore: pb, poolBalanceAfter: acct(p.poolAccountId).balance, emergencyFundBalanceBefore: eb, emergencyFundBalanceAfter: acct(p.emergencyFundAccountId).balance };
+  },
   creditAccount: (p: any) => post("credit", p),
   debitAccount: (p: any) => post("debit", p),
   chargePlatformFee: async (p: any) => {
@@ -97,6 +134,8 @@ export const fakeLedger = {
     return { payerBalanceBefore: 0, payerBalanceAfter: acct(p.payerAccountId).balance, operatingBalanceBefore: 0, operatingBalanceAfter: r.balanceAfter };
   },
   transferBetweenAccounts: async (p: any) => {
+    ledgerFault("transfer");
+    if (acct(p.senderAccountId).balance < p.amount) throw new Error("Insufficient funds");
     await post("debit", { accountId: p.senderAccountId, transactionId: p.transactionId, amount: p.amount });
     await post("credit", { accountId: p.recipientAccountId, transactionId: p.transactionId, amount: p.amount });
     return { senderBalanceBefore: 0, senderBalanceAfter: acct(p.senderAccountId).balance, recipientBalanceBefore: 0, recipientBalanceAfter: acct(p.recipientAccountId).balance };

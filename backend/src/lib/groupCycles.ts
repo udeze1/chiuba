@@ -11,6 +11,7 @@ import {
   OVERDUE_NUDGE_OFFSET_DAYS,
   isWithinGracePeriod,
   isSameCalendarDayOffset,
+  classifyContributionTiming,
 } from "./groupCalendar";
 
 // ── Group Savings — cycle schedule ────────────────────────────────────────────
@@ -43,7 +44,13 @@ const FREQUENCY_DAYS: Record<string, number> = {
 export function computeCycleDueDate(cycleStartedAt: Date, cycleNumber: number, frequency: string): Date {
   const due = new Date(cycleStartedAt);
   if (frequency === "monthly") {
+    // Same day of the month every cycle. A start on the 29th-31st lands on the LAST day of a shorter month instead
+    // of overflowing into the next one (Jan 31 + 1 month used to become Mar 3, skipping February entirely).
+    const day = due.getDate();
+    due.setDate(1);
     due.setMonth(due.getMonth() + cycleNumber);
+    const lastDayOfMonth = new Date(due.getFullYear(), due.getMonth() + 1, 0).getDate();
+    due.setDate(Math.min(day, lastDayOfMonth));
   } else {
     const days = FREQUENCY_DAYS[frequency] ?? FREQUENCY_DAYS.weekly;
     due.setDate(due.getDate() + days * cycleNumber);
@@ -209,7 +216,7 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
 
       const { data: cycleRow } = await supabase
         .from("group_cycles")
-        .select("id, grace_ends_at")
+        .select("id, grace_ends_at, due_date")
         .eq("group_id", group.id)
         .eq("cycle_number", currentCycle)
         .maybeSingle();
@@ -218,7 +225,7 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
 
       const { data: pendingRows } = await supabase
         .from("group_cycle_contributions")
-        .select("id, member_id, user_id")
+        .select("id, member_id, user_id, transaction_id")
         .eq("group_id", group.id)
         .eq("cycle_number", currentCycle)
         .eq("status", "pending");
@@ -226,6 +233,30 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
       let newlyMissedCount = 0;
 
       for (const row of pendingRows ?? []) {
+        // A 'pending' row that carries a transaction_id is not necessarily unpaid: the contribution route claims the
+        // row with its transaction BEFORE moving money and writes the paid status AFTER, so a failed write there leaves
+        // a PAID member showing 'pending'. Marking that member missed (and, after two cycles, removing them and
+        // charging the Emergency Fund) would punish someone who paid. So look at the claimed transaction first.
+        if (row.transaction_id) {
+          const { data: claimTx } = await supabase
+            .from("transactions")
+            .select("id, status, updated_at")
+            .eq("id", row.transaction_id)
+            .maybeSingle();
+          if (claimTx?.status === "success") {
+            // Money was taken: record it as paid instead of missed (the status the route would have written).
+            await supabase.from("group_cycle_contributions").update({
+              status: classifyContributionTiming({ dueDate: cycleRow.due_date ?? null, wasMissed: false, now: new Date(claimTx.updated_at as string) }),
+              paid_at: claimTx.updated_at, updated_at: now.toISOString(),
+            }).eq("id", row.id).eq("status", "pending");
+            continue;
+          }
+          if (claimTx && (claimTx.status === "pending" || claimTx.status === "processing")) continue; // payment in flight: not a miss
+          // failed, or the transaction is gone: nothing was taken. Release the stale claim, then treat it as unpaid.
+          await supabase.from("group_cycle_contributions").update({ transaction_id: null, updated_at: now.toISOString() })
+            .eq("id", row.id).eq("transaction_id", row.transaction_id);
+        }
+
         // Atomic claim: the WHERE status='pending' makes this conditional
         // UPDATE itself the authoritative concurrency guard -- only the
         // caller whose UPDATE actually affects a row (confirmed via the

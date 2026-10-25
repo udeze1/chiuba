@@ -28,6 +28,8 @@ import { runSupportStaffAttentionCheck, SUPPORT_ORG_ID } from "./supportAttentio
 import { processPushReceipts } from "./notificationQueue";
 import { processPendingEvents } from "./eventProcessor";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { alertOpsAdmins } from "./opsAlerts";
+import { shouldAlertJobFailure } from "./jobAlerting";
 import { runSecuritySetupReminders } from "./securitySetup";
 import { runDormantAccountReengagement } from "./reengagement";
 import { runAnniversaryTracking } from "./anniversaryTracking";
@@ -584,6 +586,14 @@ function withTimeout(fn: () => Promise<unknown>, ms: number, name: string): Prom
   return Promise.race([fn().then(normalizeResult), timeoutP]);
 }
 
+// Last time each job paged the admins, to throttle repeat failures (jobAlerting.ts).
+const lastJobFailureAlert = new Map<string, number>();
+function pageIfEssential(jobName: string, errors: string[]): void {
+  if (!shouldAlertJobFailure(jobName, Date.now(), lastJobFailureAlert)) return;
+  alertOpsAdmins("scheduled_job_failure_alert", { jobName, errors: errors.slice(0, 3) })
+    .catch(err => console.error("[OPS_ALERTS] scheduled_job_failure_alert failed:", (err as Error).message));
+}
+
 type ExecOutcome = { skipped: true } | { skipped: false; result: JobResult; durationMs: number };
 
 async function executeJob(job: JobDef): Promise<ExecOutcome> {
@@ -618,6 +628,7 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
         severity:     "high",
         metadata:     { jobName: job.name, errors: result.errors, durationMs },
       }).catch(err => console.error("[SYSTEM_INTELLIGENCE] scheduled_job_failed failed:", (err as Error).message));
+      pageIfEssential(job.name, result.errors);
     }
     await releaseLock(runId, result, durationMs);
     return { skipped: false, result, durationMs };
@@ -634,6 +645,7 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
       severity:     "high",
       metadata:     { jobName: job.name, errors: [msg], durationMs },
     }).catch(e => console.error("[SYSTEM_INTELLIGENCE] scheduled_job_failed failed:", (e as Error).message));
+    pageIfEssential(job.name, [msg]);
     await releaseLock(runId, result, durationMs);
     return { skipped: false, result, durationMs };
   }
@@ -746,23 +758,27 @@ export async function getSchedulerRuns(jobName?: string, limit = 20) {
 }
 
 export async function getSchedulerStatus() {
-  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-  const { data } = await supabase
-    .from("scheduler_runs")
-    .select("job_name, status, started_at, completed_at, duration_ms, errors, instance_id")
-    .gte("started_at", since)
-    .order("started_at", { ascending: false });
-
-  const latestByJob: Record<string, (NonNullable<typeof data>)[0] | null> = {};
-  for (const row of (data ?? [])) {
-    if (!latestByJob[row.job_name]) latestByJob[row.job_name] = row;
-  }
+  // One "latest run" lookup per job. The previous version read every run from the
+  // last 7 days in one un-paged query, which stops at 1,000 rows; the three
+  // every-minute jobs alone write ~4,300 runs a day, so daily and weekly jobs
+  // fell outside the page and looked as if they had never run.
+  const latestByJob: Record<string, unknown> = {};
+  await Promise.all(JOBS.map(async (j) => {
+    const { data } = await supabase
+      .from("scheduler_runs")
+      .select("job_name, status, started_at, completed_at, duration_ms, errors, instance_id")
+      .eq("job_name", j.name)
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    latestByJob[j.name] = data ?? null;
+  }));
 
   return JOBS.map(j => ({
     name:        j.name,
     schedule:    j.schedule,
     timezone:    j.timezone,
     description: j.description,
-    lastRun:     latestByJob[j.name] ?? null,
+    lastRun:     (latestByJob[j.name] ?? null) as { job_name: string; status: string; started_at: string; completed_at: string | null; duration_ms: number | null; errors: unknown; instance_id: string | null } | null,
   }));
 }

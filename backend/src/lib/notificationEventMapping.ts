@@ -722,6 +722,10 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "treasury_liquidity_critical":
       return { userId: event.aggregate_id, canonicalEventId: "RT-08", templateVariables: { health_status: String(payload.healthStatus ?? ""), liquidity_ratio: String(payload.liquidityRatio ?? "") } };
 
+    // RT-09 — an essential scheduled job failed. Same per-admin fan-out as RT-07/RT-08.
+    case "scheduled_job_failure_alert":
+      return { userId: event.aggregate_id, canonicalEventId: "RT-09", templateVariables: { job_name: String(payload.jobName ?? "") } };
+
     // AI-02 — AI Operational Layer V1, Phase 2. Fired only by
     // aiEscalation.ts, only for a validated finding whose own severity is
     // "critical" — same fan-out shape as RT-07/RT-08 above (aggregate_id is

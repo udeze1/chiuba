@@ -147,6 +147,9 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "RT-07": { copy: "Reconciliation run {run_id} found {critical_count} critical mismatch(es) — immediate investigation required.", variables: ["run_id", "critical_count"] },
   "RT-08": { copy: "Treasury liquidity is {health_status} (ratio {liquidity_ratio}) — immediate investigation required.", variables: ["health_status", "liquidity_ratio"] },
 
+  // RT-09 — essential scheduled job failed (Ops/Admin, plain and factual).
+  "RT-09": { copy: "Scheduled job {job_name} failed. Open Scheduled Jobs in the Operational Dashboard to investigate.", variables: ["job_name"] },
+
   // AI-02 — AI Operational Layer V1, Phase 2. Same Ops/Admin plain-copy
   // convention as RT-07/RT-08 above — the AI layer's own critical-severity
   // finding alert, never a consumer-facing message.
@@ -186,9 +189,9 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
 // all 4 Internal, added no template here; AI-01/AI-03, Internal, added no
 // template here; AI-02, non-Internal, added one template here).
 const TEMPLATE_COUNT = Object.keys(NOTIFICATION_TEMPLATES).length;
-if (TEMPLATE_COUNT !== 128) {
+if (TEMPLATE_COUNT !== 129) {
   throw new Error(
-    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 128 (148 events − 20 Internal). ` +
+    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 129 (149 events − 20 Internal). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

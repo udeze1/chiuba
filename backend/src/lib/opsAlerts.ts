@@ -44,7 +44,7 @@ import { emitEvent } from "./events";
 // "ai_finding_critical" added for AI Operational Layer V1, Phase 2 — the
 // AI layer's own critical-severity finding alert reuses this exact same
 // fan-out path, not a second one (see aiEscalation.ts).
-export type OpsAlertEventType = "reconciliation_critical_finding" | "treasury_liquidity_critical" | "ai_finding_critical";
+export type OpsAlertEventType = "reconciliation_critical_finding" | "treasury_liquidity_critical" | "ai_finding_critical" | "scheduled_job_failure_alert";
 
 export async function alertOpsAdmins(
   eventType: OpsAlertEventType,

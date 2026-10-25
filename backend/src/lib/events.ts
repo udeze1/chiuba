@@ -107,6 +107,9 @@ type EventType =
   // once per active admin_users row by opsAlerts.ts's alertOpsAdmins(),
   // mirroring broadcasts.ts's own per-recipient emitEvent() pattern exactly.
   | "reconciliation_critical_finding" | "treasury_liquidity_critical"
+  // RT-09: an essential scheduled job failed (jobAlerting.ts). The matching
+  // DB enum value is added by migration 20261009120000.
+  | "scheduled_job_failure_alert"
   // Historical — valid DB enum values, retained for existing records
   | "contribution_initiated" | "contribution_completed"
   | "payout_triggered"

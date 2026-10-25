@@ -1,0 +1,22 @@
+// When should a failed scheduled job page the on-call admins?
+//
+// Not every job: a failed marketing-reminder job can wait for the dashboard. A
+// failed money job cannot. And never repeatedly: a job that runs every minute
+// and keeps failing must page once per window, not once per minute.
+
+export const ESSENTIAL_JOBS: ReadonlySet<string> = new Set([
+  "ledger_invariants", "treasury_snapshot", "reconciliation_run", "group_automatic_payouts",
+  "stranded_transaction_recovery", "scheduled_payments", "settlement_batch_processing",
+  "event_processing", "group_missed_contribution_detection",
+]);
+
+export const JOB_ALERT_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+// Returns true (and records the time) when this failure should page.
+export function shouldAlertJobFailure(jobName: string, now: number, lastAlertAt: Map<string, number>): boolean {
+  if (!ESSENTIAL_JOBS.has(jobName)) return false;
+  const last = lastAlertAt.get(jobName);
+  if (last !== undefined && now - last < JOB_ALERT_WINDOW_MS) return false;
+  lastAlertAt.set(jobName, now);
+  return true;
+}

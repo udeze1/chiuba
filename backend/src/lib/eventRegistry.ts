@@ -219,6 +219,13 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   "RT-07": { id: "RT-07", name: "Reconciliation critical finding", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
   "RT-08": { id: "RT-08", name: "Treasury liquidity critical", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
 
+  // RT-09 — an essential scheduled job (ledger invariants, reconciliation,
+  // treasury snapshot, payouts, stranded-transaction recovery, ...) failed.
+  // RT-06 above is the Internal record of any job failure; this is the
+  // human-facing alert for the money-critical subset, throttled by
+  // jobAlerting.ts. Same Ops/Admin fan-out as RT-07/RT-08.
+  "RT-09": { id: "RT-09", name: "Essential scheduled job failed", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
+
   // AI-01/02/03 — AI Operational Layer V1, Phase 2 (architecture doc Section
   // 7). The AI layer's own lifecycle events, fired by aiEscalation.ts —
   // never by a domain orchestration module directly, same separation as
@@ -288,9 +295,9 @@ export function isInternalEvent(eventId: string): boolean {
 // existing "group_activated" (GS-03) event rather than adding a third —
 // see docs/MIGRATION_IMPLEMENTATION_PLAN.md Phase 6.
 const REGISTERED_COUNT = Object.keys(EVENT_REGISTRY).length;
-if (REGISTERED_COUNT !== 148) {
+if (REGISTERED_COUNT !== 149) {
   throw new Error(
-    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 148 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + RT-07/RT-08 + SR-20..23 + AI-01..03). ` +
+    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 149 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + RT-07/RT-08/RT-09 + SR-20..23 + AI-01..03). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

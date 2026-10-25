@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { apiRequest, ApiError } from "../lib/apiClient";
-import { Card, StatTile, Badge } from "../components/Card";
+import { Card, StatTile, Badge, DataStatusBanner } from "../components/Card";
+import { CommandCenter } from "../components/CommandCenter";
+import { fmtScore, healthTone, fraudTone, describeUnknown, describeAge, type HealthDataStatus } from "../lib/health";
 import {
   ResponsiveContainer, LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
 } from "recharts";
 
 type SystemMetrics = {
-  global_health_score: number;
-  ledger_integrity_score: number;
-  transaction_success_rate: number;
-  fraud_risk_score: number;
-  reconciliation_score: number;
-  infrastructure_health_score: number;
+  global_health_score: number | null;
+  ledger_integrity_score: number | null;
+  transaction_success_rate: number | null;
+  fraud_risk_score: number | null;
+  reconciliation_score: number | null;
+  infrastructure_health_score: number | null;
   active_alerts_count: number;
   last_updated_at: string;
 } | null;
@@ -59,6 +61,7 @@ export function OverviewPage() {
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
   const [metrics, setMetrics] = useState<SystemMetrics>(null);
+  const [dataStatus, setDataStatus] = useState<HealthDataStatus | null>(null);
   const [invariants, setInvariants] = useState<InvariantStatus>({});
   const [financialMetrics, setFinancialMetrics] = useState<FinancialMetricRow[]>([]);
   const [userMetrics, setUserMetrics] = useState<UserMetricRow[]>([]);
@@ -67,12 +70,14 @@ export function OverviewPage() {
   const [openAiFindings, setOpenAiFindings] = useState<AiFindingSummary[]>([]);
   const [error, setError] = useState<string | null>(null);
 
+  const stale = dataStatus ? dataStatus.stale || !dataStatus.hasSnapshot : false;
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const [metricsRes, invariantsRes, kpisRes, finRes, communityRes, usersRes, trustRes, aiFindingsRes] = await Promise.all([
-        apiRequest<{ metrics: SystemMetrics }>("/system/metrics"),
+        apiRequest<{ metrics: SystemMetrics; dataStatus?: HealthDataStatus }>("/system/metrics"),
         apiRequest<{ invariants: InvariantStatus }>("/analytics/invariants/status"),
         apiRequest<{ financialMetrics: FinancialMetricRow[]; userMetrics: UserMetricRow[]; recoveryRate: { failedUsers: number; recoveredUsers: number; recoveryRate: number } }>("/analytics/kpis?days=30"),
         apiRequest<{ intelligence: IntelligenceRow[] }>("/analytics/intelligence/financial"),
@@ -83,6 +88,7 @@ export function OverviewPage() {
       ]);
 
       setMetrics(metricsRes.metrics);
+      setDataStatus(metricsRes.dataStatus ?? null);
       setInvariants(invariantsRes.invariants ?? {});
       setFinancialMetrics([...(kpisRes.financialMetrics ?? [])].reverse());
       setUserMetrics([...(kpisRes.userMetrics ?? [])].reverse());
@@ -146,14 +152,17 @@ export function OverviewPage() {
         </div>
       )}
 
+      <div className="mb-6"><CommandCenter /></div>
+
       {/* System health strip */}
       <Card title="System Health">
+        <DataStatusBanner status={dataStatus ? { hasSnapshot: dataStatus.hasSnapshot, stale: dataStatus.stale, unknown: describeUnknown(dataStatus.unknownComponents) } : null} age={describeAge(dataStatus?.ageSeconds ?? null)} />
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
-          <StatTile label="Global Health" value={metrics ? `${Math.round(metrics.global_health_score)}` : "—"} tone="green" />
-          <StatTile label="Ledger Integrity" value={metrics ? `${Math.round(metrics.ledger_integrity_score)}` : "—"} />
-          <StatTile label="Tx Success Rate" value={metrics ? `${Math.round(metrics.transaction_success_rate)}%` : "—"} />
-          <StatTile label="Fraud Risk" value={metrics ? `${Math.round(metrics.fraud_risk_score)}` : "—"} />
-          <StatTile label="Reconciliation" value={metrics ? `${Math.round(metrics.reconciliation_score)}` : "—"} />
+          <StatTile label="Global Health" value={fmtScore(metrics?.global_health_score)} tone={healthTone(metrics?.global_health_score, stale)} />
+          <StatTile label="Ledger Integrity" value={fmtScore(metrics?.ledger_integrity_score)} tone={healthTone(metrics?.ledger_integrity_score, stale)} />
+          <StatTile label="Tx Success Rate" value={fmtScore(metrics?.transaction_success_rate, "%")} tone={healthTone(metrics?.transaction_success_rate, stale)} />
+          <StatTile label="Fraud Risk" value={fmtScore(metrics?.fraud_risk_score)} tone={fraudTone(metrics?.fraud_risk_score, stale)} />
+          <StatTile label="Reconciliation" value={fmtScore(metrics?.reconciliation_score)} tone={healthTone(metrics?.reconciliation_score, stale)} />
           <StatTile label="Active Alerts" value={metrics?.active_alerts_count ?? 0} tone={metrics && metrics.active_alerts_count > 0 ? "yellow" : "default"} />
         </div>
         <button

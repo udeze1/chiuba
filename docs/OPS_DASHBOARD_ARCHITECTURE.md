@@ -1,3 +1,5 @@
+> **Superseded in part (2026-10-09).** The dashboard now has Command Center, Money, Reconciliation & Treasury, Risk & KYC, People, Provider, Jobs, Audit, Approvals, MFA and Business sections. This document's plan and its note that only one endpoint uses `hasPermission` are out of date. The current state, decisions and open items are in `CHiUBA_OPERATIONAL_DASHBOARD_PRODUCTION_READINESS.md`.
+
 # CHiUBA Internal Operations Dashboard — Architecture
 
 **Status: draft, pending approval. No frontend code has been written for this yet.**

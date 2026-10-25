@@ -1,11 +1,13 @@
 import { API_BASE_URL } from "./apiConfig";
-import { getToken, getRefreshToken, updateToken, clearSession } from "./session";
+import { getToken, getRefreshToken, updateToken, saveSession, clearSession } from "./session";
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  data: Record<string, unknown>;
+  constructor(status: number, message: string, data: Record<string, unknown> = {}) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 
@@ -13,6 +15,8 @@ type RequestOptions = {
   method?: "GET" | "POST" | "PATCH" | "DELETE";
   body?: unknown;
   auth?: boolean; // defaults to true — set false for /auth/login
+  // The sign-in check handles "second factor required" itself; every other call is sent back to sign-in.
+  handleMfaRequired?: boolean;
 };
 
 async function rawRequest(path: string, options: RequestOptions, token?: string) {
@@ -29,7 +33,7 @@ async function rawRequest(path: string, options: RequestOptions, token?: string)
   const data = text ? JSON.parse(text) : {};
 
   if (!res.ok) {
-    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`);
+    throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data);
   }
   return data;
 }
@@ -61,15 +65,22 @@ export async function apiRequest<T = unknown>(path: string, options: RequestOpti
         method: "POST",
         body: { refreshToken },
         auth: false,
-      }).catch(() => null) as { token: string } | null;
+      }).catch(() => null) as { token: string; refreshToken?: string } | null;
 
       if (!refreshed) {
         clearSession();
         throw err;
       }
 
-      updateToken(refreshed.token);
+      // Supabase rotates the refresh token on every use; keep the new one, or the
+      // next refresh (about an hour later) fails and signs the admin out.
+      if (refreshed.refreshToken) saveSession(refreshed.token, refreshed.refreshToken);
+      else updateToken(refreshed.token);
       return (await rawRequest(path, options, refreshed.token)) as T;
+    }
+    if (options.handleMfaRequired !== false && err instanceof ApiError && err.status === 403 && err.data.mfaRequired) {
+      clearSession();
+      window.location.assign("/login");
     }
     throw err;
   }

@@ -2,11 +2,37 @@ import { useEffect } from "react";
 import { NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { useSupportAttention } from "../lib/useSupportAttention";
+import { usePermissions } from "../lib/usePermissions";
 
 const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: string }[] }[] = [
   {
     label: "Overview",
     items: [{ to: "/", label: "Overview", icon: "📊" }],
+  },
+  {
+    label: "Business",
+    items: [
+      { to: "/business", label: "Business Overview", icon: "📈" },
+      { to: "/business/groups", label: "Group Economics", icon: "🤝" },
+      { to: "/business/inputs", label: "Business Inputs", icon: "🧮" },
+    ],
+  },
+  {
+    label: "Money",
+    items: [
+      { to: "/money/transactions", label: "Transactions", icon: "💸" },
+      { to: "/money/suspense", label: "Suspense", icon: "⏳" },
+      { to: "/money/approvals", label: "Approvals", icon: "✅" },
+      { to: "/money/settlement", label: "Platform accounts", icon: "🏦" },
+      { to: "/reconciliation", label: "Reconciliation & Treasury", icon: "⚖️" },
+    ],
+  },
+  {
+    label: "Risk & People",
+    items: [
+      { to: "/risk/kyc", label: "Risk, Compliance & KYC", icon: "🛡️" },
+      { to: "/people", label: "People", icon: "🧑" },
+    ],
   },
   {
     label: "Groups",
@@ -26,6 +52,9 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
     label: "System",
     items: [
       { to: "/system/health", label: "System Health", icon: "🩺" },
+      { to: "/system/provider", label: "Payment Provider", icon: "🔌" },
+      { to: "/system/jobs", label: "Scheduled Jobs", icon: "⏱️" },
+      { to: "/system/audit", label: "Audit Trail", icon: "📜" },
       { to: "/system/operational-outcomes", label: "Operational Outcomes", icon: "🧾" },
       { to: "/system/maintenance", label: "Maintenance Mode", icon: "🚧" },
     ],
@@ -40,10 +69,25 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
 
 export function Layout() {
   const { logout } = useAuth();
+  const { me, can } = usePermissions();
+  const env = me?.environment;
+  const isDeveloperEdition = env?.edition === "developer";
+  const showDevTools = !!env?.developerTools && can("dev_tools");
   // New support work shows as a badge on Tickets and a count in the browser tab,
   // so staff notice it from any page (and from another tab).
   const attention = useSupportAttention();
   const awaiting = attention?.awaitingStaff ?? 0;
+
+  // Sign out after 30 minutes without any activity, so an unattended screen does
+  // not stay signed in to money-moving tools.
+  useEffect(() => {
+    const LIMIT_MS = 30 * 60 * 1000;
+    let timer = window.setTimeout(logout, LIMIT_MS);
+    const reset = () => { window.clearTimeout(timer); timer = window.setTimeout(logout, LIMIT_MS); };
+    const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart"];
+    events.forEach((e) => window.addEventListener(e, reset, { passive: true }));
+    return () => { window.clearTimeout(timer); events.forEach((e) => window.removeEventListener(e, reset)); };
+  }, [logout]);
 
   useEffect(() => {
     document.title = awaiting > 0 ? `(${awaiting}) CHiUBA Ops` : "CHiUBA Ops";
@@ -63,7 +107,10 @@ export function Layout() {
         </div>
 
         <nav className="flex-1 px-3 py-4 overflow-y-auto">
-          {NAV_SECTIONS.map((section) => (
+          {(showDevTools
+            ? [...NAV_SECTIONS, { label: "Developer", items: [{ to: "/dev-edition", label: "Developer Edition", icon: "🧪" }] }]
+            : NAV_SECTIONS
+          ).map((section) => (
             <div key={section.label} className="mb-5">
               <div className="px-3 text-xs font-bold uppercase tracking-wide text-gray-400 mb-1.5">
                 {section.label}
@@ -108,6 +155,16 @@ export function Layout() {
       </aside>
 
       <main className="flex-1 min-w-0 overflow-y-auto">
+        {env && (
+          <div
+            className={`px-6 py-1.5 text-xs font-bold ${isDeveloperEdition ? "bg-yellow-100 text-yellow-900" : "bg-gray-100 text-chiuba-text-secondary"}`}
+            data-testid="environment-strip"
+          >
+            {isDeveloperEdition ? "DEVELOPER EDITION · test data and test money only" : `Environment: ${env.edition}`}
+            {` · database ${env.databaseProject} · payments ${env.paymentProvider}`}
+            {me?.version ? ` · build ${me.version.slice(0, 7)}` : ""}
+          </div>
+        )}
         <Outlet />
       </main>
     </div>

@@ -1,18 +1,22 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
+import { MfaStep } from "../components/MfaStep";
+import { useEffect } from "react";
 
 export function LoginPage() {
-  const { login, loading, error } = useAuth();
+  const { login, loading, error, mfaPending, isAuthenticated } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+
+  // Second factor finished (or no second factor needed): go to the dashboard.
+  useEffect(() => { if (isAuthenticated) navigate("/", { replace: true }); }, [isAuthenticated, navigate]);
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
     try {
       await login(email, password);
-      navigate("/", { replace: true });
     } catch {
       // error is surfaced via useAuth().error
     }
@@ -29,6 +33,7 @@ export function LoginPage() {
           <p className="text-sm text-chiuba-text-secondary mt-1">Internal operations access only</p>
         </div>
 
+        {mfaPending ? <MfaStep /> : (
         <form
           onSubmit={handleSubmit}
           className="bg-white rounded-2xl border border-chiuba-green-border p-6 shadow-sm"
@@ -70,6 +75,7 @@ export function LoginPage() {
             {loading ? "Signing in…" : "Sign in"}
           </button>
         </form>
+        )}
       </div>
     </div>
   );

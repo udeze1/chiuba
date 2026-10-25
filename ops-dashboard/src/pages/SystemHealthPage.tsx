@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
 import { apiRequest, ApiError } from "../lib/apiClient";
-import { Card, StatTile, Badge } from "../components/Card";
+import { Card, StatTile, Badge, DataStatusBanner } from "../components/Card";
+import { fmtScore, healthTone, fraudTone, describeUnknown, describeAge, type HealthDataStatus } from "../lib/health";
 
 type SystemMetrics = {
-  global_health_score: number;
-  fraud_risk_score: number;
-  ledger_integrity_score: number;
-  reconciliation_score: number;
-  transaction_success_rate: number;
-  infrastructure_health_score: number;
+  global_health_score: number | null;
+  fraud_risk_score: number | null;
+  ledger_integrity_score: number | null;
+  reconciliation_score: number | null;
+  transaction_success_rate: number | null;
+  infrastructure_health_score: number | null;
   active_alerts_count: number;
   last_updated_at: string;
 };
@@ -47,7 +48,6 @@ const SEVERITY_TONE: Record<string, "green" | "yellow" | "red" | "gray"> = {
   critical: "red",
 };
 
-const HEALTH_TONE = (score: number): "green" | "yellow" | "red" => (score >= 90 ? "green" : score >= 70 ? "yellow" : "red");
 
 function ResolveClusterModal({ cluster, onClose, onResolved }: { cluster: RiskCluster; onClose: () => void; onResolved: () => void }) {
   const [note, setNote] = useState("");
@@ -107,6 +107,7 @@ function ResolveClusterModal({ cluster, onClose, onResolved }: { cluster: RiskCl
 
 export function SystemHealthPage() {
   const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
+  const [dataStatus, setDataStatus] = useState<HealthDataStatus | null>(null);
   const [events, setEvents] = useState<SystemEvent[]>([]);
   const [clusters, setClusters] = useState<RiskCluster[]>([]);
   const [loading, setLoading] = useState(true);
@@ -128,11 +129,12 @@ export function SystemHealthPage() {
       if (clusterStatus) clusterParams.set("status", clusterStatus);
 
       const [metricsRes, eventsRes, clustersRes] = await Promise.all([
-        apiRequest<{ metrics: SystemMetrics }>("/system/metrics"),
+        apiRequest<{ metrics: SystemMetrics; dataStatus?: HealthDataStatus }>("/system/metrics"),
         apiRequest<{ events: SystemEvent[] }>(`/system/events?${eventParams.toString()}`),
         apiRequest<{ clusters: RiskCluster[] }>(`/system/risk-clusters?${clusterParams.toString()}`),
       ]);
       setMetrics(metricsRes.metrics);
+      setDataStatus(metricsRes.dataStatus ?? null);
       setEvents(eventsRes.events);
       setClusters(clustersRes.clusters);
     } catch (err) {
@@ -196,14 +198,15 @@ export function SystemHealthPage() {
 
       {error && <div className="mb-4 rounded-xl bg-chiuba-red-light border border-red-200 px-4 py-3 text-sm text-chiuba-red">{error}</div>}
 
+      <DataStatusBanner status={dataStatus ? { hasSnapshot: dataStatus.hasSnapshot, stale: dataStatus.stale, unknown: describeUnknown(dataStatus.unknownComponents) } : null} age={describeAge(dataStatus?.ageSeconds ?? null)} />
       {metrics && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
-          <StatTile label="Global Health" value={`${metrics.global_health_score}`} tone={HEALTH_TONE(metrics.global_health_score)} />
-          <StatTile label="Fraud Risk" value={`${metrics.fraud_risk_score}`} tone={metrics.fraud_risk_score <= 10 ? "green" : metrics.fraud_risk_score <= 30 ? "yellow" : "red"} />
-          <StatTile label="Ledger Integrity" value={`${metrics.ledger_integrity_score}`} tone={HEALTH_TONE(metrics.ledger_integrity_score)} />
-          <StatTile label="Reconciliation" value={`${metrics.reconciliation_score}`} tone={HEALTH_TONE(metrics.reconciliation_score)} />
-          <StatTile label="Tx Success Rate" value={`${metrics.transaction_success_rate}%`} tone={HEALTH_TONE(metrics.transaction_success_rate)} />
-          <StatTile label="Infrastructure" value={`${metrics.infrastructure_health_score}`} tone={HEALTH_TONE(metrics.infrastructure_health_score)} />
+          <StatTile label="Global Health" value={fmtScore(metrics.global_health_score)} tone={healthTone(metrics.global_health_score, dataStatus?.stale)} />
+          <StatTile label="Fraud Risk" value={fmtScore(metrics.fraud_risk_score)} tone={fraudTone(metrics.fraud_risk_score, dataStatus?.stale)} />
+          <StatTile label="Ledger Integrity" value={fmtScore(metrics.ledger_integrity_score)} tone={healthTone(metrics.ledger_integrity_score, dataStatus?.stale)} />
+          <StatTile label="Reconciliation" value={fmtScore(metrics.reconciliation_score)} tone={healthTone(metrics.reconciliation_score, dataStatus?.stale)} />
+          <StatTile label="Tx Success Rate" value={fmtScore(metrics.transaction_success_rate, "%")} tone={healthTone(metrics.transaction_success_rate, dataStatus?.stale)} />
+          <StatTile label="Infrastructure" value={fmtScore(metrics.infrastructure_health_score)} tone={healthTone(metrics.infrastructure_health_score, dataStatus?.stale)} />
           <StatTile label="Active Alerts" value={metrics.active_alerts_count} tone={metrics.active_alerts_count === 0 ? "green" : "red"} />
           <StatTile label="Last Updated" value={new Date(metrics.last_updated_at).toLocaleTimeString()} hint={new Date(metrics.last_updated_at).toLocaleDateString()} />
         </div>

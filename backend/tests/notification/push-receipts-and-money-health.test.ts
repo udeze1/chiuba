@@ -33,6 +33,12 @@ async function sendMoneyPush(label: string, tokens: string[]) {
   await drainUntilProcessed(r.deliveryIds[0]);
   vi.useRealTimers();
   push.mockRestore();
+  // Production only polls a receipt once it is at least 15 minutes old (RECEIPT_MIN_AGE_MS).
+  // These tests poll with a minimum age of 0, which compares the database's created_at with this
+  // machine's clock. The database clock runs a second or more ahead, so a receipt created a
+  // moment ago looked like it was in the future and was skipped, depending on how fast the test
+  // ran. Model "old enough to poll" explicitly instead of racing two clocks.
+  await db.from("notification_push_receipts").update({ created_at: new Date(Date.now() - 60_000).toISOString() }).eq("delivery_id", r.deliveryIds[0]);
   return { user, notificationId: r.notificationId, deliveryId: r.deliveryIds[0] };
 }
 

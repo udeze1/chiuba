@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { readAll, chunk } from "./pagedRead";
 
 // ── Layer 17 — Support Intelligence ────────────────────────────────────────────
 //
@@ -237,31 +238,41 @@ export async function runSLABreachDetection(): Promise<{
   const errors: string[] = [];
   let newlyBreached = 0;
 
-  const { data: openTickets } = await supabase
-    .from("support_tickets")
-    .select("id, user_id, priority, status, created_at")
-    .eq("org_id", ORG_ID)
-    .in("status", ["open", "in_progress"]);
+  // Every open ticket, a page at a time (a bare select stops at 1,000 rows).
+  const openTickets = await readAll<{ id: string; user_id: string; priority: string | null; status: string; created_at: string | null }>((from, to) =>
+    supabase.from("support_tickets").select("id, user_id, priority, status, created_at")
+      .eq("org_id", ORG_ID).in("status", ["open", "in_progress"]).order("id").range(from, to));
 
-  const firstReplies = await loadFirstAgentReplies((openTickets ?? []).map(t => t.id));
+  const firstReplies = await loadFirstAgentReplies(openTickets.map(t => t.id));
 
-  for (const ticket of openTickets ?? []) {
+  // Work out which tickets are breached without touching the database (the first
+  // replies are already loaded), then look up "already flagged" for all of them at once.
+  // This used to be one events query per breached ticket on every 15-minute run, which on
+  // a few hundred open tickets took minutes.
+  const breached: { ticket: (typeof openTickets)[number]; sla: SLAStatus }[] = [];
+  for (const ticket of openTickets) {
     try {
       const sla = await computeTicketSLA({
         ticketId: ticket.id, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at!,
         firstAgentReplyAt: firstReplies.get(ticket.id) ?? null,
       });
-      if (sla.slaStatus !== "breached") continue;
+      if (sla.slaStatus === "breached") breached.push({ ticket, sla });
+    } catch (err) {
+      errors.push(`${ticket.id}: ${(err as Error).message}`);
+    }
+  }
 
-      const { data: existing } = await supabase
-        .from("events")
-        .select("id")
-        .eq("event_type", "support_ticket_sla_breached")
-        .eq("aggregate_id", ticket.user_id)
-        .contains("payload", { ticketId: ticket.id })
-        .maybeSingle();
+  const alreadyFlagged = new Set<string>();
+  for (const userIds of chunk([...new Set(breached.map((b) => b.ticket.user_id))], 100)) {
+    const flagged = await readAll<{ payload: { ticketId?: string } | null }>((from, to) =>
+      supabase.from("events").select("payload")
+        .eq("event_type", "support_ticket_sla_breached").in("aggregate_id", userIds).order("id").range(from, to));
+    for (const e of flagged) if (e.payload?.ticketId) alreadyFlagged.add(e.payload.ticketId);
+  }
 
-      if (existing) continue; // already flagged, don't re-alert every run
+  for (const { ticket, sla } of breached) {
+    try {
+      if (alreadyFlagged.has(ticket.id)) continue; // already flagged, don't re-alert every run
 
       await emitEvent({
         eventType: "support_ticket_sla_breached",
@@ -278,7 +289,7 @@ export async function runSLABreachDetection(): Promise<{
 
       // SC-09 — user-facing nudge, added alongside the existing internal
       // SC-08 signal above (Notification Roadmap Phase 1.5). Same
-      // per-ticket dedup guard as SC-08 (the `existing` check above already
+      // per-ticket dedup guard as SC-08 (the alreadyFlagged check above
       // covers this run; SC-09 piggybacks on that same "only once per
       // breach" gate rather than adding a second lookup).
       const expectedUpdateBy = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -299,7 +310,7 @@ export async function runSLABreachDetection(): Promise<{
     }
   }
 
-  return { success: errors.length === 0, checked: (openTickets ?? []).length, newlyBreached, errors };
+  return { success: errors.length === 0, checked: openTickets.length, newlyBreached, errors };
 }
 
 // ── PRIORITY SCORING ──────────────────────────────────────────────────────────

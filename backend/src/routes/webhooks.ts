@@ -15,6 +15,7 @@ import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
 import { recordOutcome } from "../lib/outcomes";
 import { writeAuditLog } from "../lib/compliance";
+import { isUuid } from "../lib/opsSearch";
 import { enforceRules } from "../lib/rules";
 import { triggerLiquidityEvent, fulfillSettlementForecastByTransaction, markForecastFailedByTransaction } from "../lib/treasury";
 import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvider";
@@ -77,11 +78,16 @@ router.post("/:provider", async (req, res) => {
     return;
   }
 
+  // audit_logs.entity_id is a uuid column. A provider reference is a
+  // provider-issued string, usually NOT uuid-shaped, and the insert used to be
+  // rejected and silently dropped, so webhook receipts were never recorded and
+  // webhook health could not be seen. Keep the reference in metadata and set
+  // entity_id only when it is a real uuid.
   await writeAuditLog({
     action: "provider_webhook_received",
-    entityId: event.providerReference,
+    entityId: isUuid(event.providerReference) ? event.providerReference : undefined,
     entityType: "payment_reference",
-    metadata: { provider: provider.name, eventType: event.eventType, status: event.status },
+    metadata: { provider: provider.name, eventType: event.eventType, status: event.status, providerReference: event.providerReference },
   });
 
   try {

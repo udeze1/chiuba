@@ -231,7 +231,9 @@ describe("Roadmap Phase 1.8 — Anniversary & Tenure Tracking (GS-33, RL-04)", (
     oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
     await supabase.from("users").update({ created_at: oneMonthAgo.toISOString() }).eq("id", user.userId);
 
-    const result = await runAnniversaryTracking();
+    // Scoped to this test's own user: the job otherwise scans every user in the shared dev
+    // database, which fires milestones for every old fixture that shares today's day-of-month.
+    const result = await runAnniversaryTracking({ userIds: [user.userId] });
     expect(result.success).toBe(true);
     await processPendingEvents();
 
@@ -261,7 +263,7 @@ describe("Roadmap Phase 1.7 — Dormant Account Re-engagement (RL-03)", () => {
     const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();
     await supabase.from("users").update({ last_login_at: fortyDaysAgo }).eq("id", user.userId);
 
-    const result = await runDormantAccountReengagement();
+    const result = await runDormantAccountReengagement({ userIds: [user.userId] });
     expect(result.success).toBe(true);
 
     await processPendingEvents();
@@ -274,7 +276,7 @@ describe("Roadmap Phase 1.7 — Dormant Account Re-engagement (RL-03)", () => {
       .maybeSingle();
     expect(notif?.rendered_copy).toContain("We haven’t seen you in a while");
 
-    await runDormantAccountReengagement();
+    await runDormantAccountReengagement({ userIds: [user.userId] });
     const { data: allReminders } = await supabase.from("notifications").select("id").eq("user_id", user.userId).eq("event_type", "RL-03");
     expect(allReminders?.length).toBe(1);
   });
@@ -356,7 +358,7 @@ describe("Roadmap Phase 1.4 — Security Setup Completeness Check (SR-10)", () =
     // neither of which would match the real job's real query.
     await supabase.from("profiles").update({ onboarding_completed: true, created_at: eightDaysAgo }).eq("user_id", user.userId);
 
-    const result = await runSecuritySetupReminders();
+    const result = await runSecuritySetupReminders({ userIds: [user.userId] });
     expect(result.success).toBe(true);
 
     // emitEvent() only writes the raw events-table row — turning it into a
@@ -373,7 +375,7 @@ describe("Roadmap Phase 1.4 — Security Setup Completeness Check (SR-10)", () =
     expect(notif?.rendered_copy).toBe("Adding a PIN or fingerprint takes a minute and makes your account harder to access without you.");
 
     // Second run within the cooldown window must not create a duplicate.
-    await runSecuritySetupReminders();
+    await runSecuritySetupReminders({ userIds: [user.userId] });
     const { data: allReminders } = await supabase
       .from("notifications")
       .select("id")
@@ -442,7 +444,7 @@ describe("Roadmap Phase 2.1 — Money Summary / Digest Engine (MM-18)", () => {
     const now = new Date();
     const asOf = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
 
-    const result = await runMonthlyMoneySummary(asOf);
+    const result = await runMonthlyMoneySummary(asOf, { ownerIds: [user.userId] });
     expect(result.success).toBe(true);
 
     await processPendingEvents();

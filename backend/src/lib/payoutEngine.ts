@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
+import { readAll } from "./pagedRead";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 import { transferBetweenAccounts, processGroupPayoutWithDebtRepayment } from "./ledger";
@@ -887,7 +888,10 @@ export async function rankPaidEarlyAccessCandidates(
 // statuses for the cycle are already settled (missed vs. paid) before this
 // decides whether the Emergency Fund needs to cover a gap — same
 // grace_ends_at threshold that job uses, for the same reason.
-export async function runAutomaticGroupPayouts(): Promise<{ success: boolean; errors: string[]; executed: number }> {
+// `opts.groupIds` limits the run to those groups (Developer Edition simulation). With no
+// argument, as the scheduler calls it, every active group is processed, a page at a time
+// (the old single select stopped at 1,000 rows).
+export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {}): Promise<{ success: boolean; errors: string[]; executed: number }> {
   const errors: string[] = [];
   let executed = 0;
   const now = new Date();
@@ -897,10 +901,11 @@ export async function runAutomaticGroupPayouts(): Promise<{ success: boolean; er
   // generateCycleSchedule), so a pre-existing group still labeled 'manual'
   // has just as real a schedule as one labeled 'automatic'. Manual order no
   // longer changes execution behavior at all (Payout System item 3).
-  const { data: activeGroups } = await supabase
-    .from("groups")
-    .select("id, name, current_cycle")
-    .eq("status", "active");
+  const activeGroups = await readAll<{ id: string; name: string; current_cycle: number | null }>((from, to) => {
+    let q = supabase.from("groups").select("id, name, current_cycle").eq("status", "active").order("id").range(from, to);
+    if (opts.groupIds) q = q.in("id", opts.groupIds);
+    return q;
+  });
 
   for (const group of activeGroups ?? []) {
     try {

@@ -1,4 +1,4 @@
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, beforeAll } from "vitest";
 import { supabase } from "../../src/lib/supabase";
 import { mapEventToNotification } from "../../src/lib/notificationEventMapping";
 import { emitEvent } from "../../src/lib/events";
@@ -15,6 +15,27 @@ import { triggerTrust } from "../../src/lib/trust";
 import { sendReferralInvitation, linkReferralOnSignup, creditReferralRewardIfEligible } from "../../src/lib/referrals";
 import { getActiveReferralRewardPolicy, computeReferralRewardAmount, createReferralRewardPolicy } from "../../src/lib/referralRewardPolicy";
 import { runBirthdayTracking } from "../../src/lib/birthdayTracking";
+
+// The referral-policy tests below switch the ONE active policy row in the shared
+// database and put it back in a `finally` block. A run that is killed in
+// between (a timeout, the machine running out of memory, a manual kill) never
+// reaches that block and leaves a ZZ_TEST policy active, which then fails every
+// later run's "seeded default" and referral-reward tests. This puts back the
+// most recent non-test policy, and only ever when the active policy is a leftover
+// ZZ_TEST one: it never replaces a real policy.
+beforeAll(async () => {
+  const active = await getActiveReferralRewardPolicy();
+  if (!active || !active.name.startsWith("ZZ_TEST")) return;
+  const { data: seeded } = await supabase
+    .from("referral_reward_policies")
+    .select("name, config, created_by")
+    .not("name", "ilike", "ZZ_TEST%")
+    .order("created_at", { ascending: false })
+    .limit(1)
+    .single();
+  if (!seeded) throw new Error("A leftover ZZ_TEST referral policy is active and no earlier real policy exists to restore");
+  await createReferralRewardPolicy({ name: seeded.name, config: seeded.config, createdBy: seeded.created_by });
+});
 
 // Roadmap continuation past Phase 2 (see docs/WHAT_NOT_DONE_YET.md's
 // 2026-07-30 note — 39 events remained genuinely Feature Not Yet Built,

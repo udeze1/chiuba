@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { eachPage, readAll } from "./pagedRead";
 
 // ── Notification Roadmap Phase 1.8 — GS-33 (group anniversary) + RL-04
 // (membership milestone) ────────────────────────────────────────────────────
@@ -32,17 +33,19 @@ const MEMBERSHIP_MILESTONES: Array<{ months: number; label: string }> = [
   ...Array.from({ length: 20 }, (_, i) => ({ months: (i + 1) * 12, label: `${i + 1} year${i === 0 ? "" : "s"}` })),
 ];
 
-export async function runAnniversaryTracking(): Promise<{ success: boolean; errors: string[] }> {
+// `opts.userIds` limits the membership-milestone scan to those users (used by tests and for
+// re-running one user). Without it every user is scanned, a page at a time: the scan used
+// to be a single unpaged select, which stops at 1,000 rows, so once there were more than
+// 1,000 users the rest never received a milestone.
+export async function runAnniversaryTracking(opts: { userIds?: string[] } = {}): Promise<{ success: boolean; errors: string[] }> {
   const errors: string[] = [];
   const now = new Date();
 
   // GS-33 — group anniversary, fanned out to every active member (registry:
   // "Group member (all)"), same one-event-per-member pattern used
   // throughout groups.ts/payoutEngine.ts.
-  const { data: groups } = await supabase
-    .from("groups")
-    .select("id, name, created_at")
-    .in("status", ["active", "completed"]);
+  const groups = await readAll<{ id: string; name: string; created_at: string }>((from, to) =>
+    supabase.from("groups").select("id, name, created_at").in("status", ["active", "completed"]).order("id").range(from, to));
 
   for (const group of groups ?? []) {
     try {
@@ -83,9 +86,14 @@ export async function runAnniversaryTracking(): Promise<{ success: boolean; erro
   }
 
   // RL-04 — membership milestone, one event per user (registry: "Account holder").
-  const { data: users } = await supabase.from("users").select("id, created_at");
-
-  for (const user of users ?? []) {
+  await eachPage<{ id: string; created_at: string }>(
+    (from, to) => {
+      let q = supabase.from("users").select("id, created_at").order("id").range(from, to);
+      if (opts.userIds) q = q.in("id", opts.userIds);
+      return q;
+    },
+    async (users) => {
+  for (const user of users) {
     try {
       const created = new Date(user.created_at);
       const milestone = MEMBERSHIP_MILESTONES.find(m => isMonthAnniversary(created, now, m.months));
@@ -111,6 +119,8 @@ export async function runAnniversaryTracking(): Promise<{ success: boolean; erro
       errors.push(`user ${user.id}: ${(err as Error).message}`);
     }
   }
+    },
+  );
 
   return { success: errors.length === 0, errors };
 }

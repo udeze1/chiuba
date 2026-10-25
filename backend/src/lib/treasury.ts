@@ -417,6 +417,27 @@ async function getCustomerFloatAccountBalances(): Promise<number[]> {
   return balances;
 }
 
+// Sums total_amount of every pending transaction of the given types, reading
+// all pages. An un-paged select stops at 1,000 rows, which would understate
+// pending outflows (and so overstate available liquidity) once more than 1,000
+// are pending, the same cap that once hid 83% of customer float above.
+async function sumPendingAmount(types: string[]): Promise<number> {
+  let total = 0;
+  for (let offset = 0; ; offset += 1000) {
+    const { data, error } = await supabase
+      .from("transactions")
+      .select("total_amount")
+      .eq("status", "pending")
+      .in("transaction_type", types)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(offset, offset + 999);
+    if (error) throw new Error(`Treasury: failed to read pending transactions: ${error.message}`);
+    total += (data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+    if (!data || data.length < 1000) return total;
+  }
+}
+
 export async function computePosition(): Promise<TreasuryPosition> {
   const [
     customerFloatBalances,
@@ -430,17 +451,16 @@ export async function computePosition(): Promise<TreasuryPosition> {
     getCustomerFloatAccountBalances(),
     getLockedReservesTotal(),
     getPendingForecastsTotal(),
-    supabase.from("transactions").select("total_amount").eq("status", "pending").eq("transaction_type", "deposit"),
-    supabase.from("transactions").select("total_amount").eq("status", "pending")
-      .in("transaction_type", ["withdrawal", "payout", "airtime", "data", "bill"]),
+    sumPendingAmount(["deposit"]),
+    sumPendingAmount(["withdrawal", "payout", "airtime", "data", "bill"]),
   ]);
 
   const totalFloat      = customerFloatBalances.reduce((s, b) => s + b, 0);
   const availableFunds  = Math.max(0, totalFloat - lockedReservesTotal);
 
-  const txPendingInflows   = (pendingDepositTxs.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+  const txPendingInflows   = pendingDepositTxs;
   const pendingInflows     = txPendingInflows + pendingForecastsTotal;
-  const pendingOutflows    = (pendingOutflowTxs.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0);
+  const pendingOutflows    = pendingOutflowTxs;
 
   const liquidityRatio =
     pendingOutflows > 0

@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { readAll } from "./pagedRead";
 import { emitEvent } from "./events";
 import { removeDefaultingMember } from "./groupMembership";
 import { getUserAccount } from "./groupAccounts";
@@ -188,14 +189,19 @@ export async function awardMilestone(params: {
 // it was written — nothing called it automatically until this job existed.
 // Recovery ('missed' → 'recovered') is handled inline in /contribute when a
 // late payment arrives, not here — this job only ever detects new misses.
-export async function runMissedContributionDetection(): Promise<{ success: boolean; errors: string[] }> {
+// `opts.groupIds` limits the run to those groups (used by the Developer Edition to play one
+// simulated group without scanning every group). Called with no argument, as the scheduler
+// does, it covers every active group exactly as before, now a page at a time: the old
+// single select stopped at 1,000 rows, so past 1,000 active groups the rest were never checked.
+export async function runMissedContributionDetection(opts: { groupIds?: string[] } = {}): Promise<{ success: boolean; errors: string[] }> {
   const errors: string[] = [];
   const now = new Date();
 
-  const { data: activeGroups } = await supabase
-    .from("groups")
-    .select("id, name, current_cycle, total_contributions_missed")
-    .eq("status", "active");
+  const activeGroups = await readAll<{ id: string; name: string; current_cycle: number | null; total_contributions_missed: number | null }>((from, to) => {
+    let q = supabase.from("groups").select("id, name, current_cycle, total_contributions_missed").eq("status", "active").order("id").range(from, to);
+    if (opts.groupIds) q = q.in("id", opts.groupIds);
+    return q;
+  });
 
   for (const group of activeGroups ?? []) {
     try {

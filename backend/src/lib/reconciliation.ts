@@ -8,6 +8,7 @@ import { ingestSystemEvent } from "./systemIntelligence";
 import { alertOpsAdmins } from "./opsAlerts";
 import { getMfbMirrorAccount } from "./platformAccounts";
 import { CUSTOMER_FLOAT_ACCOUNT_TYPES } from "./treasury";
+import { readAll, chunk } from "./pagedRead";
 
 // ── Layer 11 — Reconciliation System ─────────────────────────────────────────
 //
@@ -354,32 +355,52 @@ async function getProviderSettlementStatus(
 // Verifies accounts.balance == last ledger_entries.balance_after for each account.
 // A mismatch here is CRITICAL — the balance shown to the user is wrong.
 
-async function checkLedgerBalance(runId: string): Promise<CheckResult> {
-  const { data: accounts, error } = await supabase
-    .from("accounts")
-    .select("id, balance, owner_id, owner_type, account_type, account_status");
+const LEDGER_BALANCE_LOOKUP_BATCH = 25;
 
-  if (error || !accounts) {
-    console.error("[RECONCILIATION] checkLedgerBalance: failed to fetch accounts:", error?.message);
+async function checkLedgerBalance(runId: string): Promise<CheckResult> {
+  // Every account, not just the first 1,000 a bare select returns (PostgREST's row cap):
+  // an account beyond the cap would otherwise never be checked, silently.
+  let accounts: Array<{ id: string; balance: number; owner_id: string; owner_type: string; account_type: string; account_status: string }>;
+  try {
+    accounts = await readAll((from, to) => supabase
+      .from("accounts")
+      .select("id, balance, owner_id, owner_type, account_type, account_status")
+      .order("id")
+      .range(from, to));
+  } catch (err) {
+    console.error("[RECONCILIATION] checkLedgerBalance: failed to fetch accounts:", (err as Error).message);
     return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
   }
 
   let mismatchCount = 0;
   let criticalCount = 0;
 
-  for (const account of accounts) {
-    const { data: lastEntry } = await supabase
+  // The last-entry lookups are independent reads, so they run a batch at a time instead of
+  // strictly one after another. Findings are still written one account at a time, in order.
+  for (const batch of chunk(accounts, LEDGER_BALANCE_LOOKUP_BATCH)) {
+  const lastEntries = await Promise.all(batch.map(async (a) => {
+    const { data, error: lookupError } = await supabase
       .from("ledger_entries")
       .select("id, balance_after, created_at")
-      .eq("account_id", account.id)
+      .eq("account_id", a.id)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+    // A failed read is not "no ledger entries": treating it that way would raise a false
+    // critical mismatch. Fail the check visibly instead.
+    if (lookupError) throw new Error(`ledger lookup failed for account ${a.id}: ${lookupError.message}`);
+    return data;
+  }));
+
+  const pendingItems: ItemRow[] = [];
+  for (let i = 0; i < batch.length; i++) {
+    const account = batch[i];
+    const lastEntry = lastEntries[i];
 
     if (!lastEntry) {
       // No ledger entries — balance must be 0
       const matched = account.balance === 0;
-      await writeItem(runId, {
+      pendingItems.push({
         transactionId:       null,
         ledgerEntryId:       null,
         externalStatementId: null,
@@ -405,7 +426,7 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
     const variance = Math.abs(account.balance - lastEntry.balance_after);
     const matched  = variance < 0.01;
 
-    await writeItem(runId, {
+    pendingItems.push({
       transactionId:       null,
       ledgerEntryId:       lastEntry.id,
       externalStatementId: null,
@@ -427,6 +448,8 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
       });
       if (!suppressed) { mismatchCount++; criticalCount++; }
     }
+  }
+  await writeItemsBulk(runId, pendingItems);
   }
 
   return { itemsChecked: accounts.length, mismatchCount, criticalCount };
@@ -642,7 +665,7 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
   const [txsResult, testUserIds, mirrorAccount] = await Promise.all([
     supabase
       .from("transactions")
-      .select("id, reference, transaction_type, total_amount, status, initiated_by")
+      .select("id, reference, transaction_type, total_amount, status, initiated_by, metadata")
       .eq("status", "success")
       .order("created_at", { ascending: false })
       .limit(500),
@@ -679,7 +702,26 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
     const rows = (entries ?? []).filter(r => r.account_id !== mirrorAccount?.id);
     let problem: string | null = null;
 
-    if (INTERNAL_PAIR_TYPES.has(tx.transaction_type ?? "")) {
+    if (tx.transaction_type === "payout") {
+      // A payout is one pool debit and a credit to the recipient. When it also repays Emergency
+      // Fund debt (metadata.deducted_for_debt), the same single debit funds two credits: the
+      // member's net amount and the repayment into the Emergency Fund. Both are legitimate.
+      const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+      const deducted = typeof meta.deducted_for_debt === "number" && meta.deducted_for_debt > 0 ? meta.deducted_for_debt : 0;
+      const debits  = rows.filter(r => r.entry_type === "debit");
+      const credits = rows.filter(r => r.entry_type === "credit");
+      const creditTotal = credits.reduce((s, r) => s + r.amount, 0);
+      const expectedCredits = deducted > 0 ? 2 : 1;
+      if (debits.length !== 1 || credits.length !== expectedCredits) {
+        problem = `expected exactly 1 debit + ${expectedCredits} credit(s) for a payout${deducted > 0 ? " that repays Emergency Fund debt" : ""}, found ${debits.length} debit(s) + ${credits.length} credit(s)`;
+      } else if (debits[0].amount !== creditTotal) {
+        problem = `debit (₦${debits[0].amount}) doesn't equal total credits (₦${creditTotal}) — not balanced`;
+      } else if (debits[0].amount !== tx.total_amount) {
+        problem = `ledger entries move ₦${debits[0].amount} but transaction.total_amount is ₦${tx.total_amount}`;
+      } else if (deducted > 0 && !credits.some(c => c.amount === deducted)) {
+        problem = `payout says ₦${deducted} was deducted for debt but no credit of that amount exists`;
+      }
+    } else if (INTERNAL_PAIR_TYPES.has(tx.transaction_type ?? "")) {
       const debits  = rows.filter(r => r.entry_type === "debit");
       const credits = rows.filter(r => r.entry_type === "credit");
       if (rows.length !== 2 || debits.length !== 1 || credits.length !== 1) {
@@ -859,7 +901,16 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     // than assuming a flat percentage, so per-transaction rounding
     // (Math.round(amount * 0.03) in groups.ts) can never drift the expected
     // total away from what was actually credited.
-    const [contribResult, payoutResult, efDisbursementResult, efRepaymentResult] = await Promise.all([
+    const [efSeedResult, contribResult, payoutResult, efDisbursementResult, efRepaymentResult] = await Promise.all([
+      // Developer Edition only: a simulated, labelled Emergency Fund reserve (money placed in the
+      // fund so a brand-new simulated group can cover a default). Real groups never have one:
+      // only the developer tools write this exact label, and they refuse to run in production.
+      supabase
+        .from("transactions")
+        .select("total_amount")
+        .eq("transaction_type", "deposit")
+        .eq("status", "success")
+        .contains("metadata", { group_id: group.id, devSimulation: true, note: "simulated pre-existing Emergency Fund reserve" }),
       supabase
         .from("transactions")
         .select("total_amount, metadata")
@@ -909,7 +960,12 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     }, 0);
 
     const poolExpected = poolInTotal - totalOut + efDisbursedOut; // EF top-ups flow into the pool
-    const efExpected   = efInTotal - efDisbursedOut + efFromVoluntaryRepayment + efFromPayoutDeduction;
+    // Counted only in the Developer Edition: in any other environment a deposit carrying this label can
+    // never make an Emergency Fund shortfall look explained.
+    const efSimulatedReserve = process.env.APP_ENV === "development" && process.env.NODE_ENV !== "production"
+      ? (efSeedResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0)
+      : 0;
+    const efExpected   = efInTotal + efSimulatedReserve - efDisbursedOut + efFromVoluntaryRepayment + efFromPayoutDeduction;
 
     const poolVariance = Math.abs(poolAccount.balance - poolExpected);
     const efVariance    = Math.abs(efAccount.balance - efExpected);
@@ -1562,6 +1618,31 @@ async function updateSettlementStates(runId: string): Promise<number> {
 
 // ── Internal write helpers ────────────────────────────────────────────────────
 
+type ItemRow = {
+  transactionId:       string | null;
+  ledgerEntryId:       string | null;
+  externalStatementId: string | null;
+  matchStatus:         string;
+  varianceAmount:      number;
+  notes:               string | null;
+};
+
+// Same rows writeItem() writes, inserted together. Used where a check produces one item per
+// account (thousands per run): one insert per batch instead of one round trip per row.
+async function writeItemsBulk(runId: string, items: ItemRow[]): Promise<void> {
+  if (items.length === 0) return;
+  const { error } = await supabase.from("reconciliation_items").insert(items.map((item) => ({
+    run_id:                runId,
+    transaction_id:        item.transactionId,
+    ledger_entry_id:       item.ledgerEntryId,
+    external_statement_id: item.externalStatementId,
+    match_status:          item.matchStatus,
+    variance_amount:       item.varianceAmount,
+    notes:                 item.notes,
+  })));
+  if (error) console.error("[RECONCILIATION] writeItemsBulk failed:", error.message);
+}
+
 async function writeItem(runId: string, item: {
   transactionId:       string | null;
   ledgerEntryId:       string | null;
@@ -1637,18 +1718,26 @@ async function writeMismatch(runId: string, m: {
 // all runs without paging through run history by hand. This is the direct
 // "what still needs my attention" view a real manual reconciliation workflow
 // needs.
+// Most severe first. Severity is stored as text, so ordering by the column
+// sorts alphabetically (medium, low, high, critical), which put critical
+// mismatches LAST and let a limit cut them off. Query each level in rank order
+// instead, until the limit is filled.
 export async function getOpenMismatches(opts: { severity?: Severity; limit?: number } = {}) {
-  let query = supabase
-    .from("reconciliation_mismatches")
-    .select("*")
-    .eq("resolved", false)
-    .order("severity", { ascending: false })
-    .order("created_at", { ascending: false })
-    .limit(opts.limit ?? 100);
-
-  if (opts.severity) query = query.eq("severity", opts.severity);
-  const { data } = await query;
-  return data ?? [];
+  const limit = opts.limit ?? 100;
+  const levels: Severity[] = opts.severity ? [opts.severity] : ["critical", "high", "medium", "low"];
+  const out: Record<string, unknown>[] = [];
+  for (const level of levels) {
+    if (out.length >= limit) break;
+    const { data } = await supabase
+      .from("reconciliation_mismatches")
+      .select("*")
+      .eq("resolved", false)
+      .eq("severity", level)
+      .order("created_at", { ascending: false })
+      .limit(limit - out.length);
+    out.push(...(data ?? []));
+  }
+  return out;
 }
 
 export async function getSettlementState(transactionId: string) {
@@ -1737,22 +1826,29 @@ export async function cleanupAbandonedReconciliationRuns(): Promise<void> {
   else       console.log("[RECONCILIATION] Startup: abandoned run cleanup complete.");
 }
 
-export async function resolveMismatch(mismatchId: string, resolvedBy: string): Promise<void> {
-  const { error } = await supabase
+// Throws on failure so the caller can never report success for a resolution
+// that did not happen (this used to log the error and return normally, so the
+// admin route answered "resolved" even when the update failed or the id did
+// not exist). Only an unresolved mismatch can be resolved, exactly once.
+export async function resolveMismatch(mismatchId: string, resolvedBy: string, reason?: string): Promise<void> {
+  const { data, error } = await supabase
     .from("reconciliation_mismatches")
     .update({ resolved: true })
-    .eq("id", mismatchId);
+    .eq("id", mismatchId)
+    .eq("resolved", false)
+    .select("id");
 
   if (error) {
     console.error("[RECONCILIATION] resolveMismatch failed:", error.message);
-    return;
+    throw new Error(`Could not resolve mismatch: ${error.message}`);
   }
+  if (!data || data.length === 0) throw new Error("Mismatch not found or already resolved");
 
   await writeAuditLog({
     action:     "reconciliation_mismatch_resolved",
     userId:     resolvedBy,
     entityId:   mismatchId,
     entityType: "reconciliation_mismatch",
-    metadata:   { resolved_by: resolvedBy, resolved_at: new Date().toISOString() },
+    metadata:   { resolved_by: resolvedBy, resolved_at: new Date().toISOString(), reason: reason ?? null },
   });
 }

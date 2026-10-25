@@ -71,10 +71,12 @@ export function from(table: string) {
       if (faults.failUpdate.seen === faults.failUpdate.nth) return { data: null, error: { message: "injected update failure" }, count: null };
     }
     if (op === "update") { matched.forEach(r => Object.assign(r, payload)); return { data: wantRow ? matched.map(r => ({ id: r.id })) : null, error: null, count: null }; }
+    // A real database hands back COPIES: code that does `row.balance += x` on a result must not change the stored row.
+    const copy = <T,>(v: T): T => (v == null ? v : JSON.parse(JSON.stringify(v)));
     if (head) return { data: null, error: null, count: matched.length };
-    if (one === "maybe") return matched.length > 1 ? { data: null, error: { code: "PGRST116", message: "multiple rows returned" }, count: null } : { data: matched[0] ?? null, error: null, count: null };
-    if (one === "single") return matched[0] ? { data: matched[0], error: null, count: null } : { data: null, error: { message: "no rows" }, count: null };
-    return { data: matched, error: null, count: matched.length };
+    if (one === "maybe") return matched.length > 1 ? { data: null, error: { code: "PGRST116", message: "multiple rows returned" }, count: null } : { data: copy(matched[0] ?? null), error: null, count: null };
+    if (one === "single") return matched[0] ? { data: copy(matched[0]), error: null, count: null } : { data: null, error: { message: "no rows" }, count: null };
+    return { data: copy(matched), error: null, count: matched.length };
   };
 
   const b: any = {

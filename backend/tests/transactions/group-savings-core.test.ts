@@ -11,7 +11,15 @@ import type { Server } from "node:http";
 
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
 vi.mock("../../src/lib/ledger", async () => ({ ...(await import("../helpers/fakeMoney")).fakeLedger }));
-vi.mock("../../src/lib/events", async () => { const m = await import("../helpers/fakeMoney"); return { emitEvent: async (e: Record<string, unknown>) => { m.events.push(e); return { id: `evt-${m.events.length}` }; } }; });
+vi.mock("../../src/lib/events", async () => {
+  const m = await import("../helpers/fakeMoney");
+  return { emitEvent: async (e: Record<string, unknown>) => {
+    m.events.push(e);
+    const id = `evt-${m.events.length}`;
+    ((m.db as any).events ??= []).push({ id, event_type: e.eventType, aggregate_id: e.aggregateId, payload: e.payload }); // the table the real dedup queries read
+    return { id };
+  } };
+});
 vi.mock("../../src/lib/signals", () => ({ emitSignal: async () => undefined, RULES: new Proxy({}, { get: (_t, k) => String(k) }) }));
 vi.mock("../../src/lib/outcomes", () => ({ recordOutcome: async () => undefined }));
 vi.mock("../../src/lib/rules", () => ({ enforceRules: async () => ({ allowed: true }), rankPayoutOrder: async () => [] }));
@@ -472,5 +480,134 @@ describe("stuck-payout recovery", () => {
     await runAutomaticGroupPayouts({ groupIds: ["g1"] });
     expect(payoutTxs().filter(t => t.status === "success").map(t => t.initiated_by)).toEqual(["u1", "u2"]);
     expect(group().current_cycle).toBe(3);
+  });
+});
+
+// ── What happens when the pool is SHORT at the recipient's payout time ───────────────────────────────────────────
+// Characterisation of the actual behaviour (no policy changed): the payout is all-or-nothing, never partial; a missed
+// member's share may be covered from the Emergency Fund once per missed obligation; whatever is still missing holds
+// the whole payout and the recipient and the leader (only) are told; it is retried on every daily run and released
+// automatically once the pool is complete.
+describe("a short pool at payout time", () => {
+  const net = POOL_SHARE;                                   // 970 per member
+  const full = net * 3;                                      // 2910
+  const setLeader = (u: string) => { for (const m of rows("group_members")) m.role = m.user_id === u ? "leader" : "member"; };
+  const to = (type: string) => eventsOfType(type).map(e => e.aggregateId);
+  const efAccount = () => db.accounts.find(a => a.id === "ef-g1")!;
+
+  async function twoOfThreePaid() { seedGroup(); setLeader("u3"); await contrib("u1", "a"); await contrib("u2", "b"); endGrace(1); }
+
+  it("is HELD, never part-paid: the recipient receives nothing until the whole amount is there", async () => {
+    await twoOfThreePaid(); const before = totalMoney();
+    const run = await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(run.executed).toBe(0);
+    expect(payoutTxs()).toHaveLength(0);
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE);               // not a naira of the available 1,940
+    expect(balanceOf("pool-g1")).toBe(net * 2);                            // the contributions stay safely in the pool
+    expect(group().current_cycle).toBe(1);
+    expect(member("u1").payout_collected).toBe(false);
+    expect(totalMoney()).toBe(before);
+  });
+
+  it("the recipient AND the leader are told it is on hold; the other members are not", async () => {
+    await twoOfThreePaid();
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(to("payout_pool_insufficient").sort()).toEqual(["u1", "u3"]);   // recipient u1, leader u3; u2 hears nothing
+  });
+
+  it("the notification the recipient gets says the payout is on hold, but carries no amount, no shortfall and no date", async () => {
+    await twoOfThreePaid();
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    const { mapEventToNotification } = await import("../../src/lib/notificationEventMapping");
+    const { NOTIFICATION_TEMPLATES } = await import("../../src/lib/notificationTemplates");
+    const ev = eventsOfType("payout_pool_insufficient").find(e => e.aggregateId === "u1")!;
+    const mapped = await mapEventToNotification({ id: "e1", event_type: "payout_pool_insufficient", aggregate_id: ev.aggregateId, aggregate_type: "user", payload: ev.payload, amount: null } as never);
+    expect(mapped).toMatchObject({ userId: "u1", canonicalEventId: "GS-13" });
+    expect(Object.keys((mapped as any).templateVariables)).toEqual(["group_name"]);
+    expect(NOTIFICATION_TEMPLATES["GS-13"].copy).toMatch(/on hold until the pool is fully funded/);
+  });
+
+  it("the copy says 'the rest of the group has been notified too' (the claim the next test checks against the code)", async () => {
+    const { NOTIFICATION_TEMPLATES } = await import("../../src/lib/notificationTemplates");
+    expect(NOTIFICATION_TEMPLATES["GS-13"].copy).toMatch(/rest of the group/);
+  });
+
+  it.fails("KNOWN GAP: every active member hears about the hold, as the notification copy says (today only the recipient and the leader do)", async () => {
+    await twoOfThreePaid();
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(new Set(to("payout_pool_insufficient"))).toEqual(new Set(["u1", "u2", "u3"]));
+  });
+
+  it("it is retried on every daily run, and the recipient and leader are notified again each time", async () => {
+    await twoOfThreePaid();
+    for (let i = 0; i < 3; i++) await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(to("payout_pool_insufficient").filter(u => u === "u1")).toHaveLength(3);
+    expect(to("payout_pool_insufficient").filter(u => u === "u3")).toHaveLength(3);
+    expect(payoutTxs()).toHaveLength(0);
+  });
+
+  it("a separate 'taking longer than expected' notice goes to the recipient once, after the payout is a day overdue", async () => {
+    await twoOfThreePaid();
+    endGrace(1, 2);                                                         // grace ended two days ago
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(to("payout_delayed")).toEqual(["u1"]);                           // once, to the recipient
+  });
+
+  it("released automatically, for the FULL amount, as soon as the pool is complete (a late payment is accepted)", async () => {
+    await twoOfThreePaid();
+    await runMissedContributionDetection({ groupIds: ["g1"] });             // u3 is now 'missed'
+    expect(ccRow("u3").status).toBe("missed");
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs()).toHaveLength(0);
+    expect((await contrib("u3", "late")).status).toBe(201);
+    expect(ccRow("u3").status).toBe("recovered");
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs().filter(t => t.status === "success")).toHaveLength(1);
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE + full);          // the whole amount, not a reduced one
+    expect(eventsOfType("payout_completed")).toHaveLength(1);              // and the recipient hears when it lands
+  });
+
+  it("a missed member's share is covered from the Emergency Fund (once), then the recipient is paid the FULL amount", async () => {
+    await twoOfThreePaid();
+    efAccount().balance = 5000;
+    await runMissedContributionDetection({ groupIds: ["g1"] });
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs().filter(t => t.status === "success")).toHaveLength(1);
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE + full);
+    expect(efAccount().balance).toBe(5000 - net);                           // exactly the missing share left the fund
+    expect(db.transactions.filter(t => t.transaction_type === "emergency_fund_disbursement")).toHaveLength(1);
+    expect(balanceOf("pool-g1")).toBe(0);
+  });
+
+  it("an Emergency Fund too small to cover the gap still moves what it has into the pool, the payout stays held, and it is not drained again", async () => {
+    await twoOfThreePaid();
+    efAccount().balance = 100;
+    await runMissedContributionDetection({ groupIds: ["g1"] });
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs()).toHaveLength(0);                                    // no partial payout
+    expect(efAccount().balance).toBe(0);
+    expect(balanceOf("pool-g1")).toBe(net * 2 + 100);                       // the fund's 100 now sits in the pool
+    efAccount().balance = 400;                                              // the fund is topped up by later contributions
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(efAccount().balance).toBe(400);                                  // one cover event per missed obligation: not taken again
+    expect(payoutTxs()).toHaveLength(0);
+  });
+
+  it("with no missed obligation to cover (members simply have not paid yet) the Emergency Fund is not touched", async () => {
+    await twoOfThreePaid();
+    efAccount().balance = 5000;                                             // detection has not run, so no row is 'missed'
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(efAccount().balance).toBe(5000);
+    expect(payoutTxs()).toHaveLength(0);
+  });
+
+  it("OBSERVATION: if the defaulter is removed, the payout is recomputed for the smaller group, so the recipient's pot shrinks", async () => {
+    await twoOfThreePaid();
+    group().current_member_count = 2;                                       // what removing a defaulting member does
+    member("u3").status = "removed";
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs().filter(t => t.status === "success")).toHaveLength(1);
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE + net * 2);       // net x 2, not net x 3
   });
 });

@@ -35,23 +35,35 @@ touches the network or the live project. The ledger functions' own arithmetic is
    (Jan 31 -> Feb 28 -> Mar 31 -> Apr 30). Applies to groups activated from now on; stored schedules are untouched.
    (`groupCycles.ts: computeCycleDueDate`)
 
-## Gap needing your approval (not changed)
+## Stuck-payout recovery (fixed 2026-10-25, approved)
 
-**A payout whose ledger step throws is never retried.** The row is left `pending` under the fixed per-cycle key
-`group-payout-<group>-cycle-<n>`, and every later run answers "a previous attempt is still pending, no funds were
-moved" forever. The ledger step is atomic, so no money is at risk (confirmed: recipient and pool unchanged), but the
-member is not paid and the cycle never advances until someone intervenes. Reconciliation will flag the stuck row
-after 30 minutes. Marked `KNOWN GAP` in the test file.
+A payout whose ledger step threw, or whose bookkeeping was cut short, used to be frozen: the fixed per-cycle key made
+every later run answer "still pending, no funds moved", and the scheduler skipped a payout that had gone through but
+never advanced the cycle. `executeGroupPayout` now resumes an earlier attempt for the SAME cycle, once, when it is
+provably not still running: untouched for 5 minutes, an atomic compare-and-set on `updated_at` won, and the ledger
+checked first (entries present -> only the bookkeeping is completed and nobody is paid again; none -> the same
+transaction is retried). Who is paid and how much are unchanged. Six tests cover it; all six fail on the previous engine.
 
-Proposed fix (same pattern as the inbound-credit claim): when a run finds its own payout pending, check the ledger
-for that transaction. Entries exist -> finish the unfinished bookkeeping (mark success, `payout_collected`, advance
-the cycle). No entries and the attempt is older than 5 minutes -> take an atomic claim and retry the same transaction.
-Otherwise leave it alone. This needs the post-ledger bookkeeping in `executeGroupPayout` moved into a reusable step,
-so it changes the frozen payout engine and should be reviewed first.
+Known residual: if the payout moved the money and the cycle DID advance but the transaction row's status write failed,
+the row stays `pending` (cosmetic; reconciliation flags it). The new cycle's key is different, so nothing revisits it.
 
-Related, same family: the bookkeeping after the payout RPC (transaction status, `payout_collected`, group counters,
-cycle completion) is several separate writes. A failure in one leaves the others; tests show it cannot pay twice,
-but it can leave a member unmarked as paid.
+## When the pool is short at payout time (actual behaviour, no policy changed)
+
+See the section at the end of this file's companion report; code paths: `payoutEngine.ts` lines 1031 (grace),
+247 (amount), 293-309 (Emergency Fund cover), 393-420 (hold + notification), 1132-1143 (delayed notice).
+
+* **Held, never part-paid.** The amount is fixed at (contribution - 3%) x current members. If the pool holds less, even
+  after cover, nothing is paid and nothing moves.
+* **Emergency Fund cover** applies only to members already marked `missed`, once per missed obligation, up to the fund's
+  balance. A fund too small to cover moves what it has into the pool anyway; the payout stays held; it is not taken again.
+* **Notified:** the recipient and the leader (event `payout_pool_insufficient`, GS-13, critical), on EVERY daily run
+  while it stays blocked. Plus a once-only "taking longer than expected" (GS-38) to the recipient after 24 hours overdue.
+  When it finally pays, `payout_completed` tells the recipient.
+* **Released automatically** for the FULL amount on the first run after the pool is complete (a late payment is accepted).
+
+Gaps (proposals awaiting approval): the GS-13 copy says "the rest of the group's been notified too" but other members
+are not; it repeats daily with no amount, shortfall or date; removing a defaulting member shrinks the pot (net x
+remaining members).
 
 ## Not covered here
 

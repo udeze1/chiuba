@@ -6,7 +6,7 @@
 
 export const ESSENTIAL_JOBS: ReadonlySet<string> = new Set([
   "ledger_invariants", "treasury_snapshot", "reconciliation_run", "group_automatic_payouts",
-  "stranded_transaction_recovery", "scheduled_payments", "settlement_batch_processing",
+  "stranded_transaction_recovery", "outward_payment_resolution", "scheduled_payments", "settlement_batch_processing",
   "event_processing", "group_missed_contribution_detection",
 ]);
 

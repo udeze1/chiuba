@@ -161,6 +161,7 @@ async function executeOne(payment: {
       operationType: "airtime",
       billerLabel: "airtime",
       providerCall: () => paymentProvider.buyAirtime(payment.phone, payment.amount, payment.network, reference),
+      pendingMetadata: { scheduled_payment_id: payment.id },
     });
   } catch (err) {
     // executeUtilityPayment already reverses the debit and emits
@@ -172,6 +173,11 @@ async function executeOne(payment: {
   await supabase.from("scheduled_payments").update({
     status: "executed", transaction_id: transactionId, executed_at: new Date().toISOString(),
   }).eq("id", payment.id);
+
+  // The provider's answer is not known yet (D2): the purchase is debited and pending. The schedule is marked done
+  // so it can never run again (a second run would buy twice); lib/outwardPayments.ts settles the purchase and, if the
+  // provider confirms it failed, marks this schedule failed. No success event until it is confirmed.
+  if (ledgerResult.pending) return;
 
   // Same "additional event alongside the regular confirmation" shape as
   // MM-15/MM-28/GS-41 — utility_confirmed is the real record of what

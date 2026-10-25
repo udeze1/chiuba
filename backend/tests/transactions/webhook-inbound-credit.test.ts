@@ -14,6 +14,7 @@ type Row = Record<string, any>;
 const db: { accounts: Row[]; transactions: Row[]; payment_references: Row[]; ledger_entries: Row[] } = { accounts: [], transactions: [], payment_references: [], ledger_entries: [] };
 const credits: Array<{ accountId: string; transactionId: string; amount: number }> = [];
 const faults = { failNextCredit: false };
+const liquidity: Array<{ eventType: string; amount: number; referenceId: string }> = [];
 const DB_LATENCY_MS = 4; // every call yields, so two simultaneous requests genuinely interleave
 
 vi.mock("../../src/lib/supabase", () => {
@@ -86,7 +87,7 @@ vi.mock("../../src/lib/signals", () => ({ emitSignal: async () => undefined, RUL
 vi.mock("../../src/lib/outcomes", () => ({ recordOutcome: async () => undefined }));
 vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined }));
 vi.mock("../../src/lib/rules", () => ({ enforceRules: async () => ({ allowed: true }) }));
-vi.mock("../../src/lib/treasury", () => ({ triggerLiquidityEvent: () => undefined, fulfillSettlementForecastByTransaction: async () => undefined, markForecastFailedByTransaction: async () => undefined }));
+vi.mock("../../src/lib/treasury", () => ({ triggerLiquidityEvent: (e: { eventType: string; amount: number; referenceId: string }) => { liquidity.push(e); }, fulfillSettlementForecastByTransaction: async () => undefined, markForecastFailedByTransaction: async () => undefined }));
 vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: async () => undefined }));
 vi.mock("../../src/lib/platformAccounts", () => ({ getSuspenseAccount: async () => ({ id: "suspense-1" }) }));
 
@@ -104,7 +105,7 @@ afterAll(async () => { await new Promise(r => server.close(r)); });
 
 beforeEach(() => {
   db.accounts = [{ id: "acct-1", owner_id: "user-1", account_status: "active", account_number: "9900000001", provider: "vfd" }];
-  db.transactions = []; db.payment_references = []; db.ledger_entries = []; credits.length = 0; faults.failNextCredit = false;
+  db.transactions = []; db.payment_references = []; db.ledger_entries = []; credits.length = 0; liquidity.length = 0; faults.failNextCredit = false;
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
@@ -256,8 +257,9 @@ describe("D1: overlapping and repeated deliveries credit the customer exactly on
 
 describe("D1: a pending deposit confirmed by a matching payment reference is also claimed before crediting", () => {
   const seedPending = (ref: string, updatedAgo = 0, createdAgo = 0) => {
+    const created = ago(createdAgo); // one clock read: the live table gives created_at and updated_at the same value
     db.transactions.push({ id: `tx-${ref}`, transaction_type: "deposit", status: "pending", total_amount: 1500, initiated_by: "user-1",
-      metadata: { account_id: "acct-1" }, created_at: ago(createdAgo), updated_at: ago(updatedAgo) });
+      metadata: { account_id: "acct-1" }, created_at: created, updated_at: updatedAgo === createdAgo ? created : ago(updatedAgo) });
     db.payment_references.push({ id: `pr-${ref}`, transaction_id: `tx-${ref}`, provider_reference: ref, status: "pending" });
   };
   const confirm = (ref: string) => deliver({ eventType: "credit", providerReference: ref, status: "success", amount: 1500, raw: {} });
@@ -286,5 +288,106 @@ describe("D1: a pending deposit confirmed by a matching payment reference is als
     seedPending("PR-4", 10 * 60 * 1000, 20 * 60 * 1000);
     expect((await confirm("PR-4")).status).toBe(200);
     expect(credits).toHaveLength(1);
+  });
+});
+
+// D8: the ledger holds whole naira only. An inbound transfer that includes kobo cannot be credited to a customer
+// without rounding, and cannot be dropped because the bank really has it. The ENTIRE transfer is staged in Suspense,
+// the exact amount (as the provider sent it) and the provider reference are kept, and the customer is credited nothing
+// until an operator resolves it. Before this, the deposit insert failed on the whole-naira column, nothing was
+// recorded, and the provider was told 200.
+const inboundExact = (providerReference: string, exact: string, destination = "9900000001") => ({
+  eventType: "credit", providerReference, status: "success", amount: parseFloat(exact), destinationAccountNumber: destination,
+  raw: { providerReference, amount: exact, account_number: destination },
+});
+const suspenseRows = () => db.transactions.filter(t => t.transaction_type === "suspense_credit");
+
+describe("D8: a transfer with kobo goes entirely to Suspense", () => {
+  it("1000.50 for a customer who exists: nothing is credited to the customer; the whole-naira part is staged in Suspense; the exact amount and reference are preserved", async () => {
+    const res = await deliver(inboundExact("VFD-KOBO-1", "1000.50"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ staged: true, fractional: true, ledgerAmount: 1000, unledgeredKobo: 50 });
+    expect(credits.filter(c => c.accountId === "acct-1")).toHaveLength(0);           // the customer is NOT credited
+    expect(credits).toHaveLength(1);
+    expect(credits[0]).toMatchObject({ accountId: "suspense-1", amount: 1000 });      // Suspense holds the whole naira
+    expect(db.transactions.filter(t => t.transaction_type === "deposit")).toHaveLength(0);
+    const sus = suspenseRows();
+    expect(sus).toHaveLength(1);
+    expect(sus[0]).toMatchObject({ total_amount: 1000, status: "success", idempotency_key: "suspense-credit-VFD-KOBO-1" });
+    expect(sus[0].metadata).toMatchObject({ providerReference: "VFD-KOBO-1", exactAmount: "1000.50", fractional: true, ledgerAmount: 1000, unledgeredKobo: 50, destinationAccountNumber: "9900000001", resolutionStatus: "pending" });
+    expect(db.payment_references).toHaveLength(1);
+    expect(db.payment_references[0]).toMatchObject({ provider_reference: "VFD-KOBO-1", transaction_id: sus[0].id });
+    expect(liquidity).toEqual([expect.objectContaining({ eventType: "deposit_received", amount: 1000 })]); // the treasury mirror holds what the ledger holds
+  });
+
+  it("the same kobo transfer for an unknown account behaves identically", async () => {
+    await deliver(inboundExact("VFD-KOBO-2", "250.75", "0000000000"));
+    expect(credits).toHaveLength(1);
+    expect(credits[0]).toMatchObject({ accountId: "suspense-1", amount: 250 });
+    expect(suspenseRows()[0].metadata).toMatchObject({ exactAmount: "250.75", unledgeredKobo: 75 });
+  });
+
+  it("delivered twice, even at the same moment: staged once", async () => {
+    await Promise.all([deliver(inboundExact("VFD-KOBO-3", "5000.10")), deliver(inboundExact("VFD-KOBO-3", "5000.10"))]);
+    await deliver(inboundExact("VFD-KOBO-3", "5000.10"));
+    expect(credits.filter(c => c.accountId === "suspense-1")).toHaveLength(1);
+    expect(credits.filter(c => c.accountId === "acct-1")).toHaveLength(0);
+    expect(suspenseRows()).toHaveLength(1);
+  });
+
+  it("a whole-naira transfer written with a decimal point (5000.00) is still an ordinary credit to the customer", async () => {
+    const res = await deliver(inboundExact("VFD-WHOLE-1", "5000.00"));
+    expect(res.status).toBe(200);
+    expect(credits).toHaveLength(1);
+    expect(credits[0]).toMatchObject({ accountId: "acct-1", amount: 5000 });
+    expect(suspenseRows()).toHaveLength(0);
+  });
+
+  it("less than one naira (0.50): recorded pending with the exact amount, no ledger entry, and NOT reported as staged", async () => {
+    const res = await deliver(inboundExact("VFD-KOBO-4", "0.50"));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ staged: false, recorded: true, reason: "amount_below_one_naira" });
+    expect(credits).toHaveLength(0);
+    const rows = suspenseRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "pending", total_amount: 0 });
+    expect(rows[0].metadata).toMatchObject({ exactAmount: "0.50", providerReference: "VFD-KOBO-4", reason: "amount_below_one_naira" });
+  });
+
+  it("a fractional transfer never reaches the ledger as a fraction: every credit posted is a whole number", async () => {
+    await deliver(inboundExact("VFD-KOBO-5", "123.99"));
+    await deliver(inboundExact("VFD-KOBO-6", "7000.01"));
+    expect(credits.every(c => Number.isInteger(c.amount))).toBe(true);
+    expect(credits.map(c => c.amount).sort((a, b) => a - b)).toEqual([123, 7000]);
+  });
+});
+
+describe("D8: staging into Suspense is claimed too (a replay never posts while the creating delivery may still be running)", () => {
+  const seedStaging = (ref: string, ageMs: number, exact = "900.25") => db.transactions.push({
+    id: `sus-${ref}`, transaction_type: "suspense_credit", status: "success", total_amount: 900, initiated_by: null,
+    idempotency_key: `suspense-credit-${ref}`, metadata: { providerReference: ref, exactAmount: exact },
+    created_at: new Date(Date.now() - ageMs).toISOString(), updated_at: new Date(Date.now() - ageMs).toISOString(),
+  });
+
+  it("a staging row that is only seconds old and has no ledger entry yet: a second delivery posts nothing and is told it is in progress", async () => {
+    seedStaging("VFD-S-1", 1000);
+    const res = await deliver(inboundExact("VFD-S-1", "900.25"));
+    expect(res.status).toBe(409);
+    expect(credits).toHaveLength(0);
+  });
+
+  it("a staging row whose creator died long ago is finished exactly once, even by overlapping deliveries", async () => {
+    seedStaging("VFD-S-2", 20 * 60 * 1000);
+    await Promise.all([deliver(inboundExact("VFD-S-2", "900.25")), deliver(inboundExact("VFD-S-2", "900.25"))]);
+    expect(credits.filter(c => c.accountId === "suspense-1")).toHaveLength(1);
+    expect(credits[0].amount).toBe(900);
+  });
+
+  it("a staging row that already has its ledger entry is never posted again", async () => {
+    seedStaging("VFD-S-3", 20 * 60 * 1000);
+    db.ledger_entries.push({ transaction_id: "sus-VFD-S-3", account_id: "suspense-1" });
+    const res = await deliver(inboundExact("VFD-S-3", "900.25"));
+    expect(await res.json()).toMatchObject({ staged: true, idempotentReplay: true });
+    expect(credits).toHaveLength(0);
   });
 });

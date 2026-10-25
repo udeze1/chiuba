@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import type { PaymentProvider, TransferOutPayload, ProviderResult, NameEnquiryResult, WebhookEvent, VirtualAccountResult, ProviderBalanceResult } from "./PaymentProvider";
+import { ProviderNotSentError } from "./PaymentProvider";
 
 // VFD MFB adapter. Mock mode active until VFD sandbox credentials are
 // received — every method below returns a synthetic success after a
@@ -22,7 +23,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       return { success: true, accountName: "MOCK ACCOUNT NAME", accountNumber, bankCode };
     }
     // TODO: real VFD name enquiry API call when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async transfer(payload: TransferOutPayload): Promise<ProviderResult> {
@@ -37,7 +38,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD transfer API call when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async deposit(reference: string, amount: number): Promise<ProviderResult> {
@@ -55,7 +56,7 @@ export class VFDPaymentProvider implements PaymentProvider {
     // deposit is confirmed by VFD calling POST /webhooks/vfd when funds land
     // in the user's dedicated virtual account, handled by webhooks.ts, not
     // by this method. Kept here only so mock mode has a synchronous story.
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async buyAirtime(phone: string, amount: number, network: string, reference: string): Promise<ProviderResult> {
@@ -70,7 +71,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD airtime API call when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async buyData(phone: string, planCode: string, network: string, reference: string): Promise<ProviderResult> {
@@ -85,7 +86,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD data API call when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async payBill(billType: string, customerId: string, amount: number, reference: string): Promise<ProviderResult> {
@@ -100,7 +101,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD bill payment API call when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async checkStatus(providerReference: string): Promise<ProviderResult> {
@@ -115,7 +116,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD status check when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async createVirtualAccount(userId: string, accountReference: string): Promise<VirtualAccountResult> {
@@ -140,7 +141,7 @@ export class VFDPaymentProvider implements PaymentProvider {
     // Confirm with VFD directly before wiring live mode for NIN-only users;
     // until then this call site is called for whichever identity method the
     // caller verified, and will need a real branch here once that's answered.
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   async getProviderBalance(): Promise<ProviderBalanceResult> {
@@ -149,7 +150,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       return { balance: 0, currency: "NGN", asOf: new Date().toISOString() };
     }
     // TODO: real VFD settlement-account balance API call when sandbox is ready
-    throw new Error("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode not yet configured");
   }
 
   isMockMode(): boolean {

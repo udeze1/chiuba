@@ -6,7 +6,7 @@ import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
 import { recordOutcome } from "./outcomes";
 import { paymentProvider } from "./payments";
-import { callProviderWithAttempts } from "./transactionAttempts";
+import { callOutwardProvider, markOutwardPaymentUnknown } from "./outwardPayments";
 import { calculateFee } from "./fees";
 import { triggerLiquidityEvent, lockSettlementReserve, releaseSettlementReserve } from "./treasury";
 import { writeAuditLog } from "./compliance";
@@ -43,6 +43,11 @@ async function getHeldWithdrawal(transactionId: string): Promise<HeldTransaction
   if (tx.status !== "pending" || !(tx.metadata as Record<string, unknown>)?.requiresManualReview) {
     throw new Error("This transaction is not currently held for manual review");
   }
+  // A payment that was ALREADY debited and sent, and whose outcome is unknown, is not a held withdrawal. Releasing it
+  // would debit and send a second time. It is settled only by the provider's own answer (lib/outwardPayments.ts).
+  if ((tx.metadata as Record<string, unknown>)?.providerOutcome) {
+    throw new Error("This withdrawal has already been sent to the provider and is waiting for its result. It cannot be released again.");
+  }
   return tx as HeldTransaction;
 }
 
@@ -78,14 +83,23 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
     throw new Error(ledgerErr instanceof Error ? ledgerErr.message : "Ledger error");
   }
 
-  let vfdResult;
-  try {
-    vfdResult = await callProviderWithAttempts(transactionId, () =>
-      paymentProvider.transfer({ reference, amount, destinationAccountNumber: meta.bank_account_number, destinationBankCode: meta.bank_code, narration })
-    );
-  } catch {
-    vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
+  // Paid / definitely not paid / UNKNOWN (D2): an unknown outcome keeps the debit and the payment pending; it is
+  // never refunded or resent here. See lib/outwardPayments.ts.
+  const providerOutcome = await callOutwardProvider(transactionId, () =>
+    paymentProvider.transfer({ reference, amount, destinationAccountNumber: meta.bank_account_number, destinationBankCode: meta.bank_code, narration })
+  );
+  if (providerOutcome.kind === "unknown") {
+    await markOutwardPaymentUnknown({
+      transactionId, userId: tx.initiated_by, operationType: "withdrawal", amount, reason: providerOutcome.reason,
+      providerReference: providerOutcome.providerReference,
+      extraMetadata: { reserveId, feeAmount, feeRuleId, narration, account_id: account.id, releasedBy: adminId, requiresManualReview: false },
+    });
+    await writeAuditLog({ action: "withdrawal_manual_review_released", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { outcome: "provider_outcome_unknown" } });
+    return { success: true, message: "Withdrawal released. The bank's result is not known yet; it will be confirmed automatically. Do not release it again." };
   }
+  const vfdResult = providerOutcome.kind === "success"
+    ? providerOutcome.result
+    : { success: false, reference: null as string | null, providerReference: null as string | null, message: providerOutcome.message };
 
   if (!vfdResult.success) {
     if (reserveId) await releaseSettlementReserve(reserveId, "provider_transfer_failed");

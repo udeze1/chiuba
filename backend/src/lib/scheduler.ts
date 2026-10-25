@@ -31,6 +31,7 @@ import { ingestSystemEvent } from "./systemIntelligence";
 import { alertOpsAdmins } from "./opsAlerts";
 import { shouldAlertJobFailure } from "./jobAlerting";
 import { runSecuritySetupReminders } from "./securitySetup";
+import { runOutwardPaymentResolution } from "./outwardPayments";
 import { runDormantAccountReengagement } from "./reengagement";
 import { runAnniversaryTracking } from "./anniversaryTracking";
 import { runMonthlyMoneySummary } from "./moneySummary";
@@ -453,6 +454,14 @@ const JOBS: JobDef[] = [
     description: "Financial Integrity Audit (2026-08-05), §6: deterministic, idempotent recovery for withdrawal/airtime/data/bill transactions stuck at status='failed' with metadata.requiresManualReview after a compensating credit itself failed — a state the generic admin reversal tool structurally can't reach (status != 'success')",
     timeoutMs:   5 * 60 * 1000,
     run:         () => recoverStrandedTransactions(),
+  },
+  {
+    name:        "outward_payment_resolution",
+    schedule:    "*/2 * * * *",      // every 2 minutes: an unknown provider outcome (D2) should not leave a customer waiting
+    timezone:    "Africa/Lagos",
+    description: "Settles outward payments (withdrawal/airtime/data/bill) whose provider outcome was unknown: asks the provider for the definite status, then finishes (success) or reverses (failed) exactly once. Never refunds or resends on an unverified answer; escalates to operations after 30 minutes",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runOutwardPaymentResolution(),
   },
   {
     name:        "birthday_tracking",

@@ -22,6 +22,7 @@ import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvi
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { getSuspenseAccount } from "../lib/platformAccounts";
+import { isOutwardPaymentType, resolveOutwardPayment } from "../lib/outwardPayments";
 
 // ── Provider webhooks — async settlement notifications ─────────────────────
 //
@@ -81,6 +82,22 @@ async function claimDepositCredit(transactionId: string, opts: { recovery: boole
     .select("id");
   if (error) throw new Error(`Could not claim deposit ${transactionId}: ${error.message}`);
   return won && won.length === 1 ? "claimed" : "busy";
+}
+
+// Staging an unresolved credit into Suspense. The delivery that CREATED the staging row is the only one entitled to post
+// it. A later delivery that finds the row without a ledger entry may finish it only if the row is stale (the creator is
+// provably dead), and only by winning this compare-and-set on updated_at; otherwise it must not post anything, because
+// the creator may be about to. (Without this, two overlapping deliveries both saw "no ledger entry yet" and both staged.)
+async function claimStaleStaging(transactionId: string): Promise<boolean> {
+  const { data: row, error } = await supabase.from("transactions").select("updated_at").eq("id", transactionId).maybeSingle();
+  if (error) throw new Error(`Could not read staging row ${transactionId}: ${error.message}`);
+  if (!row) return false;
+  if (Date.now() - new Date(row.updated_at as string).getTime() < CLAIM_LEASE_MS) return false;
+  const { data: won, error: casError } = await supabase
+    .from("transactions").update({ updated_at: new Date().toISOString() })
+    .eq("id", transactionId).eq("updated_at", row.updated_at as string).select("id");
+  if (casError) throw new Error(`Could not claim staging row ${transactionId}: ${casError.message}`);
+  return !!won && won.length === 1;
 }
 
 // 409, not 200: another delivery holds the claim. A provider that retries on non-200 will come back, find the
@@ -203,6 +220,25 @@ router.post("/:provider", async (req, res) => {
       }
       res.status(200).json({ received: true, matched: true });
       return;
+    }
+
+    // An outward payment (withdrawal/airtime/data/bill) that was debited and whose provider outcome was left unknown:
+    // this VERIFIED webhook is an authoritative answer. Finish it or reverse it exactly once (lib/outwardPayments.ts).
+    // Anything else (a withdrawal held for review has no debit) falls through to the generic handling below, unchanged.
+    if (isOutwardPaymentType(transaction.transaction_type)) {
+      if (event.status === "pending") {
+        res.status(200).json({ received: true, matched: true, resolved: "pending" });
+        return;
+      }
+      const outward = await resolveOutwardPayment({
+        transactionId: transaction.id, verdict: event.status === "success" ? "success" : "failed",
+        source: "webhook", providerReference: event.providerReference,
+      });
+      if (outward.result === "busy") { respondInProgress(res); return; }
+      if (outward.result !== "not_applicable") {
+        res.status(200).json({ received: true, matched: true, resolved: outward.result === "completed" ? "success" : outward.result === "reversed" ? "failed" : "already_resolved" });
+        return;
+      }
     }
 
     // Transaction still pending — this webhook is the confirmation.
@@ -365,6 +401,16 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
   if (amount <= 0) {
     console.warn(`[WEBHOOK] ${provider.name}: inbound credit for ${destinationAccountNumber} has no usable amount — ignoring`);
     res.status(200).json({ received: true, matched: false });
+    return;
+  }
+
+  // D8: the ledger holds whole naira only. A transfer that includes kobo cannot be credited to a customer without
+  // rounding (which would create or destroy money), and it cannot be dropped (the bank really received it). The
+  // ENTIRE transfer is therefore staged in Suspense with its exact amount and provider reference preserved, and
+  // nothing is credited to the customer until an operator resolves it. Before this, the deposit insert failed on
+  // the whole-naira column, nothing was recorded, and the provider was told 200.
+  if (!Number.isInteger(amount)) {
+    await handleUnresolvedInboundCredit(provider, event, destinationAccountNumber, amount, res);
     return;
   }
 
@@ -643,6 +689,39 @@ async function handleUnresolvedInboundCredit(
       return;
     }
 
+    // The ledger holds whole naira. For a fractional transfer the whole-naira part is staged in the ledger and the
+    // exact amount (a string, as the provider sent it) and the kobo that the integer ledger cannot hold are kept on
+    // the transaction, so nothing about the transfer is lost. The sub-naira remainder is NOT revenue and is not
+    // credited to anyone; what to do with it is an open policy decision.
+    const fractional = !Number.isInteger(amount);
+    const ledgerAmount = Math.floor(amount);
+    const rawAmount = (event.raw as Record<string, unknown> | null | undefined)?.amount;
+    const exactAmount = rawAmount !== undefined && rawAmount !== null ? String(rawAmount) : String(amount);
+    const unledgeredKobo = fractional ? Math.round((amount - ledgerAmount) * 100) : 0;
+    const fractionalMeta = fractional ? { fractional: true, exactAmount, ledgerAmount, unledgeredKobo } : {};
+
+    if (ledgerAmount < 1) {
+      // Less than one naira: there is nothing the ledger can hold (a ledger entry must be at least 1). Record the
+      // transfer (pending, no ledger entry) so it is visible and unmissable, but do not claim it was staged.
+      const subTxId = uuidv4();
+      const sub = await insertIdempotentTransaction({
+        id: subTxId, reference: `SUS-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
+        transaction_type: "suspense_credit", status: "pending", total_amount: 0, currency: "NGN", initiated_by: null,
+        idempotency_key: `suspense-credit-${event.providerReference}`,
+        metadata: { destinationAccountNumber, provider: provider.name, providerReference: event.providerReference, resolutionStatus: "pending", reason: "amount_below_one_naira", ...fractionalMeta },
+      });
+      await writeAuditLog({
+        action: "inbound_credit_below_one_naira_recorded", entityId: sub.transaction.transactionId, entityType: "transaction",
+        metadata: { provider: provider.name, destinationAccountNumber, exactAmount, providerReference: event.providerReference },
+      });
+      ingestSystemEvent({
+        event_type: "inbound_credit_fractional_unledgered", source_layer: 5, source_table: "transactions", entity_type: "transaction",
+        entity_id: sub.transaction.transactionId, severity: "high", metadata: { provider: provider.name, destinationAccountNumber, exactAmount },
+      }).catch(err => console.error("[SYSTEM_INTELLIGENCE] inbound_credit_fractional_unledgered failed:", (err as Error).message));
+      res.status(200).json({ received: true, matched: false, staged: false, recorded: true, reason: "amount_below_one_naira", transactionId: sub.transaction.transactionId });
+      return;
+    }
+
     // Deterministic key on the provider's own reference — a webhook retry
     // for the same real-world event must never stage the same money twice.
     const idempotencyKey = `suspense-credit-${event.providerReference}`;
@@ -673,8 +752,12 @@ async function handleUnresolvedInboundCredit(
         return;
       }
       // Prior attempt created the transaction row but never finished
-      // staging it — finish it now, reusing that same transaction id rather
-      // than inserting a second row under the same idempotency key.
+      // staging it. Finish it ONLY if that attempt is provably dead (its row is stale and we win the claim); if it may
+      // still be running, post nothing. Reuses the same transaction id rather than inserting a second row.
+      if (!(await claimStaleStaging(replay.transactionId))) {
+        respondInProgress(res);
+        return;
+      }
       transactionId = replay.transactionId;
       alreadyStaged = true;
     }
@@ -685,7 +768,7 @@ async function handleUnresolvedInboundCredit(
         reference,
         transaction_type: "suspense_credit",
         status: "success",
-        total_amount: amount,
+        total_amount: ledgerAmount,
         currency: "NGN",
         initiated_by: null,
         idempotency_key: idempotencyKey,
@@ -694,6 +777,7 @@ async function handleUnresolvedInboundCredit(
           provider: provider.name,
           providerReference: event.providerReference,
           resolutionStatus: "pending",
+          ...fractionalMeta,
         },
       });
       if (txInsert.isReplay) {
@@ -705,6 +789,10 @@ async function handleUnresolvedInboundCredit(
           .maybeSingle();
         if (existingEntry) {
           res.status(200).json({ received: true, matched: false, staged: true, idempotentReplay: true });
+          return;
+        }
+        if (!(await claimStaleStaging(txInsert.transaction.transactionId))) {
+          respondInProgress(res);
           return;
         }
         transactionId = txInsert.transaction.transactionId;
@@ -735,18 +823,18 @@ async function handleUnresolvedInboundCredit(
     await creditAccount({
       accountId: suspense.id,
       transactionId,
-      amount,
+      amount: ledgerAmount,
       description: `Unresolved inbound credit staged to suspense: ${destinationAccountNumber}`,
       referenceType: "suspense",
     });
 
-    triggerLiquidityEvent({ eventType: "deposit_received", amount, referenceId: transactionId, referenceType: "transaction" });
+    triggerLiquidityEvent({ eventType: "deposit_received", amount: ledgerAmount, referenceId: transactionId, referenceType: "transaction" });
 
     await writeAuditLog({
       action: "inbound_credit_staged_to_suspense",
       entityId: transactionId,
       entityType: "transaction",
-      metadata: { provider: provider.name, destinationAccountNumber, amount, providerReference: event.providerReference },
+      metadata: { provider: provider.name, destinationAccountNumber, amount: ledgerAmount, providerReference: event.providerReference, ...fractionalMeta },
     });
 
     ingestSystemEvent({
@@ -755,12 +843,12 @@ async function handleUnresolvedInboundCredit(
       source_table: "transactions",
       entity_type:  "transaction",
       entity_id:    transactionId,
-      severity:     "medium",
-      metadata:     { provider: provider.name, destinationAccountNumber, amount },
+      severity:     fractional ? "high" : "medium",
+      metadata:     { provider: provider.name, destinationAccountNumber, amount: ledgerAmount, ...fractionalMeta },
     }).catch(err => console.error("[SYSTEM_INTELLIGENCE] inbound_credit_staged_to_suspense failed:", (err as Error).message));
 
     console.warn(`[WEBHOOK] ${provider.name}: inbound credit to unresolvable account ${destinationAccountNumber} staged to suspense (${transactionId})`);
-    res.status(200).json({ received: true, matched: false, staged: true, transactionId });
+    res.status(200).json({ received: true, matched: false, staged: true, transactionId, ...(fractional ? { fractional: true, ledgerAmount, unledgeredKobo } : {}) });
   } catch (err: unknown) {
     console.error(`[WEBHOOK] ${provider.name}: suspense staging failed:`, (err as Error).message);
     // entity_id is a real uuid column — event.providerReference is a

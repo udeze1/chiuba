@@ -15,6 +15,7 @@ import { getSchedulerStatus } from "../lib/scheduler";
 import { assessJob, cronIntervalMinutes } from "../lib/opsOverview";
 import { summariseCalls, judgeProvider } from "../lib/providerHealth";
 import { getSuspenseAccount, getChiubaOperatingAccount, getMfbMirrorAccount } from "../lib/platformAccounts";
+import { listUnresolvedOutwardPayments, resolveOutwardPaymentByOperator } from "../lib/outwardPayments";
 
 // Operational Dashboard read APIs (Command Center and the investigation views).
 // Mounted at /admin/ops, so the admin guard in index.ts (authMiddleware +
@@ -561,6 +562,50 @@ router.get("/reconciliation", async (_req, res) => {
     });
   } catch (err: unknown) {
     fail(res, err, "Failed to load reconciliation");
+  }
+});
+
+// ── Outward payments waiting for the provider's answer (D2) ─────────────────────
+// A withdrawal / airtime / data / bill payment that was debited and whose provider outcome is unknown stays pending
+// until the provider says whether it paid. These two routes let an operator see them and ask CHiUBA to settle one now.
+
+// GET /admin/ops/payments/unresolved
+router.get("/payments/unresolved", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
+  try {
+    res.json({ success: true, payments: await listUnresolvedOutwardPayments(clampInt(req.query.limit, 100, 1, 200)) });
+  } catch (err: unknown) {
+    fail(res, err, "Failed to load unresolved payments");
+  }
+});
+
+// POST /admin/ops/payments/:transactionId/resolve   { reason }
+// The operator does NOT choose the outcome. CHiUBA asks the provider for the payment's status and acts only on a
+// definite answer: provider says paid -> the payment is completed; provider says failed -> the customer is refunded;
+// anything else -> nothing changes. An operator therefore cannot complete a payment the provider says failed, refund
+// one it says succeeded, or cause either twice (one claim at a time, keyed reversal and fee, ledger checked first).
+router.post("/payments/:transactionId/resolve", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
+  const transactionId = String(req.params.transactionId);
+  if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  if (!reason) { res.status(400).json({ error: "A reason is required" }); return; }
+  try {
+    const out = await resolveOutwardPaymentByOperator({ transactionId, actorId: req.userId, reason });
+    await logAdminAction({
+      actorId: req.userId, actionType: "outward_payment_resolve", targetEntityType: "transaction", targetEntityId: transactionId,
+      afterState: { result: out.result }, reason, metadata: { detail: "detail" in out ? out.detail : undefined },
+    });
+    switch (out.result) {
+      case "completed": res.json({ success: true, result: "completed", message: "The provider confirmed the payment. It has been completed." }); return;
+      case "reversed": res.json({ success: true, result: "reversed", message: "The provider confirmed the payment failed. The customer has been refunded." }); return;
+      case "already_resolved": res.json({ success: true, result: "already_resolved", message: "This payment was already settled. Nothing was changed." }); return;
+      case "busy": res.status(409).json({ error: "Another resolution of this payment is in progress. Try again in a minute.", result: "busy" }); return;
+      case "still_unknown": res.status(409).json({ error: "The provider has not confirmed the result. Nothing was changed. Do not refund or resend; check with the provider and try again.", result: "still_unknown", detail: out.detail }); return;
+      default: res.status(404).json({ error: "This is not a payment waiting for a provider result.", result: out.result, detail: "detail" in out ? out.detail : undefined });
+    }
+  } catch (err: unknown) {
+    fail(res, err, "Failed to resolve payment");
   }
 });
 

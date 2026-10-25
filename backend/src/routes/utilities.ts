@@ -10,6 +10,8 @@ import { authMiddleware } from "../middleware/auth";
 import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
+import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
+import type { LedgerResult } from "../lib/ledger";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
@@ -50,8 +52,10 @@ export async function executeUtilityPayment(params: {
   // "Electricity") — distinct from `description`, which is a verbose,
   // phone-number-bearing string not fit for "Your {biller_name} payment...".
   billerLabel: string;
-  providerCall: () => Promise<{ success: boolean; providerReference: string; message: string }>;
-}) {
+  providerCall: () => Promise<{ success: boolean; providerReference: string; message: string; status?: string }>;
+  /** Extra facts the resolver needs if the provider's answer is unknown (e.g. scheduled_payment_id). */
+  pendingMetadata?: Record<string, unknown>;
+}): Promise<LedgerResult & { pending?: boolean }> {
   const { userId, accountId, transactionId, reference, amount, description, operationType, billerLabel, providerCall } = params;
 
   // 1. Debit wallet FIRST — prevents double spend
@@ -63,13 +67,21 @@ export async function executeUtilityPayment(params: {
     referenceType: "utility",
   });
 
-  // 2. Call provider (attempt-tracked, retried on transient failure)
-  let providerResult;
-  try {
-    providerResult = await callProviderWithAttempts(transactionId, providerCall);
-  } catch {
-    providerResult = { success: false, providerReference: null as unknown as string, message: "provider_error" };
+  // 2. Call provider (attempt-tracked). Paid / definitely not paid / UNKNOWN (D2). An unknown outcome (timeout,
+  // dropped connection, 5xx, "pending") is NOT a failure: the provider may have delivered, so the debit stands, the
+  // payment stays pending, nothing is refunded and nothing is resent. lib/outwardPayments.ts settles it later from
+  // the provider's own status check or a verified webhook.
+  const providerOutcome = await callOutwardProvider(transactionId, providerCall);
+  if (providerOutcome.kind === "unknown") {
+    await markOutwardPaymentUnknown({
+      transactionId, userId, operationType, amount, reason: providerOutcome.reason, providerReference: providerOutcome.providerReference,
+      extraMetadata: { account_id: accountId, billerLabel, narration: description, ...(params.pendingMetadata ?? {}) },
+    });
+    return { ...ledgerResult, pending: true };
   }
+  const providerResult = providerOutcome.kind === "success"
+    ? providerOutcome.result
+    : { success: false, providerReference: null as unknown as string, message: providerOutcome.message };
 
   if (!providerResult.success) {
     const reversalId = uuidv4();
@@ -389,6 +401,18 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
       providerCall: () => paymentProvider.buyAirtime(phone, amount, network.toUpperCase(), reference),
     });
 
+    if (ledgerResult.pending) {
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your airtime purchase is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
+    }
+
     const airtimeEvent = await emitEvent({
       eventType: "utility_confirmed",
       aggregateId: req.userId,
@@ -567,6 +591,18 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       providerCall: () => paymentProvider.buyData(phone, planCode, network.toUpperCase(), reference),
     });
 
+    if (ledgerResult.pending) {
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your data purchase is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
+    }
+
     const dataEvent = await emitEvent({
       eventType: "utility_confirmed",
       aggregateId: req.userId,
@@ -697,6 +733,18 @@ router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       billerLabel: billLabel,
       providerCall: () => paymentProvider.payBill(billType, customerId, amount, reference),
     });
+
+    if (ledgerResult.pending) {
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your payment is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
+    }
 
     const billEvent = await emitEvent({
       eventType: "utility_confirmed",

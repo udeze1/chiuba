@@ -23,6 +23,7 @@ import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
+import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
 import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
@@ -1160,15 +1161,32 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
       return;
     }
 
-    // 5. Execute bank transfer via VFD (attempt-tracked, retried on transient failure)
-    let vfdResult;
-    try {
-      vfdResult = await callProviderWithAttempts(transactionId, () =>
-        paymentProvider.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
-      );
-    } catch {
-      vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
+    // 5. Execute bank transfer via VFD (attempt-tracked). Three outcomes, never confused (D2): paid, definitely
+    // not paid, or UNKNOWN (timeout, dropped connection, 5xx, "pending"). An unknown outcome is NOT a failure:
+    // the bank may have paid, so we neither refund nor resend. The debit stands and the payment stays pending
+    // until the provider's status check or a verified webhook settles it (lib/outwardPayments.ts).
+    const providerOutcome = await callOutwardProvider(transactionId, () =>
+      paymentProvider.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
+    );
+    if (providerOutcome.kind === "unknown") {
+      await markOutwardPaymentUnknown({
+        transactionId, userId: req.userId, operationType: "withdrawal", amount, reason: providerOutcome.reason,
+        providerReference: providerOutcome.providerReference,
+        extraMetadata: { reserveId, feeAmount, feeRuleId, narration, account_id: account.id },
+      });
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your transfer is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
     }
+    const vfdResult = providerOutcome.kind === "success"
+      ? providerOutcome.result
+      : { success: false, reference: null as string | null, providerReference: null as string | null, message: providerOutcome.message };
 
     if (!vfdResult.success) {
       // VFD failed — write a reversal credit entry (never delete the debit), release the reserve

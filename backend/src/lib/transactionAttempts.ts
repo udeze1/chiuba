@@ -1,15 +1,24 @@
 import { supabase } from "./supabase";
+import { ProviderNotSentError, ProviderOutcomeUnknownError } from "./payments/PaymentProvider";
 
 // transaction_attempts existed with a UNIQUE(transaction_id, attempt_number)
 // constraint and an admin endpoint reading it, but nothing ever wrote to it —
 // every provider (VFD) call in the app was a single, untracked shot. This is
 // the one place a provider call happens now: records an attempt row before
-// calling, updates it with the real outcome after, and retries a bounded
-// number of times ONLY on a thrown exception (network/timeout-shaped
-// failures) — never on an explicit provider decline (insufficient float,
-// invalid account), since retrying an explicit "no" just gets the same "no."
+// calling and updates it with the real outcome after.
+//
+// RETRY POLICY (D2, 2026-10-25). A call is retried ONLY when it provably never
+// left CHiUBA (ProviderNotSentError): the provider cannot have acted, so a
+// second try cannot pay twice. Any other thrown error (timeout, dropped
+// connection, 5xx, unreadable answer) means the provider MAY have acted, and
+// resending a payment that may already have gone through could pay the
+// recipient twice. Until the provider confirms it de-duplicates on our
+// reference (VFD question Q8), an ambiguous failure is never retried; it is
+// surfaced as ProviderOutcomeUnknownError and verified with a status check.
+// A result whose status is "pending" is likewise recorded as unknown, not failed.
+// An explicit decline is returned as-is and not retried (the same "no" again).
 
-export type ProviderCallResult = { success: boolean; message?: string; [key: string]: unknown };
+export type ProviderCallResult = { success: boolean; message?: string; status?: string; [key: string]: unknown };
 
 const DEFAULT_MAX_ATTEMPTS = 2;
 
@@ -38,9 +47,17 @@ export async function callProviderWithAttempts<T extends ProviderCallResult>(
       await supabase.from("transaction_attempts").update({ status: "validated" }).eq("id", attempt.id);
       const result = await call();
 
-      if (result.success) {
+      if (result.success && result.status !== "pending") {
         await supabase.from("transaction_attempts").update({ status: "completed", metadata: { response: result } }).eq("id", attempt.id);
         return result;
+      }
+
+      if (result.status === "pending") {
+        await supabase.from("transaction_attempts").update({
+          status: "unknown", error_code: "PROVIDER_PENDING", error_message: result.message ?? "Provider accepted the request but has not finished",
+          metadata: { response: result },
+        }).eq("id", attempt.id);
+        return result; // the caller keeps the payment pending; never retried
       }
 
       await supabase.from("transaction_attempts").update({
@@ -53,14 +70,16 @@ export async function callProviderWithAttempts<T extends ProviderCallResult>(
     } catch (err) {
       lastThrown = err;
       const message = err instanceof Error ? err.message : "Unknown provider error";
+      const neverSent = err instanceof ProviderNotSentError;
       await supabase.from("transaction_attempts").update({
-        status: "failed",
-        error_code: "PROVIDER_EXCEPTION",
+        status: neverSent ? "failed" : "unknown",
+        error_code: neverSent ? "PROVIDER_NOT_SENT" : "PROVIDER_OUTCOME_UNKNOWN",
         error_message: message,
       }).eq("id", attempt.id);
 
+      if (!neverSent) throw new ProviderOutcomeUnknownError(message, err); // may have been paid: do NOT resend
       if (attemptNumber < maxAttempts) {
-        await delay(300 * attemptNumber); // linear backoff
+        await delay(300 * attemptNumber); // linear backoff, safe: nothing was sent
         continue;
       }
       throw err;

@@ -1,0 +1,151 @@
+// An in-memory stand-in for the database, the ledger and the payment provider, so the REAL money routes
+// (wallet, utilities, webhooks) and the REAL outwardPayments module can be exercised without any network or live
+// project. Mirrors the live constraints that matter: transactions.idempotency_key is UNIQUE and payment_references
+// has no uniqueness. The ledger functions here mimic the real ones' effects (balance + one ledger row per posting);
+// the real functions' own arithmetic is covered separately by ledger-rpc.isolated.test.ts.
+
+import { ProviderNotSentError } from "../../src/lib/payments/PaymentProvider";
+
+type Row = Record<string, any>;
+export const LATENCY_MS = 2;
+const sleep = (ms = LATENCY_MS) => new Promise<void>(r => setTimeout(r, ms));
+
+export const db = {
+  accounts: [] as Row[], transactions: [] as Row[], payment_references: [] as Row[], ledger_entries: [] as Row[],
+  transaction_attempts: [] as Row[], scheduled_payments: [] as Row[], operational_outcomes: [] as Row[],
+};
+export type Table = keyof typeof db;
+export const events: Row[] = [];
+export const signals: Row[] = [];
+export const reserves = { locked: [] as string[], released: [] as Array<{ id: string; reason: string }> };
+export const liquidity: Row[] = [];
+
+export function resetAll() {
+  for (const k of Object.keys(db) as Table[]) db[k] = [];
+  events.length = 0; signals.length = 0; reserves.locked = []; reserves.released = []; liquidity.length = 0;
+  provider.reset();
+}
+
+const contains = (value: any, pattern: Record<string, unknown>) => !!value && Object.entries(pattern).every(([k, v]) => value[k] === v);
+
+export function from(table: string) {
+  const rows = (db as Record<string, Row[]>)[table] ?? ((db as Record<string, Row[]>)[table] = []);
+  let op: "select" | "insert" | "update" = "select";
+  let payload: Row = {};
+  const filters: Array<(r: Row) => boolean> = [];
+  let head = false, wantRow = false, one: "single" | "maybe" | null = null, max = Infinity;
+
+  const run = async () => {
+    await sleep();
+    if (op === "insert") {
+      if (table === "transactions" && payload.idempotency_key && rows.some(r => r.idempotency_key === payload.idempotency_key)) {
+        return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "transactions_idempotency_key_key"' }, count: null };
+      }
+      const now = new Date().toISOString();
+      const row: Row = { id: payload.id ?? `${table}-${rows.length + 1}-${Math.random().toString(36).slice(2, 6)}`, ...(table === "transactions" ? { status: "pending", created_at: now, updated_at: now } : {}), ...payload };
+      rows.push(row);
+      return { data: wantRow ? row : null, error: null, count: null };
+    }
+    const matched = rows.filter(r => filters.every(f => f(r))).slice(0, max);
+    if (op === "update") { matched.forEach(r => Object.assign(r, payload)); return { data: wantRow ? matched.map(r => ({ id: r.id })) : null, error: null, count: null }; }
+    if (head) return { data: null, error: null, count: matched.length };
+    if (one === "maybe") return matched.length > 1 ? { data: null, error: { code: "PGRST116", message: "multiple rows returned" }, count: null } : { data: matched[0] ?? null, error: null, count: null };
+    if (one === "single") return matched[0] ? { data: matched[0], error: null, count: null } : { data: null, error: { message: "no rows" }, count: null };
+    return { data: matched, error: null, count: matched.length };
+  };
+
+  const b: any = {
+    select: (_c?: string, opts?: { head?: boolean }) => { if (opts?.head) head = true; if (op !== "select") wantRow = true; return b; },
+    insert: (p: Row) => { op = "insert"; payload = p; return b; },
+    update: (p: Row) => { op = "update"; payload = p; return b; },
+    eq: (c: string, v: unknown) => { filters.push(r => r[c] === v); return b; },
+    neq: (c: string, v: unknown) => { filters.push(r => r[c] !== v); return b; },
+    gte: (c: string, v: unknown) => { filters.push(r => r[c] >= (v as never)); return b; },
+    lt: (c: string, v: unknown) => { filters.push(r => r[c] < (v as never)); return b; },
+    lte: (c: string, v: unknown) => { filters.push(r => r[c] <= (v as never)); return b; },
+    in: (c: string, v: unknown[]) => { filters.push(r => v.includes(r[c])); return b; },
+    is: (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; },
+    contains: (c: string, p: Record<string, unknown>) => { filters.push(r => contains(r[c], p)); return b; },
+    order: () => b,
+    limit: (n: number) => { max = n; return b; },
+    maybeSingle: () => { one = "maybe"; return run(); },
+    single: () => { one = "single"; return run(); },
+    then: (res: (v: unknown) => unknown, rej?: (e: unknown) => unknown) => run().then(res, rej),
+  };
+  return b;
+}
+export const fakeSupabase = { from };
+
+// ── ledger ──────────────────────────────────────────────────────────────────────
+const acct = (id: string) => { const a = db.accounts.find(x => x.id === id); if (!a) throw new Error(`Account not found: ${id}`); return a; };
+export async function post(type: "debit" | "credit", p: { accountId: string; transactionId: string; amount: number }) {
+  await sleep();
+  const a = acct(p.accountId);
+  if (!Number.isInteger(p.amount) || p.amount <= 0) throw new Error("Amount must be a positive whole number of naira");
+  if (type === "debit" && a.balance < p.amount) throw new Error("Insufficient funds");
+  const before = a.balance;
+  a.balance += type === "credit" ? p.amount : -p.amount;
+  db.ledger_entries.push({ transaction_id: p.transactionId, account_id: p.accountId, entry_type: type, amount: p.amount });
+  return { balanceBefore: before, balanceAfter: a.balance, entryId: `le-${db.ledger_entries.length}` };
+}
+export const fakeLedger = {
+  creditAccount: (p: any) => post("credit", p),
+  debitAccount: (p: any) => post("debit", p),
+  chargePlatformFee: async (p: any) => {
+    await post("debit", { accountId: p.payerAccountId, transactionId: p.transactionId, amount: p.amount });
+    const r = await post("credit", { accountId: p.operatingAccountId, transactionId: p.transactionId, amount: p.amount });
+    return { payerBalanceBefore: 0, payerBalanceAfter: acct(p.payerAccountId).balance, operatingBalanceBefore: 0, operatingBalanceAfter: r.balanceAfter };
+  },
+  transferBetweenAccounts: async (p: any) => {
+    await post("debit", { accountId: p.senderAccountId, transactionId: p.transactionId, amount: p.amount });
+    await post("credit", { accountId: p.recipientAccountId, transactionId: p.transactionId, amount: p.amount });
+    return { senderBalanceBefore: 0, senderBalanceAfter: acct(p.senderAccountId).balance, recipientBalanceBefore: 0, recipientBalanceAfter: acct(p.recipientAccountId).balance };
+  },
+};
+
+// ── payment provider ────────────────────────────────────────────────────────────
+export type Behavior = "success" | "declined" | "pending" | "timeout" | "not_sent";
+export const provider = {
+  name: "vfd",
+  isMockMode: () => false,
+  calls: [] as Array<{ op: string; args: unknown[] }>,
+  behavior: "success" as Behavior,
+  statusAnswer: "success" as "success" | "failed" | "pending" | "throw",
+  reset() { this.calls = []; this.behavior = "success"; this.statusAnswer = "success"; },
+  async act(op: string, args: unknown[]) {
+    this.calls.push({ op, args });
+    await sleep();
+    switch (this.behavior) {
+      case "success": return { success: true, status: "success", reference: String(args[0] ?? ""), providerReference: `PROV-${this.calls.length}`, message: "ok" };
+      case "declined": return { success: false, status: "failed", reference: "", providerReference: "", message: "declined" };
+      case "pending": return { success: false, status: "pending", reference: "", providerReference: "PROV-PENDING-1", message: "pending" };
+      case "timeout": throw new Error("socket hang up (timeout)");
+      case "not_sent": throw new ProviderNotSentError("VFD live mode not yet configured");
+    }
+  },
+  nameEnquiry: async () => ({ success: true, accountName: "Test Recipient", accountNumber: "0123456789", bankCode: "058" }),
+  transfer(p: unknown) { return provider.act("transfer", [p]); },
+  buyAirtime(...a: unknown[]) { return provider.act("buyAirtime", a); },
+  buyData(...a: unknown[]) { return provider.act("buyData", a); },
+  payBill(...a: unknown[]) { return provider.act("payBill", a); },
+  async checkStatus(ref: string) {
+    provider.calls.push({ op: "checkStatus", args: [ref] });
+    await sleep();
+    if (provider.statusAnswer === "throw") throw new Error("status endpoint unavailable");
+    return { success: provider.statusAnswer === "success", status: provider.statusAnswer, reference: ref, providerReference: `PROV-${ref}`, message: provider.statusAnswer };
+  },
+};
+export const sends = () => provider.calls.filter(c => c.op !== "checkStatus");
+
+// ── seeding / reading ───────────────────────────────────────────────────────────
+export function seedUser(opts: { userId?: string; balance?: number } = {}) {
+  const userId = opts.userId ?? "user-1";
+  const account = { id: `acct-${userId}`, owner_id: userId, owner_type: "user", account_type: "user_main", account_status: "active", account_number: `99${userId.length}0001`, balance: opts.balance ?? 100_000, provider: "vfd" };
+  db.accounts.push(account);
+  if (!db.accounts.find(a => a.id === "acct-operating")) db.accounts.push({ id: "acct-operating", owner_id: null, owner_type: "system", account_type: "chiuba_operating", account_status: "active", account_number: "OP1", balance: 0 });
+  return { userId, account };
+}
+export const balanceOf = (id: string) => acct(id).balance;
+export const entriesFor = (txId: string) => db.ledger_entries.filter(e => e.transaction_id === txId);
+export const txById = (id: string) => db.transactions.find(t => t.id === id)!;
+export const eventsOfType = (t: string) => events.filter(e => e.eventType === t);

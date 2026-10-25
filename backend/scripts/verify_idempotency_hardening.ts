@@ -248,11 +248,11 @@ async function main() {
   const { data: depositTx } = await supabase.from("transactions").select("idempotency_key").eq("id", depositRes.data.transactionId).maybeSingle();
   check("A server-generated idempotency_key (srv- prefix) was stored, not left null", !!depositTx?.idempotency_key && depositTx.idempotency_key.startsWith("srv-"), depositTx);
 
-  // A client THAT DOES send a key still gets exactly that key back, unchanged.
+  // A client THAT DOES send a key has it honoured, namespaced by user (D3, 2026-10-25): stored as <userId>:<key>.
   const explicitKey = `verify-explicit-${Date.now()}`;
   const depositRes2 = await api(noKeyUser.token, "POST", "/wallet/deposit", { amount: 250, idempotencyKey: explicitKey });
   const { data: depositTx2 } = await supabase.from("transactions").select("idempotency_key").eq("id", depositRes2.data.transactionId).maybeSingle();
-  check("A client-supplied idempotencyKey is stored UNCHANGED (accept-if-present preserved)", depositTx2?.idempotency_key === explicitKey, depositTx2);
+  check("A client-supplied idempotencyKey is stored namespaced by user (<userId>:<key>)", depositTx2?.idempotency_key === `${noKeyUser.userId}:${explicitKey}`, depositTx2);
 
   // ── Summary ──────────────────────────────────────────────────────────────
   console.log(`\n=== ${failures === 0 ? "ALL CHECKS PASSED" : `${failures} CHECK(S) FAILED`} ===\n`);

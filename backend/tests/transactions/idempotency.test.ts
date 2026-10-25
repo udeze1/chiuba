@@ -116,27 +116,69 @@ describe("insertIdempotentTransaction", () => {
 describe("resolveIdempotencyKey", () => {
   beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => undefined); });
 
-  it("returns the client's key unchanged", () => {
-    expect(resolveIdempotencyKey({ clientKey: "abc", route: "wallet.transfer", userId: "u1" })).toBe("abc");
+  it("namespaces a client key by the authenticated user", () => {
+    expect(resolveIdempotencyKey({ clientKey: "abc", route: "wallet.transfer", userId: "u1" })).toBe("u1:abc");
+  });
+
+  it("the same user sending the same key gets the same effective key every time (retries still match)", () => {
+    const a = resolveIdempotencyKey({ clientKey: "abc", route: "wallet.transfer", userId: "u1" });
+    const b = resolveIdempotencyKey({ clientKey: "abc", route: "wallet.transfer", userId: "u1" });
+    expect(a).toBe(b);
   });
 
   it("generates a distinct server key (prefixed srv-) when the client sent none", () => {
     const a = resolveIdempotencyKey({ clientKey: undefined, route: "wallet.transfer", userId: "u1" });
     const b = resolveIdempotencyKey({ clientKey: null, route: "wallet.transfer", userId: "u1" });
+    const c = resolveIdempotencyKey({ clientKey: "", route: "wallet.transfer", userId: "u1" });
     expect(a).toMatch(/^srv-/);
-    expect(a).not.toBe(b);
+    expect(new Set([a, b, c]).size).toBe(3);
+  });
+
+  it("a key that is not a string is treated as missing, never coerced (an object would otherwise collide across requests)", () => {
+    const k = resolveIdempotencyKey({ clientKey: { evil: true } as unknown as string, route: "wallet.transfer", userId: "u1" });
+    expect(k).toMatch(/^srv-/);
+    const n = resolveIdempotencyKey({ clientKey: 12345 as unknown as string, route: "wallet.transfer", userId: "u1" });
+    expect(n).toMatch(/^srv-/);
   });
 });
 
-// A transaction's idempotency key is unique across ALL users (UNIQUE(idempotency_key)) and a replay is looked up by
-// key alone. If user B sends a key that user A already used, B is told A's transaction "was already processed"
-// and nothing happens for B, and B learns A's transaction id and reference. Closing it needs a change to the
-// frozen Transaction Engine (propose: namespace client keys by user inside resolveIdempotencyKey), so it is
-// recorded here as a known gap until that is approved. When fixed, switch this to a plain `it`.
-describe("KNOWN GAP: idempotency keys are not scoped to the user", () => {
-  it.fails("two different users sending the same client key get different effective keys", () => {
+// D3 (found in Step 1, fixed 2026-10-25): transactions.idempotency_key is UNIQUE across ALL users and a replay is
+// looked up by key alone. Before the fix, user B sending a key user A already used was told A's transaction "was
+// already processed" and shown its id and reference, and nothing happened for B.
+describe("D3: one user's idempotency key can never collide with, or reveal, another user's transaction", () => {
+  beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => undefined); });
+
+  it("two users sending the SAME client key get different effective keys", () => {
     const a = resolveIdempotencyKey({ clientKey: "same-key", route: "wallet.transfer", userId: "user-A" });
     const b = resolveIdempotencyKey({ clientKey: "same-key", route: "wallet.transfer", userId: "user-B" });
     expect(a).not.toBe(b);
+  });
+
+  it("a client key cannot be crafted to land in another user's namespace", () => {
+    const a = resolveIdempotencyKey({ clientKey: "k1", route: "wallet.transfer", userId: "user-A" });
+    const forged = resolveIdempotencyKey({ clientKey: "user-A:k1", route: "wallet.transfer", userId: "user-B" });
+    expect(forged).not.toBe(a);
+  });
+
+  it("end to end: user B reusing user A's key gets NO replay of A's transaction and creates their own", async () => {
+    const keyA = resolveIdempotencyKey({ clientKey: "shared", route: "wallet.transfer", userId: "user-A" });
+    const keyB = resolveIdempotencyKey({ clientKey: "shared", route: "wallet.transfer", userId: "user-B" });
+
+    const a = await insertIdempotentTransaction({ id: "tx-A", reference: "REF-A", status: "success", idempotency_key: keyA, initiated_by: "user-A" });
+    expect(a.isReplay).toBe(false);
+
+    expect(await findIdempotentReplay(keyB)).toBeNull(); // B is not told anything about A's transaction
+    const b = await insertIdempotentTransaction({ id: "tx-B", reference: "REF-B", status: "pending", idempotency_key: keyB, initiated_by: "user-B" });
+    expect(b.isReplay).toBe(false);
+    expect(b.transaction.transactionId).toBe("tx-B");
+    expect(store.rows).toHaveLength(2);
+  });
+
+  it("end to end: the SAME user retrying with the same key still gets their own transaction back as a replay", async () => {
+    const key = resolveIdempotencyKey({ clientKey: "retry-me", route: "wallet.transfer", userId: "user-A" });
+    await insertIdempotentTransaction({ id: "tx-1", reference: "REF-1", status: "success", idempotency_key: key, initiated_by: "user-A" });
+    const retryKey = resolveIdempotencyKey({ clientKey: "retry-me", route: "wallet.transfer", userId: "user-A" });
+    const replay = await findIdempotentReplay(retryKey);
+    expect(replay).toMatchObject({ transactionId: "tx-1", status: "success" });
   });
 });

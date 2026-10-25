@@ -97,7 +97,13 @@ export function resolveIdempotencyKey(params: {
   userId?: string;
 }): string {
   const { clientKey, route, userId } = params;
-  if (clientKey) return clientKey;
+  // transactions.idempotency_key is UNIQUE across every user and a replay is found by key alone, so a client key
+  // is namespaced by the authenticated user. Without this, user B sending a key user A already used was told A's
+  // transaction "was already processed" (and shown its id and reference), and nothing happened for B. userId
+  // comes from the verified JWT and always leads the key, so no client key can reach another user's namespace.
+  // (A key stored before this change is not matched by its raw value: only a retry that straddles a deploy is
+  // affected.)
+  if (typeof clientKey === "string" && clientKey) return userId ? `${userId}:${clientKey}` : clientKey;
 
   const generated = `srv-${uuidv4()}`;
   console.warn(`[IDEMPOTENCY] missing client idempotency key on ${route} — generated server-side`, { route, userId, generatedKey: generated });

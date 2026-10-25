@@ -26,10 +26,13 @@ export const events: Row[] = [];
 export const signals: Row[] = [];
 export const reserves = { locked: [] as string[], released: [] as Array<{ id: string; reason: string }> };
 export const liquidity: Row[] = [];
+/** Like PostgREST: a select returns at most this many rows per request (the live default is 1,000). */
+export const limits = { maxRows: Infinity };
 
 export function resetAll() {
   resetFaults();
   for (const k of Object.keys(db) as Table[]) db[k] = [];
+  limits.maxRows = Infinity;
   events.length = 0; signals.length = 0; reserves.locked = []; reserves.released = []; liquidity.length = 0;
   provider.reset();
 }
@@ -66,6 +69,7 @@ export function from(table: string) {
     }
     let matched = rows.filter(r => filters.every(f => f(r))).slice(0, max);
     if (range) matched = matched.slice(range[0], range[1] + 1);
+    if (op === "select" && matched.length > limits.maxRows) matched = matched.slice(0, limits.maxRows);
     if (op === "update" && faults.failUpdate && faults.failUpdate.table === table) {
       faults.failUpdate.seen += 1;
       if (faults.failUpdate.seen === faults.failUpdate.nth) return { data: null, error: { message: "injected update failure" }, count: null };
@@ -92,6 +96,7 @@ export function from(table: string) {
     lte: (c: string, v: unknown) => { filters.push(r => r[c] <= (v as never)); return b; },
     in: (c: string, v: unknown[]) => { filters.push(r => v.includes(r[c])); return b; },
     is: (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; },
+    not: (c: string, op: string, v: unknown) => { filters.push(r => (op === "is" ? (r[c] ?? null) !== v : op === "eq" ? r[c] !== v : true)); return b; },
     contains: (c: string, p: Record<string, unknown>) => { filters.push(r => contains(r[c], p)); return b; },
     order: () => b,
     limit: (n: number) => { max = n; return b; },

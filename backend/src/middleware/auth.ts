@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { supabase } from "../lib/supabase";
 import { decodeSupabaseSessionId } from "../lib/deviceTracking";
+import { adminMfaRequired, hasSecondFactor } from "../lib/adminMfa";
 
 // ── Layer 18 — Auth & RBAC Middleware ─────────────────────────────────────────
 // Zero Trust: every request is untrusted until the JWT is verified against Supabase.
@@ -83,6 +84,13 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
 
   if (!adminUser) {
     res.status(403).json({ error: "Admin access required" });
+    return;
+  }
+
+  // Second factor: when MFA is required, a password-only session (aal1) is not
+  // enough for any admin route. See lib/adminMfa.ts and routes/adminMfa.ts.
+  if (adminMfaRequired() && !hasSecondFactor(req.headers.authorization?.replace("Bearer ", ""))) {
+    res.status(403).json({ error: "Multi-factor authentication required", mfaRequired: true });
     return;
   }
 

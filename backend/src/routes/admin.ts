@@ -5,6 +5,8 @@ import { creditAccount, debitAccount, transferBetweenAccounts, verifyLedgerChain
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
 import { logAdminAction, hasPermission } from "../lib/security";
+import { sanitizeSearchTerm } from "../lib/opsSearch";
+import { checkApproval, consumeApproval } from "../lib/adminApprovals";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
@@ -154,7 +156,9 @@ router.get("/users", async (req, res) => {
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
-    if (search)    query = query.or(`full_name.ilike.%${search}%,phone_number.ilike.%${search}%`);
+    // search text goes into a PostgREST filter: strip filter-grammar characters first
+    const term = sanitizeSearchTerm(search);
+    if (term)      query = query.or(`full_name.ilike.%${term}%,phone_number.ilike.%${term}%`);
     if (status)    query = query.eq("account_status", status);
     if (kyc_tier)  query = query.eq("kyc_tier", parseInt(kyc_tier));
 
@@ -865,6 +869,13 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       return;
     }
 
+    // Maker-checker: a large reversal needs a second admin's approval (adminApprovals.ts).
+    const approval = await checkApproval({ action: "reverse_transaction", targetType: "transaction", targetId: txId, amount: Number(tx.total_amount ?? 0), requesterId: req.userId, reason });
+    if (approval.blocked) {
+      res.status(approval.status).json(approval.body);
+      return;
+    }
+
     // Accounting Integrity fix (Financial Integrity Audit, 2026-08-05, §7):
     // this endpoint always credited the original payer with NO corresponding
     // internal debit anywhere — a one-sided credit, the exact double-entry
@@ -1072,6 +1083,7 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       afterState:       { status: "reversed", reason, reversal_tx_id: reversalTxId },
       reason,
     });
+    await consumeApproval(approval, { action: "reverse_transaction", targetType: "transaction", targetId: txId, actorId: req.userId });
 
     res.json({
       success:                true,
@@ -1252,6 +1264,9 @@ router.post("/groups/create-seeded", async (req, res) => {
       p_pool_account_number: poolAccountNumber,
       p_invite_code: inviteCode,
       p_visibility: visibility ?? "private",
+      // Always pass the location. Two overloads of this function exist (with and without it), so
+      // leaving it out made the call ambiguous and every admin-seeded group failed to create.
+      p_location: typeof req.body.location === "string" && req.body.location.trim() ? req.body.location.trim() : null,
     });
 
     if (rpcError) {
@@ -2076,6 +2091,12 @@ router.post("/suspense/:transactionId/refund", async (req, res) => {
     if (!suspense) throw new Error("Suspense account not found");
 
     const amount = suspenseTx.total_amount;
+    // Maker-checker: a large refund out of suspense needs a second admin's approval.
+    const refundApproval = await checkApproval({ action: "suspense_refund", targetType: "transaction", targetId: transactionId, amount: Number(amount ?? 0), requesterId: req.userId, reason });
+    if (refundApproval.blocked) {
+      res.status(refundApproval.status).json(refundApproval.body);
+      return;
+    }
     const refundTxId = uuidv4();
     const idempotencyKey = `suspense-refund-${transactionId}`;
     const replay = await findIdempotentReplay(idempotencyKey);
@@ -2171,6 +2192,7 @@ router.post("/suspense/:transactionId/refund", async (req, res) => {
       entityType: "transaction",
       metadata: { amount, refundTransactionId: refundTxId, reason, externalSendAttempted, externalSendSucceeded },
     });
+    await consumeApproval(refundApproval, { action: "suspense_refund", targetType: "transaction", targetId: transactionId, actorId: req.userId });
 
     res.json({
       success: true,
@@ -2557,7 +2579,7 @@ router.patch("/referral-reward-policies/:policyId", async (req, res) => {
 router.get("/settlement/batches", async (req, res) => {
   const { status } = req.query as Record<string, string | undefined>;
   try {
-    let query = supabase.from("settlement_batches").select("*").order("batch_date", { ascending: false });
+    let query = supabase.from("settlement_batches").select("*").order("batch_date", { ascending: false }).limit(200);
     if (status) query = query.eq("status", status);
 
     const { data, error } = await query;
@@ -2575,6 +2597,12 @@ router.get("/settlement/batches", async (req, res) => {
 // POST /admin/aml/cases/:caseId/resolve   — close case
 
 router.get("/aml/cases", async (req, res) => {
+  // AML case content is restricted: staff without case-management rights must not
+  // see who is under review (tipping-off protection).
+  if (!hasPermission(req.adminRole, "manage_aml_cases")) {
+    res.status(403).json({ error: "Missing permission: manage_aml_cases" });
+    return;
+  }
   const { status, priority } = req.query as Record<string, string | undefined>;
   try {
     let query = supabase
@@ -3650,6 +3678,13 @@ router.post("/revoke/:adminUserId", async (req, res) => {
 // GET /admin/audit — recent admin actions with optional filters
 
 router.get("/audit", async (req, res) => {
+  // The audit trail holds reasons and before/after states for every sensitive
+  // action, including AML and STR work, so reading it is restricted (tipping-off
+  // protection). Same key as the existing /security/admin-actions reader.
+  if (!hasPermission(req.adminRole, "log_actions")) {
+    res.status(403).json({ error: "Missing permission: log_actions" });
+    return;
+  }
   const { actor, entity_type, action, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(200, parseInt(rawLimit ?? "50") || 50);
@@ -3678,6 +3713,13 @@ router.get("/audit", async (req, res) => {
 
 // GET /admin/audit/system — raw system-level audit_logs (all entity actions)
 router.get("/audit/system", async (req, res) => {
+  // The audit trail holds reasons and before/after states for every sensitive
+  // action, including AML and STR work, so reading it is restricted (tipping-off
+  // protection). Same key as the existing /security/admin-actions reader.
+  if (!hasPermission(req.adminRole, "log_actions")) {
+    res.status(403).json({ error: "Missing permission: log_actions" });
+    return;
+  }
   const { entity_type, entity_id, user_id, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(200, parseInt(rawLimit ?? "50") || 50);
@@ -3690,6 +3732,9 @@ router.get("/audit/system", async (req, res) => {
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
+    // provider_call rows are per-call telemetry (payments/instrument.ts), not audit
+    // events; they would bury the real entries, so they are left out here.
+    query = query.neq("action", "provider_call");
     if (entity_type) query = query.eq("entity_type", entity_type);
     if (entity_id)   query = query.eq("entity_id", entity_id);
     if (user_id)     query = query.eq("user_id", user_id);

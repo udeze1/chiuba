@@ -360,17 +360,117 @@ describe("4. loopholes", () => {
     expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE + POOL_SHARE * 3); // paid once, never twice
     expect(db.ledger_entries.filter(e => e.transaction_id === payoutTxs()[0].id && e.entry_type === "credit")).toHaveLength(1);
   });
+});
 
-  // GEN: a payout whose ledger step throws (nothing moved) is left 'pending' under the fixed per-cycle key, and every
-  // later run answers "a previous attempt is still pending, no funds were moved" forever, so one transient failure
-  // stalls that cycle's payout until someone intervenes. Needs a decision on how a retry should be authorised.
-  it.fails("KNOWN GAP: after a transient ledger failure the NEXT run pays the recipient (today the cycle stays stuck)", async () => {
-    seedGroup(); for (const u of USERS) await contrib(u, `p-${u}`); endGrace(1);
+// Stuck-payout recovery. A payout is: record the transaction (pending) -> move the money (one atomic ledger call) ->
+// bookkeeping (success, member collected, cycle completed, cycle advanced). The per-cycle key stops a second payout,
+// but an unfinished one used to be frozen forever. It is now resumed once the earlier attempt is provably not running,
+// exactly once, and never by paying again if the money already moved.
+describe("stuck-payout recovery", () => {
+  const RESUME_AFTER_MS = 6 * 60 * 1000; // the lease is 5 minutes
+  const age = (tx: any) => { tx.updated_at = new Date(Date.now() - RESUME_AFTER_MS).toISOString(); };
+  async function readyToPay() { seedGroup(); for (const u of USERS) await contrib(u, `p-${u}`); endGrace(1); }
+  const u1Final = 10_000 - CONTRIB - FEE + POOL_SHARE * 3;
+
+  it("a transient ledger failure (nothing moved): not retried while it may still be running, retried and paid exactly once afterwards", async () => {
+    await readyToPay(); const before = totalMoney();
     faults.ledger.transfer = 1;
-    const first = await runAutomaticGroupPayouts({ groupIds: ["g1"] });
-    expect(first.executed).toBe(0);
+    expect((await runAutomaticGroupPayouts({ groupIds: ["g1"] })).executed).toBe(0);
     expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE);                 // nothing moved: safe
-    await runAutomaticGroupPayouts({ groupIds: ["g1"] });                   // the scheduler tries again
-    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE + POOL_SHARE * 3); // should now be paid
+    expect(payoutTxs()).toHaveLength(1);
+    expect(payoutTxs()[0].status).toBe("pending");
+
+    expect((await runAutomaticGroupPayouts({ groupIds: ["g1"] })).executed).toBe(0);   // still fresh: leave it alone
+    expect(balanceOf("w-u1")).toBe(10_000 - CONTRIB - FEE);
+
+    age(payoutTxs()[0]);
+    expect(await runAutomaticGroupPayouts({ groupIds: ["g1"] })).toMatchObject({ executed: 1, errors: [] });
+    expect(balanceOf("w-u1")).toBe(u1Final);                                  // paid, once
+    expect(payoutTxs()).toHaveLength(1);                                      // the SAME transaction, no second one
+    expect(payoutTxs()[0].status).toBe("success");
+    expect(entriesFor(payoutTxs()[0].id)).toHaveLength(2);
+    expect(member("u1").payout_collected).toBe(true);
+    expect(cycleRow(1).status).toBe("completed");
+    expect(group()).toMatchObject({ current_cycle: 2, total_payouts_completed: 1 });
+    expect(eventsOfType("payout_requested")).toHaveLength(1);                 // not announced twice
+    expect(totalMoney()).toBe(before);
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(balanceOf("w-u1")).toBe(u1Final);                                  // and never again
+  });
+
+  it("the ledger COMMITTED but the caller was told it failed: the next run finishes the bookkeeping and pays nobody twice", async () => {
+    await readyToPay(); const before = totalMoney();
+    faults.ledger.transferAfterCommit = 1;
+    expect((await runAutomaticGroupPayouts({ groupIds: ["g1"] })).executed).toBe(0);
+    expect(balanceOf("w-u1")).toBe(u1Final);                                  // the money really moved
+    expect(payoutTxs()[0].status).toBe("pending");                            // ...but nothing was recorded
+    expect(member("u1").payout_collected).toBe(false);
+    expect(group().current_cycle).toBe(1);
+
+    age(payoutTxs()[0]);
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(balanceOf("w-u1")).toBe(u1Final);                                  // NOT paid again
+    expect(db.ledger_entries.filter(e => e.transaction_id === payoutTxs()[0].id)).toHaveLength(2);
+    expect(payoutTxs()).toHaveLength(1);
+    expect(payoutTxs()[0].status).toBe("success");
+    expect(member("u1").payout_collected).toBe(true);
+    expect(cycleRow(1).status).toBe("completed");
+    expect(group()).toMatchObject({ current_cycle: 2, total_payouts_completed: 1 });
+    expect(totalMoney()).toBe(before);
+  });
+
+  it("several runs at the same moment after the lease: exactly one resumes, one payment", async () => {
+    await readyToPay();
+    faults.ledger.transfer = 1;
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    age(payoutTxs()[0]);
+    await Promise.all([1, 2, 3, 4].map(() => runAutomaticGroupPayouts({ groupIds: ["g1"] })));
+    expect(balanceOf("w-u1")).toBe(u1Final);
+    expect(db.ledger_entries.filter(e => e.transaction_id === payoutTxs()[0].id && e.entry_type === "credit")).toHaveLength(1);
+    expect(group().total_payouts_completed).toBe(1);
+  });
+
+  it("a payout that succeeded but never advanced the cycle (the scheduler used to skip it forever) is completed, without paying again", async () => {
+    await readyToPay();
+    faults.failUpdate = { table: "groups", nth: 2, seen: 0 };                // payout counter lands; the 'advance to next cycle' write fails
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    faults.failUpdate = null;
+    expect(balanceOf("w-u1")).toBe(u1Final);
+    expect(member("u1").payout_collected).toBe(true);
+    expect(group().current_cycle).toBe(1);                                    // stuck on cycle 1
+
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });                     // fresh: a run may still be finishing
+    expect(group().current_cycle).toBe(1);
+    age(payoutTxs()[0]);
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(group().current_cycle).toBe(2);
+    expect(rows("group_cycle_contributions").filter(c => c.cycle_number === 2)).toHaveLength(3);
+    expect(balanceOf("w-u1")).toBe(u1Final);                                  // still paid exactly once
+    expect(payoutTxs()).toHaveLength(1);
+    expect(group().total_payouts_completed).toBe(1);                           // counted once, not twice
+  });
+
+  it("recovery never changes WHO is paid or HOW MUCH: a resumed payout still goes to the scheduled member for the same amount", async () => {
+    await readyToPay();
+    faults.ledger.transfer = 1;
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    age(payoutTxs()[0]);
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs()[0]).toMatchObject({ initiated_by: "u1", total_amount: POOL_SHARE * 3, status: "success" });
+    expect(balanceOf("w-u2")).toBe(10_000 - CONTRIB - FEE);
+    expect(balanceOf("w-u3")).toBe(10_000 - CONTRIB - FEE);
+  });
+
+  it("the next cycle's payout then proceeds normally after a recovery", async () => {
+    await readyToPay();
+    faults.ledger.transfer = 1;
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    age(payoutTxs()[0]);
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    for (const u of USERS) await contrib(u, `c2-${u}`);
+    endGrace(2);
+    await runAutomaticGroupPayouts({ groupIds: ["g1"] });
+    expect(payoutTxs().filter(t => t.status === "success").map(t => t.initiated_by)).toEqual(["u1", "u2"]);
+    expect(group().current_cycle).toBe(3);
   });
 });

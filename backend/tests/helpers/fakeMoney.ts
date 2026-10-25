@@ -138,6 +138,7 @@ export const fakeLedger = {
     if (acct(p.senderAccountId).balance < p.amount) throw new Error("Insufficient funds");
     await post("debit", { accountId: p.senderAccountId, transactionId: p.transactionId, amount: p.amount });
     await post("credit", { accountId: p.recipientAccountId, transactionId: p.transactionId, amount: p.amount });
+    ledgerFault("transferAfterCommit"); // the money moved, but the caller is told it failed
     return { senderBalanceBefore: 0, senderBalanceAfter: acct(p.senderAccountId).balance, recipientBalanceBefore: 0, recipientBalanceAfter: acct(p.recipientAccountId).balance };
   },
 };

@@ -58,6 +58,94 @@ export type ExecuteGroupPayoutResult =
     }
   | { ok: false; httpStatus: number; error: string };
 
+// ── Resuming an unfinished payout (stuck-payout recovery) ──────────────────────────────────────────────────────
+// A payout is a chain of steps: record the transaction (pending), move the money (one atomic ledger call), then do
+// the bookkeeping (mark success, mark the member collected, complete the cycle, advance to the next). Every step
+// after the first can fail or be cut short on its own. The deterministic per-cycle key stops a SECOND payout, but it
+// also used to freeze an unfinished one forever: the scheduler's next run found its own earlier row, said "still
+// pending, no funds moved", and never tried again. So a cycle could stall for good after one transient failure.
+//
+// Now an earlier attempt for the SAME cycle is resumed, but only when it is provably not still running, and exactly
+// once:
+//   * its row has not been touched for PAYOUT_RESUME_LEASE_MS (otherwise another run is probably still working: wait);
+//   * we win an atomic compare-and-set on its updated_at (of any number of overlapping runs, one matches);
+//   * the ledger is checked first. If the payout's entries are already there the money moved, so only the unfinished
+//     bookkeeping is completed and nothing is paid again; if they are not there nothing moved, so the same transaction
+//     is simply retried.
+// An attempt that belongs to an EARLIER cycle (the key carries the cycle number) is never resumed here.
+const PAYOUT_RESUME_LEASE_MS = 5 * 60 * 1000;
+
+type PayoutResume = { transactionId: string; reference: string | null; moneyAlreadyMoved: boolean };
+type ResumeDecision =
+  | { kind: "done" }
+  | { kind: "busy"; status: string }
+  | { kind: "resume"; resume: PayoutResume };
+
+async function decidePayoutResume(p: {
+  attempt: { transactionId: string; status: string; reference: string | null };
+  idempotencyKey: string | undefined;
+  groupCurrentCycle: number;
+}): Promise<ResumeDecision> {
+  const m = /-cycle-(\d+)$/.exec(p.idempotencyKey ?? "");
+  const attemptCycle = m ? Number(m[1]) : null;
+  const finished = p.attempt.status === "success";
+
+  // No cycle in the key (a hand-made key), or the attempt is for a cycle the group has already moved past:
+  // exactly the old behaviour.
+  if (attemptCycle === null || attemptCycle !== p.groupCurrentCycle) {
+    return finished ? { kind: "done" } : { kind: "busy", status: p.attempt.status };
+  }
+  if (!finished && p.attempt.status !== "pending" && p.attempt.status !== "processing") {
+    return { kind: "busy", status: p.attempt.status };
+  }
+
+  const { data: tx } = await supabase.from("transactions").select("updated_at").eq("id", p.attempt.transactionId).maybeSingle();
+  if (!tx) return { kind: "busy", status: p.attempt.status };
+
+  // A success whose group is STILL on that cycle means the bookkeeping never advanced it. A fresh one is a run that is
+  // finishing right now: leave it alone.
+  if (Date.now() - new Date(tx.updated_at as string).getTime() < PAYOUT_RESUME_LEASE_MS) {
+    return finished ? { kind: "done" } : { kind: "busy", status: p.attempt.status };
+  }
+
+  const { data: claimed } = await supabase
+    .from("transactions")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", p.attempt.transactionId)
+    .eq("updated_at", tx.updated_at as string)
+    .select("id");
+  if (!claimed || claimed.length !== 1) return finished ? { kind: "done" } : { kind: "busy", status: p.attempt.status };
+
+  const { data: entry } = await supabase.from("ledger_entries").select("id").eq("transaction_id", p.attempt.transactionId).limit(1).maybeSingle();
+  return { kind: "resume", resume: { transactionId: p.attempt.transactionId, reference: p.attempt.reference, moneyAlreadyMoved: finished || !!entry } };
+}
+
+/** The balances a finished payout left, read back from its own ledger entries (used when only bookkeeping is resumed). */
+async function readPayoutResultFromLedger(transactionId: string, poolAccountId: string, recipientAccountId: string) {
+  const { data: entries } = await supabase
+    .from("ledger_entries")
+    .select("account_id, entry_type, balance_before, balance_after")
+    .eq("transaction_id", transactionId);
+  const pool = (entries ?? []).find(e => e.account_id === poolAccountId && e.entry_type === "debit");
+  const recipient = (entries ?? []).find(e => e.account_id === recipientAccountId && e.entry_type === "credit");
+  const { data: acct } = await supabase.from("accounts").select("balance").eq("id", recipientAccountId).maybeSingle();
+  return {
+    senderBalanceBefore: Number(pool?.balance_before ?? 0),
+    senderBalanceAfter: Number(pool?.balance_after ?? 0),
+    recipientBalanceBefore: Number(recipient?.balance_before ?? acct?.balance ?? 0),
+    recipientBalanceAfter: Number(recipient?.balance_after ?? acct?.balance ?? 0),
+  };
+}
+
+/** Successful payouts for this group, counting this one: an idempotent total, safe to recompute on a resumed payout. */
+async function countGroupPayouts(groupId: string, includingTransactionId: string): Promise<number> {
+  const { data } = await supabase
+    .from("transactions").select("id")
+    .eq("transaction_type", "payout").eq("status", "success")
+    .contains("metadata", { group_id: groupId });
+  return new Set([...(data ?? []).map(r => r.id as string), includingTransactionId]).size;
+}
+
 export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Promise<ExecuteGroupPayoutResult> {
   const { groupId, recipientUserId, idempotencyKey, initiatedBy, promotionContext } = params;
   // transactions.initiated_by needs one concrete real user id — events,
@@ -82,10 +170,12 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       // silently skipping the member's entire rotation payout for good.
       // ok:false here lets the existing "not yet payable, retried
       // automatically on the next run" fallback do exactly what it's for.
-      if (replay.status !== "success") {
-        return { ok: false, httpStatus: 409, error: `A previous payout attempt for this cycle is still ${replay.status} — no funds were moved yet` };
+      // Stuck-payout recovery: an unfinished earlier attempt for the SAME cycle is no longer frozen. It is decided
+      // below, once the group's current cycle is known (see decidePayoutResume). Only a status that is neither
+      // finished nor in progress (e.g. failed) is still refused outright.
+      if (replay.status !== "success" && replay.status !== "pending" && replay.status !== "processing") {
+        return { ok: false, httpStatus: 409, error: `A previous payout attempt for this cycle is ${replay.status} — no funds were moved` };
       }
-      return { ok: true, idempotentReplay: true, transactionId: replay.transactionId, reference: replay.reference, amount: 0 };
     }
 
     const { data: group, error: groupError } = await supabase
@@ -101,6 +191,19 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       return { ok: false, httpStatus: 400, error: "Group is not active" };
     }
 
+    let resume: PayoutResume | null = null;
+    if (replay) {
+      const decision = await decidePayoutResume({ attempt: replay, idempotencyKey, groupCurrentCycle: group.current_cycle ?? 1 });
+      if (decision.kind === "done") {
+        return { ok: true, idempotentReplay: true, transactionId: replay.transactionId, reference: replay.reference, amount: 0 };
+      }
+      if (decision.kind === "busy") {
+        return { ok: false, httpStatus: 409, error: `A previous payout attempt for this cycle is still ${decision.status} and may still be running — nothing was paid twice` };
+      }
+      resume = decision.resume;
+    }
+    const moneyAlreadyMoved = resume?.moneyAlreadyMoved === true;
+
     const { data: recipientMember, error: recipientError } = await supabase
       .from("group_members")
       .select("id, status, payout_collected")
@@ -114,7 +217,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     if (recipientMember.status !== "active") {
       return { ok: false, httpStatus: 400, error: "Recipient membership is not active" };
     }
-    if (recipientMember.payout_collected) {
+    if (recipientMember.payout_collected && !resume) {
       return { ok: false, httpStatus: 400, error: "This member has already received their payout this cycle" };
     }
 
@@ -158,7 +261,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     }
 
     let emergencyFundToppedUp = 0;
-    if (poolAccount.balance < payoutAmount) {
+    if (!moneyAlreadyMoved && poolAccount.balance < payoutAmount) {
       // Emergency Fund reliability fix, Bug A (2026-10-03): the old version
       // computed topUpAmount from the POOL'S AGGREGATE shortfall and
       // disbursed unconditionally on every call -- a retry of a still-
@@ -287,7 +390,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       console.error("[EMERGENCY_FUND_DEBT] reconciliation failed:", (err as Error).message);
     }
 
-    if (poolAccount.balance < payoutAmount) {
+    if (!moneyAlreadyMoved && poolAccount.balance < payoutAmount) {
       // GS-13 — pool insufficient, payout blocked. Distinct from GS-12
       // (generic payout failure below): this is a specific, named business
       // condition with its own recipient shape (recipient + leader, per the
@@ -333,9 +436,10 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       .eq("status", "success");
     const isFirstPayout = (priorPayoutCount ?? 0) === 0;
 
-    const transactionId = uuidv4();
-    const reference = `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    const transactionId = resume ? resume.transactionId : uuidv4();
+    const reference = resume?.reference ?? `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
 
+    if (!resume) {
     let txInsert;
     try {
       txInsert = await insertIdempotentTransaction({
@@ -392,6 +496,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       destinationId: recipientUserId,
       source: "groups",
     });
+    } // end: only a fresh payout records its transaction and announces the request (a resumed one already did)
 
     // Emergency Fund Debt Attribution & Recovery — the default repayment
     // path: if the recipient has outstanding EF debt in THIS group, it's
@@ -401,7 +506,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     // covered it) — debt owed to a different group is untouched here. When
     // there's no debt, this is byte-for-byte the same transferBetweenAccounts
     // call as before — zero behavior change for the common case.
-    const outstandingDebts = await getOutstandingDebtsForMemberInGroup(recipientUserId, groupId);
+    const outstandingDebts = moneyAlreadyMoved ? [] : await getOutstandingDebtsForMemberInGroup(recipientUserId, groupId);
 
     let result: { senderBalanceBefore: number; senderBalanceAfter: number; recipientBalanceBefore: number; recipientBalanceAfter: number };
     let debtIdsRepaid: string[] = [];
@@ -457,6 +562,9 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
           }).catch(err => console.error("[EMERGENCY_FUND_DEBT] GS-47 emit failed:", (err as Error).message));
         }
       }
+    } else if (moneyAlreadyMoved) {
+      // Resumed after the ledger step already landed: pay nobody again, just read back what it did.
+      result = await readPayoutResultFromLedger(transactionId, poolAccount.id, recipientAccount.id);
     } else {
       result = await transferBetweenAccounts({
         senderAccountId: poolAccount.id,
@@ -467,6 +575,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       });
     }
 
+    const payoutsCompletedAfterResume = resume ? await countGroupPayouts(groupId, transactionId) : 0;
     await Promise.all([
       supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
       supabase.from("group_members").update({
@@ -475,7 +584,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
         payout_amount: payoutAmount,
       }).eq("id", recipientMember.id),
       supabase.from("groups").update({
-        total_payouts_completed: (group.total_payouts_completed ?? 0) + 1,
+        total_payouts_completed: resume ? payoutsCompletedAfterResume : (group.total_payouts_completed ?? 0) + 1,
       }).eq("id", groupId),
       cycleRow
         ? supabase.from("group_cycles").update({ status: "completed", updated_at: new Date().toISOString() }).eq("id", cycleRow.id)
@@ -928,7 +1037,18 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
         .eq("user_id", cycleRow.payout_recipient_user_id)
         .maybeSingle();
 
-      if (recipientMember?.payout_collected) continue; // already paid — nothing to do this run
+      if (recipientMember?.payout_collected) {
+        // Collected, yet the group is STILL on this cycle: the payout went through but the bookkeeping that advances
+        // the cycle did not finish. Hand it back to executeGroupPayout, which completes it exactly once (and does
+        // nothing unless this cycle's payout transaction actually exists, so it can never pay anyone again).
+        const stuckKey = `group-payout-${group.id}-cycle-${currentCycle}`;
+        if (await findIdempotentReplay(stuckKey)) {
+          const finished = await executeGroupPayout({ groupId: group.id, recipientUserId: cycleRow.payout_recipient_user_id, idempotencyKey: stuckKey, initiatedBy: null });
+          if (finished.ok) executed++;
+          else console.warn(`[PAYOUT_ENGINE] group ${group.id} cycle ${currentCycle}: unfinished payout not resumed yet: ${finished.error}`);
+        }
+        continue;
+      }
 
       const originalScheduledUserId = cycleRow.payout_recipient_user_id;
       let effectiveRecipientUserId = originalScheduledUserId;

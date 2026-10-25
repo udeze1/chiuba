@@ -2,6 +2,12 @@
 
 **Update 2026-10-08:** answered verbally on a VFD call. See `docs/VFD_BILLS_ANSWERS.md`. **Still open, not blocking implementation:** Q2 (exact plan `paymentItem`/`amount`), Q5 (a way to force `09` in DEV), Q8 (duplicate reference, in writing), Q9 (whether `108` after a timeout can mean the payment went through), Q11 (token field name in the `/pay` response). They are production-validation items.
 
+**New open questions after Step 0 (2026-10-08, DEV probes; implementation parked pending VFD's updated DEV environment):**
+- **N1. TSQ after a reversal:** what does `/transactionStatus` return after VFD automatically reverses a pending/failed payment, both quickly (seconds or minutes) and later (after 48 h, or after an escalation)? Is it `99`, or another code? CHiUBA refunds its customer only on a definitive `99`.
+- **N2. Valid DEV test meter:** please provide a valid DEV meter number (and biller/payment item) that returns a successful `/customervalidate`.
+- **N3. Validation errors in DEV:** `/customervalidate` returned `responseCode 96` "Customer Enquiry Error: SIGNATURE ERROR" for Enugu, and HTTP 400 `99` "Failed validation" for AEDC. Is that expected DEV instability, and when will it be fixed?
+- **N4. DEV catalog update:** when will the DEV catalog include MTN/Airtel/9mobile airtime and data items and a data-plan list? (Still 47 billers, same empties, as of 2026-10-08.)
+
 **Status:** DRAFT, not yet sent. Every question below comes from something we actually observed in DEV on 2026-10-03 (evidence: `docs/VFD_BILLS_DEV_CATALOG_EVIDENCE.md`) or from a gap in `docs/VFD_BILLS_API_REFERENCE.md`. Ready to paste into email or support chat.
 
 ---

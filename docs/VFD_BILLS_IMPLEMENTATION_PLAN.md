@@ -1,6 +1,31 @@
 # Bills Payment — implementation and DEV-testing plan (PROPOSAL)
 
-**Status:** PROPOSAL for approval. No code has been written or changed. Drafted 2026-10-08 from `VFD_BILLS_API_REFERENCE.md`, `VFD_BILLS_ANSWERS.md`, `VFD_BILLS_DEV_CATALOG_EVIDENCE.md`, `VFD_BILLS_PENDING_STATE_IMPACT_ANALYSIS.md`, and a read of `utilities.ts`, `transactionAttempts.ts`, `VFDPaymentProvider.ts`, `vfdHttpClient.ts` and the app's bills screens.
+> ## ⏸ WAITING FOR VFD DEV ENVIRONMENT — IMPLEMENTATION PARKED (2026-10-08)
+> **Do not start Step 1 or write any Bills payment code.** Step 0 is complete; the plan below is approved but paused until VFD updates the DEV environment. Docs commit: `743e871`. No app/backend code was changed for Bills. `VFD_MOCK_MODE` unchanged.
+>
+> **Where to resume:** when VFD confirms the DEV catalog is fixed and supplies a valid DEV test meter, re-run `backend/scripts/verify_vfd_bills_readonly.ts` (GET only; at the time of writing it is an uncommitted file; run `npx ts-node --transpile-only scripts/verify_vfd_bills_readonly.ts <out.json>` from `backend/`). Compare against the Step 0 results below. If MTN/Airtel items appear and validation succeeds, ask the user for a go, then begin Step 1.
+>
+> ### Step 0 results (read-only, 28 GET requests, no `/pay`, no payment initiated)
+> - **Verified:** Bills DEV auth with the existing token and `AccessToken` header; `/billercategory` (8 categories), `/billerlist` (47 billers), `/billerItems`, the `108` "No Transaction!" status response (HTTP 404), and `199` "Transaction Id Is Mandatory" for an empty id.
+> - **DEV catalog is incomplete/stale:** same 47 billers as on 2026-10-03. MTN, Airtel and 9mobile airtime and data return 0 items. The only data item is GLO at amount 0 with no plan list. Items exist for GLO airtime/data, MTN internet, DSTV (4), Showmax (15), Enugu (2) and AEDC (2) electricity, and Bet9ja (1).
+> - **Customer validation could NOT be successfully verified.** A bad id and VFD's own sample meter on Enugu both returned HTTP 200, outer `status "00"`, `data.error: true`, `responseCode "96"`, "Customer Enquiry Error: SIGNATURE ERROR". The sample meter on AEDC returned HTTP 400, `status "99"`, "Failed validation" (cause unexplained). No successful validation shape has been seen. We have no valid DEV test meter.
+> - **Validation parsing rule (from the evidence):** the outer `status` is `"00"` even on failure. A customer is valid only if `data.error` is false and `data.responseCode` is `"00"`.
+>
+> ### Decisions recorded (user-approved)
+> 1. **`108` (and a timeout, or any unknown code) is UNKNOWN, never failed.** Mark pending and poll TSQ.
+> 2. **`99` is the only definitive VFD failure condition.** On a confirmed `99`, CHiUBA may refund the customer's wallet through the existing ledger reversal path, exactly once. This is subject to confirming VFD's TSQ behaviour (what TSQ returns after a reversal; see the open questions).
+> 3. **No automatic refund for `09`, `108`, a timeout, or an unknown status.**
+> 4. **Fast and delayed VFD reversals must eventually be reconciled automatically.** Polling never gives up: after the 8-hour escalation flag it continues at a slower rate (hourly, then every 6 hours), including past 48 hours. Whenever TSQ gives definitive reversal evidence (`99`), the customer is refunded automatically, once. If VFD says it reversed but TSQ still shows `09` or success, that cannot be detected automatically; it goes to ops and the existing admin reversal path.
+> 5. The Step 1–7 sequence below stands unchanged, plus the validation parsing rule above and mapping HTTP 404/`108` to "unknown".
+>
+> ### Outstanding for VFD (also in `VFD_BILLS_QUESTIONS_FOR_VFD.md`)
+> - **What does TSQ return after an automatic or delayed VFD reversal** (fast, seconds/minutes, and after 48 h or an escalation)? Does a reversed `09` become `99`, or something else?
+> - **A valid DEV test meter number** (and a test customer for a successful validation).
+> - Why validation returns "SIGNATURE ERROR" (DEV) and why AEDC returns "Failed validation" HTTP 400.
+> - When the DEV catalog (MTN/Airtel/9mobile airtime and data, data plans) will be updated.
+> - The open items from before: data-plan `paymentItem`/`amount` (Q2), forcing `09` in DEV (Q5), duplicate reference in writing (Q8), `108` after a timeout (Q9), token field in `/pay` (Q11).
+
+**Status:** PROPOSAL, approved but PARKED (see the banner above). No Bills payment code has been written or changed. Drafted 2026-10-08 from `VFD_BILLS_API_REFERENCE.md`, `VFD_BILLS_ANSWERS.md`, `VFD_BILLS_DEV_CATALOG_EVIDENCE.md`, `VFD_BILLS_PENDING_STATE_IMPACT_ANALYSIS.md`, and a read of `utilities.ts`, `transactionAttempts.ts`, `VFDPaymentProvider.ts`, `vfdHttpClient.ts` and the app's bills screens.
 **Evidence tags:** DOCUMENTED (API reference) · VERBAL (said by VFD on a call) · UNCONFIRMED.
 **Rule:** `VFD_MOCK_MODE` stays `true` in the app until a separate, explicit go. Live calls in this plan run only from isolated `backend/scripts/verify_vfd_bills_*.ts` scripts, the same method used for Transfers.
 

@@ -4,6 +4,8 @@
 **Questions:** `docs/VFD_BILLS_QUESTIONS_FOR_VFD.md` (the original 18, kept unchanged).
 **Status:** recorded only. No code was changed. The bills hold (`VFD_MOCK_MODE`, `VFDPaymentProvider.ts`) stays until the user says go.
 
+**Step 0 follow-up (2026-10-08):** read-only DEV probes are complete and are recorded in `docs/VFD_BILLS_IMPLEMENTATION_PLAN.md` (docs commit `743e871`). Implementation is **parked pending VFD's updated DEV environment**. The answers below are unchanged and remain verbal unless marked DOCUMENTED. What Step 0 added: the DEV catalog is still incomplete; customer validation could not be verified (DEV returned "SIGNATURE ERROR" / "Failed validation"); `108` arrives as HTTP 404 with "No Transaction!" and must be treated as unknown, not failed. Q12's sample validation response above is VERBAL only: **it was not reproduced in DEV**.
+
 Legend: **VERBAL** = said on a call · **DOCUMENTED** = in the API reference · **UNCONFIRMED** = nobody has said it either way.
 
 ## Answers, matched to the original questions

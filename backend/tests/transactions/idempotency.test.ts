@@ -1,0 +1,142 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+
+// Unit tests for the shared idempotency layer (src/lib/idempotency.ts). The database client is replaced by
+// a small in-memory stand-in with the same UNIQUE(idempotency_key) behaviour as the live `transactions`
+// table, so nothing here touches the network or the live project.
+
+type Row = { id: string; status: string; reference: string | null; idempotency_key?: string | null; initiated_by?: string | null };
+const store: { rows: Row[]; forcedInsertError: { code?: string; message: string } | null; selectCalls: number } = { rows: [], forcedInsertError: null, selectCalls: 0 };
+
+vi.mock("../../src/lib/supabase", () => {
+  const from = () => {
+    const filters: Record<string, unknown> = {};
+    const chain: Record<string, unknown> = {};
+    chain.select = () => chain;
+    chain.eq = (col: string, val: unknown) => { filters[col] = val; return chain; };
+    chain.maybeSingle = async () => {
+      store.selectCalls += 1;
+      const found = store.rows.find(r => Object.entries(filters).every(([k, v]) => (r as Record<string, unknown>)[k] === v));
+      return { data: found ? { id: found.id, status: found.status, reference: found.reference } : null, error: null };
+    };
+    chain.insert = (payload: Row) => ({
+      select: () => ({
+        single: async () => {
+          if (store.forcedInsertError) return { data: null, error: store.forcedInsertError };
+          if (payload.idempotency_key && store.rows.some(r => r.idempotency_key === payload.idempotency_key)) {
+            return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "transactions_idempotency_key_key"' } };
+          }
+          const row: Row = { ...payload, status: payload.status ?? "pending", reference: payload.reference ?? null };
+          store.rows.push(row);
+          return { data: { id: row.id, status: row.status, reference: row.reference }, error: null };
+        },
+      }),
+    });
+    return chain;
+  };
+  return { supabase: { from } };
+});
+
+import {
+  findIdempotentReplay, insertIdempotentTransaction, describeIdempotentReplay, resolveIdempotencyKey,
+} from "../../src/lib/idempotency";
+import { NEW_DEVICE_CAP_DB_MESSAGE, NewDeviceCapExceededError } from "../../src/lib/deviceBinding";
+
+beforeEach(() => { store.rows = []; store.forcedInsertError = null; store.selectCalls = 0; });
+
+describe("describeIdempotentReplay: a retry reports the transaction's real state, never an assumed success", () => {
+  const base = { transactionId: "t1", reference: "REF-1" };
+
+  it.each(["success", "reversed"])("%s -> 200, success: true", (status) => {
+    const r = describeIdempotentReplay({ ...base, status }, "transfer");
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toMatchObject({ success: true, status, idempotentReplay: true, transactionId: "t1" });
+  });
+
+  it("failed -> 200, success: false and requiresRetry (never a false 'already processed')", () => {
+    const r = describeIdempotentReplay({ ...base, status: "failed" }, "transfer");
+    expect(r.statusCode).toBe(200);
+    expect(r.body.success).toBe(false);
+    expect(r.body.requiresRetry).toBe(true);
+  });
+
+  it.each(["pending", "processing"])("%s -> 202, neither confirmed nor denied", (status) => {
+    const r = describeIdempotentReplay({ ...base, status }, "withdrawal");
+    expect(r.statusCode).toBe(202);
+    expect(r.body.message).toMatch(/still processing/);
+    expect(r.body.requiresRetry).toBeUndefined();
+  });
+});
+
+describe("findIdempotentReplay", () => {
+  it.each([undefined, null, ""])("a missing key (%s) never queries and is never a replay", async (key) => {
+    expect(await findIdempotentReplay(key as string | null | undefined)).toBeNull();
+    expect(store.selectCalls).toBe(0);
+  });
+
+  it("finds an existing transaction by key and reports its state", async () => {
+    store.rows.push({ id: "t1", status: "success", reference: "REF-1", idempotency_key: "k1" });
+    expect(await findIdempotentReplay("k1")).toEqual({ transactionId: "t1", status: "success", reference: "REF-1" });
+    expect(await findIdempotentReplay("other")).toBeNull();
+  });
+});
+
+describe("insertIdempotentTransaction", () => {
+  it("a fresh key inserts and is not a replay", async () => {
+    const r = await insertIdempotentTransaction({ id: "t1", reference: "R1", status: "pending", idempotency_key: "k1" });
+    expect(r.isReplay).toBe(false);
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it("two identical requests: the loser of the race gets the winner's transaction as a replay and no second row is created", async () => {
+    const first = await insertIdempotentTransaction({ id: "t1", reference: "R1", status: "pending", idempotency_key: "k1" });
+    const second = await insertIdempotentTransaction({ id: "t2", reference: "R2", status: "pending", idempotency_key: "k1" });
+    expect(first.isReplay).toBe(false);
+    expect(second.isReplay).toBe(true);
+    expect(second.transaction.transactionId).toBe("t1");
+    expect(store.rows).toHaveLength(1);
+  });
+
+  it("a unique violation with no idempotency key is an error, not a silent replay", async () => {
+    store.forcedInsertError = { code: "23505", message: "duplicate key" };
+    await expect(insertIdempotentTransaction({ id: "t1", status: "pending" })).rejects.toThrow(/duplicate key/);
+  });
+
+  it("the new-device outflow cap trigger surfaces as its own error", async () => {
+    store.forcedInsertError = { message: NEW_DEVICE_CAP_DB_MESSAGE };
+    await expect(insertIdempotentTransaction({ id: "t1", status: "pending" })).rejects.toBeInstanceOf(NewDeviceCapExceededError);
+  });
+
+  it("any other database error is thrown, never swallowed", async () => {
+    store.forcedInsertError = { code: "22P02", message: 'invalid input syntax for type bigint: "1.5"' };
+    await expect(insertIdempotentTransaction({ id: "t1", status: "pending", idempotency_key: "k9" })).rejects.toThrow(/bigint/);
+    expect(store.rows).toHaveLength(0);
+  });
+});
+
+describe("resolveIdempotencyKey", () => {
+  beforeEach(() => { vi.spyOn(console, "warn").mockImplementation(() => undefined); });
+
+  it("returns the client's key unchanged", () => {
+    expect(resolveIdempotencyKey({ clientKey: "abc", route: "wallet.transfer", userId: "u1" })).toBe("abc");
+  });
+
+  it("generates a distinct server key (prefixed srv-) when the client sent none", () => {
+    const a = resolveIdempotencyKey({ clientKey: undefined, route: "wallet.transfer", userId: "u1" });
+    const b = resolveIdempotencyKey({ clientKey: null, route: "wallet.transfer", userId: "u1" });
+    expect(a).toMatch(/^srv-/);
+    expect(a).not.toBe(b);
+  });
+});
+
+// A transaction's idempotency key is unique across ALL users (UNIQUE(idempotency_key)) and a replay is looked up by
+// key alone. If user B sends a key that user A already used, B is told A's transaction "was already processed"
+// and nothing happens for B, and B learns A's transaction id and reference. Closing it needs a change to the
+// frozen Transaction Engine (propose: namespace client keys by user inside resolveIdempotencyKey), so it is
+// recorded here as a known gap until that is approved. When fixed, switch this to a plain `it`.
+describe("KNOWN GAP: idempotency keys are not scoped to the user", () => {
+  it.fails("two different users sending the same client key get different effective keys", () => {
+    const a = resolveIdempotencyKey({ clientKey: "same-key", route: "wallet.transfer", userId: "user-A" });
+    const b = resolveIdempotencyKey({ clientKey: "same-key", route: "wallet.transfer", userId: "user-B" });
+    expect(a).not.toBe(b);
+  });
+});

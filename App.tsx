@@ -2,6 +2,7 @@ import "./global.css";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { IS_DEVELOPER_EDITION } from "./src/lib/appEnvironment";
 import { useFonts } from "expo-font";
 import {
   Nunito_400Regular,
@@ -96,6 +97,7 @@ function NavigationRoot() {
 
   return (
     <DismissKeyboardView>
+      {DevEditionBanner ? <DevEditionBanner /> : null}
       <NavigationContainer
         ref={navigationRef}
         theme={navigationTheme}
@@ -109,6 +111,11 @@ function NavigationRoot() {
     </DismissKeyboardView>
   );
 }
+
+// Only a Developer Edition build (EXPO_PUBLIC_APP_ENV=development) loads the banner; a production build
+// never requires it.
+// eslint-disable-next-line @typescript-eslint/no-require-imports
+const DevEditionBanner = IS_DEVELOPER_EDITION ? require("./src/components/DevEditionBanner").default : null;
 
 export default function App() {
   return (

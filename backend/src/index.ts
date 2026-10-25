@@ -16,6 +16,9 @@ import "dotenv/config";
 import { validateEnv } from "./lib/env";
 validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
 
+import { enforceEnvironmentIsolation, developerToolsAllowed } from "./lib/environmentIsolation";
+enforceEnvironmentIsolation(); // ── Developer Edition / Production isolation: refuse a boot that mixes environments
+
 import { runProductionReadinessGate } from "./lib/productionReadinessGate";
 runProductionReadinessGate(); // ── Phase 9: refuse a production boot with unresolved go-live blockers
 
@@ -35,6 +38,8 @@ import walletRoutes from "./routes/wallet";
 import groupRoutes from "./routes/groups";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
+import adminOpsRoutes from "./routes/adminOps";
+import adminMfaRoutes from "./routes/adminMfa";
 import supportRoutes from "./routes/support";
 import notificationRoutes, { pushTokenReleaseRouter } from "./routes/notifications";
 import referralRoutes from "./routes/referrals";
@@ -64,6 +69,11 @@ import {
   type RunType,
 } from "./lib/reconciliation";
 import { logAdminAction, getAdminActions, hasPermission } from "./lib/security";
+import { unknownComponents } from "./lib/healthScoring";
+import { installAdminGuards } from "./middleware/adminGuard";
+import { requireManageSystem } from "./middleware/requireManageSystem";
+import { recordCrash, recordStartup } from "./lib/crashReporting";
+import { buildInfo } from "./lib/buildInfo";
 import {
   startScheduler,
   triggerJobNow,
@@ -188,14 +198,10 @@ app.use(generalLimiter);
 // Strict rate limit on auth endpoints (brute-force + OTP enumeration protection)
 app.use("/auth", authLimiter);
 
-// Admin guard: all ops/internal paths require a valid JWT + active admin_users record.
-// Registered BEFORE route handlers so every matching endpoint inherits the guard.
-app.use(
-  ["/treasury", "/reconciliation", "/events", "/scheduler", "/analytics", "/admin", "/system", "/maintenance"],
-  authMiddleware,
-  requireAdmin,
-  adminLimiter
-);
+// Admin guard chain (JWT + active admin + second factor + rate limit, and the
+// manage_system permission for mutating job/analytics/reconciliation/treasury
+// routes). Defined in middleware/adminGuard.ts so tests use the same wiring.
+installAdminGuards(app);
 
 // ── Health check (public — no auth) ───────────────────────────────────────────
 // Checks live DB connectivity so load balancers and uptime monitors get a real signal.
@@ -211,6 +217,8 @@ app.get("/health", async (_req, res) => {
       env:       process.env.NODE_ENV,
       paymentProvider: paymentProvider.name,
       paymentMode:     paymentProvider.isMockMode() ? "mock" : "live",
+      edition:   process.env.APP_ENV ?? "unspecified",
+      version:   buildInfo().gitSha,
       db:        { status: "ok", latencyMs: dbMs },
       timestamp: new Date().toISOString(),
     });
@@ -308,15 +316,24 @@ app.get("/reconciliation/runs/:runId", async (req, res) => {
 });
 
 app.post("/reconciliation/mismatches/:mismatchId/resolve", async (req, res) => {
+  // resolvedBy comes from the authenticated admin's own JWT (req.userId),
+  // never from the request body: a client-supplied actor field would let any
+  // admin misattribute a resolution to someone else in the audit trail.
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  if (!reason) {
+    res.status(400).json({ error: "A reason is required to resolve a mismatch" });
+    return;
+  }
   try {
-    // resolvedBy comes from the authenticated admin's own JWT (req.userId,
-    // set by authMiddleware on this route), never from the request body —
-    // a client-supplied actor field would let any admin misattribute a
-    // resolution to someone else in the audit trail.
-    await resolveMismatch(req.params.mismatchId, req.userId);
+    await resolveMismatch(req.params.mismatchId, req.userId, reason);
+    await logAdminAction({
+      actorId: req.userId, actionType: "resolve_reconciliation_mismatch", targetEntityType: "reconciliation_mismatch",
+      targetEntityId: req.params.mismatchId, afterState: { resolved: true }, reason,
+    });
     res.json({ success: true, message: "Mismatch marked resolved" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve mismatch" });
+    const message = err instanceof Error ? err.message : "Failed to resolve mismatch";
+    res.status(/not found|already resolved/i.test(message) ? 404 : 500).json({ error: message });
   }
 });
 
@@ -936,7 +953,19 @@ app.post("/scheduler/trigger/:jobName", async (req, res) => {
 app.get("/system/metrics", async (_req, res) => {
   try {
     const metrics = await getCurrentMetrics();
-    res.json({ success: true, metrics });
+    // Nulls mean "unknown", not healthy. Staleness is reported so a stopped
+    // metrics job cannot leave an old snapshot looking current.
+    const ageMs = metrics ? Date.now() - new Date(metrics.last_updated_at as string).getTime() : null;
+    res.json({
+      success: true,
+      metrics,
+      dataStatus: {
+        hasSnapshot: !!metrics,
+        ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
+        stale: ageMs === null ? true : ageMs > 2 * 3600000,
+        unknownComponents: metrics ? unknownComponents(metrics as never) : [],
+      },
+    });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch metrics" });
   }
@@ -1346,7 +1375,7 @@ app.get("/financial-identity/me/snapshots", authMiddleware, async (req, res) => 
 });
 
 // Admin — compute all users
-app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, async (_req, res) => {
+app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, requireManageSystem, async (_req, res) => {
   try {
     const result = await computeAllFinancialIdentities("admin_triggered");
     res.json({ success: result.success, processed: result.processed, failed: result.failed, errors: result.errors });
@@ -1356,7 +1385,7 @@ app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, 
 });
 
 // Admin — compute one user
-app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, adminLimiter, async (req, res) => {
+app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, adminLimiter, requireManageSystem, async (req, res) => {
   try {
     const result = await computeFinancialIdentity(String(req.params.userId), "admin_triggered");
     res.json({ success: true, ...result });
@@ -1371,6 +1400,16 @@ app.use("/wallet", walletRoutes);
 app.use("/groups", groupRoutes);
 app.use("/utilities", utilitiesRoutes);
 app.use("/product-analytics", productAnalyticsRoutes);
+// Developer Edition tools. Mounted ONLY in a correctly isolated Developer Edition that has switched them
+// on (environmentIsolation.ts); in every other environment the route does not exist. Required lazily so
+// the simulation code is not even loaded elsewhere.
+if (developerToolsAllowed()) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  app.use("/dev", authMiddleware, requireAdmin, adminLimiter, require("./routes/devEdition").default);
+  logger.warn("DEVELOPER TOOLS ARE ON: /dev can create test users and simulated money. This must never be seen in production.");
+}
+app.use("/admin-mfa", authLimiter, adminMfaRoutes);
+app.use("/admin/ops", adminOpsRoutes);
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);
@@ -1399,7 +1438,12 @@ const server = app.listen(PORT, () => {
   ensureTreasuryAccounts().catch(err =>
     logger.error("Treasury bootstrap failed", { message: (err as Error).message })
   );
-  startScheduler();
+  // SCHEDULER_ENABLED=false runs this process as API only (no cron jobs): for a
+  // second API instance, local UI verification, or while jobs are being investigated.
+  // Unset or any other value keeps the previous behaviour (jobs run).
+  if (process.env.SCHEDULER_ENABLED === "false") logger.warn("Scheduler disabled by SCHEDULER_ENABLED=false: no cron jobs will run in this process");
+  else startScheduler();
+  recordStartup();
 });
 
 // ── Layer 19: Graceful shutdown ────────────────────────────────────────────────
@@ -1428,12 +1472,12 @@ process.on("unhandledRejection", (reason) => {
     reason: reason instanceof Error ? reason.message : String(reason),
     stack:  reason instanceof Error ? reason.stack  : undefined,
   });
-  process.exit(1);
+  void recordCrash("unhandled_rejection", reason).finally(() => process.exit(1));
 });
 
 process.on("uncaughtException", (err) => {
   logger.error("Uncaught exception", { message: err.message, stack: err.stack });
-  process.exit(1);
+  void recordCrash("uncaught_exception", err).finally(() => process.exit(1));
 });
 
 export default app;

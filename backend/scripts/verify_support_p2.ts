@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Support P2, technical verification (NOT real-device verification).
  *   R-014 chargeback list pagination: boundaries, empty/last page, clamping,

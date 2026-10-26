@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * GROUP 1 — COMPLETE CHiUBA FINANCIAL IDENTITY FLOW TEST
  *

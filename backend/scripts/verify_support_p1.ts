@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Support P1 fixes, technical verification (NOT real-device verification).
  *

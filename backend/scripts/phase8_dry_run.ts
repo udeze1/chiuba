@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 // Phase 8 — full 21-step Existing-Group Migration dry run, against one real
 // isolated ZZ_TEST group, through the REAL HTTP routes wherever a route
 // exists (this is the phase that proves the whole system behaves correctly

@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Launch-Readiness Audit (2026-08-05): live verification of the
  * "claim-then-move-money-separately, replay assumes success" defect class

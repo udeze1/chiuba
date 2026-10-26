@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Group Reputation (member × group relationship intelligence) live
  * verification. Same convention as every other verify_*.ts this session.

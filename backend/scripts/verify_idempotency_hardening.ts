@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Idempotency Hardening (Phase 3), live end-to-end verification.
  *

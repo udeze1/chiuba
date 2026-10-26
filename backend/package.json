@@ -7,7 +7,9 @@
     "dev": "nodemon --exec ts-node src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "vitest run"
+    "test": "vitest run",
+    "test:isolated": "vitest run",
+    "test:live": "vitest run --config vitest.live.config.ts"
   },
   "keywords": [],
   "author": "",

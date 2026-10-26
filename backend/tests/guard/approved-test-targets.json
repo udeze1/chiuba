@@ -1,0 +1,10 @@
+{
+  "_comment": "Hosted projects tests may write fixtures to. EMPTY on purpose: no dedicated test project has been approved yet. Add a project ref here only after a separate, disposable test project exists and has been approved in writing. A denied ref always wins over an approved one.",
+  "approvedProjectRefs": [],
+  "deniedProjectRefs": [
+    "pjvspgmciblnmmulkena"
+  ],
+  "deniedNotes": {
+    "pjvspgmciblnmmulkena": "the shared development project (Chiuba-dev): fixtures from earlier test runs are still in it. Add the production project ref here as well before launch."
+  }
+}

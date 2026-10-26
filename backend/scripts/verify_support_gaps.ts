@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Support gap fixes (attachment-later, My Tickets paging), technical
  * verification against a running backend on :3000. NOT physical-device verification.

@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Suspense Account Flow, Account Deletion Protection, Double-Failure
  * Recovery, Reversal Safety, Admin Reversal Accounting — live end-to-end

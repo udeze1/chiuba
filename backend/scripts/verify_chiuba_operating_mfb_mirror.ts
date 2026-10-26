@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — chiuba_operating / mfb_mirror production accounting fixes,
  * live end-to-end verification. Same convention as this session's earlier

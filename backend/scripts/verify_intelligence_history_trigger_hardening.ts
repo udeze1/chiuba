@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Surgical Intelligence History Hardening: live verification.
  *

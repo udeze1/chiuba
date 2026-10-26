@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Operational Intelligence (operational_outcomes), live verification.
  *

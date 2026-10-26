@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * Defect 2 Part B investigation — read-only reasoning + a real concurrency
  * test against the live dev DB. Does NOT modify trust.ts or any other

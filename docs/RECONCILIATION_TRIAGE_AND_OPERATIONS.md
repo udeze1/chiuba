@@ -107,3 +107,79 @@ Cross-cutting:
 ## 3. Safety
 No database writes, provider calls, migrations or `VFD_MOCK_MODE` changes in this pass. The proposed ledger-integrity
 migration remains in `supabase/proposed/`, unapplied; its adoption gate is in `docs/LEDGER_INTEGRITY_GUARDS_REVIEW.md`.
+
+---
+
+# Update 2026-10-26: class-by-class resolution proposal (NOTHING EXECUTED)
+
+Exact counts from the read-only step-0 query (rows = open findings; nothing has been resolved). Approve classes one by one.
+
+| Class | Open findings | Breakdown | Proposed resolution reason |
+|---|---|---|---|
+| A. Test and dev users | 1,054 | 724 EF-debt orphaned-reference, 152 stuck-pending, 98 unbalanced-transaction, 78 success-without-ledger (to 2026-10-18, future-dated fixtures), 2 missing-external-statement | "Created by a test or dev user (ZZ_TEST / DEV): not customer money" |
+| B. Null-user Emergency Fund disbursement fixtures | 2,287 | 1,410 unbalanced, 845 success-without-ledger, 32 EF-debt orphaned-reference | "Test fixture row inserted directly into transactions (no initiator, no reference, no ledger entries)" |
+| C. Synthetic 2026-09-21 rows | 15 | 13 unbalanced-transaction, 2 EF-debt orphaned-reference | "Synthetic ledger rows from the 2026-09-21 test run, written outside the ledger functions" |
+| D. Test-reference rows | 35 | 20 stuck-pending, 13 unbalanced, 2 success-without-ledger | "Reference marks it as a test row (ZZ / TEST / INTEGRITY-TEST)" |
+| E. Stale check version | 23 | unbalanced-transaction on 9 payouts that repaid EF debt | "Raised by a superseded version of the check; the current check expects the two credits" |
+| F. Other null-user fixtures | 61 | 43 EF-debt orphaned-reference, 11 unbalanced, 7 success-without-ledger | "Null-initiator test fixtures (EF tests, Aug-Oct)" |
+| G. Documented orphan | 7 | deposit DEP-1783885801933-GSAD1X: 5 unbalanced, 2 success-without-ledger | "Account and user were hard-deleted before the immutability trigger; documented in the transaction's own metadata" |
+| N1. Missing pool account | 452 | all ZZ_TEST groups | "Test group" |
+| N2. Missing Emergency Fund account | 9 | 2026-07-19, one run | "Test groups from before the account was created with the group" (verify per group before approving) |
+| N3. EF debt repayment-log mismatch | 361 | test groups / debts with no group row | "Test debts" |
+| N4. EF balance mismatch | 14 | ZZ_TEST_EFD and DEV groups funded directly (variance = seeded 50,000 / 12,000) | "Group funded directly in a test, not through contributions" |
+| N5. Pool balance mismatch | 11 | 2026-08-04, one run | "Test groups; 2026-08-04 hardening run" (verify per group) |
+| N6. Bank-mirror mismatch | 12 | mirror vs liquidity history on directly funded dev data | KEEP OPEN (one standing notice) |
+| N7. External-partner mismatch (mock) | 22 | severity low, labelled MOCK MODE | KEEP OPEN (one standing notice) |
+| **Total** | **4,363** | 3,482 tied to a transaction, 881 not | |
+
+No class contains an unexplained customer-money discrepancy. Anything that does not match a class predicate stays open (the
+script resolves only what its predicate selects). Resolving transaction-linked classes also makes the check treat the same
+finding as an accepted exception in future runs; resolving N1-N5 clears only today's rows (they are re-raised only if the same
+discrepancy still exists, and are then ONE open row each, not one per night).
+
+# Update 2026-10-26: reconciliation engine changes (approved, implemented, tested)
+
+* **De-duplication.** An open finding for a subject is refreshed in place, not inserted again; the run still counts it, so the
+  job report, the critical total and the page are exactly as loud. Test: three nights, one open row, count 1 each night.
+* **Stable suppression keys.** Subject = the transaction, else an explicit key (account, group, debt, reserve, suspense item), else
+  the id in the wording. A resolved finding suppresses a future one only when it is the identical discrepancy (transaction + type
+  for transaction findings; subject + exact wording for the rest). The same account drifting by a different amount is a new,
+  counted finding. A proposed migration (supabase/proposed/20261027000000_reconciliation_subject_key.sql, not applied) adds a real
+  subject_key column and a unique index on open findings; today the key is a marker in the wording.
+* **Full coverage.** The transaction-state and unbalanced-transaction checks now read every transaction, a page at a time with one
+  batched ledger lookup per page (tests: 1,300, 1,200 and 1,100 rows, past the 1,000-row page cap and the old 500 limit; a problem
+  at position 1 of 1,200 is found).
+* **Suspense age.** Under 24 h normal; 24 h HIGH; 72 h CRITICAL (counted in the run's critical total, which pages the admins); 7 days
+  CRITICAL and worded URGENT. One row per item, escalating in place. Plus: the Suspense account balance must equal its unresolved
+  items (any difference is CRITICAL).
+* **Locked reserves versus pending outflows.** A locked reserve no pending payment explains: HIGH past expiry (or 3 h for a
+  withdrawal), CRITICAL a day past expiry. A pending withdrawal whose reserve is missing or released: HIGH. A reserve whose amount
+  differs from its withdrawal: CRITICAL. An expired reserve that a still-pending withdrawal points at is not a leak.
+* **Bounded jobs.** The single 10-minute job is replaced by five groups plus a settlement-batch job and a coverage watchdog:
+
+| Job (WAT) | Checks | Budget / job timeout | Measured worst case (dev, with test noise) |
+|---|---|---|---|
+| recon_ledger 02:00 | ledger_balance, hash_chain_integrity | 25 / 27 min | 552 s + 76 s |
+| recon_transactions 02:30 | transaction_state, unbalanced_transaction | 40 / 42 min | 289 s + 624 s |
+| recon_groups 03:15 | group_pool, emergency_fund_debt | 8 / 10 min | 55 s + 51 s |
+| recon_provider 03:30 | provider_settlement, external_partner_balance, mfb_mirror | 20 / 22 min | 421 s + 9 s + 2 s |
+| recon_controls 03:55 | suspense_age, reserve_reconciliation | 5 / 7 min | not yet measured (small queries) |
+| settlement_batch_processing 04:05 | moved from 02:30: it needs the fresh per-transaction verdicts | 5 min | |
+| reconciliation_coverage_watchdog 04:15 | proves every required check COMPLETED in the last 30 h | 2 min | |
+
+  Budgets are at least twice the measured worst case (a test enforces it) and the groups cannot overlap (a test enforces that too).
+  **The runtimes were measured BEFORE the full-coverage change** (which reads more rows, in batches) and on test-noisy data: they
+  must be re-measured on staging before launch. The run stops itself at its budget and records a failure naming the check as NOT
+  verified; the scheduler's own timeout is only a backstop. Every group job is an essential job: a failure, a timeout, a skipped
+  check or a critical finding fails the job and pages the admins. The watchdog fails (and pages) if any of the 11 required checks
+  has no completed run in the last 30 hours, so a skipped, timed-out or never-scheduled check cannot pass quietly. The previous
+  single job name no longer exists (the manual "full" run from the admin screen still does).
+
+# Evidence still needed before production can be called verified
+1. A production (or production-shaped staging) deployment where the scheduler runs unattended across at least one 02:00-04:15 WAT
+   window, with scheduler_runs showing all five groups, the settlement-batch job and the watchdog completing.
+2. reconciliation_runs showing each of the 11 required checks completed, and the measured runtime of each (to confirm or adjust the budgets).
+3. A staging copy of production data run through the full set, with the open-findings count and its explanation.
+4. Proof the admin paging works end to end (a deliberate critical finding on staging reaching a real admin device).
+5. A dedicated, approved test project so the live suite can run; the production project ref added to the denied list.
+6. The ledger-integrity migration's adoption gate completed (see LEDGER_INTEGRITY_GUARDS_REVIEW.md).

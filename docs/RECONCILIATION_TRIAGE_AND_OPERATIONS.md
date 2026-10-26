@@ -183,3 +183,18 @@ discrepancy still exists, and are then ONE open row each, not one per night).
 4. Proof the admin paging works end to end (a deliberate critical finding on staging reaching a real admin device).
 5. A dedicated, approved test project so the live suite can run; the production project ref added to the denied list.
 6. The ledger-integrity migration's adoption gate completed (see LEDGER_INTEGRITY_GUARDS_REVIEW.md).
+
+# Update 2026-10-26: final execution preview (NOT EXECUTED)
+
+Approved by the owner: A, C, D outright; B, E, F and the test-only subset of N1-N5 conditional on this preview. Kept open: G, N6, N7.
+
+* `scripts/reconciliation_triage_preview.sql` is read-only and was run against the linked project; `scripts/reconciliation_triage_resolution_final.sql`
+  uses the byte-identical selection and has NOT been run. It is one atomic statement that writes only `reconciliation_mismatches.resolved` and
+  one `audit_logs` row per finding, and updates nothing unless every class count equals its approved count (a guard refuses on any drift).
+* `backend/tests/reconciliation/triage-script.test.ts` runs the real statement in an in-process Postgres over synthetic data (selection,
+  first-match-wins, guard refusal on drift, second run is a no-op, ledger/accounts/transactions/profiles unchanged).
+* Predicates were tightened from the earlier proposal: B is limited to three provable shapes (30-naira empty-metadata fixture with no initiator/reference,
+  ZZEFD- reference, test-flagged), C to the 2026-09-21 fixtures, D to anchored test references, F to the 30-naira fixture or the flagged treasury test,
+  N2/N3 to ZZ-prefixed groups, and every transaction-linked class carries a guard that no ledger entry sits on a customer wallet that is not test/fixture-named.
+* Counts: E 23, A 1,054, B 2,287, C 15, D 35, F 61, N1 452, N2 3, N3 287, N4 14, N5 11 = 4,242 to resolve; 121 stay open
+  (G 7, N6 12, N7 22, N2 non-test-named groups 6, N3 debts whose group row no longer exists 74).

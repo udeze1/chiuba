@@ -21,6 +21,7 @@
     "tests/reconciliation/chain-check-coverage.test.ts",
     "tests/reconciliation/coverage-and-failures.test.ts",
     "tests/reconciliation/engine.test.ts",
+    "tests/reconciliation/triage-script.test.ts",
     "tests/security/device-key-protection.test.ts",
     "tests/support/customer-app-logic.test.ts",
     "tests/transactions/funds-segregation.isolated.test.ts",

@@ -87,6 +87,8 @@ export async function getAccountCreatedAt(accountId: string): Promise<string | n
   return data?.created_at ?? null;
 }
 
+const OUTWARD_TYPES = new Set(["airtime", "data", "bill", "withdrawal"]);
+
 export type FetchStatementParams = {
   accountId: string;
   userId: string;
@@ -116,9 +118,13 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
   const { accountId, userId, startDate, endDate, category = "all", status = "all" } = params;
 
   const entries: StatementEntry[] = [];
+  // Transactions that already have a line from the ledger. Their attempt row must not be listed a second time.
+  const ledgerTransactionIds = new Set<string>();
 
-  // ── Completed movements: sourced from the ledger (successful + reversed) ──
-  if (status === "all" || status === "successful" || status === "reversed") {
+  // ── Money that actually moved: sourced from the ledger. Always read (whatever the status filter), because the
+  // attempt rows below must skip a payment the ledger already shows. A line's STATUS comes from the payment, not just
+  // from the existence of a ledger entry: a debited-but-unresolved payment is Pending, a refunded one is Reversed.
+  {
     const ledgerRows = await readAllPages((from, to) => supabase
       .from("ledger_entries")
       .select("id, entry_type, amount, fee_amount, balance_after, description, created_at, transaction_id, reference_id, reference_type, metadata")
@@ -151,12 +157,18 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
       const txMetadata = (tx?.metadata as Record<string, unknown> | null) ?? null;
       const transactionType = tx?.transaction_type ?? null;
       const isCredit = row.entry_type === "credit";
-      // An airtime/data purchase whose provider call failed is debited and then
-      // reversed: the original debit line belongs to a purchase that did NOT
-      // happen, so it reads "Reversed" like its compensating credit, not
-      // "Successful". Scoped to airtime/data; other types are unchanged.
-      const purchaseWasReversed = (transactionType === "airtime" || transactionType === "data") && tx?.status === "reversed";
-      const entryStatus: StatementStatus = row.reference_type === "reversal" || purchaseWasReversed ? "reversed" : "successful";
+      // A payment to an outside provider (airtime, data, bill, withdrawal) is debited first and settled afterwards:
+      //  - refunded: the original debit belongs to a purchase that did NOT happen, so it reads "Reversed" like its
+      //    compensating credit, not "Successful";
+      //  - still waiting for the provider's answer (or a refund that itself failed and is held for review): the money
+      //    has left the wallet but the outcome is not known, so it reads "Pending", never "Successful".
+      const isOutward = OUTWARD_TYPES.has(transactionType ?? "");
+      const needsReview = (txMetadata as { requiresManualReview?: boolean } | null)?.requiresManualReview === true;
+      const purchaseWasReversed = isOutward && tx?.status === "reversed";
+      const purchaseIsUnresolved = isOutward && (tx?.status === "pending" || tx?.status === "processing" || (tx?.status === "failed" && needsReview));
+      const isRefundLine = row.reference_type === "reversal";
+      const entryStatus: StatementStatus = isRefundLine || purchaseWasReversed ? "reversed" : purchaseIsUnresolved ? "pending" : "successful";
+      if (!isRefundLine) ledgerTransactionIds.add(row.transaction_id);
       const entryCategory = classifyCategory(transactionType);
 
       if (category !== "all" && entryCategory !== category) continue;
@@ -200,6 +212,7 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
       .range(from, to));
 
     for (const row of pendingRows) {
+      if (ledgerTransactionIds.has(row.id)) continue;   // already listed from the ledger, with its real status
       const entryCategory = classifyCategory(row.transaction_type);
       if (category !== "all" && entryCategory !== category) continue;
 

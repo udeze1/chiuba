@@ -76,7 +76,7 @@ export async function buildPdf(params: {
       const rowHeight = Math.max(descHeight + metaHeight, doc.currentLineHeight()) + 8;
       if (doc.y + rowHeight > 790) doc.addPage();
       const y = doc.y;
-      doc.fillColor("#1F2937").text(new Date(entry.createdAt).toLocaleDateString("en-NG"), colX.date, y, { width: 75 });
+      doc.fillColor("#1F2937").text(new Date(entry.createdAt).toLocaleDateString("en-NG", { timeZone: "Africa/Lagos" }), colX.date, y, { width: 75 });
       doc.text(entry.description, colX.desc, y, { width: 175 });
       if (meta) doc.fillColor(entry.status === "successful" ? "#6B7280" : "#B45309").fontSize(7.5).text(meta, colX.desc, y + descHeight, { width: 175 }).fontSize(8.5);
       doc.fillColor("#1F2937").text(entry.category.replace("_", " "), colX.category, y, { width: 95 });
@@ -91,7 +91,9 @@ export async function buildPdf(params: {
 }
 
 export function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntries>>): Buffer {
-  const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
+  // A cell that starts with = + - or @ is run as a formula by spreadsheet programs, even inside quotes. Descriptions can
+  // contain text written by other users (a transfer note, a name), so such a cell is prefixed with an apostrophe.
+  const escape = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`;
   const header = ["Date", "Description", "Category", "Status", "Reference", "Debit", "Credit", "Fee", "Balance After"].join(",");
   const rows = entries.map((e) => {
     const debit = e.entryType === "debit" ? e.amount.toFixed(2) : "";
@@ -101,7 +103,7 @@ export function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntrie
       escape(e.description),
       e.category,
       e.status,
-      e.reference ?? "",
+      e.reference ? (/^[=+\-@\t\r]/.test(e.reference) ? "'" : "") + e.reference.replace(/[",\r\n]/g, " ") : "",
       debit,
       credit,
       e.feeAmount.toFixed(2),
@@ -175,7 +177,17 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
 // enforces (only one instance runs "statement_generation" at a time) — the
 // eq("status", "pending") compare-and-swap on the UPDATE is a belt-and-braces
 // guard, not the primary safety mechanism.
+// A request still 'processing' this long after it was requested was abandoned (the server stopped mid-generation). Without recovery it
+// would block that customer from ever requesting another statement. Generation is safe to repeat: the file is replaced
+// (upsert) and the row is only marked completed at the very end.
+export const STATEMENT_PROCESSING_STALE_MS = 30 * 60 * 1000;
+
 export async function runStatementGeneration(): Promise<{ processed: number; failed: number }> {
+  await supabase.from("statement_requests")
+    .update({ status: "pending" })
+    .eq("status", "processing")
+    .lt("requested_at", new Date(Date.now() - STATEMENT_PROCESSING_STALE_MS).toISOString());
+
   const { data: pending } = await supabase
     .from("statement_requests")
     .select("id, user_id, account_id, start_date, end_date, category, format, include_balance, include_address")

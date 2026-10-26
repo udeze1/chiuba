@@ -285,6 +285,15 @@ describe("rejections happen before any money moves", () => {
     expect(balanceOf("acct-user-1")).toBe(START);
     expect(reversals()).toHaveLength(0);
   });
+
+  it.fails("KNOWN GAP: when the debit itself fails nothing moved, so the transaction must not be left 'pending' (it would show as Pending in history and be flagged stuck)", async () => {
+    seedUser();
+    const { faults } = await import("../helpers/fakeMoney");
+    (faults.ledger as Record<string, number>).debit = 1;
+    await pay();
+    expect(db.ledger_entries).toHaveLength(0);
+    expect(billTx().status).toBe("failed");
+  });
 });
 
 describe("a double failure is not hidden", () => {

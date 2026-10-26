@@ -63,7 +63,7 @@ export function from(table: string) {
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "transactions_idempotency_key_key"' }, count: null };
       }
       const now = new Date().toISOString();
-      const row: Row = { id: payload.id ?? `${table}-${rows.length + 1}-${Math.random().toString(36).slice(2, 6)}`, ...(table === "transactions" ? { status: "pending", created_at: now, updated_at: now } : {}), ...payload };
+      const row: Row = { id: payload.id ?? `${table}-${rows.length + 1}-${Math.random().toString(36).slice(2, 6)}`, ...(table === "transactions" ? { status: "pending", created_at: now, updated_at: now } : {}), ...(table === "statement_requests" ? { status: "pending", requested_at: now } : {}), ...payload };
       rows.push(row);
       return { data: wantRow ? row : null, error: null, count: null };
     }
@@ -111,7 +111,7 @@ export const fakeSupabase = { from };
 
 // ── ledger ──────────────────────────────────────────────────────────────────────
 const acct = (id: string) => { const a = db.accounts.find(x => x.id === id); if (!a) throw new Error(`Account not found: ${id}`); return a; };
-export async function post(type: "debit" | "credit", p: { accountId: string; transactionId: string; amount: number }) {
+export async function post(type: "debit" | "credit", p: { accountId: string; transactionId: string; amount: number; description?: string; referenceId?: string; referenceType?: string; metadata?: Record<string, unknown> }) {
   await sleep();
   ledgerFault(type);   // e.g. faults.ledger.debit = 1 makes the next debit throw once
   const a = acct(p.accountId);
@@ -119,7 +119,11 @@ export async function post(type: "debit" | "credit", p: { accountId: string; tra
   if (type === "debit" && a.balance < p.amount) throw new Error("Insufficient funds");
   const before = a.balance;
   a.balance += type === "credit" ? p.amount : -p.amount;
-  db.ledger_entries.push({ transaction_id: p.transactionId, account_id: p.accountId, entry_type: type, amount: p.amount });
+  db.ledger_entries.push({
+    id: `le-${db.ledger_entries.length + 1}`, transaction_id: p.transactionId, account_id: p.accountId, entry_type: type, amount: p.amount,
+    balance_before: before, balance_after: a.balance, created_at: new Date().toISOString(), description: p.description ?? null,
+    reference_id: p.referenceId ?? null, reference_type: p.referenceType ?? null, metadata: p.metadata ?? {}, fee_amount: 0,
+  });
   return { balanceBefore: before, balanceAfter: a.balance, entryId: `le-${db.ledger_entries.length}` };
 }
 export const fakeLedger = {

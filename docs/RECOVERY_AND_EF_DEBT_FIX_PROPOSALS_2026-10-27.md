@@ -1,6 +1,8 @@
 # Recovery-job safety and Emergency Fund debt integrity: investigation and proposals (2026-10-27)
 
-**Status: nothing under `backend/src/` and no live database was changed.** Both areas are frozen baselines (CLAUDE.md §17: Production Financial Hardening 2026-08-05 for the recovery job; Emergency Fund Debt 2026-08-01/02 for the debt module and its repayment functions), so each fix is delivered as a tested proposal with an exact patch, an impact analysis and a rollback, ready to adopt on your explicit approval. The migration is in `supabase/proposed/` and is **not applied**. Labels: **[verified]** read in code or measured this phase; **[inference]**; **[unknown]**.
+**Update 2026-10-27 (later): Proposals A and B2 were approved and are now integrated into `backend/src/` (`strandedTransactionRecovery.ts`, `emergencyFundDebt.ts`, new `efDisbursementEvidence.ts`). B1 (the migration), B3, the payout-engine follow-up and the producer changes were NOT approved and are NOT applied; the sections below describe them as proposals. The text that follows is the original proposal as written before approval.**
+
+**Original status: nothing under `backend/src/` and no live database was changed.** Both areas are frozen baselines (CLAUDE.md §17: Production Financial Hardening 2026-08-05 for the recovery job; Emergency Fund Debt 2026-08-01/02 for the debt module and its repayment functions), so each fix is delivered as a tested proposal with an exact patch, an impact analysis and a rollback, ready to adopt on your explicit approval. The migration is in `supabase/proposed/` and is **not applied**. Labels: **[verified]** read in code or measured this phase; **[inference]**; **[unknown]**.
 
 ## 1. Investigation
 

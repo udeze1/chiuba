@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// The stranded-transaction recovery job (credits a customer back after a failed payment whose automatic reversal also
-// failed). The same scenarios run against the CURRENT job and against the PROPOSED replacement (backend/proposed/).
-//  - Legitimate recovery must work in both.
-//  - Where the current job is wrong, the scenario is pinned with it.fails: it passes while the defect exists and turns red
-//    the moment the file is fixed, so the pin cannot be forgotten.
+// The stranded-transaction recovery job (credits a customer back after a failed payment whose automatic reversal also failed).
+// Regression tests for the approved fix (2026-10-27): a refund is posted only for money the ledger proves was debited and not yet
+// returned, exactly once, however many runs overlap. Each "must not" case below reproduced a real defect in the previous job:
+// the ₦500 credit with no debit, the second refund, the over-credit after a partial refund, credit despite provider success, wrong
+// owner, wrong type, one refund per overlapping run, and a result the scheduler could not see fail.
 // In-memory database and ledger (tests/helpers/fakeMoney.ts); nothing touches the network or any project.
 
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
@@ -13,8 +13,7 @@ vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "ev-1" })
 vi.mock("../../src/lib/signals", () => ({ emitSignal: async () => undefined, RULES: { WITHDRAWAL_REVERSED: "withdrawal_reversed" } }));
 vi.mock("../../src/lib/outcomes", () => ({ recordOutcome: async () => undefined }));
 
-import * as current from "../../src/lib/strandedTransactionRecovery";
-import * as proposed from "../../proposed/strandedTransactionRecovery.proposed";
+import * as recovery from "../../src/lib/strandedTransactionRecovery";
 import { db, faults, fakeLedger, fakeSupabase, resetAll } from "../helpers/fakeMoney";
 
 type Impl = { recoverStrandedTransactions: () => Promise<any> };
@@ -51,13 +50,8 @@ beforeEach(() => {
   vi.spyOn(console, "log").mockImplementation(() => undefined);
 });
 
-/** Registers a scenario for both implementations. `currentIsWrong` pins a known defect of the current job. */
-function scenario(name: string, fn: (impl: Impl) => Promise<void>, opts: { currentIsWrong?: boolean; proposedOnly?: boolean } = {}) {
-  it(`proposed: ${name}`, () => fn(proposed));
-  if (opts.proposedOnly) return;
-  // SHOW_DEFECTS=1 runs the pinned scenarios as ordinary tests, so the actual failure message of each defect can be read.
-  const pin = process.env.SHOW_DEFECTS ? it : it.fails;
-  (opts.currentIsWrong ? pin : it)(`current${opts.currentIsWrong ? " (KNOWN DEFECT)" : ""}: ${name}`, () => fn(current));
+function scenario(name: string, fn: (impl: Impl) => Promise<void>) {
+  it(name, () => fn(recovery));
 }
 
 describe("legitimate recovery still works", () => {
@@ -104,7 +98,7 @@ describe("the ₦500 unsupported credit and related failures", () => {
     expect(status(txId)).toBe("failed");           // left for a human, not closed
     expect(r.unverified).toBe(1);
     expect(r.success).toBe(false);                  // and it is visible, not "completed"
-  }, { currentIsWrong: true });
+  });
 
   scenario("a refund already posted by the original route is not paid again (only the unrefunded remainder, here none)", async (impl) => {
     const { acct, txId } = await seed({ amount: 500, refunded: 500 });
@@ -113,7 +107,7 @@ describe("the ₦500 unsupported credit and related failures", () => {
     expect(refunds(acct)).toHaveLength(1);
     expect(balance(acct)).toBe(10_000);
     expect(status(txId)).toBe("reversed");          // closed from the ledger's evidence
-  }, { currentIsWrong: true });
+  });
 
   scenario("a partial refund already posted: only the remainder is credited", async (impl) => {
     const { acct } = await seed({ amount: 500, refunded: 200 });
@@ -121,26 +115,26 @@ describe("the ₦500 unsupported credit and related failures", () => {
     await impl.recoverStrandedTransactions();
     expect(balance(acct)).toBe(10_000);
     expect(refunds(acct).reduce((s, e) => s + e.amount, 0)).toBe(500);
-  }, { currentIsWrong: true });
+  });
 
   scenario("the provider recorded success for the payment: no refund (it would pay twice)", async (impl) => {
     const { acct, txId } = await seed({ amount: 500, providerSuccess: true });
     await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(0);
     expect(status(txId)).toBe("failed");
-  }, { currentIsWrong: true });
+  });
 
   scenario("the account is not owned by the user who initiated the payment: no refund", async (impl) => {
     const { acct } = await seed({ amount: 500, ownerMatches: false });
     await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a transaction type this job does not own is never refunded", async (impl) => {
     const { acct } = await seed({ type: "transfer", amount: 500 });
     await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a missing account or account id never crashes the run and credits nothing", async (impl) => {
     await seed({ account: false });
@@ -165,7 +159,7 @@ describe("the ₦500 unsupported credit and related failures", () => {
     expect(r.stillFailing).toBeGreaterThan(0);
     await impl.recoverStrandedTransactions();        // ledger readable again: now it recovers
     expect(balance(acct)).toBe(10_000);
-  }, { proposedOnly: true });
+  });
 });
 
 describe("duplicate and concurrent recovery requests", () => {
@@ -174,13 +168,13 @@ describe("duplicate and concurrent recovery requests", () => {
     await Promise.all([impl.recoverStrandedTransactions(), impl.recoverStrandedTransactions()]);
     expect(refunds(acct)).toHaveLength(1);
     expect(balance(acct)).toBe(10_000);
-  }, { currentIsWrong: true });
+  });
 
   scenario("five overlapping runs produce exactly one refund", async (impl) => {
     const { acct } = await seed({ amount: 500 });
     await Promise.all([1, 2, 3, 4, 5].map(() => impl.recoverStrandedTransactions()));
     expect(refunds(acct)).toHaveLength(1);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a FRESH claim by another run is respected (no credit now); a STALE claim is taken over (one credit)", async (impl) => {
     const { acct, txId } = await seed({ amount: 500 });
@@ -193,7 +187,7 @@ describe("duplicate and concurrent recovery requests", () => {
     await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(1);
     expect(balance(acct)).toBe(10_000);
-  }, { proposedOnly: true });
+  });
 
   scenario("a stale claim whose earlier run DID post the credit is not paid a second time", async (impl) => {
     const { acct, txId } = await seed({ amount: 500 });
@@ -204,7 +198,7 @@ describe("duplicate and concurrent recovery requests", () => {
     expect(refunds(acct)).toHaveLength(1);
     expect(balance(acct)).toBe(10_000);
     expect(status(txId)).toBe("reversed");
-  }, { proposedOnly: true });
+  });
 
   scenario("the refund posted but closing the original failed: the next run closes it without a second refund, and the failure was reported", async (impl) => {
     const { acct, txId } = await seed({ amount: 500 });
@@ -218,7 +212,7 @@ describe("duplicate and concurrent recovery requests", () => {
     expect(refunds(acct)).toHaveLength(1);
     expect(status(txId)).toBe("reversed");
     expect(balance(acct)).toBe(10_000);
-  }, { proposedOnly: true });
+  });
 });
 
 describe("what the job reports", () => {
@@ -227,12 +221,12 @@ describe("what the job reports", () => {
     const r = await impl.recoverStrandedTransactions();
     expect(r.success).toBe(false);
     expect(r.errors.length).toBeGreaterThan(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a clean run reports success", async (impl) => {
     await seed({ amount: 500 });
     const r = await impl.recoverStrandedTransactions();
     expect(r.success).toBe(true);
     expect(r.errors).toEqual([]);
-  }, { currentIsWrong: true });
+  });
 });

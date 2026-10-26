@@ -6,6 +6,7 @@ import { getUserAccount, getGroupEmergencyFundAccount } from "./groupAccounts";
 import { processVoluntaryDebtRepayment } from "./ledger";
 import { insertIdempotentTransaction, findIdempotentReplay } from "./idempotency";
 import { recordOutcome } from "./outcomes";
+import { loadBackedDisbursements, keepProvenDebts, provenDisbursements } from "./efDisbursementEvidence";
 import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
 
 // ── Emergency Fund Debt Attribution & Recovery ────────────────────────────────
@@ -36,14 +37,18 @@ export async function reconcileEmergencyFundDebtsForCycle(params: {
 }): Promise<ReconcileDebtsResult> {
   const { groupId, groupName, cycleNumber, contributionAmount } = params;
 
-  const { data: disbursements } = await supabase
-    .from("transactions")
-    .select("id, total_amount, created_at")
-    .eq("transaction_type", "emergency_fund_disbursement")
-    .contains("metadata", { group_id: groupId, cycle: cycleNumber, reason: "payout_shortfall_cover" })
-    .order("created_at", { ascending: true });
+  // Approved 2026-10-27 (Proposal B2): only a disbursement that is successful AND proven by the ledger can create a debt. The old query took every
+  // emergency_fund_disbursement row for the cycle whatever its status (failed, pending, or success with no ledger movement), used
+  // the first one as the debt's disbursement_transaction_id and summed all their amounts.
+  let disbursements;
+  try {
+    disbursements = await loadBackedDisbursements(groupId, cycleNumber);
+  } catch (err) {
+    console.error("[EMERGENCY_FUND_DEBT] disbursement evidence unreadable, no debt created this attempt:", (err as Error).message);
+    return { created: 0, debtorUserIds: [] };
+  }
 
-  if (!disbursements || disbursements.length === 0) {
+  if (disbursements.length === 0) {
     return { created: 0, debtorUserIds: [] }; // no EF usage this cycle — no debt, per the locked model
   }
 
@@ -182,11 +187,14 @@ export type OutstandingDebtSummary = { hasOutstanding: boolean; totalOutstanding
 export async function getOutstandingDebtSummary(userId: string): Promise<OutstandingDebtSummary> {
   const { data } = await supabase
     .from("group_emergency_fund_debts")
-    .select("remaining_amount")
+    .select("remaining_amount, disbursement_transaction_id, group_id")
     .eq("user_id", userId)
     .neq("status", "repaid");
 
-  const rows = data ?? [];
+  // Approved 2026-10-27 (Proposal B2): a debt whose disbursement is not proven does not block a member. If the evidence cannot be read, behave as before
+  // (count the debt) rather than quietly letting an obligation lapse.
+  let rows = data ?? [];
+  try { rows = await keepProvenDebts(rows); } catch (err) { console.error("[EMERGENCY_FUND_DEBT] evidence unreadable, counting all debts:", (err as Error).message); }
   const totalOutstanding = rows.reduce((sum, r) => sum + (r.remaining_amount ?? 0), 0);
   return { hasOutstanding: rows.length > 0, totalOutstanding, debtCount: rows.length };
 }
@@ -200,14 +208,18 @@ export type OutstandingGroupDebt = { id: string; remainingAmount: number; cycleN
 export async function getOutstandingDebtsForMemberInGroup(userId: string, groupId: string): Promise<OutstandingGroupDebt[]> {
   const { data } = await supabase
     .from("group_emergency_fund_debts")
-    .select("id, remaining_amount, cycle_number")
+    .select("id, remaining_amount, cycle_number, disbursement_transaction_id, group_id")
     .eq("user_id", userId)
     .eq("group_id", groupId)
     .neq("status", "repaid")
     .order("cycle_number", { ascending: true })
     .order("created_at", { ascending: true });
 
-  return (data ?? []).map(d => ({ id: d.id, remainingAmount: d.remaining_amount, cycleNumber: d.cycle_number }));
+  // Approved 2026-10-27 (Proposal B2): only proven debts are deducted from a payout (the database refuses repayment of an unproven one, which would abort
+  // the whole payout). If the evidence cannot be read, deduct nothing this time: the payout must not fail and the debt remains.
+  let rows = data ?? [];
+  try { rows = await keepProvenDebts(rows); } catch (err) { console.error("[EMERGENCY_FUND_DEBT] evidence unreadable, no debt deducted from this payout:", (err as Error).message); rows = []; }
+  return rows.map(d => ({ id: d.id, remainingAmount: d.remaining_amount, cycleNumber: d.cycle_number }));
 }
 
 export type VoluntaryRepayResult =
@@ -248,9 +260,9 @@ export async function voluntarilyRepayDebt(params: {
 
     const { data: debt } = await supabase
       .from("group_emergency_fund_debts")
-      .select("id, group_id, user_id, status, remaining_amount, groups(name)")
+      .select("id, group_id, user_id, status, remaining_amount, disbursement_transaction_id, groups(name)")
       .eq("id", debtId)
-      .maybeSingle() as { data: { id: string; group_id: string; user_id: string; status: string; remaining_amount: number; groups: { name: string } | null } | null };
+      .maybeSingle() as { data: { id: string; group_id: string; user_id: string; status: string; remaining_amount: number; disbursement_transaction_id: string; groups: { name: string } | null } | null };
 
     if (!debt) return { ok: false, httpStatus: 404, error: "Debt not found" };
     if (debt.user_id !== userId) return { ok: false, httpStatus: 403, error: "This debt does not belong to you" };
@@ -259,6 +271,12 @@ export async function voluntarilyRepayDebt(params: {
     }
     if (!amount || typeof amount !== "number" || amount <= 0) {
       return { ok: false, httpStatus: 400, error: "A valid amount is required" };
+    }
+    // Approved 2026-10-27 (Proposal B2): a debt can be repaid only while its Emergency Fund disbursement is proven by the ledger.
+    let proven: Set<string>;
+    try { proven = await provenDisbursements([debt]); } catch { return { ok: false, httpStatus: 503, error: "We could not verify this debt right now. Please try again shortly." }; }
+    if (!proven.has(`${debt.disbursement_transaction_id}|${debt.group_id}`)) {
+      return { ok: false, httpStatus: 409, error: "This debt cannot be repaid because the Emergency Fund payment it relates to could not be verified. Please contact support." };
     }
 
     const memberAccount = await getUserAccount(userId);
@@ -352,11 +370,14 @@ export async function computeGroupEfUsagePenalty(groupId: string, activeMemberCo
 
   const { data } = await supabase
     .from("group_emergency_fund_debts")
-    .select("user_id")
+    .select("user_id, disbursement_transaction_id, group_id")
     .eq("group_id", groupId)
     .neq("status", "repaid");
 
-  const distinctDebtors = new Set((data ?? []).map(d => d.user_id)).size;
+  // Approved 2026-10-27 (Proposal B2): an unproven debt is not a safety-net exposure of the group.
+  let rows = data ?? [];
+  try { rows = await keepProvenDebts(rows); } catch (err) { console.error("[EMERGENCY_FUND_DEBT] evidence unreadable, counting all debts:", (err as Error).message); }
+  const distinctDebtors = new Set(rows.map(d => d.user_id)).size;
   const ratio = distinctDebtors / activeMemberCount;
   return Math.min(EMERGENCY_FUND_DEBT_CONFIG.GROUP_HEALTH_PENALTY_CAP, ratio);
 }
@@ -370,12 +391,16 @@ export async function runEmergencyFundDebtReminders(): Promise<{ success: boolea
 
   const { data: debts } = await supabase
     .from("group_emergency_fund_debts")
-    .select("id, user_id, remaining_amount, last_reminder_sent_at")
+    .select("id, user_id, remaining_amount, last_reminder_sent_at, disbursement_transaction_id, group_id")
     .neq("status", "repaid")
     .or(`last_reminder_sent_at.is.null,last_reminder_sent_at.lt.${cooldownCutoff}`);
 
+  // Approved 2026-10-27 (Proposal B2): never ask a member to repay a debt that is not proven. If the evidence cannot be read, send no reminders this run.
+  let remindable = debts ?? [];
+  try { remindable = await keepProvenDebts(remindable); } catch (err) { errors.push(`evidence unreadable, no reminders sent: ${(err as Error).message}`); remindable = []; }
+
   const byUser = new Map<string, { debtIds: string[]; total: number }>();
-  for (const d of debts ?? []) {
+  for (const d of remindable) {
     const entry = byUser.get(d.user_id) ?? { debtIds: [], total: 0 };
     entry.debtIds.push(d.id);
     entry.total += d.remaining_amount ?? 0;

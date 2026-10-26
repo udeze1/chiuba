@@ -1,11 +1,11 @@
-// PROPOSED, ADDITIVE new module (adopt as src/lib/efDisbursementEvidence.ts; change the import prefix "../src/lib/" to "./").
+// Emergency Fund disbursement evidence (additive module; approved by the user on 2026-10-27 as part of Proposal B2).
 // A debt may only be attributed to, enforced for, or repaid against an Emergency Fund shortfall cover that PROVABLY happened:
 // the transaction is 'success' AND the ledger holds the matching pair (a debit on the group's Emergency Fund account and a credit
 // on its pool account, each for the transaction's full amount). Status alone is not proof money moved. This mirrors the SQL function
 // ef_disbursement_is_backed() in supabase/proposed/20261028000000_ef_debt_integrity.sql, which is the hard guarantee; this module
 // keeps the application from handing the database something it will refuse (a refused payout would block a member's rotation).
 
-import { supabase } from "../src/lib/supabase";
+import { supabase } from "./supabase";
 
 export type BackedDisbursement = { id: string; total_amount: number; created_at: string };
 type Ref = { disbursement_transaction_id: string; group_id: string };

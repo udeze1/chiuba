@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
-// Emergency Fund debt: a debt may exist, block a member, be deducted from a payout, be nagged about or be repaid only while the
-// disbursement it is for is PROVEN (status success AND the ledger pair). The same scenarios run against the CURRENT module and
-// the PROPOSED one (backend/proposed/). Where the current module is wrong, the scenario is pinned with it.fails (SHOW_DEFECTS=1
-// runs them as ordinary tests to read the failure). In-memory database; nothing touches the network or any project.
+// Emergency Fund debt (approved fix, 2026-10-27): a debt may exist, block a member, be deducted from a payout, be reminded about
+// or be repaid only while the disbursement it is for is PROVEN (status success AND the ledger pair). Each "not" case reproduced a
+// real defect of the previous module (debts from failed, pending and unbacked disbursements; a debt pointing at a failed first
+// attempt; unproven debts deducted, blocking, repayable, reminded and counted in group health). In-memory database; nothing
+// touches the network or any project.
 
 const rpc = vi.hoisted(() => ({ repay: vi.fn() }));
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
@@ -17,11 +18,10 @@ vi.mock("../../src/lib/groupAccounts", () => ({
   getGroupPoolAccount: async (gid: string) => (await import("../helpers/fakeMoney")).db.accounts.find((a: any) => a.owner_id === gid && a.account_type === "group_pool") ?? null,
 }));
 
-import * as current from "../../src/lib/emergencyFundDebt";
-import * as proposed from "../../proposed/emergencyFundDebt.proposed";
+import * as efDebt from "../../src/lib/emergencyFundDebt";
 import { db, fakeLedger, fakeSupabase, resetAll } from "../helpers/fakeMoney";
 
-type Impl = typeof current;
+type Impl = typeof efDebt;
 const rows = (t: string) => ((db as any)[t] ??= []) as any[];
 const G = "group-1", USER = "user-1";
 let n = 0;
@@ -57,11 +57,8 @@ const debt = (disbursement: string, o: { remaining?: number; user?: string; stat
   return id;
 };
 
-function scenario(name: string, fn: (impl: Impl) => Promise<void>, opts: { currentIsWrong?: boolean; proposedOnly?: boolean } = {}) {
-  it(`proposed: ${name}`, () => fn(proposed as unknown as Impl));
-  if (opts.proposedOnly) return;
-  const pin = process.env.SHOW_DEFECTS ? it : it.fails;
-  (opts.currentIsWrong ? pin : it)(`current${opts.currentIsWrong ? " (KNOWN DEFECT)" : ""}: ${name}`, () => fn(current));
+function scenario(name: string, fn: (impl: Impl) => Promise<void>) {
+  it(name, () => fn(efDebt));
 }
 
 describe("a debt is created only for a disbursement the ledger proves", () => {
@@ -78,19 +75,19 @@ describe("a debt is created only for a disbursement the ledger proves", () => {
     const r = await reconcile(impl);
     expect(r.created).toBe(0);
     expect(debts()).toHaveLength(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a PENDING disbursement (in flight, or the process died before the transfer) creates no debt", async (impl) => {
     await cover({ status: "pending", ledger: false }); missed();
     expect((await reconcile(impl)).created).toBe(0);
     expect(debts()).toHaveLength(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a 'success' disbursement with NO ledger movement (the live fixtures) creates no debt", async (impl) => {
     await cover({ ledger: false }); missed();
     expect((await reconcile(impl)).created).toBe(0);
     expect(debts()).toHaveLength(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("a retry: the first attempt FAILED, the second succeeded: the debt points at the successful one", async (impl) => {
     await cover({ status: "failed", ledger: false });
@@ -100,7 +97,7 @@ describe("a debt is created only for a disbursement the ledger proves", () => {
     expect(debts()).toHaveLength(1);
     expect(debts()[0].disbursement_transaction_id).toBe(ok);
     expect(debts()[0].reconciliation_note.sumToppedUp).toBe(600);        // only the money that really moved
-  }, { currentIsWrong: true });
+  });
 
   scenario("a duplicate request (reconcile twice) leaves exactly one debt and does not re-notify", async (impl) => {
     await cover(); missed();
@@ -129,7 +126,7 @@ describe("a debt is created only for a disbursement the ledger proves", () => {
     expect(debts()).toHaveLength(0);
     vi.restoreAllMocks(); vi.spyOn(console, "error").mockImplementation(() => undefined);
     expect((await reconcile(impl)).created).toBe(1);
-  }, { proposedOnly: true });
+  });
 });
 
 describe("an unproven debt is not enforced", () => {
@@ -141,7 +138,7 @@ describe("an unproven debt is not enforced", () => {
     const list = await impl.getOutstandingDebtsForMemberInGroup(USER, G);
     expect(list.map(d => d.id)).toEqual([good]);
     expect(list.map(d => d.id)).not.toContain(bad);
-  }, { currentIsWrong: true });
+  });
 
   scenario("it does not block the member from creating or joining groups", async (impl) => {
     debt(unproven());
@@ -150,7 +147,7 @@ describe("an unproven debt is not enforced", () => {
     const s = await impl.getOutstandingDebtSummary(USER);
     expect(s.hasOutstanding).toBe(true);
     expect(s.debtCount).toBe(1);
-  }, { currentIsWrong: true });
+  });
 
   scenario("the member cannot be made to repay it, and no repayment function is called", async (impl) => {
     const bad = debt(unproven());
@@ -159,7 +156,7 @@ describe("an unproven debt is not enforced", () => {
     expect((r as any).httpStatus).toBe(409);
     expect(rpc.repay).not.toHaveBeenCalled();
     expect(rows("transactions").filter(t => t.transaction_type === "emergency_fund_repayment")).toHaveLength(0);   // not even a pending row
-  }, { currentIsWrong: true });
+  });
 
   scenario("a proven debt can be repaid voluntarily (the repayment function is called once)", async (impl) => {
     const good = debt(await cover(), { remaining: 600 });
@@ -181,14 +178,14 @@ describe("an unproven debt is not enforced", () => {
     await impl.runEmergencyFundDebtReminders();
     const told = (globalThis as any).__efEvents.filter((e: any) => e.eventType === "emergency_fund_debt_outstanding_reminder").map((e: any) => e.aggregateId);
     expect(told).toEqual(["debtor-good"]);
-  }, { currentIsWrong: true });
+  });
 
   scenario("group health does not count an unproven debt as exposure", async (impl) => {
     debt(unproven(), { user: "debtor-bad" });
     expect(await impl.computeGroupEfUsagePenalty(G, 10)).toBe(0);
     debt(await cover(), { user: "debtor-good" });
     expect(await impl.computeGroupEfUsagePenalty(G, 10)).toBeGreaterThan(0);
-  }, { currentIsWrong: true });
+  });
 
   scenario("evidence unreadable: the payout deducts nothing (and does not fail), eligibility keeps counting, reminders send nothing", async (impl) => {
     debt(await cover());
@@ -203,5 +200,5 @@ describe("an unproven debt is not enforced", () => {
     const r = await impl.runEmergencyFundDebtReminders();
     expect((globalThis as any).__efEvents.filter((e: any) => e.eventType === "emergency_fund_debt_outstanding_reminder")).toHaveLength(0);
     expect(r.success).toBe(false);
-  }, { proposedOnly: true });
+  });
 });

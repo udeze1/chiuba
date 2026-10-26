@@ -124,6 +124,7 @@ export async function post(type: "debit" | "credit", p: { accountId: string; tra
     balance_before: before, balance_after: a.balance, created_at: new Date().toISOString(), description: p.description ?? null,
     reference_id: p.referenceId ?? null, reference_type: p.referenceType ?? null, metadata: p.metadata ?? {}, fee_amount: 0,
   });
+  ledgerFault(type + "AfterCommit");   // the entry is written, then the caller is told it failed (e.g. a lost answer)
   return { balanceBefore: before, balanceAfter: a.balance, entryId: `le-${db.ledger_entries.length}` };
 }
 export const fakeLedger = {

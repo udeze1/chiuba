@@ -36,6 +36,18 @@ async function getUserAccount(userId: string) {
   return data ?? null;
 }
 
+async function currentMetadata(transactionId: string): Promise<Record<string, unknown>> {
+  const { data } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
+  return (data?.metadata as Record<string, unknown> | null) ?? {};
+}
+
+async function markDebitStateUnknown(transactionId: string, userId: string, operationType: OperationType, amount: number): Promise<void> {
+  await supabase.from("transactions").update({
+    metadata: { ...(await currentMetadata(transactionId)), requiresManualReview: true, manualReviewReason: "debit_state_unknown" },
+  }).eq("id", transactionId);
+  await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "debit_state_unknown" });
+}
+
 // Shared utility: debit wallet → call provider → reversal on failure → record outcome
 // Exported for scheduledPayments.ts (MM-25/MM-26, Roadmap continuation
 // Feature 6/9) — the scheduled-airtime job reuses this exact function,
@@ -59,13 +71,44 @@ export async function executeUtilityPayment(params: {
   const { userId, accountId, transactionId, reference, amount, description, operationType, billerLabel, providerCall } = params;
 
   // 1. Debit wallet FIRST — prevents double spend
-  const ledgerResult = await debitAccount({
-    accountId,
-    transactionId,
-    amount,
-    description,
-    referenceType: "utility",
-  });
+  let ledgerResult: LedgerResult;
+  try {
+    ledgerResult = await debitAccount({
+      accountId,
+      transactionId,
+      amount,
+      description,
+      referenceType: "utility",
+    });
+  } catch (debitErr) {
+    // The debit call threw. That does not tell us whether money moved (the database may have committed before the
+    // answer was lost), so the ledger decides, never the error:
+    //   - no debit entry for this transaction: nothing moved. Close the transaction as 'failed' so it is not left
+    //     'pending' for ever (history would show Pending and reconciliation would flag it stuck). Nothing is sent.
+    //   - a debit entry exists: the money DID move. Carry on exactly as if the call had succeeded (send, settle).
+    //   - the ledger cannot be read: unknown. Leave it pending and flag it for manual review. Never refund or resend.
+    const { data: posted, error: lookupError } = await supabase
+      .from("ledger_entries")
+      .select("balance_before, balance_after")
+      .eq("transaction_id", transactionId)
+      .eq("account_id", accountId)
+      .eq("entry_type", "debit")
+      .limit(1)
+      .maybeSingle();
+    if (lookupError) {
+      await markDebitStateUnknown(transactionId, userId, operationType, amount);
+      throw debitErr;
+    }
+    if (!posted) {
+      await supabase.from("transactions").update({
+        status: "failed", updated_at: new Date().toISOString(),
+        metadata: { ...(await currentMetadata(transactionId)), failureReason: "debit_failed_nothing_moved" },
+      }).eq("id", transactionId).eq("status", "pending");
+      throw debitErr;
+    }
+    console.error("[utilities] debit call errored but the ledger shows it posted; continuing as debited", { transactionId });
+    ledgerResult = { balanceBefore: Number(posted.balance_before), balanceAfter: Number(posted.balance_after) } as LedgerResult;
+  }
 
   // 2. Call provider (attempt-tracked). Paid / definitely not paid / UNKNOWN (D2). An unknown outcome (timeout,
   // dropped connection, 5xx, "pending") is NOT a failure: the provider may have delivered, so the debit stands, the

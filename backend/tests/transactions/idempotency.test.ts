@@ -46,10 +46,36 @@ beforeEach(() => { store.rows = []; store.forcedInsertError = null; store.select
 describe("describeIdempotentReplay: a retry reports the transaction's real state, never an assumed success", () => {
   const base = { transactionId: "t1", reference: "REF-1" };
 
-  it.each(["success", "reversed"])("%s -> 200, success: true", (status) => {
-    const r = describeIdempotentReplay({ ...base, status }, "transfer");
+  it("success -> 200, success: true", () => {
+    const r = describeIdempotentReplay({ ...base, status: "success" }, "transfer");
     expect(r.statusCode).toBe(200);
-    expect(r.body).toMatchObject({ success: true, status, idempotentReplay: true, transactionId: "t1" });
+    expect(r.body).toMatchObject({ success: true, status: "success", idempotentReplay: true, transactionId: "t1" });
+  });
+
+  it.each(["transfer", "purchase", "payment", "withdrawal", "deposit", "contribution"])("reversed (%s) -> 200, success: false, the real status, a new request is invited", (label) => {
+    const r = describeIdempotentReplay({ ...base, status: "reversed" }, label);
+    expect(r.statusCode).toBe(200);
+    expect(r.body).toMatchObject({ success: false, status: "reversed", idempotentReplay: true, requiresRetry: true, transactionId: "t1", reference: "REF-1" });
+    expect(r.body.message).toContain(label);
+    expect(r.body.message).toMatch(/money was returned/);
+  });
+
+  it("all 14 call sites go through this helper and nothing builds its own 'already processed' answer", async () => {
+    const fs = await import("node:fs"); const path = await import("node:path");
+    const dir = path.join(__dirname, "..", "..", "src", "routes");
+    const expected: Record<string, number> = { "groups.ts": 2, "utilities.ts": 6, "wallet.ts": 6 };
+    let total = 0;
+    for (const [file, n] of Object.entries(expected)) {
+      const src = fs.readFileSync(path.join(dir, file), "utf8");
+      expect((src.match(/describeIdempotentReplay\(/g) ?? []).length, file).toBe(n);
+      // the one allowed literal: groups.ts paid-early-access, which records a request and moves no money
+      expect((src.match(/idempotentReplay:\s*true/g) ?? []).length, file).toBe(file === "groups.ts" ? 1 : 0);
+      expect(src, file).not.toMatch(/already processed/i);
+      total += n;
+    }
+    expect(total).toBe(14);
+    const others = fs.readdirSync(dir).filter(f => f.endsWith(".ts") && !(f in expected));
+    for (const f of others) expect(fs.readFileSync(path.join(dir, f), "utf8"), f).not.toMatch(/describeIdempotentReplay\(/);
   });
 
   it("failed -> 200, success: false and requiresRetry (never a false 'already processed')", () => {

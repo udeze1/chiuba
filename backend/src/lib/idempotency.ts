@@ -137,10 +137,18 @@ export type IdempotentReplayResponse = {
 };
 
 export function describeIdempotentReplay(replay: IdempotentReplay, operationLabel: string): IdempotentReplayResponse {
-  if (replay.status === "success" || replay.status === "reversed") {
+  if (replay.status === "success") {
     return {
       statusCode: 200,
       body: { success: true, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} was already processed.`, idempotentReplay: true },
+    };
+  }
+  if (replay.status === "reversed") {
+    // The original attempt did not complete and its money was returned. That is not a success, and the customer may
+    // submit a NEW request (with a new key) if they still want it.
+    return {
+      statusCode: 200,
+      body: { success: false, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} could not be completed and the money was returned. You can try again as a new request.`, idempotentReplay: true, requiresRetry: true },
     };
   }
   if (replay.status === "failed") {

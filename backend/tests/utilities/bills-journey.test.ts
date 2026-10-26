@@ -204,11 +204,27 @@ describe("repeating a bill request", () => {
     expect(balanceOf("acct-user-1")).toBe(START);
   });
 
-  it.fails("KNOWN GAP: repeating a request whose payment was REFUNDED reports success:false (today it says success:true, 'already processed', with status 'reversed')", async () => {
-    seedUser(); provider.behavior = "declined"; await pay();
-    const again = await (await pay()).json();
-    expect(again.status).toBe("reversed");
-    expect(again.success).toBe(false);
+  it("repeating a request whose payment was REFUNDED answers success:false with the real 'reversed' status (and invites a new request), on bills, airtime and data", async () => {
+    seedUser(); provider.behavior = "declined";
+    const dataReq = () => post("/utilities/data", { phone: "08012345678", amount: 1000, network: "MTN", planCode: "MTN-1GB", idempotencyKey: "r-data" });
+    await pay({ idempotencyKey: "r-bill" });
+    await post("/utilities/airtime", { phone: "08012345678", amount: 500, network: "MTN", idempotencyKey: "r-air" });
+    await dataReq();
+    provider.behavior = "success";
+    const sentBefore = sends().length;
+    const reqs = [
+      () => pay({ idempotencyKey: "r-bill" }),
+      () => post("/utilities/airtime", { phone: "08012345678", amount: 500, network: "MTN", idempotencyKey: "r-air" }),
+      dataReq,
+    ];
+    for (const r of reqs) {
+      const res = await r(); const body = await res.json();
+      expect(res.status).toBe(200);
+      expect(body).toMatchObject({ success: false, status: "reversed", idempotentReplay: true, requiresRetry: true });
+      expect(body.message).toMatch(/money was returned/);
+    }
+    expect(sends()).toHaveLength(sentBefore);                       // nothing was resent
+    expect(balanceOf("acct-user-1")).toBe(START);
   });
 
   it("five simultaneous taps with the same key: one debit, one provider call", async () => {
@@ -286,13 +302,64 @@ describe("rejections happen before any money moves", () => {
     expect(reversals()).toHaveLength(0);
   });
 
-  it.fails("KNOWN GAP: when the debit itself fails nothing moved, so the transaction must not be left 'pending' (it would show as Pending in history and be flagged stuck)", async () => {
+  it("when the debit itself fails nothing moved: the transaction is closed as 'failed' (not left pending), nothing is sent, nothing refunded, and a retry with the same key is told so", async () => {
     seedUser();
     const { faults } = await import("../helpers/fakeMoney");
     (faults.ledger as Record<string, number>).debit = 1;
-    await pay();
+    expect((await pay()).status).toBe(500);
     expect(db.ledger_entries).toHaveLength(0);
     expect(billTx().status).toBe("failed");
+    expect(billTx().metadata.failureReason).toBe("debit_failed_nothing_moved");
+    expect(sends()).toHaveLength(0);
+    expect(reversals()).toHaveLength(0);
+    const again = await pay();
+    expect(await again.json()).toMatchObject({ success: false, status: "failed", requiresRetry: true });
+    expect(sends()).toHaveLength(0);
+    const fresh = await pay({ idempotencyKey: "new-key" });        // and a NEW request works normally
+    expect(fresh.status).toBe(201);
+    expect(balanceOf("acct-user-1")).toBe(START - AMOUNT);
+  });
+
+  it("when the debit call errors AFTER the ledger committed it: the money did move, so the payment carries on as debited (paid once, charged once, never failed or refunded)", async () => {
+    seedUser();
+    const { faults } = await import("../helpers/fakeMoney");
+    (faults.ledger as Record<string, number>).debitAfterCommit = 1;
+    const res = await pay();
+    expect(res.status).toBe(201);
+    expect(billTx().status).toBe("success");
+    expect(db.ledger_entries).toHaveLength(1);
+    expect(balanceOf("acct-user-1")).toBe(START - AMOUNT);
+    expect(sends()).toHaveLength(1);
+    expect(reversals()).toHaveLength(0);
+    balanceMatchesLedger();
+  });
+
+  it("the same, with an ambiguous provider answer: debited, pending, no refund, no resend", async () => {
+    seedUser(); provider.behavior = "timeout";
+    const { faults } = await import("../helpers/fakeMoney");
+    (faults.ledger as Record<string, number>).debitAfterCommit = 1;
+    expect((await pay()).status).toBe(202);
+    expect(billTx().status).toBe("pending");
+    expect(balanceOf("acct-user-1")).toBe(START - AMOUNT);
+    expect(sends()).toHaveLength(1);
+    expect(reversals()).toHaveLength(0);
+  });
+
+  it("when the ledger cannot even be read after a failed debit: left pending, flagged for manual review, nothing sent, refunded or retried", async () => {
+    seedUser();
+    const { faults, fakeSupabase } = await import("../helpers/fakeMoney");
+    (faults.ledger as Record<string, number>).debit = 1;
+    const realFrom = fakeSupabase.from;
+    vi.spyOn(fakeSupabase, "from").mockImplementation((table: string) => {
+      if (table !== "ledger_entries") return realFrom(table);
+      const b: any = { select: () => b, eq: () => b, limit: () => b, maybeSingle: async () => ({ data: null, error: { message: "db unreachable" } }) };
+      return b;
+    });
+    expect((await pay()).status).toBe(500);
+    expect(billTx().status).toBe("pending");
+    expect(billTx().metadata).toMatchObject({ requiresManualReview: true, manualReviewReason: "debit_state_unknown" });
+    expect(sends()).toHaveLength(0);
+    expect(reversals()).toHaveLength(0);
   });
 });
 

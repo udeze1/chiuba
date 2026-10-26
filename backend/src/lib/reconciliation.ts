@@ -781,17 +781,17 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
 // mismatch is flagged.
 
 async function checkHashChainIntegrity(runId: string): Promise<CheckResult> {
-  const { data: accounts, error } = await supabase
-    .from("accounts")
-    .select("id")
-    .in("id", (await supabase.from("ledger_entries").select("account_id")).data?.map(r => r.account_id) ?? []);
-
-  if (error || !accounts) {
-    console.error("[RECONCILIATION] checkHashChainIntegrity: failed to fetch accounts:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  // Every account that has ledger entries. A bare select returns at most 1,000 rows, so the old version verified only the
+  // accounts that happened to appear in the first 1,000 entries (live: 1,002 items checked against 19,044 entries), and a
+  // long .in() list could exceed the URL limit. Paged through readAll with a stable order instead.
+  let uniqueAccountIds: string[];
+  try {
+    const rows = await readAll((from, to) => supabase.from("ledger_entries").select("account_id").order("id").range(from, to));
+    uniqueAccountIds = [...new Set(rows.map(r => r.account_id as string))];
+  } catch (err) {
+    console.error("[RECONCILIATION] checkHashChainIntegrity: failed to fetch ledger accounts:", (err as Error).message);
+    throw err;   // fail the run visibly: a partial list would silently skip accounts
   }
-
-  const uniqueAccountIds = [...new Set(accounts.map(a => a.id))];
   let itemsChecked  = 0;
   let mismatchCount = 0;
   let criticalCount = 0;

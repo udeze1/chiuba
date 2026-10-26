@@ -58,3 +58,23 @@ staged in Suspense then matched and refunded, a reward, a withdrawal with fee, a
 
 * The real provider's statement (no sandbox): `external_partner_balance` is structural only.
 * Row-lock behavior under concurrent connections.
+
+## Update 2026-10-26 (approved fixes)
+
+1. Hash-chain coverage: FIXED (`reconciliation.ts` now pages through `ledger_entries` with `readAll`; a failed read fails the run
+   visibly). Tests: 2,500 accounts / 7,500 entries all verified once each; a break beyond the first 1,000 entries is reported.
+   Residual: the per-account chain function returns one row per entry, so an account with over 1,000 entries would be
+   verified only in part. Live maximum today is 180.
+2. Account-type checks: added to the PROPOSED migration as step 3b (not applied). See LEDGER_INTEGRITY_GUARDS_REVIEW.md.
+3. Treasury race: FIXED with a compare-and-set loop (`applyTreasuryDelta`), no migration needed. 20 simultaneous deposits
+   all counted (the previous code kept 1 of 20); mixed deposits and withdrawals net exactly.
+4. The 13 old test-account findings: RESOLVED on the development project (22 rows: 21 balance mismatches plus 1 chain finding,
+   all on the same 13 accounts), each with an audit_logs row stating the reason. Script: `scripts/resolve_2026_09_21_forged_entry_findings.sql`.
+   These accounts carry synthetic 2026-09-21 test entries (a debit of 777 from 0 to 777). Ledger entries (19,044), account
+   balances (sum 190,237,408) and transactions were verified unchanged afterwards. Correction to the earlier note: they are
+   not the deleted-ledger accounts; those (balance 0, ledger net negative) are separate and documented by CORR-* entries.
+
+## Still open in the reconciliation log (not part of the approval)
+About 4,300 other unresolved critical findings remain, almost all repeated test-data findings (1,573 unbalanced_transaction,
+934 success_without_ledger, 801 + 361 Emergency Fund debt reference/log, 452 missing_pool_account, 170 stuck_pending).
+They need a triage pass before launch so a real alert is not lost among them.

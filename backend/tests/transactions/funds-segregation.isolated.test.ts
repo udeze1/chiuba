@@ -16,6 +16,11 @@ import path from "node:path";
 // Tests named "KNOWN GAP" use it.fails: they assert the behaviour we WANT and currently fail.
 
 const FIX = path.join(__dirname, "..", "fixtures", "ledger");
+const PROPOSED = path.join(__dirname, "..", "..", "..", "supabase", "proposed", "20261026000000_ledger_integrity_guards.sql");
+// LEDGER_GUARDS=1 re-runs everything with the PROPOSED ledger-guards migration applied (still no real database): the
+// lifecycle must be unchanged and the three KNOWN GAP tests below must then pass.
+const GUARDED = process.env.LEDGER_GUARDS === "1";
+const gap = GUARDED ? it : it.fails;
 let db: PGlite;
 beforeAll(async () => {
   db = new PGlite({ extensions: { pgcrypto } });
@@ -23,6 +28,10 @@ beforeAll(async () => {
   await db.exec(fs.readFileSync(path.join(FIX, "live_rpcs.sql"), "utf8"));
   await db.exec(`CREATE TRIGGER trg_prevent_ledger_mutation BEFORE DELETE OR UPDATE ON ledger_entries
                  FOR EACH ROW EXECUTE FUNCTION prevent_ledger_mutation();`);
+  if (GUARDED) {
+    await db.exec(fs.readFileSync(path.join(FIX, "schema_extra.sql"), "utf8"));
+    await db.exec(fs.readFileSync(PROPOSED, "utf8"));
+  }
 }, 60_000);
 afterAll(async () => { await db?.close(); });
 
@@ -156,18 +165,18 @@ describe("a realistic lifecycle keeps customer money, group money, Suspense and 
 describe("KNOWN GAP (database layer, defence in depth; the application routes currently pass the right accounts)", () => {
   async function fundedWallet(amount = 1000) { const a = await account("user_main"); await sql(`SELECT * FROM process_ledger_credit($1, $2, $3, 'seed')`, [a, await tx("deposit", amount), amount]); return a; }
 
-  it.fails("a platform fee cannot be credited to anything but the company's operating account", async () => {
+  gap("a platform fee cannot be credited to anything but the company's operating account", async () => {
     const payer = await fundedWallet(); const someoneElsesWallet = await fundedWallet(0 + 1);
     await expect(sql(`SELECT * FROM process_platform_fee_charge($1, $2, $3, 100, 'fee')`, [payer, someoneElsesWallet, await tx("fee", 100)])).rejects.toThrow();
   });
 
-  it.fails("a platform expense cannot be paid out of a group's pool: only the company's operating account may fund one", async () => {
+  gap("a platform expense cannot be paid out of a group's pool: only the company's operating account may fund one", async () => {
     const pool = await account("group_pool"); const user = await fundedWallet(1);
     await sql(`SELECT * FROM process_ledger_credit($1, $2, 1000, 'pool money')`, [pool, await tx("contribution", 1000)]);
     await expect(sql(`SELECT * FROM process_platform_expense($1, $2, $3, 400, 'reward')`, [pool, user, await tx("reward", 400)])).rejects.toThrow();
   });
 
-  it.fails("a group payout cannot draw from an ordinary customer wallet standing in for the pool", async () => {
+  gap("a group payout cannot draw from an ordinary customer wallet standing in for the pool", async () => {
     const notAPool = await fundedWallet(1000); const rec = await fundedWallet(1); const ef = await account("group_emergency_fund");
     await expect(sql(`SELECT * FROM process_group_payout_with_debt_repayment($1, $2, $3, $4, 500, ARRAY[]::uuid[], 'payout')`, [notAPool, rec, ef, await tx("payout", 500)])).rejects.toThrow();
   });

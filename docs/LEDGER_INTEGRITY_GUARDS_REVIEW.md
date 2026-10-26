@@ -122,3 +122,28 @@ a baseline-built or an existing database, but it cannot create tables that do no
 D8 keeps fractional amounts away from the ledger at the webhook, so the amount guard does not change any inbound
 behaviour. D2's reversal and fee postings use whole-naira amounts under keyed transaction ids, so the duplicate-posting
 index is consistent with them (a second posting for the same keyed transaction would be refused rather than posted).
+
+## Step 3b: fund segregation (added 2026-10-26, still NOT applied)
+
+A second BEFORE INSERT trigger, `trg_enforce_ledger_fund_segregation`, checks the KIND of account on each side of the
+transaction types whose sides are fixed. The money functions never looked at account types, so a wrong account id (a fee
+credited to a wallet, a reward paid out of a group pool, a payout drawn from a wallet) would have gone through.
+
+| Transaction type | Money leaves | Money arrives |
+|---|---|---|
+| fee | user_main | chiuba_operating |
+| fee_reversal, reward | chiuba_operating | user_main |
+| refund | chiuba_operating or suspense | user_main |
+| contribution | user_main | group_pool, group_emergency_fund |
+| payout | group_pool | user_main, group_emergency_fund (debt repayment) |
+| emergency_fund_disbursement | group_emergency_fund | group_pool |
+| emergency_fund_repayment | user_main | group_emergency_fund |
+
+Deliberately NOT constrained: deposit, withdrawal, transfer, reversal, bill, airtime, data, suspense_credit (their sides
+legitimately vary). The matrix was checked against all 19,044 live entries (read-only): every legitimate flow in use is
+allowed. Only new entries are checked; history is not re-validated (live history contains a few test-time oddities such as
+a fee on a Suspense account). Rollback drops the trigger and function (the `.down.sql` does it).
+
+Tests: `ledger-guards.proposed.test.ts` (30 pass, 7 new: all legitimate flows still work, each wrong-account case refused
+with nothing written, unconstrained types untouched, rollback removes it); `LEDGER_GUARDS=1` re-runs
+`ledger-rpc.isolated` and `funds-segregation.isolated` with the migration applied (43/43; the 3 KNOWN GAP tests now pass).

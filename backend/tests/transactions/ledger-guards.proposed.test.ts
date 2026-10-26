@@ -241,3 +241,88 @@ describe("rollback", () => {
     await db.close();
   }, 60_000);
 });
+
+describe("fund segregation (step 3b)", () => {
+  let db: PGlite; let t: Awaited<ReturnType<typeof setup>>;
+  beforeAll(async () => { db = await boot(); await db.exec(await upFor(db)); t = await setup(db); }, 60_000);
+  afterAll(async () => { await db.close(); });
+
+  const wallet = async (n = 1000) => { const a = await t.mk("user_main"); if (n) await t.fund(a, n); return a; };
+  const SEG = /Fund segregation/;
+
+  it("every legitimate flow still works: fee, fee reversal, reward, refund (operating and Suspense), contribution, Emergency Fund cover, payout, debt repayment", async () => {
+    const op = await t.mk("chiuba_operating"); const u = await wallet(); const pool = await t.mk("group_pool"); const ef = await t.mk("group_emergency_fund"); const susp = await t.mk("suspense");
+    await db.query(`SELECT * FROM process_platform_fee_charge($1, $2, $3, 100)`, [u, op, await t.tx("fee", 100)]);
+    await db.query(`SELECT * FROM process_platform_fee_reversal($1, $2, $3, 100)`, [u, op, await t.tx("fee_reversal", 100)]);
+    await db.query(`SELECT * FROM process_platform_expense($1, $2, $3, 50)`, [op, u, await t.tx("reward", 50)]);
+    await db.query(`SELECT * FROM process_platform_expense($1, $2, $3, 50)`, [op, u, await t.tx("refund", 50)]);
+    await t.fund(susp, 200);
+    await db.query(`SELECT * FROM process_ledger_debit($1, $2, 200)`, [susp, await t.tx("refund", 200)]);
+    await db.query(`SELECT * FROM process_group_contribution_split($1, $2, $3, $4, 500, 485, 15)`, [u, pool, ef, await t.tx("contribution", 500)]);
+    await db.query(`SELECT * FROM process_wallet_transfer($1, $2, $3, 10)`, [ef, pool, await t.tx("emergency_fund_disbursement", 10)]);
+    await db.query(`SELECT * FROM process_group_payout_with_debt_repayment($1, $2, $3, $4, 480, ARRAY[]::uuid[])`, [pool, u, ef, await t.tx("payout", 480)]);
+    const debt = (await db.query<{ id: string }>(`INSERT INTO group_emergency_fund_debts (group_id, cycle_number, member_id, user_id, group_cycle_contribution_id, disbursement_transaction_id, original_amount) VALUES (gen_random_uuid(), 1, gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), gen_random_uuid(), 100) RETURNING id`)).rows[0].id;
+    await db.query(`SELECT * FROM process_emergency_fund_debt_voluntary_repayment($1, $2, $3, $4, 100)`, [u, ef, await t.tx("emergency_fund_repayment", 100), debt]);
+  });
+
+  it("a platform fee cannot be credited to a customer wallet; nothing is written", async () => {
+    const payer = await wallet(); const stranger = await wallet(1); const tx = await t.tx("fee", 100); const before = await t.bal(payer);
+    expect(await t.refuses(() => db.query(`SELECT * FROM process_platform_fee_charge($1, $2, $3, 100)`, [payer, stranger, tx]), SEG)).toBe(true);
+    expect([await t.count(tx), await t.bal(payer)]).toEqual([0, before]);
+  });
+
+  it("a company expense cannot be paid out of a group pool or an Emergency Fund", async () => {
+    const pool = await t.mk("group_pool"); const ef = await t.mk("group_emergency_fund"); const user = await wallet(1);
+    await db.query(`SELECT * FROM process_ledger_credit($1, $2, 1000)`, [pool, await t.tx("deposit", 1000)]);
+    await db.query(`SELECT * FROM process_ledger_credit($1, $2, 1000)`, [ef, await t.tx("deposit", 1000)]);
+    for (const [src, type] of [[pool, "reward"], [ef, "refund"]] as const) {
+      const tx = await t.tx(type, 400);
+      expect(await t.refuses(() => db.query(`SELECT * FROM process_platform_expense($1, $2, $3, 400)`, [src, user, tx]), SEG)).toBe(true);
+      expect(await t.count(tx)).toBe(0);
+      expect(await t.bal(src)).toBe(1000);
+    }
+  });
+
+  it("a payout cannot draw from an ordinary wallet standing in for the pool, or pay into a company account", async () => {
+    const notPool = await wallet(1000); const rec = await wallet(1); const ef = await t.mk("group_emergency_fund"); const pool = await t.mk("group_pool");
+    await db.query(`SELECT * FROM process_ledger_credit($1, $2, 1000)`, [pool, await t.tx("deposit", 1000)]);
+    const t1 = await t.tx("payout", 500);
+    expect(await t.refuses(() => db.query(`SELECT * FROM process_group_payout_with_debt_repayment($1, $2, $3, $4, 500, ARRAY[]::uuid[])`, [notPool, rec, ef, t1]), SEG)).toBe(true);
+    expect([await t.count(t1), await t.bal(notPool)]).toEqual([0, 1000]);
+    const op = await t.mk("chiuba_operating"); const t2 = await t.tx("payout", 500);
+    expect(await t.refuses(() => db.query(`SELECT * FROM process_group_payout_with_debt_repayment($1, $2, $3, $4, 500, ARRAY[]::uuid[])`, [pool, op, ef, t2]), SEG)).toBe(true);
+    expect([await t.count(t2), await t.bal(pool)]).toEqual([0, 1000]);
+  });
+
+  it("a contribution cannot be paid into a wallet or the company account", async () => {
+    const m = await wallet(); const w2 = await wallet(1); const ef = await t.mk("group_emergency_fund"); const op = await t.mk("chiuba_operating");
+    for (const pool of [w2, op]) {
+      const tx = await t.tx("contribution", 500);
+      expect(await t.refuses(() => db.query(`SELECT * FROM process_group_contribution_split($1, $2, $3, $4, 500, 485, 15)`, [m, pool, ef, tx]), SEG)).toBe(true);
+      expect(await t.count(tx)).toBe(0);
+    }
+  });
+
+  it("Emergency Fund cover moves only Emergency Fund -> pool", async () => {
+    const ef = await t.mk("group_emergency_fund"); const pool = await t.mk("group_pool"); const u = await wallet(1000);
+    await db.query(`SELECT * FROM process_ledger_credit($1, $2, 500)`, [ef, await t.tx("deposit", 500)]);
+    const x1 = await t.tx("emergency_fund_disbursement", 100); const x2 = await t.tx("emergency_fund_disbursement", 100);
+    expect(await t.refuses(() => db.query(`SELECT * FROM process_wallet_transfer($1, $2, $3, 100)`, [ef, u, x1]), SEG)).toBe(true);
+    expect(await t.refuses(() => db.query(`SELECT * FROM process_wallet_transfer($1, $2, $3, 100)`, [u, pool, x2]), SEG)).toBe(true);
+    expect(await t.bal(ef)).toBe(500);
+  });
+
+  it("transaction types whose sides legitimately vary (deposit, transfer) are not constrained", async () => {
+    const a = await wallet(1000); const b = await wallet(0); const susp = await t.mk("suspense");
+    await db.query(`SELECT * FROM process_wallet_transfer($1, $2, $3, 100)`, [a, b, await t.tx("transfer", 100)]);
+    await db.query(`SELECT * FROM process_ledger_credit($1, $2, 300)`, [susp, await t.tx("deposit", 300)]);
+    await db.query(`SELECT * FROM process_wallet_transfer($1, $2, $3, 300)`, [susp, b, await t.tx("transfer", 300)]);
+    expect(await t.bal(b)).toBe(400);
+  });
+
+  it("the rollback removes the trigger and its function", async () => {
+    await db.exec(DOWN);
+    expect((await db.query(`SELECT 1 FROM pg_trigger WHERE tgname = 'trg_enforce_ledger_fund_segregation'`)).rows).toHaveLength(0);
+    expect((await db.query(`SELECT 1 FROM pg_proc WHERE proname = 'enforce_ledger_fund_segregation'`)).rows).toHaveLength(0);
+  });
+});

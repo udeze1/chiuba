@@ -5,6 +5,8 @@
 
 DROP TRIGGER IF EXISTS trg_enforce_ledger_entry_integrity ON public.ledger_entries;
 DROP FUNCTION IF EXISTS public.enforce_ledger_entry_integrity();
+DROP TRIGGER IF EXISTS trg_enforce_ledger_fund_segregation ON public.ledger_entries;
+DROP FUNCTION IF EXISTS public.enforce_ledger_fund_segregation();
 DROP INDEX IF EXISTS public.ledger_entries_no_duplicate_posting;
 DROP INDEX IF EXISTS public.payment_references_provider_reference_key;
 

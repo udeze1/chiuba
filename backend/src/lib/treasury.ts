@@ -91,6 +91,30 @@ const DEBIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
 // that could be wrong half the time. Not currently called anywhere.
 const NEUTRAL_EVENTS: ReadonlySet<LiquidityEventType> = new Set(["payout_disbursed", "reconciliation_adjust"]);
 
+// Adds delta to a treasury_accounts balance without losing a concurrent update. The old code read the balance, added in
+// memory and wrote the sum back, so two simultaneous events could both start from the same balance and one would be
+// lost. This is a compare-and-set: the write only lands if the balance is still what was read; otherwise it re-reads and
+// tries again. (A database-side increment would need a migration; this needs none.) Exported for tests.
+export const TREASURY_DELTA_MAX_ATTEMPTS = 25;
+export async function applyTreasuryDelta(accountId: string, delta: number): Promise<number> {
+  for (let attempt = 1; attempt <= TREASURY_DELTA_MAX_ATTEMPTS; attempt++) {
+    const { data: row, error: readError } = await supabase.from("treasury_accounts").select("balance").eq("id", accountId).maybeSingle();
+    if (readError || !row) throw new Error(`treasury balance read failed for ${accountId}: ${readError?.message ?? "account not found"}`);
+    const next = row.balance + delta;
+    const { data: updated, error: writeError } = await supabase
+      .from("treasury_accounts")
+      .update({ balance: next })
+      .eq("id", accountId)
+      .eq("balance", row.balance)
+      .select("id");
+    if (writeError) throw new Error(`treasury balance write failed for ${accountId}: ${writeError.message}`);
+    if (updated && updated.length > 0) return next;
+    // someone else changed the balance between our read and write: read again
+    await new Promise(r => setTimeout(r, Math.floor(Math.random() * 10 * attempt)));
+  }
+  throw new Error(`treasury balance for ${accountId} kept changing; ${TREASURY_DELTA_MAX_ATTEMPTS} attempts exhausted`);
+}
+
 export async function recordLiquidityEvent(params: {
   eventType:      LiquidityEventType;
   amount:         number;
@@ -137,10 +161,7 @@ export async function recordLiquidityEvent(params: {
   const isDebit  = DEBIT_EVENTS.has(eventType);
   if (!isCredit && !isDebit) return; // unclassified — shouldn't happen, but never guess a direction
 
-  await supabase
-    .from("treasury_accounts")
-    .update({ balance: account.balance + (isCredit ? amount : -amount) })
-    .eq("id", account.id);
+  await applyTreasuryDelta(account.id, isCredit ? amount : -amount);
 
   // mfb_mirror — CHiUBA's internal, ledger-backed (hash-chained, immutable)
   // mirror of the real external balance at VFD, for reconciliation only (see

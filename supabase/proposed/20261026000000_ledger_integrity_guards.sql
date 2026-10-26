@@ -14,6 +14,8 @@
 --      The function bodies are otherwise byte-for-byte what is live now.
 --   3. D4b: a BEFORE INSERT trigger on ledger_entries rejects a row whose arithmetic does not hold or whose
 --      balance_before is not the account's current balance (catches direct or buggy inserts).
+--   3b. Fund segregation: a BEFORE INSERT trigger that checks the kind of account on each side of fee, reward, refund,
+--      contribution, payout and Emergency Fund transactions (customer / group / Suspense / company money stay apart).
 --   4. D4c: a unique index stops the same transaction posting the same entry type to the same account twice
 --      (partial: only rows created from 2026-08-06, because the 3 test groups from 2026-08-05 already violate it
 --      and ledger rows can never be changed or deleted). Optional: a unique index on payment_references.
@@ -656,6 +658,57 @@ DROP TRIGGER IF EXISTS trg_enforce_ledger_entry_integrity ON public.ledger_entri
 CREATE TRIGGER trg_enforce_ledger_entry_integrity
   BEFORE INSERT ON public.ledger_entries
   FOR EACH ROW EXECUTE FUNCTION public.enforce_ledger_entry_integrity();
+
+-- 3b. Fund segregation: which KIND of account each kind of transaction may move money between. Customer money (wallets,
+-- group pools, Emergency Funds), Suspense and the company's own money (chiuba_operating) must not be mixed by a wrong
+-- account id. The money functions never look at account types; this trigger does, for the transaction types where the
+-- sides are fixed. Other types (deposit, withdrawal, transfer, reversal, bill, airtime, data, suspense_credit) are left
+-- unconstrained because their sides legitimately vary. Only NEW entries are checked; history is untouched.
+--   fee                         user_main out        -> chiuba_operating in
+--   fee_reversal                chiuba_operating out -> user_main in
+--   reward                      chiuba_operating out -> user_main in
+--   refund                      chiuba_operating or suspense out -> user_main in
+--   contribution                user_main out        -> group_pool, group_emergency_fund in
+--   payout                      group_pool out       -> user_main, group_emergency_fund in (debt repayment)
+--   emergency_fund_disbursement group_emergency_fund out -> group_pool in
+--   emergency_fund_repayment    user_main out        -> group_emergency_fund in
+CREATE OR REPLACE FUNCTION public.enforce_ledger_fund_segregation()
+RETURNS trigger
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
+DECLARE v_type text; v_acct text; v_ok text[];
+BEGIN
+  SELECT transaction_type::text INTO v_type FROM transactions WHERE id = NEW.transaction_id;
+  v_ok := CASE
+    WHEN v_type = 'fee'                         AND NEW.entry_type = 'debit'  THEN ARRAY['user_main']
+    WHEN v_type = 'fee'                         AND NEW.entry_type = 'credit' THEN ARRAY['chiuba_operating']
+    WHEN v_type IN ('fee_reversal', 'reward')   AND NEW.entry_type = 'debit'  THEN ARRAY['chiuba_operating']
+    WHEN v_type IN ('fee_reversal', 'reward')   AND NEW.entry_type = 'credit' THEN ARRAY['user_main']
+    WHEN v_type = 'refund'                      AND NEW.entry_type = 'debit'  THEN ARRAY['chiuba_operating', 'suspense']
+    WHEN v_type = 'refund'                      AND NEW.entry_type = 'credit' THEN ARRAY['user_main']
+    WHEN v_type = 'contribution'                AND NEW.entry_type = 'debit'  THEN ARRAY['user_main']
+    WHEN v_type = 'contribution'                AND NEW.entry_type = 'credit' THEN ARRAY['group_pool', 'group_emergency_fund']
+    WHEN v_type = 'payout'                      AND NEW.entry_type = 'debit'  THEN ARRAY['group_pool']
+    WHEN v_type = 'payout'                      AND NEW.entry_type = 'credit' THEN ARRAY['user_main', 'group_emergency_fund']
+    WHEN v_type = 'emergency_fund_disbursement' AND NEW.entry_type = 'debit'  THEN ARRAY['group_emergency_fund']
+    WHEN v_type = 'emergency_fund_disbursement' AND NEW.entry_type = 'credit' THEN ARRAY['group_pool']
+    WHEN v_type = 'emergency_fund_repayment'    AND NEW.entry_type = 'debit'  THEN ARRAY['user_main']
+    WHEN v_type = 'emergency_fund_repayment'    AND NEW.entry_type = 'credit' THEN ARRAY['group_emergency_fund']
+    ELSE NULL END;
+  IF v_ok IS NULL THEN RETURN NEW; END IF;
+  SELECT account_type::text INTO v_acct FROM accounts WHERE id = NEW.account_id;
+  IF NOT (v_acct = ANY (v_ok)) THEN
+    RAISE EXCEPTION 'Fund segregation: a % transaction cannot % a % account (allowed: %)', v_type, NEW.entry_type, v_acct, array_to_string(v_ok, ', ');
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS trg_enforce_ledger_fund_segregation ON public.ledger_entries;
+CREATE TRIGGER trg_enforce_ledger_fund_segregation
+  BEFORE INSERT ON public.ledger_entries
+  FOR EACH ROW EXECUTE FUNCTION public.enforce_ledger_fund_segregation();
 
 -- 4. D4c: no second posting of the same entry type to the same account for the same transaction.
 CREATE UNIQUE INDEX IF NOT EXISTS ledger_entries_no_duplicate_posting

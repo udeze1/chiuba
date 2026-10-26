@@ -1,0 +1,8 @@
+finding_id	issue_type	severity	raised	run_id	transaction_id	reference	amount	tx_status	ledger_entries	provider_reference	owning_account_exists
+4914d78a-53c3-4ae9-a790-27c0f55be1cb	success_without_ledger	critical	2026-07-16	f78d98eb-e557-4492-ae69-8f4ea3407b34	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0
+eb014cf6-892a-485c-8af2-868ec9cdd5a2	unbalanced_transaction	critical	2026-07-16	af80bc73-5740-47fc-879a-208852353d2c	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0
+ea447686-5764-4abe-bbc8-112594e539d8	unbalanced_transaction	critical	2026-07-16	f78d98eb-e557-4492-ae69-8f4ea3407b34	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0
+93128a85-9f20-4560-90a4-1c360b65ab44	unbalanced_transaction	critical	2026-07-16	220c2948-a25a-4f38-8fd2-72d232b18d9d	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0
+12fd791e-8b88-4c94-a5b7-6a7adb0ba837	unbalanced_transaction	critical	2026-07-16	98e4bf90-dc5c-4e52-8a16-5238297e9ecd	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0
+12ac9b23-1506-4c60-b6d3-486fe8d87df9	success_without_ledger	critical	2026-07-19	1e25a221-2945-4b4e-b62d-91a844b81bce	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0
+289ff67f-abd5-4695-8b4c-30e349fa8ccd	unbalanced_transaction	critical	2026-07-19	1e25a221-2945-4b4e-b62d-91a844b81bce	a895a19a-9fca-4db4-bbc2-17d0a8603a97	DEP-1783885801933-GSAD1X	5000	success	0	VFD-DEP-MOCK-1783885803866	0

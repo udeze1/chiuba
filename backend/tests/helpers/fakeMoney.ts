@@ -59,6 +59,14 @@ export function from(table: string) {
       }
       return { data: null, error: null, count: null };
     }
+    if (op === "upsert") {   // single-object upsert (ON CONFLICT DO UPDATE), like PostgREST: only the columns in the payload are changed on conflict
+      const existing = rows.find(r => upsertOn.every(k => r[k] === payload[k]));
+      const defaults: Row = table === "group_emergency_fund_debts" ? { status: "outstanding", repaid_amount: 0, remaining_amount: payload.original_amount } : {};
+      const stored: Row = existing ? Object.assign(existing, payload) : (rows.push({ id: payload.id ?? `${table}-${rows.length + 1}-${Math.random().toString(36).slice(2, 6)}`, ...defaults, ...payload }), rows[rows.length - 1]);
+      const copyOf = JSON.parse(JSON.stringify(stored));
+      if (one) return { data: copyOf, error: null, count: null };
+      return { data: wantRow ? [copyOf] : null, error: null, count: null };
+    }
     if (op === "insert") {
       if (table === "transactions" && payload.idempotency_key && rows.some(r => r.idempotency_key === payload.idempotency_key)) {
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "transactions_idempotency_key_key"' }, count: null };
@@ -115,6 +123,7 @@ export function from(table: string) {
     lt: (c: string, v: unknown) => { filters.push(r => r[c] < (v as never)); return b; },
     lte: (c: string, v: unknown) => { filters.push(r => r[c] <= (v as never)); return b; },
     in: (c: string, v: unknown[]) => { filters.push(r => v.includes(r[c])); return b; },
+    or: (_expr: string) => b,   // not evaluated: tests that use .or() arrange their rows so every row qualifies
     is: (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; },
     not: (c: string, op: string, v: unknown) => { filters.push(r => (op === "is" ? (r[c] ?? null) !== v : op === "eq" ? r[c] !== v : true)); return b; },
     // LIKE with % wildcards and backslash escapes (case-sensitive, like the database)

@@ -564,18 +564,38 @@ const JOBS: JobDef[] = [
 // row with status='running' can exist per job_name. A second INSERT fails with
 // PostgreSQL error code 23505 (unique_violation) — we catch that and skip.
 
-async function acquireLock(jobName: string): Promise<string | null> {
+// A lock held longer than the job can legitimately run (its own timeout plus a margin) belongs to a process that has gone.
+// Cleanup at startup alone is not enough: a crash followed by a quick restart leaves a recent-looking "running" row that
+// the startup sweep skips, and every later run of that job would then be skipped as "already running" until the next restart.
+export const STALE_LOCK_MARGIN_MS = 5 * 60 * 1000;
+
+async function reclaimStaleLock(jobName: string, timeoutMs: number): Promise<boolean> {
+  const cutoff = new Date(Date.now() - timeoutMs - STALE_LOCK_MARGIN_MS).toISOString();
   const { data, error } = await supabase
+    .from("scheduler_runs")
+    .update({ status: "failed", completed_at: new Date().toISOString(), errors: [`Reclaimed: still "running" after the job timeout plus margin (${Math.round((timeoutMs + STALE_LOCK_MARGIN_MS) / 60_000)} min); the process that started it is presumed gone`] })
+    .eq("job_name", jobName).eq("status", "running").lt("started_at", cutoff)
+    .select("id");
+  if (error) { console.error(`[SCHEDULER] ${jobName} — stale lock reclaim failed:`, error.message); return false; }
+  if ((data?.length ?? 0) > 0) console.error(`[SCHEDULER] ${jobName} — reclaimed a stale lock left by an earlier process; that run is recorded as failed`);
+  return (data?.length ?? 0) > 0;
+}
+
+async function acquireLock(jobName: string, timeoutMs: number): Promise<string | null> {
+  const insert = () => supabase
     .from("scheduler_runs")
     .insert({ job_name: jobName, status: "running", instance_id: INSTANCE_ID })
     .select("id")
     .single();
+  let { data, error } = await insert();
+
+  if (error?.code === "23505" && await reclaimStaleLock(jobName, timeoutMs)) ({ data, error } = await insert());
 
   if (error) {
     if (error.code === "23505") return null; // another instance holds the lock
     throw new Error(`Lock acquisition failed for ${jobName}: ${error.message}`);
   }
-  return data.id;
+  return data!.id;
 }
 
 async function releaseLock(runId: string, result: JobResult, durationMs: number): Promise<void> {
@@ -625,9 +645,11 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
 
   let runId: string | null;
   try {
-    runId = await acquireLock(job.name);
+    runId = await acquireLock(job.name, job.timeoutMs);
   } catch (err) {
     console.error(`[SCHEDULER] ${job.name} — lock error:`, (err as Error).message);
+    // The job did not run at all. For an essential job that must be visible, not just a log line.
+    pageIfEssential(job.name, [`did not run: could not take its lock (${(err as Error).message})`]);
     return { skipped: true };
   }
 

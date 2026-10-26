@@ -207,3 +207,44 @@ Approved by the owner: A, C, D outright; B, E, F and the test-only subset of N1-
   Because these findings are not tied to a transaction, **resolving them clears only today's rows: if the underlying discrepancy still exists the engine
   raises it again** (as one open row per subject, not one per night).
 * Kept open: G (7), N6 (12), N7 (22), the six non-test-named N2 groups (6), the 74 N3 debts whose source row no longer exists (74): 121 in total.
+
+# Update 2026-10-27: remaining safeguards, and what staging must still prove
+
+## Changed in this phase (all in commit following 2e8cfc4)
+* **Provider settlement** (`checkProviderSettlement`, `importExternalStatements`) rebuilt. It used to return "completed, 0 items" if the read failed, read
+  unpaged, made one lookup per payment, never compared amounts, reported a duplicated settlement as "missing", and answered an unreachable provider from
+  CHiUBA's own status (so it compared us with ourselves). Now: paged and batched; a failed read fails the check; an unreachable provider is
+  `settlement_unverifiable` (medium) and a provider that answers nothing fails the whole check; new findings `settlement_duplicate`,
+  `settlement_without_payment_reference`, `settlement_amount_mismatch` (critical, only when the provider supplied an amount), `settlement_unrecorded_internally`;
+  settled-and-agreed payments older than 30 days are not re-asked every night (`SETTLEMENT_REQUERY_AFTER_MS`).
+  **Tested against the mock provider only.** The `PaymentProvider` contract returns a status but no amount and cannot list the provider's own settlements, so
+  "the provider holds a settlement we have no record of" and real amount comparison need a provider capability that does not exist yet (VFD work is on hold).
+* **Suspense** now treats anything not resolved/refunded as unresolved (items with no `resolutionStatus` were invisible) and explains the account balance from
+  the Suspense ledger entries those items posted, not from the amount a transaction row claims.
+* **mfb_mirror** reads all `liquidity_events` (it read 1,000 of 1,017 and ignored read errors) and its finding says how many money-moving events have no mirror entry.
+* **Locks.** A crashed process leaves a `running` row. Cleanup only ran at startup and only for rows older than 30 minutes, so after a crash and quick restart every later
+  run (reconciliation) or later night's run of that job (scheduler) was refused/skipped as "already running". Both now reclaim a lock held longer than any legitimate run
+  (reconciliation 50 min; scheduler job timeout + 5 min) and record the dead run as failed. An essential job that cannot even take its lock now pages.
+* **Admin alerts**: `alertOpsAdmins` reports `reachedAnyone`; no active admin / unreadable admin list / every hand-off failing is logged as NOT SENT instead of silently returning zero.
+* `FUND_COVERAGE` maps every account type (6) and every required check (11) to each other; a test fails if either side is missing.
+
+## Staging tools (not yet run: no approved staging project exists)
+| Tool | Writes? | Purpose |
+|---|---|---|
+| `scripts/measure_reconciliation_runtimes.ts` | yes (reconciliation tables); behind the target guard | Runs each of the 11 checks, prints seconds, suggests budgets (2x, 5-minute steps), saves JSON |
+| `scripts/verify_scheduler_evidence.ts YYYY-MM-DD` | no | Judges a WAT night: each job once, on time, inside its timeout, no overlap, 11 checks completed, budget headroom |
+| `scripts/verify_admin_alert_delivery.ts --confirm-send` | sends a real notification; behind the target guard | Hands a critical alert to every active admin, polls `notification_deliveries`, prints timestamps, exits non-zero unless every admin has a sent/delivered row |
+
+Run `verify_scheduler_evidence.ts` against the dev project for any past date and it reports every job as "did not execute": there is no evidence of unattended runs anywhere yet.
+
+## The 121 open findings (nothing resolved in this phase)
+| Finding | Count | Assessment | Needs |
+|---|---|---|---|
+| G, orphan deposit DEP-1783885801933-GSAD1X (₦5,000, 2026-07-12) | 7 (5 on one transaction repeated by 5 nightly runs, 2 likewise) | Account and user were hard-deleted before the immutability trigger; the transaction documents it. No ledger entry can be added: there is no account. | Decision: keep as a documented exception, or confirm with the provider that no ₦5,000 arrived |
+| N2, missing Emergency Fund account, 6 groups | 6 | Stale: all 6 groups now have both accounts at ₦0. The check would not raise them again. Not provably test groups by name. | Approval to resolve as "condition no longer true" |
+| N3, repayment-log mismatch, source debt missing | 74 (29 debts) | No debt row and no repayment row exists for any of them. Test files and scripts delete the debt rows they create (`emergency-fund-debt-check.test.ts`, `ownership-attribution.test.ts`, `verify_intelligence_history_trigger_repair.ts`). `group_emergency_fund_debts` has no immutability trigger, so in production a debt record could be hard-deleted. | Approval to resolve as unrecoverable test debris; separately, a decision on protecting debt records from deletion (frozen layer) |
+| N6, mfb_mirror vs liquidity history | 12 | GENUINE design gap, not only test noise. The mirror ledger is self-consistent (₦19 = its entries) but the 99 `withdrawal_processed` events (₦666,700) have only ₦35,900 of mirror debits behind them. `process_ledger_debit` refuses to take any account below zero, the mirror holds about ₦20k, and `recordLiquidityEvent` swallows the failed mirror posting (best effort, logs only). Two events have no reference and were never mirrored. In production the mirror would drift the first time a withdrawal exceeds its balance. | Decision on the mirror's design (frozen `treasury.ts`): seed an opening balance equal to the provider's real balance at go-live, allow the mirror to be debited below zero like `chiuba_operating`, and record a failed mirror posting durably (not only a log line) |
+| N7, external partner balance, mock mode | 22 | Expected while `VFD_MOCK_MODE` is on: the mock provider reports ₦0. Cannot be verified until a real provider balance exists. | Stays open until live provider verification |
+
+Also found, not changed: the shared dev project has 59 "active" admin users and a Suspense balance of ₦320,002 made of ten ₦32,000 test credits (`ledger-remediation-e2e`) plus two ₦1 credits posted directly to the account.
+The new Suspense check will therefore raise one CRITICAL "unexplained balance" there every night; that is correct behaviour and needs a clean staging project, not a suppression.

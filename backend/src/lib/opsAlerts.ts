@@ -46,18 +46,27 @@ import { emitEvent } from "./events";
 // fan-out path, not a second one (see aiEscalation.ts).
 export type OpsAlertEventType = "reconciliation_critical_finding" | "treasury_liquidity_critical" | "ai_finding_critical" | "scheduled_job_failure_alert";
 
+// Returns how many admins the alert was handed to, how many hand-offs failed, and whether it reached anybody. An alert that
+// reaches NOBODY (no active admin, or the admin list could not be read) is logged as an error that says so: the caller's
+// "alert sent" must never rest on an alert that went nowhere. This hands the event to the notification pipeline; delivery to a
+// device is proven separately (scripts/verify_admin_alert_delivery.ts reads notification_deliveries).
 export async function alertOpsAdmins(
   eventType: OpsAlertEventType,
   payload: Record<string, unknown>
-): Promise<{ recipientCount: number }> {
+): Promise<{ recipientCount: number; failedCount: number; reachedAnyone: boolean }> {
   const { data: admins, error } = await supabase.from("admin_users").select("user_id").eq("is_active", true);
   if (error) {
-    console.error("[OPS_ALERTS] Failed to resolve active admin recipients:", error.message);
-    return { recipientCount: 0 };
+    console.error(`[OPS_ALERTS] ${eventType} NOT SENT: could not resolve the active admins (${error.message})`);
+    return { recipientCount: 0, failedCount: 0, reachedAnyone: false };
   }
 
   const targetUserIds = (admins ?? []).map(a => a.user_id);
+  if (targetUserIds.length === 0) {
+    console.error(`[OPS_ALERTS] ${eventType} NOT SENT: there is no active admin to receive it`);
+    return { recipientCount: 0, failedCount: 0, reachedAnyone: false };
+  }
 
+  let failedCount = 0;
   for (const userId of targetUserIds) {
     await emitEvent({
       eventType,
@@ -65,8 +74,10 @@ export async function alertOpsAdmins(
       aggregateType: "user",
       payload,
       source: "system_ops_alert",
-    }).catch(err => console.error(`[OPS_ALERTS] emitEvent(${eventType}) failed for admin ${userId}:`, (err as Error).message));
+    }).catch(err => { failedCount++; console.error(`[OPS_ALERTS] emitEvent(${eventType}) failed for admin ${userId}:`, (err as Error).message); });
   }
 
-  return { recipientCount: targetUserIds.length };
+  const reachedAnyone = failedCount < targetUserIds.length;
+  if (!reachedAnyone) console.error(`[OPS_ALERTS] ${eventType} NOT SENT: handing it to all ${targetUserIds.length} admin(s) failed`);
+  return { recipientCount: targetUserIds.length, failedCount, reachedAnyone };
 }

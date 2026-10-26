@@ -146,7 +146,12 @@ describe("every transaction is checked, not the newest 500", () => {
 
 describe("Suspense-item age monitoring", () => {
   const suspense = (balance: number) => (db as any).accounts.push({ id: "susp", account_type: "suspense", account_status: "active", owner_type: "system", balance });
-  const item = (id: string, ageMs: number, amount = 100) => (db as any).transactions.push({ id, reference: `S-${id}`, transaction_type: "suspense_credit", status: "success", total_amount: amount, created_at: ago(ageMs), metadata: { resolutionStatus: "pending" } });
+  // An item is money that really reached Suspense: the transaction AND its credit on the Suspense account (the check now
+  // explains the balance from those ledger entries, not from the amount a transaction row claims).
+  const item = (id: string, ageMs: number, amount = 100) => {
+    (db as any).ledger_entries.push({ id: `le-susp-${id}`, account_id: "susp", transaction_id: id, entry_type: "credit", amount, balance_before: 0, balance_after: amount, created_at: ago(ageMs) });
+    return (db as any).transactions.push({ id, reference: `S-${id}`, transaction_type: "suspense_credit", status: "success", total_amount: amount, created_at: ago(ageMs), metadata: { resolutionStatus: "pending" } });
+  };
 
   it("tiers: under 24h ok, 24h overdue, 72h escalated, 7 days urgent", () => {
     expect([23 * H, 25 * H, 80 * H, 8 * 24 * H].map(suspenseAgeTier)).toEqual(["ok", "overdue", "escalated", "urgent"]);

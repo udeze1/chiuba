@@ -106,6 +106,21 @@ export const REQUIRED_CHECKS: readonly RunType[] = [
   "emergency_fund_debt", "mfb_mirror", "external_partner_balance", "suspense_age", "reserve_reconciliation",
 ];
 
+// Which checks stand behind each kind of money. There are six account types (the account_type enum); "liabilities" and
+// "restricted funds" are not account types of their own: customer wallets, group pools, Emergency Funds and Suspense are what
+// CHiUBA owes (customer funds, group pools and Emergency Funds are the segregated/restricted ones, Suspense is money held for
+// a sender nobody has been matched to). A test keeps this map honest: every account type and every required check appears.
+export const FUND_COVERAGE: Record<string, { accountTypes: string[]; checks: RunType[] }> = {
+  customer_funds:       { accountTypes: ["user_main"],            checks: ["ledger_balance", "hash_chain_integrity", "transaction_state", "unbalanced_transaction", "external_partner_balance"] },
+  group_pools:          { accountTypes: ["group_pool"],           checks: ["ledger_balance", "hash_chain_integrity", "group_pool", "external_partner_balance"] },
+  emergency_funds:      { accountTypes: ["group_emergency_fund"], checks: ["ledger_balance", "hash_chain_integrity", "group_pool", "emergency_fund_debt", "external_partner_balance"] },
+  company_operating:    { accountTypes: ["chiuba_operating"],     checks: ["ledger_balance", "hash_chain_integrity", "external_partner_balance"] },
+  suspense:             { accountTypes: ["suspense"],             checks: ["ledger_balance", "hash_chain_integrity", "suspense_age", "external_partner_balance"] },
+  bank_mirror:          { accountTypes: ["mfb_mirror"],           checks: ["ledger_balance", "hash_chain_integrity", "mfb_mirror"] },   // the mirror shadows money counted elsewhere, so it is excluded from the partner total
+  provider_settlements: { accountTypes: [],                       checks: ["provider_settlement"] },
+  locked_reserves:      { accountTypes: [],                       checks: ["reserve_reconciliation"] },
+};
+
 type Severity = "low" | "medium" | "high" | "critical";
 type FinalState = "reconciled" | "unreconciled" | "dispute";
 
@@ -143,6 +158,29 @@ function checkDeadline(where: string): void {
   }
 }
 
+// ── Stale run lock ────────────────────────────────────────────────────────────
+// The longest legitimate run is the 40-minute budget of recon_transactions (a manual full run was measured at about 36
+// minutes). A run still "running" after this long belongs to a process that is gone.
+export const RECONCILIATION_STALE_RUN_MS = 50 * 60 * 1000;
+
+async function reclaimStaleRunLock(): Promise<boolean> {
+  const cutoff = new Date(Date.now() - RECONCILIATION_STALE_RUN_MS).toISOString();
+  const { data, error } = await supabase
+    .from("reconciliation_runs")
+    .update({
+      status:       "failed",
+      completed_at: new Date().toISOString(),
+      metadata:     { abandoned: true, reason: `Reclaimed: still "running" after ${RECONCILIATION_STALE_RUN_MS / 60_000} minutes; the process that started it is presumed gone` },
+    })
+    .eq("status", "running")
+    .lt("started_at", cutoff)
+    .select("id");
+  if (error) { console.error("[RECONCILIATION] stale run lock reclaim failed:", error.message); return false; }
+  const reclaimed = data?.length ?? 0;
+  if (reclaimed > 0) console.error(`[RECONCILIATION] reclaimed ${reclaimed} stale run lock(s); the abandoned run(s) are recorded as failed and their checks count as NOT verified`);
+  return reclaimed > 0;
+}
+
 // ── Entry point ───────────────────────────────────────────────────────────────
 
 export async function runReconciliation(runType: RunType, opts: { deadlineMs?: number } = {}): Promise<RunSummary> {
@@ -164,12 +202,18 @@ async function runReconciliationInner(runType: RunType): Promise<RunSummary> {
   // whether that's the scheduled 2am job or a concurrent manual trigger via
   // POST /reconciliation/run, which (unlike the cron job) never went through
   // scheduler.ts's own distributed lock.
-  const { error: lockError } = await supabase.from("reconciliation_runs").insert({
+  const startRun = () => supabase.from("reconciliation_runs").insert({
     id:         runId,
     run_type:   runType,
     status:     "running",
     started_at: startedAt,
   });
+  let { error: lockError } = await startRun();
+
+  // A crashed host leaves its row "running", and the single-active-run index would then refuse every later run (all the
+  // nightly groups) until the next restart. A row older than any run can legitimately last is reclaimed, recorded as
+  // abandoned, and the start is retried once. A run that is genuinely still going is never touched.
+  if (lockError?.code === "23505" && await reclaimStaleRunLock()) ({ error: lockError } = await startRun());
 
   if (lockError) {
     if (lockError.code === "23505") {
@@ -317,88 +361,101 @@ async function runReconciliationInner(runType: RunType): Promise<RunSummary> {
 // not a hardcoded VFD call — whichever provider is active answers this the
 // same way every other provider-facing call site does.
 
-async function importExternalStatements(): Promise<number> {
-  const { data: refs, error } = await supabase
-    .from("payment_references")
-    .select("id, transaction_id, provider, provider_reference, status, created_at, response_payload");
+// Settled references older than this, whose internal and provider verdicts already agree, are not asked about again every
+// night (a settlement can still be reversed or charged back, so recent ones are always re-asked). Keeps the nightly provider
+// calls proportional to recent activity instead of to all history.
+export const SETTLEMENT_REQUERY_AFTER_MS = 30 * 24 * 3_600_000;
 
-  if (error || !refs) {
-    console.error("[RECONCILIATION] importExternalStatements: failed to fetch payment_references:", error?.message);
-    return 0;
+async function importExternalStatements(): Promise<number> {
+  let refs: Array<{ id: string; transaction_id: string; provider: string | null; provider_reference: string | null; status: string | null; created_at: string | null; response_payload: unknown }>;
+  try {
+    refs = await readAll((from, to) => supabase
+      .from("payment_references")
+      .select("id, transaction_id, provider, provider_reference, status, created_at, response_payload")
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+  } catch (err) {
+    throw new Error(`provider_settlement could not read the payment references: ${(err as Error).message}`);
   }
 
   let imported = 0;
+  let asked = 0;
+  let answered = 0;
 
-  for (const ref of refs) {
-    if (!ref.provider_reference) continue;
+  for (const batch of chunk(refs.filter(r => r.provider_reference), 100)) {
+    checkDeadline("provider_settlement");
+    const { data: existingRows, error: existingError } = await supabase
+      .from("external_statements").select("id, external_reference, status")
+      .in("external_reference", batch.map(r => r.provider_reference as string));
+    if (existingError) throw new Error(`provider_settlement could not read the external statements: ${existingError.message}`);
+    const existingByRef = new Map<string, { id: string; status: string }>();
+    for (const e of existingRows ?? []) if (!existingByRef.has(e.external_reference as string)) existingByRef.set(e.external_reference as string, e as { id: string; status: string });
 
-    // Check if this external_reference already exists to avoid duplicates
-    const { data: existing } = await supabase
-      .from("external_statements")
-      .select("id")
-      .eq("external_reference", ref.provider_reference)
-      .maybeSingle();
+    for (const ref of batch) {
+      checkDeadline("provider_settlement");
+      const existing = existingByRef.get(ref.provider_reference as string);
+      const ageMs = Date.now() - new Date(ref.created_at ?? Date.now()).getTime();
+      const final = !!existing && existing.status === "settled" && ref.status === "success" && ageMs > SETTLEMENT_REQUERY_AFTER_MS;
+      if (final) continue;
 
-    const providerStatus = await getProviderSettlementStatus(ref.provider_reference, ref.status);
+      asked++;
+      const verdict = await getProviderSettlementStatus(ref.provider_reference as string);
+      if (verdict.verified) answered++;
 
-    const statementData = {
-      source:             ref.provider ?? paymentProvider.name,
-      external_reference: ref.provider_reference,
-      amount:             0,             // populated from transaction in real mode
-      currency:           "NGN",
-      transaction_date:   ref.created_at ?? new Date().toISOString(),
-      transaction_id:     ref.transaction_id,
-      status:             providerStatus,
-      raw_payload:        {
-        provider_reference:   ref.provider_reference,
+      const rawPayload = {
+        provider_reference:    ref.provider_reference,
         internal_reference_id: ref.id,
-        provider:             ref.provider,
-        provider_response:    ref.response_payload,
-      },
-    };
+        provider:              ref.provider,
+        provider_response:     ref.response_payload,
+        // The provider could not be asked or did not answer: the status below is NOT a provider verdict.
+        ...(verdict.verified ? {} : { statusUnverified: true, statusUnverifiedReason: verdict.reason }),
+      };
 
-    if (existing) {
-      // Update the existing record — provider status may have changed
-      await supabase
-        .from("external_statements")
-        .update({ status: statementData.status, raw_payload: statementData.raw_payload })
-        .eq("id", existing.id);
-    } else {
-      const { error: insertError } = await supabase
-        .from("external_statements")
-        .insert({ ...statementData });
-
-      if (insertError) {
-        console.error("[RECONCILIATION] external_statements insert failed:", insertError.message);
-        continue;
+      if (existing) {
+        // Update the existing record — provider status may have changed
+        const { error: updateError } = await supabase.from("external_statements")
+          .update({ status: verdict.status, raw_payload: rawPayload }).eq("id", existing.id);
+        if (updateError) console.error("[RECONCILIATION] external_statements update failed:", updateError.message);
+      } else {
+        const { error: insertError } = await supabase.from("external_statements").insert({
+          source:             ref.provider ?? paymentProvider.name,
+          external_reference: ref.provider_reference,
+          amount:             0,             // 0 = the provider supplied no amount (the PaymentProvider contract returns none)
+          currency:           "NGN",
+          transaction_date:   ref.created_at ?? new Date().toISOString(),
+          transaction_id:     ref.transaction_id,
+          status:             verdict.status,
+          raw_payload:        rawPayload,
+        });
+        if (insertError) { console.error("[RECONCILIATION] external_statements insert failed:", insertError.message); continue; }
+        imported++;
       }
-      imported++;
     }
   }
 
+  // If the provider could not be asked about ANYTHING, nothing was verified: fail the check rather than record a pile of
+  // "unverifiable" rows under a run that looks like it completed.
+  if (asked > 0 && answered === 0) {
+    throw new Error(`provider_settlement: the payment provider (${paymentProvider.name}) answered none of the ${asked} status request(s); no settlement was verified`);
+  }
   return imported;
 }
 
-// Asks the active provider for real settlement status via checkStatus().
-// In mock mode this returns a synthetic success — see VFDPaymentProvider —
-// so the shape here is identical in mock and live mode; only the answer's
-// truthfulness changes. If the provider call throws (network/timeout, or
-// "live mode not yet configured"), that's a real unknown, not a settlement
-// verdict — falls back to "pending" rather than guessing.
+// Asks the active provider for real settlement status via checkStatus(). In mock mode this returns a synthetic success —
+// see VFDPaymentProvider — so the shape here is identical in mock and live mode; only the answer's truthfulness changes.
+// If the provider call throws (network/timeout, or "live mode not yet configured") that is a real unknown, not a settlement
+// verdict: it is returned as UNVERIFIED (status "pending") and reported as such. It is never answered from our own records,
+// which would make the comparison compare us with ourselves and call it a match.
 async function getProviderSettlementStatus(
   providerReference: string,
-  internalStatus: string | null
-): Promise<"settled" | "pending" | "failed"> {
+): Promise<{ status: "settled" | "pending" | "failed"; verified: boolean; reason?: string }> {
   try {
     const result = await paymentProvider.checkStatus(providerReference);
-    if (result.status === "success") return "settled";
-    if (result.status === "failed") return "failed";
-    return "pending";
+    if (result.status === "success") return { status: "settled", verified: true };
+    if (result.status === "failed") return { status: "failed", verified: true };
+    return { status: "pending", verified: true };
   } catch (err) {
-    console.error("[RECONCILIATION] checkStatus failed, falling back to internal status:", (err as Error).message);
-    if (internalStatus === "success") return "settled";
-    if (internalStatus === "reversed") return "failed";
-    return "pending";
+    console.error("[RECONCILIATION] checkStatus failed; the status is unverified:", (err as Error).message);
+    return { status: "pending", verified: false, reason: (err as Error).message };
   }
 }
 
@@ -1136,15 +1193,25 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
   // a large, entirely expected false variance. Scoped to events recorded
   // at or after the account's own creation, matching what it could
   // actually have observed.
-  const { data: events } = await supabase
-    .from("liquidity_events")
-    .select("event_type, amount")
-    .gte("created_at", mirrorAccount.created_at);
+  // Paged: an unpaged read stops at 1,000 rows, and this history was already past that (1,017 events), so the sum would
+  // have been taken over a truncated list. A failed page read fails the check instead of summing what arrived.
+  let events: Array<{ event_type: string; amount: number | null; reference_id?: string | null }>;
+  try {
+    events = await readAll((from, to) => supabase
+      .from("liquidity_events")
+      .select("id, event_type, amount, reference_id")
+      .gte("created_at", mirrorAccount.created_at)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to));
+  } catch (err) {
+    throw new Error(`mfb_mirror could not read the liquidity events: ${(err as Error).message}`);
+  }
 
   const CREDIT_TYPES = new Set(["deposit_received", "reversal_credit"]);
   const DEBIT_TYPES  = new Set(["withdrawal_processed", "utility_payment_processed"]);
 
-  const expected = (events ?? []).reduce((s, e) => {
+  const expected = events.reduce((s, e) => {
     if (CREDIT_TYPES.has(e.event_type)) return s + (e.amount ?? 0);
     if (DEBIT_TYPES.has(e.event_type))  return s - (e.amount ?? 0);
     return s; // reserve/settlement/payout_disbursed/reconciliation_adjust never touch mfb_mirror
@@ -1165,11 +1232,23 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
   });
 
   if (!matched) {
+    // Say WHY, not just by how much: the mirror is written best-effort after the event row, so an event with no reference, or
+    // whose mirror posting was rejected (the debit function refuses to take the mirror below zero), leaves the two apart.
+    let cause = "";
+    try {
+      const mirrored = new Set((await readAll((from, to) => supabase.from("ledger_entries").select("id, transaction_id")
+        .eq("account_id", mirrorAccount.id).order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to)))
+        .map(e => String(e.transaction_id)));
+      const moving = events.filter(e => CREDIT_TYPES.has(e.event_type) || DEBIT_TYPES.has(e.event_type));
+      const missing = moving.filter(e => !e.reference_id || !mirrored.has(String(e.reference_id)));
+      const missingAmount = missing.reduce((s, e) => s + Number(e.amount ?? 0), 0);
+      cause = ` ${missing.length} of ${moving.length} money-moving liquidity event(s) (₦${missingAmount.toFixed(2)}) have no mirror ledger entry (no reference, or the mirror posting did not happen).`;
+    } catch (err) { cause = ` (cause not determined: ${(err as Error).message})`; }
     await writeMismatch(runId, {
       transactionId: null,
       issueType:    "mfb_mirror_balance_mismatch",
       severity:     "high",
-      description:  `mfb_mirror ₦${mirrorAccount.balance} ≠ expected ₦${expected.toFixed(2)} from liquidity_events history. Variance: ₦${variance.toFixed(2)}`,
+      description:  `mfb_mirror ₦${mirrorAccount.balance} ≠ expected ₦${expected.toFixed(2)} from liquidity_events history. Variance: ₦${variance.toFixed(2)}.${cause}`,
     });
     return { itemsChecked: 1, mismatchCount: 1, criticalCount: 0 };
   }
@@ -1492,87 +1571,133 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
 // external_statement_id in reconciliation_items points to the actual
 // external_statements.id record — not a freeform label.
 
+// Compares every payment reference with the provider's settlement record for it, and the records with each other.
+//   missing_external_statement       no settlement record for a payment we sent                         (medium)
+//   settlement_duplicate             two settlement records for one provider reference, or one provider
+//                                    reference claimed by two payments                                  (high)
+//   settlement_without_payment_reference  a settlement record for which we have no payment               (high)
+//   settlement_unverifiable          the provider could not be asked / did not answer for this payment  (medium)
+//   settlement_amount_mismatch       the provider's amount differs from ours (only when the provider
+//                                    supplied one; 0 means none was supplied and nothing is claimed)     (critical)
+//   settlement_dispute               we say success, the provider says failed                           (critical)
+//   settlement_unrecorded_internally the provider says settled, we do not say success                   (high)
+//   settlement_pending               we say success, the provider has not settled it                    (high)
+// Only the provider's answer to checkStatus() is real provider data today; listing the provider's own settlement records
+// and their amounts needs a provider capability that does not exist yet (see docs/RECONCILIATION_TRIAGE_AND_OPERATIONS.md).
 async function checkProviderSettlement(runId: string): Promise<CheckResult> {
-  const { data: refs, error } = await supabase
-    .from("payment_references")
-    .select("id, transaction_id, provider, provider_reference, status");
+  let refs: Array<{ id: string; transaction_id: string; provider: string | null; provider_reference: string | null; status: string | null }>;
+  let stmts: Array<{ id: string; external_reference: string; transaction_id: string | null; status: string; amount: number | null; raw_payload?: { statusUnverified?: boolean } | null; unverified?: string | boolean | null }>;
+  try {
+    refs = await readAll((from, to) => supabase
+      .from("payment_references").select("id, transaction_id, provider, provider_reference, status")
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+    stmts = await readAll((from, to) => supabase
+      .from("external_statements").select("id, external_reference, transaction_id, status, amount, unverified:raw_payload->>statusUnverified")
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+  } catch (err) {
+    throw new Error(`provider_settlement could not read the settlement data: ${(err as Error).message}`);
+  }
 
-  if (error || !refs) {
-    console.error("[RECONCILIATION] checkProviderSettlement: failed to fetch payment_references:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  const stmtsByRef = new Map<string, typeof stmts>();
+  for (const s of stmts) stmtsByRef.set(s.external_reference, [...(stmtsByRef.get(s.external_reference) ?? []), s]);
+  const refsByProviderRef = new Map<string, typeof refs>();
+  for (const r of refs) if (r.provider_reference) refsByProviderRef.set(r.provider_reference, [...(refsByProviderRef.get(r.provider_reference) ?? []), r]);
+
+  // Our own amount for each payment, to compare with the provider's when it gave one.
+  const amountOf = new Map<string, number>();
+  for (const ids of chunk([...new Set(stmts.filter(s => Number(s.amount ?? 0) > 0 && s.transaction_id).map(s => s.transaction_id as string))], 100)) {
+    const { data, error } = await supabase.from("transactions").select("id, total_amount").in("id", ids);
+    if (error) throw new Error(`provider_settlement could not read the transaction amounts: ${error.message}`);
+    for (const t of data ?? []) amountOf.set(t.id as string, Number(t.total_amount));
   }
 
   let mismatchCount = 0;
   let criticalCount = 0;
+  const flag = async (m: { transactionId: string | null; subjectKey?: string; issueType: string; severity: Severity; description: string }) => {
+    const { suppressed } = await writeMismatch(runId, m);
+    if (!suppressed) { mismatchCount++; if (m.severity === "critical") criticalCount++; }
+  };
 
   for (const ref of refs) {
     if (!ref.provider_reference) continue;
+    checkDeadline("provider_settlement");
 
-    // Find the matching external_statement created in importExternalStatements()
-    const { data: extStmt } = await supabase
-      .from("external_statements")
-      .select("id, status, amount, transaction_date")
-      .eq("external_reference", ref.provider_reference)
-      .maybeSingle();
+    const own = refsByProviderRef.get(ref.provider_reference) ?? [];
+    if (own.length > 1 && own[0].id === ref.id) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: null, matchStatus: "mismatch", varianceAmount: 0, notes: `Provider reference ${ref.provider_reference} is claimed by ${own.length} payments` });
+      await flag({ transactionId: ref.transaction_id, subjectKey: `settlement-dup-payments:${ref.provider_reference}`, issueType: "settlement_duplicate", severity: "high",
+        description: `Provider reference ${ref.provider_reference} is recorded on ${own.length} different payments (${own.map(o => o.transaction_id).join(", ")}): one provider settlement cannot back more than one payment` });
+    }
 
-    if (!extStmt) {
-      // No external statement exists — provider data is missing
-      await writeItem(runId, {
-        transactionId:       ref.transaction_id,
-        ledgerEntryId:       null,
-        externalStatementId: null,
-        matchStatus:         "missing_external",
-        varianceAmount:      0,
-        notes:               `No external statement found for provider_reference ${ref.provider_reference}`,
-      });
-      const { suppressed } = await writeMismatch(runId, {
-        transactionId: ref.transaction_id,
-        issueType:    "missing_external_statement",
-        severity:     "medium",
-        description:  `Payment reference ${ref.provider_reference} has no matching external statement — ` +
-                      `provider data may not have been imported yet`,
-      });
-      if (!suppressed) mismatchCount++;
+    const found = stmtsByRef.get(ref.provider_reference) ?? [];
+    if (found.length === 0) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: null, matchStatus: "missing_external", varianceAmount: 0, notes: `No external statement found for provider_reference ${ref.provider_reference}` });
+      await flag({ transactionId: ref.transaction_id, issueType: "missing_external_statement", severity: "medium",
+        description: `Payment reference ${ref.provider_reference} has no matching external statement — provider data may not have been imported yet` });
+      continue;
+    }
+    if (found.length > 1) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: found[0].id, matchStatus: "mismatch", varianceAmount: 0, notes: `${found.length} settlement records for provider_reference ${ref.provider_reference}` });
+      await flag({ transactionId: ref.transaction_id, subjectKey: `settlement-dup-records:${ref.provider_reference}`, issueType: "settlement_duplicate", severity: "high",
+        description: `Provider reference ${ref.provider_reference} has ${found.length} settlement records: the same settlement is recorded more than once` });
+    }
+    const extStmt = found[0];
+
+    if (extStmt.unverified === true || extStmt.unverified === "true" || extStmt.raw_payload?.statusUnverified === true) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: extStmt.id, matchStatus: "pending_timeout", varianceAmount: 0, notes: `Provider could not confirm ${ref.provider_reference}: NOT verified` });
+      await flag({ transactionId: ref.transaction_id, issueType: "settlement_unverifiable", severity: "medium",
+        description: `Payment ${ref.provider_reference}: the provider could not be asked or did not answer, so its settlement is NOT verified (internal="${ref.status}")` });
       continue;
     }
 
     // Compare internal status vs provider status
-    const internalSettled  = ref.status === "success";
-    const externalSettled  = extStmt.status === "settled";
-    const matched          = internalSettled === externalSettled;
-    const isDispute        = internalSettled && extStmt.status === "failed";
+    const internalSettled = ref.status === "success";
+    const externalSettled = extStmt.status === "settled";
+    const matched         = internalSettled === externalSettled;
+    const isDispute       = internalSettled && extStmt.status === "failed";
+    const unrecorded      = !internalSettled && externalSettled;
 
-    const matchStatus = matched
-      ? "matched"
-      : isDispute
-        ? "dispute"
-        : "unreconciled";
+    const providerAmount = Number(extStmt.amount ?? 0);
+    const ourAmount = extStmt.transaction_id ? amountOf.get(extStmt.transaction_id) : undefined;
+    const amountDiffers = providerAmount > 0 && ourAmount !== undefined && Math.abs(providerAmount - ourAmount) >= 0.01;
 
     await writeItem(runId, {
-      transactionId:       ref.transaction_id,
-      ledgerEntryId:       null,
-      externalStatementId: extStmt.id,   // UUID reference to external_statements record
-      matchStatus,
-      varianceAmount:      0,
-      notes: `Internal: ${ref.status} | Provider: ${extStmt.status} | Match: ${matched}`,
+      transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: extStmt.id,
+      matchStatus: amountDiffers ? "mismatch" : matched ? "matched" : isDispute ? "dispute" : "unreconciled",
+      varianceAmount: amountDiffers ? Math.abs(providerAmount - (ourAmount as number)) : 0,
+      notes: `Internal: ${ref.status} | Provider: ${extStmt.status} | Match: ${matched}${providerAmount > 0 ? ` | Amount: provider ₦${providerAmount} vs ours ₦${ourAmount ?? "?"}` : " | Amount: provider supplied none"}`,
     });
 
+    if (amountDiffers) {
+      await flag({ transactionId: ref.transaction_id, subjectKey: `settlement-amount:${ref.provider_reference}`, issueType: "settlement_amount_mismatch", severity: "critical",
+        description: `Payment ${ref.provider_reference}: the provider settled ₦${providerAmount} but our payment is ₦${ourAmount}. Variance: ₦${Math.abs(providerAmount - (ourAmount as number)).toFixed(2)}` });
+    }
     if (!matched) {
       const severity: Severity = isDispute ? "critical" : "high";
-      const { suppressed } = await writeMismatch(runId, {
+      await flag({
         transactionId: ref.transaction_id,
-        issueType:    isDispute ? "settlement_dispute" : "settlement_pending",
+        issueType:    isDispute ? "settlement_dispute" : unrecorded ? "settlement_unrecorded_internally" : "settlement_pending",
         severity,
         description:  `Payment ${ref.provider_reference}: internal="${ref.status}" but provider="${extStmt.status}". ` +
-                      (isDispute
-                        ? "DISPUTE: funds may have been credited internally but provider shows failure."
-                        : "Settlement still pending on provider side."),
+                      (isDispute ? "DISPUTE: funds may have been credited internally but provider shows failure."
+                       : unrecorded ? "The provider reports this settled but we do not record it as successful: money may have moved without a matching entry."
+                       : "Settlement still pending on provider side."),
       });
-      if (!suppressed) { mismatchCount++; if (severity === "critical") criticalCount++; }
     }
   }
 
-  return { itemsChecked: refs.length, mismatchCount, criticalCount };
+  // Settlement records with no payment of ours behind them: the provider (or the intake) claims money we have no record of.
+  let orphans = 0;
+  for (const [providerRef, rows] of stmtsByRef) {
+    if (refsByProviderRef.has(providerRef)) continue;
+    checkDeadline("provider_settlement");
+    orphans++;
+    await writeItem(runId, { transactionId: rows[0].transaction_id, ledgerEntryId: null, externalStatementId: rows[0].id, matchStatus: "missing_internal", varianceAmount: Number(rows[0].amount ?? 0), notes: `Settlement record ${providerRef} has no payment reference` });
+    await flag({ transactionId: null, subjectKey: `settlement-orphan:${providerRef}`, issueType: "settlement_without_payment_reference", severity: "high",
+      description: `Settlement record ${providerRef} (${rows[0].status}, ₦${Number(rows[0].amount ?? 0)}) has no payment reference on our side` });
+  }
+
+  return { itemsChecked: refs.length + orphans, mismatchCount, criticalCount };
 }
 
 // ── Step 3: Update settlement_states (authoritative reconciliation truth) ─────
@@ -1870,17 +1995,21 @@ export function suspenseAgeTier(ageMs: number): "ok" | "overdue" | "escalated" |
   return "ok";
 }
 
+const SUSPENSE_TERMINAL_STATUSES = new Set(["resolved", "refunded"]);
+
 async function checkSuspenseAge(runId: string): Promise<CheckResult> {
   const now = Date.now();
-  const items = await readAll((from, to) => supabase
+  // Unresolved = anything not explicitly resolved or refunded. Selecting only resolutionStatus = "pending" would make an item
+  // with no status, or an unexpected one, invisible to both the age tiers and the balance check.
+  const everyItem = await readAll((from, to) => supabase
     .from("transactions")
     .select("id, reference, total_amount, created_at, metadata")
     .eq("transaction_type", "suspense_credit")
     .eq("status", "success")
-    .contains("metadata", { resolutionStatus: "pending" })
     .order("created_at", { ascending: true })
     .order("id", { ascending: true })
     .range(from, to));
+  const items = everyItem.filter(i => !SUSPENSE_TERMINAL_STATUSES.has(String((i.metadata as { resolutionStatus?: string } | null)?.resolutionStatus ?? "")));
   const { data: account, error: accountError } = await supabase
     .from("accounts").select("id, balance").eq("account_type", "suspense").eq("account_status", "active").maybeSingle();
   if (accountError || !account) throw new Error(`suspense_age could not read the Suspense account: ${accountError?.message ?? "no active suspense account"}`);
@@ -1899,6 +2028,8 @@ async function checkSuspenseAge(runId: string): Promise<CheckResult> {
       continue;
     }
     const severity: Severity = tier === "overdue" ? "high" : "critical";
+    const recorded = String((item.metadata as { resolutionStatus?: string } | null)?.resolutionStatus ?? "");
+    const noStatus = recorded !== "pending" ? ` (resolution status ${recorded ? `"${recorded}"` : "not recorded"}: treated as unresolved)` : "";
     const wording = tier === "urgent" ? "URGENT, over 7 days: needs a named owner today"
       : tier === "escalated" ? "ESCALATED, over 72 hours: resolve to a user or refund the sender"
       : "overdue, over 24 hours";
@@ -1908,12 +2039,21 @@ async function checkSuspenseAge(runId: string): Promise<CheckResult> {
       subjectKey:    `suspense:${item.id}`,
       issueType:    "suspense_item_aged",
       severity,
-      description:  `Unmatched inbound money ${item.reference ?? item.id} (₦${item.total_amount}) has waited in Suspense ${hours} hours: ${wording}`,
+      description:  `Unmatched inbound money ${item.reference ?? item.id} (₦${item.total_amount}) has waited in Suspense ${hours} hours: ${wording}${noStatus}`,
     });
     if (!suppressed) { mismatchCount++; if (severity === "critical") criticalCount++; }
   }
 
-  const explained = items.reduce((sum, i) => sum + Number(i.total_amount ?? 0), 0);
+  // What the unresolved items actually hold in Suspense, from the ledger (credits less debits those transactions posted on
+  // the Suspense account), not from the amount a transaction row claims.
+  let explained = 0;
+  for (const ids of chunk(items.map(i => i.id as string), 100)) {
+    checkDeadline("suspense_age");
+    const { data: held, error: heldError } = await supabase.from("ledger_entries").select("amount, entry_type")
+      .eq("account_id", account.id).in("transaction_id", ids);
+    if (heldError) throw new Error(`suspense_age could not read the Suspense ledger entries: ${heldError.message}`);
+    for (const e of held ?? []) explained += (e.entry_type === "credit" ? 1 : -1) * Number(e.amount ?? 0);
+  }
   itemsChecked++;
   if (Number(account.balance) !== explained) {
     await writeItem(runId, { transactionId: null, ledgerEntryId: null, externalStatementId: null, matchStatus: "mismatch", varianceAmount: Math.abs(Number(account.balance) - explained), notes: `Suspense account holds ₦${account.balance}; unresolved items explain ₦${explained}` });

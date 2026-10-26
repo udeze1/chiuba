@@ -63,6 +63,13 @@ export function from(table: string) {
       if (table === "transactions" && payload.idempotency_key && rows.some(r => r.idempotency_key === payload.idempotency_key)) {
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "transactions_idempotency_key_key"' }, count: null };
       }
+      // the two partial unique indexes that act as locks: one running reconciliation run overall, one running row per scheduler job
+      if (table === "reconciliation_runs" && payload.status === "running" && rows.some(r => r.status === "running")) {
+        return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "reconciliation_runs_one_active"' }, count: null };
+      }
+      if (table === "scheduler_runs" && payload.status === "running" && rows.some(r => r.status === "running" && r.job_name === payload.job_name)) {
+        return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "scheduler_runs_one_active_per_job"' }, count: null };
+      }
       const now = new Date().toISOString();
       const row: Row = { id: payload.id ?? `${table}-${rows.length + 1}-${Math.random().toString(36).slice(2, 6)}`, ...(table === "transactions" ? { status: "pending", created_at: now, updated_at: now } : {}), ...(table === "statement_requests" ? { status: "pending", requested_at: now } : {}), ...payload };
       rows.push(row);

@@ -21,6 +21,7 @@ import { paymentProvider } from "../lib/payments";
 import { fetchStatementEntries, fetchPeriodBalances, getAccountCreatedAt, summarize, watMonthRange, type StatementCategory, type StatementStatus } from "../lib/statementData";
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
+import { inspectLedgerEntries, flagLedgerStateUnknown } from "../lib/ledgerInspection";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
@@ -887,6 +888,28 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
         description: narration,
       });
     } catch (transferErr) {
+      // The transfer call threw. That does not say whether the money moved, so the LEDGER decides:
+      //   both entries exist   -> it moved: carry on as a successful transfer (balances come from the entries);
+      //   none                 -> nothing moved: close as failed (below);
+      //   partial / unreadable -> unknown: leave it pending, flag for an operator; never fail, refund or retry.
+      const inspected = await inspectLedgerEntries(transactionId, [
+        { accountId: senderAccount.id, entryType: "debit" }, { accountId: recipientAccount.id, entryType: "credit" },
+      ]);
+      if (inspected.state === "posted") {
+        console.error("[wallet/transfer] transfer call errored but the ledger shows it posted; continuing as completed", { transactionId });
+        const [debit, credit] = inspected.entries;
+        result = {
+          senderBalanceBefore: Number(debit.balance_before), senderBalanceAfter: Number(debit.balance_after),
+          recipientBalanceBefore: Number(credit.balance_before), recipientBalanceAfter: Number(credit.balance_after),
+        };
+      } else if (inspected.state === "partial" || inspected.state === "unreadable") {
+        await flagLedgerStateUnknown({ transactionId, operationType: "transfer", amount, accountId: senderAccount.id, reason: `transfer_ledger_state_unknown: ${inspected.detail}` });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your transfer is being checked. Please do not try again. Check History for the result.",
+        });
+        return;
+      } else {
       // Real ledger-level failure (not the earlier clean "insufficient
       // funds" 400 pre-check) — MM-05, previously never emitted anywhere
       // despite having a real notification-mapping case waiting for it.
@@ -914,6 +937,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
         emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
       ]);
       throw transferErr;
+      }
     }
 
     // 3. Mark success
@@ -1154,7 +1178,7 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
     const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
 
     // 4. Debit ledger BEFORE calling VFD (prevents double-spend)
-    let ledgerResult;
+    let ledgerResult!: Awaited<ReturnType<typeof debitAccount>>;
     try {
       ledgerResult = await debitAccount({
         accountId: account.id,
@@ -1164,11 +1188,28 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         referenceType: "withdrawal",
       });
     } catch (ledgerErr) {
-      if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
-      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
-      const msg = ledgerErr instanceof Error ? ledgerErr.message : "Ledger error";
-      res.status(400).json({ error: msg });
-      return;
+      // The debit call threw. The LEDGER decides what happened (see lib/ledgerInspection.ts):
+      //   debit entry exists -> the money moved: carry on exactly as if the call had succeeded (send, settle);
+      //   none               -> nothing moved: release the reserve and close as failed;
+      //   partial / unreadable -> unknown: keep the reserve, leave it pending, flag it; never fail, refund or resend.
+      const inspected = await inspectLedgerEntries(transactionId, [{ accountId: account.id, entryType: "debit" }]);
+      if (inspected.state === "posted") {
+        console.error("[wallet/withdraw] debit call errored but the ledger shows it posted; continuing as debited", { transactionId });
+        ledgerResult = { balanceBefore: Number(inspected.entries[0].balance_before), balanceAfter: Number(inspected.entries[0].balance_after) } as typeof ledgerResult;
+      } else if (inspected.state === "none") {
+        if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
+        await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+        const msg = ledgerErr instanceof Error ? ledgerErr.message : "Ledger error";
+        res.status(400).json({ error: msg });
+        return;
+      } else {
+        await flagLedgerStateUnknown({ transactionId, operationType: "withdrawal", amount, accountId: account.id, reason: `withdrawal_debit_state_unknown: ${inspected.detail}` });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your withdrawal is being checked. Please do not try again. Check History for the result.",
+        });
+        return;
+      }
     }
 
     // 5. Execute bank transfer via VFD (attempt-tracked). Three outcomes, never confused (D2): paid, definitely

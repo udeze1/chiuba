@@ -97,6 +97,7 @@ export function from(table: string) {
     in: (c: string, v: unknown[]) => { filters.push(r => v.includes(r[c])); return b; },
     is: (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; },
     not: (c: string, op: string, v: unknown) => { filters.push(r => (op === "is" ? (r[c] ?? null) !== v : op === "eq" ? r[c] !== v : true)); return b; },
+    ilike: (c: string, pat: string) => { const re = new RegExp("^" + pat.replace(/[.*+?^${}()|[]\]/g, "\    contains: (c: string").replace(/%/g, ".*") + "$", "i"); filters.push(r => typeof r[c] === "string" && re.test(r[c])); return b; },
     contains: (c: string, p: Record<string, unknown>) => { filters.push(r => contains(r[c], p)); return b; },
     order: () => b,
     limit: (n: number) => { max = n; return b; },
@@ -112,6 +113,7 @@ export const fakeSupabase = { from };
 const acct = (id: string) => { const a = db.accounts.find(x => x.id === id); if (!a) throw new Error(`Account not found: ${id}`); return a; };
 export async function post(type: "debit" | "credit", p: { accountId: string; transactionId: string; amount: number }) {
   await sleep();
+  ledgerFault(type);   // e.g. faults.ledger.debit = 1 makes the next debit throw once
   const a = acct(p.accountId);
   if (!Number.isInteger(p.amount) || p.amount <= 0) throw new Error("Amount must be a positive whole number of naira");
   if (type === "debit" && a.balance < p.amount) throw new Error("Insufficient funds");

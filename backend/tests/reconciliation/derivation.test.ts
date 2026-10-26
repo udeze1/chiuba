@@ -83,6 +83,34 @@ describe("ledger_balance raises derivability findings", () => {
     expect(open("ledger_opening_balance_unexplained")).toHaveLength(1);
   });
 
+  it("two bad entries on one account are two findings (the second must not overwrite the first), and a rerun adds no more", async () => {
+    const a = entry("a", "credit", 500, 0);
+    const bad1 = { ...entry("a", "credit", 100, 500), balance_after: 650 };      // arithmetic wrong; next entry continues from 650
+    const bad2 = { ...entry("a", "credit", 100, 650), balance_after: 760 };      // arithmetic wrong again
+    table("accounts").push(account("a", 760));
+    table("ledger_entries").push(a, bad1, bad2);
+    await runReconciliation("ledger_balance");
+    const f = open("ledger_entry_arithmetic");
+    expect(f).toHaveLength(2);
+    expect(f.some(x => x.description.includes(bad1.id))).toBe(true);
+    expect(f.some(x => x.description.includes(bad2.id))).toBe(true);
+    await runReconciliation("ledger_balance");
+    expect(open("ledger_entry_arithmetic")).toHaveLength(2);
+  });
+
+  it("a finding an admin already resolved is not raised again, but a DIFFERENT break on the same account is", async () => {
+    table("accounts").push(account("legacy", 0));
+    table("ledger_entries").push(entry("legacy", "debit", 50_000, 50_000));
+    await runReconciliation("ledger_balance");
+    for (const m of table("reconciliation_mismatches")) m.resolved = true;       // the accepted-exception workflow
+    const again = await runReconciliation("ledger_balance");
+    expect(open("ledger_opening_balance_unexplained")).toHaveLength(0);
+    expect(again.criticalCount).toBe(0);
+    table("ledger_entries").push({ ...entry("legacy", "credit", 5, 999), balance_after: 1004 });   // a new, different break
+    await runReconciliation("ledger_balance");
+    expect(open("ledger_continuity_break").length).toBeGreaterThan(0);
+  });
+
   it("a clean ledger raises nothing", async () => {
     table("accounts").push(account("a", 300), account("b", 0));
     table("ledger_entries").push(entry("a", "credit", 500, 0), entry("a", "debit", 200, 500), entry("b", "credit", 10, 0), entry("b", "debit", 10, 10));

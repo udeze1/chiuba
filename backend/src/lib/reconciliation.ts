@@ -614,7 +614,9 @@ async function checkBalanceDerivation(runId: string): Promise<{ mismatchCount: n
     for (const b of findDerivationBreaks(current)) {
       const { suppressed } = await writeMismatch(runId, {
         transactionId: null,
-        subjectKey:   `account:${accountId}:${b.kind}`,
+        // An opening balance can occur once per account; a continuity break or a bad entry is about one entry, so two of
+        // them on the same account stay two findings instead of the second overwriting the first.
+        subjectKey:   b.kind === "opening_unexplained" ? `account:${accountId}:${b.kind}` : `account:${accountId}:${b.kind}:${b.entryId}`,
         issueType:    DERIVATION_ISSUE[b.kind],
         severity:     "critical",
         description:  `Account ${accountId} balance cannot be derived from its ledger: ${b.detail} (ledger entry ${b.entryId}, difference ₦${b.amount}).`,

@@ -79,3 +79,17 @@ Files: `statementData.ts`, `statementGenerator.ts`.
 * Real push, SMS or e-mail delivery; the app screens (backend only).
 * PDF text content (the file is checked structurally; the figures come from the same data as the CSV).
 * The live statement journey test (`tests/utilities/airtime-data-journey.test.ts`) needs a real project and was not run.
+
+## Update 2026-10-26 (approved corrections)
+
+### Bills
+* **A failed debit is now decided by the ledger** (`executeUtilityPayment`, shared by bills, airtime, data, scheduled airtime): no debit entry for the transaction -> status `failed` (reason `debit_failed_nothing_moved`), nothing sent or refunded; an entry exists -> the payment carries on exactly as if the call had succeeded; ledger unreadable -> left pending and flagged `debit_state_unknown` for manual review. No automatic retry and no automatic refund was introduced.
+* **Replay of a refunded request** answers `success: false`, `status: "reversed"`, `requiresRetry: true` (a new request is invited). Audit of all 14 call sites (groups 2, utilities 6, wallet 6): all use the one helper (a test fails if any route builds its own "already processed" answer; the only other `idempotentReplay: true` is paid-early-access, which moves no money). The admin Suspense routes have their own replay answers and already check the ledger. The app already treats `reversed` as a failure.
+* **Same ledger-inspection gap, NOT changed (outside the shared helper):** `wallet.ts` marks a withdrawal `failed` when its debit call throws (line ~1160) and a transfer `failed` when the transfer call throws (~line 880), without looking at the ledger. If the database committed and the answer was lost, the transaction would read `failed` while the money moved. Proposed: the same ledger check. Needs your approval (frozen payment path).
+
+### Statements
+* Opening and closing balance come from the ledger for the selected period (`summary.openingBalance`, `closingBalance`, `balancesReconcile`). The current balance is returned apart as `currentBalance { amount, asOf }`, shown on the app screen as "Balance now ... (as of hh:mm WAT)" and in the PDF as "Current Balance (as of ...)" when requested. The CSV is bracketed by a Closing balance row (top) and an Opening balance row (bottom).
+* Months and download date ranges are Nigerian calendar days (WAT, UTC+1). Tested at 23:59:59.999 and 00:00:00 WAT on month edges, 00:30 WAT on the 1st, and the December / January turn.
+* **Fee Charged** (renamed from Fee): the fee charged on that payment, read from the fee lines in the ledger; the fee is also its own line, so it is already inside the Debit total and is not added twice. A pending withdrawal shows no fee until it settles.
+* Correction to the earlier note: the app already loads history one month at a time (it appends earlier months as the customer scrolls); the endpoint itself returns a whole month. Payload risk: about 390 bytes per line, so 2,500 lines is about 1 MB and 10,000 lines about 3.7 MB. A guard test keeps 2,500 lines under 2 MB. No performance problem was shown at any realistic size, so server-side pagination is deferred.
+* One boundary caveat: a payment near a month end whose fee line falls in the next month shows Fee Charged 0 in its own month (the fee still appears as its own line in the month it was charged).

@@ -118,6 +118,8 @@ export type RunSummary = {
   criticalCount: number;
   durationMs:    number;
   settlementStatesUpdated: number;
+  /** Why the run failed (a check could not read its data, a query failed). Absent on a completed run. */
+  error?: string;
 };
 
 // ── Entry point ───────────────────────────────────────────────────────────────
@@ -151,6 +153,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
   let criticalCount = 0;
   let settlementStatesUpdated = 0;
   let failed = false;
+  let failureReason: string | null = null;
 
   try {
     // Step 1: Import provider data into external_statements before any comparison runs.
@@ -177,13 +180,23 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       ? allChecks
       : allChecks.filter(([name]) => name === runType);
 
+    // One check that cannot run must not hide the others: each check is isolated, the failures are collected, and the
+    // run as a whole is then reported FAILED with every reason (never "completed, 0 items, 0 problems").
+    const checkFailures: string[] = [];
     for (const [name, fn] of checksToRun) {
-      const result = await fn();
-      checksRun.push(name);
-      itemsChecked  += result.itemsChecked;
-      mismatchCount += result.mismatchCount;
-      criticalCount += result.criticalCount;
+      try {
+        const result = await fn();
+        checksRun.push(name);
+        itemsChecked  += result.itemsChecked;
+        mismatchCount += result.mismatchCount;
+        criticalCount += result.criticalCount;
+      } catch (checkErr) {
+        checkFailures.push(`${name}: ${(checkErr as Error).message}`);
+        console.error(`[RECONCILIATION] check ${name} failed:`, (checkErr as Error).message);
+      }
     }
+    if (checkFailures.length > 0) throw new Error(checkFailures.join("; "));
+
 
     // Step 3: Final authoritative pass — upsert settlement_states for every
     // transaction touched in this run. This is the single source of truth
@@ -192,7 +205,8 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
 
   } catch (err) {
     failed = true;
-    console.error("[RECONCILIATION] Run failed:", { runId, error: (err as Error).message });
+    failureReason = (err as Error).message;
+    console.error("[RECONCILIATION] Run failed:", { runId, error: failureReason });
   }
 
   const completedAt = new Date().toISOString();
@@ -209,6 +223,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       critical_count:           criticalCount,
       settlement_states_updated: settlementStatesUpdated,
       duration_ms:              durationMs,
+      ...(failureReason ? { error: failureReason } : {}),
     },
   }).eq("id", runId);
 
@@ -224,6 +239,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       critical:                 criticalCount,
       settlement_states_updated: settlementStatesUpdated,
       duration_ms:              durationMs,
+      ...(failureReason ? { error: failureReason } : {}),
     },
   });
 
@@ -256,6 +272,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
     startedAt, completedAt, checksRun,
     itemsChecked, mismatchCount, criticalCount,
     durationMs, settlementStatesUpdated,
+    ...(failureReason ? { error: failureReason } : {}),
   };
 }
 
@@ -369,7 +386,7 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
       .range(from, to));
   } catch (err) {
     console.error("[RECONCILIATION] checkLedgerBalance: failed to fetch accounts:", (err as Error).message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`ledger_balance could not read the accounts: ${(err as Error).message}`);
   }
 
   let mismatchCount = 0;
@@ -675,7 +692,7 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
 
   if (txsResult.error || !txsResult.data) {
     console.error("[RECONCILIATION] checkUnbalancedTransactions: failed to fetch transactions:", txsResult.error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`unbalanced_transaction could not read the transactions: ${txsResult.error?.message ?? "no data"}`);
   }
 
   // See getTestUserIds()'s and shouldEvaluateForUnbalancedCheck()'s own
@@ -850,7 +867,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
 
   if (error || !allGroups) {
     console.error("[RECONCILIATION] checkGroupPools: failed to fetch groups:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`group_pool could not read the groups: ${error?.message ?? "no data"}`);
   }
 
   // See getTestUserIds()'s comment — same ZZ_TEST naming convention, applied
@@ -1047,7 +1064,7 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
 
   if (error || !mirrorAccount) {
     console.error("[RECONCILIATION] checkMfbMirror: mfb_mirror account not found:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`mfb_mirror account not found or unreadable: ${error?.message ?? "no such account"}`);
   }
 
   // Real bug found and fixed during verification: liquidity_events has
@@ -1155,7 +1172,7 @@ async function checkExternalPartnerBalance(runId: string): Promise<CheckResult> 
 
   if (error || !accounts) {
     console.error("[RECONCILIATION] checkExternalPartnerBalance: failed to fetch accounts:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`external_partner_balance could not read the accounts: ${error?.message ?? "no data"}`);
   }
   const chiubaTotal = accounts.reduce((s, a) => s + (a.balance ?? 0), 0);
 

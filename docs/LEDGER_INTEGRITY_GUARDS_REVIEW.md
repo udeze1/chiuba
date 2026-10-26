@@ -147,3 +147,10 @@ a fee on a Suspense account). Rollback drops the trigger and function (the `.dow
 Tests: `ledger-guards.proposed.test.ts` (30 pass, 7 new: all legitimate flows still work, each wrong-account case refused
 with nothing written, unconstrained types untouched, rollback removes it); `LEDGER_GUARDS=1` re-runs
 `ledger-rpc.isolated` and `funds-segregation.isolated` with the migration applied (43/43; the 3 KNOWN GAP tests now pass).
+
+## Adoption gate (all must be true before this leaves `supabase/proposed/`)
+1. Production-schema reconstruction done (see the section above): a `pg_dump` of the real schema replayed into an empty database matches the live catalog, so migrations are reproducible.
+2. Applied on a STAGING copy of production data, then `ledger-guards.proposed.test.ts`, `ledger-rpc.isolated.test.ts` and `funds-segregation.isolated.test.ts` re-run there with `LEDGER_GUARDS=1`, and every money flow exercised through the app (deposit, transfer, withdrawal, bills, contribution, payout, fee and reversal, Suspense resolve and refund, Emergency Fund cover and repayment).
+3. The step-0 fingerprint check passes on staging and on production (it refuses to run over any function it has not seen).
+4. Written rollback rehearsal on staging using the `.down.sql`.
+5. Explicit sign-off. Until then it stays unapplied and nothing in the application depends on it.

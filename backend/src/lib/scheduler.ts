@@ -371,7 +371,9 @@ const JOBS: JobDef[] = [
       const result = await runReconciliation("full");
       return {
         success: result.status === "completed" && result.criticalCount === 0,
-        errors: result.criticalCount > 0 ? [`${result.criticalCount} critical mismatch(es) found — see reconciliation_mismatches`] : [],
+        errors: result.status !== "completed"
+          ? [`Reconciliation run ${result.runId} FAILED: ${result.error ?? "unknown error"}`]
+          : result.criticalCount > 0 ? [`${result.criticalCount} critical mismatch(es) found — see reconciliation_mismatches`] : [],
       };
     },
   },

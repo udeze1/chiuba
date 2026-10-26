@@ -248,3 +248,15 @@ Run `verify_scheduler_evidence.ts` against the dev project for any past date and
 
 Also found, not changed: the shared dev project has 59 "active" admin users and a Suspense balance of ₦320,002 made of ten ₦32,000 test credits (`ledger-remediation-e2e`) plus two ₦1 credits posted directly to the account.
 The new Suspense check will therefore raise one CRITICAL "unexplained balance" there every night; that is correct behaviour and needs a clean staging project, not a suppression.
+
+## 2026-10-26 — Autonomous final reconciliation pass (read-only on the database)
+
+No database writes were made. Baseline (Chiuba-dev, `pjvspgmciblnmmulkena`, `VFD_MOCK_MODE=true`): 121 open findings, 4,273 resolved; 19,044 ledger entries; 11,500 accounts; 16,217 transactions; 9,683 users.
+
+**New finding class: balances that cannot be derived from the ledger.** `ledger_balance` compared an account only to its last entry's `balance_after`. A read-only recomputation found 23 `user_main` accounts whose balance differs from their ledger net (₦511,655): 10 accounts opened from ₦50,000 with no entry that put the money there (pre-ledger direct funding, ₦500,000), plus 13 `zz-test-notif-unbal-*` fixtures (₦11,655; also 2 mid-chain breaks and 15 entries with wrong arithmetic). `ledger_balance` now also checks, per account, that history starts at zero, that each entry continues from the previous one, and that each entry's arithmetic holds (`ledger_opening_balance_unexplained`, `ledger_continuity_break`, `ledger_entry_arithmetic`, all critical). The next run on Chiuba-dev will therefore raise these as new findings; that is correct and they are not to be suppressed. They cannot be repaired: the ledger is immutable and no replacement entries may be invented.
+
+**Open findings (121), re-verified:** G 7 rows = one mock deposit (`a895a19a`, ₦5,000, provider "Deposit successful (mock)"), owning account hard-deleted before the immutability trigger; N2 6 are stale (all six groups now have pool and Emergency Fund accounts at ₦0); N3 74 rows = 29 debts that no longer exist (the 2,576 remaining debts all reconcile to their repayment logs); N6 12 = bank-mirror design gap (mirror ₦19 vs ≈ -₦641k implied by liquidity events); N7 22 = mock-mode structural check. None were resolved in this pass.
+
+**Test-data cleanup is not safe and was not performed:** `ledger_entries` has a no-delete/no-update trigger and NO ACTION foreign keys to `accounts` and `transactions`; `transactions` is referenced by 19 tables; accounts have no key to users, so deleting users would cascade into identity data and orphan the accounts. 11 users are unclassified and were preserved.
+
+**Backup:** not established. See the report; a partial file is kept as `INCOMPLETE-NOT-A-BACKUP-*` outside the repository.

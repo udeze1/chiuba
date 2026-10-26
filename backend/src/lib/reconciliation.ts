@@ -563,7 +563,84 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
   await writeItemsBulk(runId, pendingItems);
   }
 
+  // Derivability: a stored balance that equals the last entry's balance_after can still be impossible to derive from the
+  // ledger (money that entered an account without an entry). Walks every entry once, one account at a time.
+  const derivation = await checkBalanceDerivation(runId);
+  mismatchCount += derivation.mismatchCount;
+  criticalCount += derivation.criticalCount;
+
   return { itemsChecked: accounts.length, mismatchCount, criticalCount };
+}
+
+export type LedgerEntryForDerivation = { id: string; account_id: string; entry_type: string; amount: number; balance_before: number; balance_after: number };
+export type DerivationBreak = { kind: "opening_unexplained" | "continuity_break" | "entry_arithmetic"; entryId: string; amount: number; detail: string };
+
+/** One account's entries, oldest first. An account's history must start from zero, each entry must continue from the one
+ *  before, and each entry's own arithmetic must hold. Pure: no reads, no writes. */
+export function findDerivationBreaks(entries: LedgerEntryForDerivation[]): DerivationBreak[] {
+  const out: DerivationBreak[] = [];
+  entries.forEach((e, i) => {
+    if (i === 0 && e.balance_before !== 0) {
+      out.push({ kind: "opening_unexplained", entryId: e.id, amount: e.balance_before,
+        detail: `the account's first ledger entry starts from ₦${e.balance_before}, but no ledger entry put that money there` });
+    }
+    if (i > 0 && e.balance_before !== entries[i - 1].balance_after) {
+      out.push({ kind: "continuity_break", entryId: e.id, amount: e.balance_before - entries[i - 1].balance_after,
+        detail: `entry starts from ₦${e.balance_before} but the previous entry ended at ₦${entries[i - 1].balance_after}` });
+    }
+    const expected = e.entry_type === "credit" ? e.balance_before + e.amount : e.balance_before - e.amount;
+    if (e.balance_after !== expected) {
+      out.push({ kind: "entry_arithmetic", entryId: e.id, amount: e.balance_after - expected,
+        detail: `${e.entry_type} of ₦${e.amount} took ₦${e.balance_before} to ₦${e.balance_after} (expected ₦${expected})` });
+    }
+  });
+  return out;
+}
+
+const DERIVATION_ISSUE: Record<DerivationBreak["kind"], string> = {
+  opening_unexplained: "ledger_opening_balance_unexplained",
+  continuity_break:    "ledger_continuity_break",
+  entry_arithmetic:    "ledger_entry_arithmetic",
+};
+
+async function checkBalanceDerivation(runId: string): Promise<{ mismatchCount: number; criticalCount: number }> {
+  let mismatchCount = 0;
+  let criticalCount = 0;
+  let current: LedgerEntryForDerivation[] = [];
+
+  const flush = async () => {
+    if (current.length === 0) return;
+    const accountId = current[0].account_id;
+    for (const b of findDerivationBreaks(current)) {
+      const { suppressed } = await writeMismatch(runId, {
+        transactionId: null,
+        subjectKey:   `account:${accountId}:${b.kind}`,
+        issueType:    DERIVATION_ISSUE[b.kind],
+        severity:     "critical",
+        description:  `Account ${accountId} balance cannot be derived from its ledger: ${b.detail} (ledger entry ${b.entryId}, difference ₦${b.amount}).`,
+      });
+      if (!suppressed) { mismatchCount++; criticalCount++; }
+    }
+    current = [];
+  };
+
+  checkDeadline("ledger_balance");
+  // Ordered by account then time so one account's entries are contiguous across pages; a page read error fails the check.
+  await eachPage<LedgerEntryForDerivation & { created_at: string }>(
+    (from, to) => supabase.from("ledger_entries")
+      .select("id, account_id, entry_type, amount, balance_before, balance_after, created_at")
+      .order("account_id", { ascending: true }).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to),
+    async (rows) => {
+      checkDeadline("ledger_balance");
+      for (const row of rows) {
+        if (current.length > 0 && current[0].account_id !== row.account_id) await flush();
+        current.push(row);
+      }
+    },
+  );
+  await flush();
+  return { mismatchCount, criticalCount };
 }
 
 // ── Step 2b: Transaction state check ─────────────────────────────────────────

@@ -12,7 +12,7 @@ WITH
 -- Only OPEN findings. Classes are mutually exclusive; the first matching class wins. G (the orphan deposit) is never selected.
 tx_linked AS (
   SELECT m.id AS mid, m.issue_type, m.severity, m.transaction_id AS tid,
-         t.transaction_type::text AS tt, t.reference, t.initiated_by, t.total_amount, t.metadata, t.created_at AS tx_created,
+         t.transaction_type::text AS tt, t.reference, t.initiated_by, t.total_amount, t.metadata, t.idempotency_key, t.created_at AS tx_created,
          m.description,
          (SELECT p.full_name FROM profiles p WHERE p.user_id = t.initiated_by) AS fn,
          EXISTS (SELECT 1 FROM ledger_entries le WHERE le.transaction_id = t.id) AS has_ledger
@@ -49,8 +49,16 @@ tx_linked AS (
     WHEN tx_created::date = DATE '2026-09-21' AND (
            (fn LIKE 'Real % Fixture %' AND reference LIKE 'REAL-REF-%')
         OR (initiated_by IS NULL AND reference IS NULL AND total_amount IN (30, 777)))          THEN 'C'
-    -- D: the reference itself marks the row as a test
-    WHEN reference ~ '^(ZZEFR-|ZZPAY-|TEST-|INTEGRITY-TEST-)'                                    THEN 'D'
+    -- D: test references, each prefix accepted ONLY with independent proof (the prefix alone selects nothing):
+    --   ZZEFR-  : the idempotency key the verify script writes, and no ledger entries
+    --   ZZPAY-  : its group_id names no existing group (the verify script invents one), and no ledger entries
+    --   TEST-   : reference = TEST- + first 8 characters of its own id (scripts/integration-test.ts) AND its own metadata
+    --             records it as a synthetic integration-test fixture that never went through the API or ledger, and no ledger entries
+    --   INTEGRITY-TEST- : its own metadata records purpose ledger_hash_reproducibility_test
+    WHEN (reference ~ '^ZZEFR-' AND idempotency_key LIKE 'zz-efrepay-test-%' AND NOT has_ledger)
+      OR (reference ~ '^ZZPAY-' AND NOT has_ledger AND NOT EXISTS (SELECT 1 FROM groups g WHERE g.id::text = metadata->>'group_id'))
+      OR (reference = 'TEST-' || left(tid::text, 8) AND (metadata->>'data_integrity_note') LIKE 'synthetic integration-test fixture%' AND NOT has_ledger)
+      OR (reference ~ '^INTEGRITY-TEST-' AND (metadata->>'purpose') = 'ledger_hash_reproducibility_test')   THEN 'D'
     -- F: other null-initiator deposit fixtures (30 naira, empty metadata, no ledger; or the flagged treasury regression test)
     WHEN tt = 'deposit' AND initiated_by IS NULL AND reference IS NULL AND (
            (total_amount = 30 AND metadata = '{}'::jsonb AND NOT has_ledger)
@@ -82,7 +90,7 @@ tx_linked AS (
    ('A', 1054, 'Created by a test or development-persona user (ZZ_TEST / DEV): not customer money'),
    ('B', 2287, 'Test fixture row inserted directly into transactions (no initiator, no ledger entries; 30-naira bulk fixture, ZZEFD reference or test-flagged): not customer money'),
    ('C',   15, 'Synthetic rows from the 2026-09-21 test run, written outside the ledger functions: not customer money'),
-   ('D',   35, 'The transaction reference marks it as a test row (ZZEFR / ZZPAY / TEST / INTEGRITY-TEST): not customer money'),
+   ('D',   35, 'Test row proven by more than its reference prefix (script-generated idempotency key or fake group, integration-test or integrity-test metadata, id-matching reference): not customer money'),
    ('E',   23, 'Raised by a superseded version of the payout check; the payout is balanced and carries the two credits (member and Emergency Fund debt repayment) the current check expects'),
    ('F',   61, 'Null-initiator deposit test fixtures (30-naira bulk fixture or the flagged treasury regression test): not customer money'),
    ('N1',  452, 'Test group (ZZ-prefixed name) that never had a pool account: not customer money'),

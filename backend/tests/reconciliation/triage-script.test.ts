@@ -14,7 +14,7 @@ const PREVIEW = fs.readFileSync(path.join(ROOT, "scripts", "reconciliation_triag
 
 const SCHEMA = `
 CREATE TABLE profiles (user_id uuid PRIMARY KEY, full_name text);
-CREATE TABLE transactions (id uuid PRIMARY KEY, transaction_type text, status text, initiated_by uuid, total_amount numeric, reference text, metadata jsonb DEFAULT '{}'::jsonb, created_at timestamptz DEFAULT now());
+CREATE TABLE transactions (id uuid PRIMARY KEY, transaction_type text, status text, initiated_by uuid, total_amount numeric, reference text, metadata jsonb DEFAULT '{}'::jsonb, idempotency_key text, created_at timestamptz DEFAULT now());
 CREATE TABLE accounts (id uuid PRIMARY KEY, account_type text, owner_id uuid, balance numeric DEFAULT 0);
 CREATE TABLE ledger_entries (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), transaction_id uuid, account_id uuid, entry_type text, amount numeric);
 CREATE TABLE groups (id uuid PRIMARY KEY, name text);
@@ -29,10 +29,10 @@ const uid = () => `00000000-0000-4000-8000-${String(++n).padStart(12, "0")}`;
 
 async function user(name: string) { const id = uid(); await db.query(`INSERT INTO profiles VALUES ($1,$2)`, [id, name]); return id; }
 async function account(type: string, owner: string | null = null) { const id = uid(); await db.query(`INSERT INTO accounts (id, account_type, owner_id) VALUES ($1,$2,$3)`, [id, type, owner]); return id; }
-async function tx(o: { type: string; by?: string | null; amount?: number; ref?: string | null; meta?: object; at?: string }) {
-  const id = uid();
-  await db.query(`INSERT INTO transactions (id, transaction_type, status, initiated_by, total_amount, reference, metadata, created_at) VALUES ($1,$2,'success',$3,$4,$5,$6,$7)`,
-    [id, o.type, o.by ?? null, o.amount ?? 100, o.ref ?? null, JSON.stringify(o.meta ?? {}), o.at ?? "2026-10-01T10:00:00Z"]);
+async function tx(o: { type: string; by?: string | null; amount?: number; ref?: string | null; meta?: object; at?: string; id?: string; key?: string }) {
+  const id = o.id ?? uid();
+  await db.query(`INSERT INTO transactions (id, transaction_type, status, initiated_by, total_amount, reference, metadata, created_at, idempotency_key) VALUES ($1,$2,'success',$3,$4,$5,$6,$7,$8)`,
+    [id, o.type, o.by ?? null, o.amount ?? 100, o.ref ?? null, JSON.stringify(o.meta ?? {}), o.at ?? "2026-10-01T10:00:00Z", o.key ?? null]);
   return id;
 }
 async function entry(txId: string, acct: string, type: "debit" | "credit", amount: number) { await db.query(`INSERT INTO ledger_entries (transaction_id, account_id, entry_type, amount) VALUES ($1,$2,$3,$4)`, [txId, acct, type, amount]); }
@@ -101,10 +101,19 @@ beforeEach(async () => {
   ids.C2 = await finding("unbalanced_transaction", { tx: c2 });
   ids.C_other_day = await finding("unbalanced_transaction", { tx: await tx({ type: "transfer", amount: 777, at: "2026-09-20T09:00:00Z" }) });
 
-  // D: reference marks a test; an unanchored look-alike does not.
-  ids.D1 = await finding("stuck_pending", { tx: await tx({ type: "payout", by: uid(), ref: "ZZPAY-1785960161267" }) });
-  ids.D2 = await finding("success_without_ledger", { tx: await tx({ type: "transfer", by: uid(), ref: "TEST-4113b713" }) });
+  // D: a test prefix is accepted only with independent proof; a bare or look-alike prefix stays open.
+  const testId = "4113b713-0000-4000-8000-000000000001";
+  const fixtureNote = { data_integrity_note: "synthetic integration-test fixture inserted directly by scripts/integration-test.ts, never went through the real API or ledger" };
+  ids.D1 = await finding("stuck_pending", { tx: await tx({ type: "payout", by: uid(), ref: "ZZPAY-1785960161267", meta: { group_id: uid() } }) });       // group_id names no existing group
+  ids.D2 = await finding("success_without_ledger", { tx: await tx({ type: "transfer", by: uid(), id: testId, ref: "TEST-4113b713", meta: fixtureNote }) });
+  ids.D3 = await finding("stuck_pending", { tx: await tx({ type: "emergency_fund_repayment", by: uid(), ref: "ZZEFR-1785960167590", key: "zz-efrepay-test-1785960167590" }) });
+  ids.D4 = await finding("unbalanced_transaction", { tx: await tx({ type: "fee", ref: "INTEGRITY-TEST-abc", meta: { purpose: "ledger_hash_reproducibility_test" } }) });
   ids.D_lookalike = await finding("stuck_pending", { tx: await tx({ type: "payout", by: uid(), ref: "ATTEST-1" }) });
+  ids.D_bare_TEST_prefix = await finding("success_without_ledger", { tx: await tx({ type: "transfer", by: uid(), ref: "TEST-deadbeef", amount: 50000 }) });   // no proof: stays open
+  ids.D_TEST_wrong_id = await finding("success_without_ledger", { tx: await tx({ type: "transfer", by: uid(), ref: "TEST-cafe1234", meta: fixtureNote }) });   // reference does not match its own id
+  const realGroup0 = uid(); await db.query(`INSERT INTO groups VALUES ($1,'A real group')`, [realGroup0]);
+  ids.D_ZZPAY_real_group = await finding("stuck_pending", { tx: await tx({ type: "payout", by: uid(), ref: "ZZPAY-1", meta: { group_id: realGroup0 } }) });
+  ids.D_ZZEFR_no_key = await finding("stuck_pending", { tx: await tx({ type: "emergency_fund_repayment", by: uid(), ref: "ZZEFR-1" }) });
 
   // F: null-initiator ₦30 deposit fixtures.
   ids.F1 = await finding("success_without_ledger", { tx: await tx({ type: "deposit", amount: 30 }) });
@@ -134,10 +143,10 @@ beforeEach(async () => {
   before = await snapshot();
 });
 
-const SYNTH = { A: 3, B: 3, C: 2, D: 2, E: 1, F: 1, N1: 1, N2: 1, N3: 1, N4: 2, N5: 1 };
-const RESOLVED = ["A1", "A2", "E1", "E_unbalanced_goes_to_A", "B1", "B2", "B3", "C1", "C2", "D1", "D2", "F1", "N1", "N2", "N3", "N4_zz", "N4_dev", "N5"];
+const SYNTH = { A: 3, B: 3, C: 2, D: 4, E: 1, F: 1, N1: 1, N2: 1, N3: 1, N4: 2, N5: 1 };
+const RESOLVED = ["A1", "A2", "E1", "E_unbalanced_goes_to_A", "B1", "B2", "B3", "C1", "C2", "D1", "D2", "D3", "D4", "F1", "N1", "N2", "N3", "N4_zz", "N4_dev", "N5"];
 // A_touches_real_wallet is a test user's transaction with a ledger entry on a real customer's wallet: the universal guard keeps it open.
-const STAYS_OPEN = ["A_touches_real_wallet", "REAL", "B_with_ledger", "B_has_initiator", "B_other_amount", "C_other_day", "D_lookalike", "F_real_looking", "G", "N1_real", "N2_real", "N3_real_group", "N3_debt_gone", "N4_real", "N6", "N7"];
+const STAYS_OPEN = ["A_touches_real_wallet", "REAL", "B_with_ledger", "B_has_initiator", "B_other_amount", "C_other_day", "D_lookalike", "D_bare_TEST_prefix", "D_TEST_wrong_id", "D_ZZPAY_real_group", "D_ZZEFR_no_key", "F_real_looking", "G", "N1_real", "N2_real", "N3_real_group", "N3_debt_gone", "N4_real", "N6", "N7"];
 
 describe("triage resolution statement (real SQL, synthetic data)", () => {
   // A = A1, A2, E_unbalanced_goes_to_A  (3); the wallet-touching finding is excluded by the universal guard.

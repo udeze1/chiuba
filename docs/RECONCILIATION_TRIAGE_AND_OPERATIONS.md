@@ -198,3 +198,12 @@ Approved by the owner: A, C, D outright; B, E, F and the test-only subset of N1-
   N2/N3 to ZZ-prefixed groups, and every transaction-linked class carries a guard that no ledger entry sits on a customer wallet that is not test/fixture-named.
 * Counts: E 23, A 1,054, B 2,287, C 15, D 35, F 61, N1 452, N2 3, N3 287, N4 14, N5 11 = 4,242 to resolve; 121 stay open
   (G 7, N6 12, N7 22, N2 non-test-named groups 6, N3 debts whose group row no longer exists 74).
+
+# Update 2026-10-26: final approval conditions
+* Class D now accepts a test prefix only with independent proof (script-generated idempotency key or invented group; id-matching `TEST-` reference
+  plus the row's own integration-test note; the integrity-test row's own purpose metadata). Verified: all 35 findings qualify, none excluded; the four
+  `TEST-` rows (including the 50,000 and 5,000 transfers, status failed, no ledger entries) record themselves as synthetic scripts/integration-test.ts fixtures.
+* N1-N5 are limited to ZZ-prefixed groups (N4 also the two DEV groups). Ledger entries, balances, transactions and debt records are not changed.
+  Because these findings are not tied to a transaction, **resolving them clears only today's rows: if the underlying discrepancy still exists the engine
+  raises it again** (as one open row per subject, not one per night).
+* Kept open: G (7), N6 (12), N7 (22), the six non-test-named N2 groups (6), the 74 N3 debts whose source row no longer exists (74): 121 in total.

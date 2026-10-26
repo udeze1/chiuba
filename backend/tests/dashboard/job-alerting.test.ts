@@ -7,7 +7,7 @@ import { mapEventToNotification } from "../../src/lib/notificationEventMapping";
 describe("job failure paging", () => {
   it("only money-critical jobs page", () => {
     const m = new Map<string, number>();
-    expect(shouldAlertJobFailure("reconciliation_run", 1_000, m)).toBe(true);
+    expect(shouldAlertJobFailure("recon_ledger", 1_000, m)).toBe(true);
     expect(shouldAlertJobFailure("birthday_tracking", 1_000, m)).toBe(false);
     expect(ESSENTIAL_JOBS.has("ledger_invariants")).toBe(true);
   });

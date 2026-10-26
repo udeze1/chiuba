@@ -89,12 +89,21 @@ describe("a check that cannot do its job says so (never 'completed, 0 items, 0 p
     });
     const s = await runReconciliation("unbalanced_transaction");
     expect(s.status).toBe("failed");
-    expect(s.error).toMatch(/unbalanced_transaction could not read/);
+    expect(s.error).toMatch(/unbalanced_transaction: .*timeout/);
   });
 
-  it("the nightly job reports a failed run as a failure WITH the reason (previously an empty error list)", async () => {
-    const src = (await import("node:fs")).readFileSync(new URL("../../src/lib/scheduler.ts", import.meta.url), "utf8");
-    expect(src).toMatch(/Reconciliation run \$\{result\.runId\} FAILED: \$\{result\.error \?\? "unknown error"\}/);
+  it("the nightly jobs report a failed run as a failure WITH the reason (see engine.test.ts: group runner and schedule)", async () => {
+    const { runReconciliationGroup } = await import("../../src/lib/reconciliation");
+    account("a1", "user_main", 100);
+    const real = fakeSupabase.from;
+    vi.spyOn(fakeSupabase, "from").mockImplementation((table: string) => {
+      if (table !== "accounts") return real(table);
+      const b: any = { select: () => b, order: () => b, range: () => b, eq: () => b, then: (res: any) => Promise.resolve({ data: null, error: { message: "connection reset" } }).then(res) };
+      return b;
+    });
+    const r = await runReconciliationGroup(["ledger_balance"], { budgetMs: 60_000 });
+    expect(r.success).toBe(false);
+    expect(r.errors[0]).toMatch(/ledger_balance: run .* FAILED: .*connection reset/);
   });
 
   it("critical findings make the job unsuccessful; a clean run does not", async () => {

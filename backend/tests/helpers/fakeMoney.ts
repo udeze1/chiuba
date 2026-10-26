@@ -8,7 +8,7 @@ import { ProviderNotSentError } from "../../src/lib/payments/PaymentProvider";
 
 type Row = Record<string, any>;
 export const LATENCY_MS = 2;
-const sleep = (ms = LATENCY_MS) => new Promise<void>(r => setTimeout(r, ms));
+const sleep = (ms = LATENCY_MS) => (limits.noLatency ? Promise.resolve() : new Promise<void>(r => setTimeout(r, ms)));
 
 export const db = {
   accounts: [] as Row[], transactions: [] as Row[], payment_references: [] as Row[], ledger_entries: [] as Row[],
@@ -27,12 +27,12 @@ export const signals: Row[] = [];
 export const reserves = { locked: [] as string[], released: [] as Array<{ id: string; reason: string }> };
 export const liquidity: Row[] = [];
 /** Like PostgREST: a select returns at most this many rows per request (the live default is 1,000). */
-export const limits = { maxRows: Infinity };
+export const limits = { maxRows: Infinity, noLatency: false };
 
 export function resetAll() {
   resetFaults();
   for (const k of Object.keys(db) as Table[]) db[k] = [];
-  limits.maxRows = Infinity;
+  limits.maxRows = Infinity; limits.noLatency = false;
   events.length = 0; signals.length = 0; reserves.locked = []; reserves.released = []; liquidity.length = 0;
   provider.reset();
 }
@@ -110,7 +110,19 @@ export function from(table: string) {
     in: (c: string, v: unknown[]) => { filters.push(r => v.includes(r[c])); return b; },
     is: (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; },
     not: (c: string, op: string, v: unknown) => { filters.push(r => (op === "is" ? (r[c] ?? null) !== v : op === "eq" ? r[c] !== v : true)); return b; },
-    ilike: (c: string, pat: string) => { const re = new RegExp("^" + pat.replace(/[.*+?^${}()|[]\]/g, "\    contains: (c: string").replace(/%/g, ".*") + "$", "i"); filters.push(r => typeof r[c] === "string" && re.test(r[c])); return b; },
+    // LIKE with % wildcards and backslash escapes (case-sensitive, like the database)
+    like: (c: string, pat: string) => {
+      let re = "^";
+      for (let i = 0; i < pat.length; i++) {
+        const ch = pat[i];
+        if (ch === "\\" && i + 1 < pat.length) { re += pat[++i].replace(/[.*+?^${}()|[\]\\]/g, "\\$&"); continue; }
+        re += ch === "%" ? "[\\s\\S]*" : ch === "_" ? "[\\s\\S]" : ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      }
+      const rx = new RegExp(re + "$");
+      filters.push(r => typeof r[c] === "string" && rx.test(r[c]));
+      return b;
+    },
+    ilike: (c: string, pat: string) => { const re = new RegExp("^" + pat.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/%/g, ".*") + "$", "i"); filters.push(r => typeof r[c] === "string" && re.test(r[c])); return b; },
     contains: (c: string, p: Record<string, unknown>) => { filters.push(r => contains(r[c], p)); return b; },
     order: (c: string, o?: { ascending?: boolean }) => { sorters.push({ c, asc: o?.ascending !== false }); return b; },
     limit: (n: number) => { max = n; return b; },

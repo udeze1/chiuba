@@ -17,7 +17,8 @@ import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
 import { runSanctionsRescreening } from "./sanctionsScreening";
-import { runReconciliation, cleanupAbandonedReconciliationRuns } from "./reconciliation";
+import { runReconciliationGroup, verifyReconciliationCoverage, cleanupAbandonedReconciliationRuns } from "./reconciliation";
+import { RECONCILIATION_GROUPS, SETTLEMENT_BATCH_CRON, COVERAGE_WATCHDOG_CRON } from "./reconciliationSchedule";
 import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
 import { runProductAnalytics } from "./productAnalytics";
 import { runExperimentAnalytics } from "./experiments";
@@ -361,19 +362,30 @@ const JOBS: JobDef[] = [
       };
     },
   },
-  {
-    name:        "reconciliation_run",
-    schedule:    "0 2 * * *",        // 2am WAT daily
+  // Reconciliation, split into bounded groups (lib/reconciliationSchedule.ts). Each group has its own time budget, the run
+  // stops itself at the budget and records a failure, and the coverage watchdog below proves every required check completed.
+  ...RECONCILIATION_GROUPS.map((group): JobDef => ({
+    name:        group.name,
+    schedule:    group.cron,
     timezone:    "Africa/Lagos",
-    description: "Full reconciliation pass (ledger balance, transaction state, group pools, provider settlement) — this system existed with zero scheduled or manual trigger anywhere until this job",
-    timeoutMs:   10 * 60 * 1000,
+    description: `Reconciliation group (${group.types.join(", ")}): each check isolated; a check that fails, times out or cannot read its data FAILS the job with the reason`,
+    timeoutMs:   group.timeoutMs,
     run:         async () => {
-      const result = await runReconciliation("full");
+      const result = await runReconciliationGroup(group.types, { budgetMs: group.budgetMs });
+      return { success: result.success, errors: result.errors };
+    },
+  })),
+  {
+    name:        "reconciliation_coverage_watchdog",
+    schedule:    COVERAGE_WATCHDOG_CRON,
+    timezone:    "Africa/Lagos",
+    description: "Proves the reconciliation actually covered everything: every required check must have COMPLETED within the last 30 hours; any that was skipped, timed out, failed or never scheduled fails this job and pages the admins",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const report = await verifyReconciliationCoverage();
       return {
-        success: result.status === "completed" && result.criticalCount === 0,
-        errors: result.status !== "completed"
-          ? [`Reconciliation run ${result.runId} FAILED: ${result.error ?? "unknown error"}`]
-          : result.criticalCount > 0 ? [`${result.criticalCount} critical mismatch(es) found — see reconciliation_mismatches`] : [],
+        success: report.ok,
+        errors: report.ok ? [] : [`Reconciliation did NOT cover: ${report.missing.join(", ")} (no completed run in the last ${report.windowHours}h)`],
       };
     },
   },
@@ -483,7 +495,7 @@ const JOBS: JobDef[] = [
   },
   {
     name:        "settlement_batch_processing",
-    schedule:    "30 2 * * *",       // 2:30am WAT daily — after reconciliation_run so batch finalization has fresh settlement_states
+    schedule:    SETTLEMENT_BATCH_CRON, // 4:05am WAT daily — after the last reconciliation group (03:55 + its 7 min timeout) so batch finalization has fresh settlement_states
     timezone:    "Africa/Lagos",
     description: "Groups yesterday's externally-settled transactions (deposits/withdrawals) into a settlement_batches row, then finalizes it against reconciliation's per-transaction verdict",
     timeoutMs:   5 * 60 * 1000,

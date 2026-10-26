@@ -20,8 +20,15 @@ declare global {
   }
 }
 
+// A caller-supplied correlation id is accepted only if it is short and made of safe characters; anything else (very long,
+// control characters, markup) is replaced, so a client cannot inject text into the logs or the error responses that echo it.
+const SAFE_REQUEST_ID = /^[A-Za-z0-9._:-]{8,128}$/;
+export function safeRequestId(candidate: unknown): string {
+  return typeof candidate === "string" && SAFE_REQUEST_ID.test(candidate) ? candidate : uuidv4();
+}
+
 export function requestId(req: Request, _res: Response, next: NextFunction): void {
-  req.requestId = (req.headers["x-request-id"] as string) ?? uuidv4();
+  req.requestId = safeRequestId(req.headers["x-request-id"]);
   req.startTime = Date.now();
   next();
 }

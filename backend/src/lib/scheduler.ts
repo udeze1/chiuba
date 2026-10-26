@@ -639,7 +639,25 @@ function pageIfEssential(jobName: string, errors: string[]): void {
 
 type ExecOutcome = { skipped: true } | { skipped: false; result: JobResult; durationMs: number };
 
+// Jobs this process is running right now. On a deploy or restart (SIGTERM) the process used to exit the moment the HTTP server
+// closed, killing a reconciliation or a payout-resolution run half way and leaving its lock row 'running' until the stale-lock
+// reclaim. The shutdown now waits (bounded) for these to finish first.
+const runningJobs = new Map<symbol, string>();
+
+export async function waitForRunningJobs(timeoutMs: number, pollMs = 100): Promise<{ drained: boolean; pending: string[] }> {
+  const deadline = Date.now() + timeoutMs;
+  while (runningJobs.size > 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, pollMs));
+  return { drained: runningJobs.size === 0, pending: [...runningJobs.values()] };
+}
+
 async function executeJob(job: JobDef): Promise<ExecOutcome> {
+  const token = Symbol(job.name);
+  runningJobs.set(token, job.name);
+  try { return await executeJobUntracked(job); }
+  finally { runningJobs.delete(token); }
+}
+
+async function executeJobUntracked(job: JobDef): Promise<ExecOutcome> {
   const startMs = Date.now();
   console.log(`[SCHEDULER] ${job.name} — acquiring lock (instance: ${INSTANCE_ID})`);
 

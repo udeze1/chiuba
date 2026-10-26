@@ -5,6 +5,8 @@
 // clear message — no silent partial startup that looks healthy but is broken.
 
 import { otpModeConfigError } from "./otpMode";
+import { parseTrustProxy } from "./trustProxy";
+
 
 const REQUIRED: string[] = [
   "SUPABASE_URL",
@@ -90,6 +92,14 @@ export function validateEnv(): void {
     console.error(`\n[ENV] ❌ ${otpProblem}`);
     console.error("       The mock OTP is development-only: OTP_MOCK_MODE=true requires APP_ENV=development.");
     console.error("       Fix the environment and restart.\n");
+    process.exit(1);
+  }
+
+  // TRUST_PROXY decides which client IP the rate limiters see (see trustProxy.ts). A value that would let a caller choose its own
+  // IP ("true") or that is not understood is refused rather than silently ignored.
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  if (!trustProxy.ok) {
+    console.error(`\n[ENV] ❌ ${trustProxy.reason}\n`);
     process.exit(1);
   }
 

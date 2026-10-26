@@ -80,6 +80,14 @@ const REQUIRED_ATTESTATIONS: AttestationItem[] = [
     description: "VFD credentials have been tested against a real live/sandbox call, not just typed into an env var — presence alone doesn't mean they're correct",
   },
   {
+    id: "database-backups-verified",
+    description: "Automated backups are enabled on THIS production project (daily backups, and point-in-time recovery if the plan offers it) AND a restore has actually been tested from one (docs/BACKUP_AND_RECOVERY_RUNBOOK.md)",
+  },
+  {
+    id: "uptime-monitor-configured",
+    description: "An external uptime monitor checks GET /health at least every minute and alerts a named person, and the host restarts the process on GET /health/live (docs/PRODUCTION_RELIABILITY_2026-10-27.md)",
+  },
+  {
     id: "rollback-tag-created",
     description: "A git tag/checkpoint has been created at this exact deploy commit, so this release can be identified and rolled back to if needed",
   },
@@ -121,6 +129,19 @@ export function runProductionReadinessGate(): void {
       "were not cleanly separated from a dev configuration. Remove it before",
       "deploying to production.",
     ]);
+  }
+
+  // ── Automated check: the two at-rest encryption keys must be well formed ──
+  // They are used only when a statement is generated or a support ticket is written, so a wrong-length key would otherwise pass
+  // the boot and fail in front of a customer. SUPPORT_CONTENT_ENCRYPTION_KEY is required (validateEnv); STATEMENT_ENCRYPTION_KEY
+  // may be absent (a deployment can launch without Download Statement) but is reported, and refused if present and malformed.
+  // The values are never printed.
+  const badKeys = ["SUPPORT_CONTENT_ENCRYPTION_KEY", "STATEMENT_ENCRYPTION_KEY"].filter(k => process.env[k] && !/^[0-9a-fA-F]{64}$/.test(process.env[k]!));
+  if (badKeys.length > 0) {
+    fail(["These keys must be exactly 64 hexadecimal characters (32 bytes):", ...badKeys.map(k => `  ${k}`)]);
+  }
+  if (!process.env.STATEMENT_ENCRYPTION_KEY) {
+    console.warn("[READINESS GATE] ⚠️  STATEMENT_ENCRYPTION_KEY is not set: Download Statement requests will fail until it is (64 hex characters).");
   }
 
   // ── Attested checks: real blockers this process cannot verify itself ────

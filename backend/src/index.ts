@@ -30,7 +30,11 @@ import { authMiddleware, requireAdmin } from "./middleware/auth";
 import { generalLimiter, authLimiter, adminLimiter } from "./middleware/rateLimiter";
 import { requestId, requestLogger } from "./middleware/requestLogger";
 import { globalErrorHandler } from "./middleware/errorHandler";
-import { logger } from "./lib/logger";
+import { logger, installProductionConsoleCapture } from "./lib/logger";
+installProductionConsoleCapture(); // production only: stray console.* calls become redacted, structured JSON lines
+import { parseTrustProxy } from "./lib/trustProxy";
+import { registerHealthRoutes } from "./lib/healthRoutes";
+import { configureServerTimeouts } from "./lib/serverTimeouts";
 import { supabase } from "./lib/supabase";
 
 import authRoutes from "./routes/auth";
@@ -79,6 +83,7 @@ import {
   triggerJobNow,
   getSchedulerRuns,
   getSchedulerStatus,
+  waitForRunningJobs,
 } from "./lib/scheduler";
 import {
   getCurrentMetrics,
@@ -159,6 +164,15 @@ import productAnalyticsRoutes from "./routes/productAnalytics";
 const app = express();
 const PORT = process.env.PORT ?? 3000;
 
+// Behind a hosting platform's load balancer, req.ip is the balancer unless Express is told how many proxies to trust, which would
+// make the per-IP rate limits ONE bucket for every customer. TRUST_PROXY (a hop count, usually 1) fixes that; an invalid value
+// has already been refused at boot (env.ts). See lib/trustProxy.ts.
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+if (trustProxy.ok && trustProxy.value !== undefined) app.set("trust proxy", trustProxy.value);
+else if (process.env.NODE_ENV === "production") {
+  logger.warn("TRUST_PROXY is not set: if this process sits behind a load balancer, every customer shares one rate-limit bucket (set TRUST_PROXY=1)");
+}
+
 // ── Layer 19: Infrastructure middleware (innermost — runs first) ───────────────
 app.use(requestId);       // stamp every request with a traceable UUID
 app.use(requestLogger);   // log method + path + status + duration
@@ -204,32 +218,13 @@ app.use("/auth", authLimiter);
 installAdminGuards(app);
 
 // ── Health check (public — no auth) ───────────────────────────────────────────
-// Checks live DB connectivity so load balancers and uptime monitors get a real signal.
-app.get("/health", async (_req, res) => {
-  const start = Date.now();
-  try {
-    const { error } = await supabase.from("profiles").select("user_id").limit(1);
-    const dbMs = Date.now() - start;
-    if (error) throw error;
-    res.json({
-      status:    "ok",
-      service:   "chiuba-backend",
-      env:       process.env.NODE_ENV,
-      paymentProvider: paymentProvider.name,
-      paymentMode:     paymentProvider.isMockMode() ? "mock" : "live",
-      edition:   process.env.APP_ENV ?? "unspecified",
-      version:   buildInfo().gitSha,
-      db:        { status: "ok", latencyMs: dbMs },
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: unknown) {
-    res.status(503).json({
-      status:  "degraded",
-      service: "chiuba-backend",
-      db:      { status: "error", message: err instanceof Error ? err.message : "DB unreachable" },
-      timestamp: new Date().toISOString(),
-    });
-  }
+// /health = readiness (database answered, within a bound; never returns the database's error text). /health/live = liveness (no
+// database). Point the uptime monitor at /health and the host's restart check at /health/live. See lib/healthRoutes.ts.
+registerHealthRoutes(app, {
+  dbCheck:  () => supabase.from("profiles").select("user_id").limit(1),
+  provider: () => ({ name: paymentProvider.name, mock: paymentProvider.isMockMode() }),
+  version:  () => buildInfo().gitSha,
+  logError: (message, context) => logger.error(message, context),
 });
 
 // ── Event processing endpoints (internal / admin use only) ───────────────────
@@ -1446,14 +1441,20 @@ const server = app.listen(PORT, () => {
   recordStartup();
 });
 
+configureServerTimeouts(server); // keep-alive longer than a load balancer's idle timeout (avoids sporadic 502s)
+
 // ── Layer 19: Graceful shutdown ────────────────────────────────────────────────
 // On SIGTERM / SIGINT: stop accepting new requests, let in-flight ones finish,
 // then exit cleanly. Prevents mid-transaction kills during deploys.
 function shutdown(signal: string): void {
   logger.info(`Received ${signal} — shutting down gracefully`);
   server.close(() => {
-    logger.info("HTTP server closed. Exiting.");
-    process.exit(0);
+    // Let jobs that are mid-run finish (bounded, inside the 15 s hard limit below) before the process exits.
+    waitForRunningJobs(10_000).then(({ drained, pending }) => {
+      if (!drained) logger.warn("Exiting with scheduled jobs still running", { pending });
+      logger.info("HTTP server closed. Exiting.");
+      process.exit(0);
+    });
   });
 
   // Force exit after 15s if connections don't drain

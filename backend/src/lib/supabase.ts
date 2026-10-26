@@ -1,4 +1,6 @@
 import { createClient } from "@supabase/supabase-js";
+import { createResilientFetch, readTimeoutFromEnv } from "./resilientFetch";
+import { logger } from "./logger";
 
 const supabaseUrl = process.env.SUPABASE_URL!;
 const supabaseServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY!;
@@ -7,6 +9,13 @@ if (!supabaseUrl || !supabaseServiceKey) {
   throw new Error("Missing SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY in environment");
 }
 
+// Reads (GET/HEAD) get a deadline and up to two retries on a dropped connection or a gateway 502/503/504; writes and RPCs are
+// passed through exactly as before (see resilientFetch.ts for why).
+const resilientFetch = createResilientFetch({
+  readTimeoutMs: readTimeoutFromEnv(process.env.SUPABASE_READ_TIMEOUT_MS),
+  onRetry: ({ attempt, reason }) => logger.warn("Database read retried", { attempt, reason }),
+});
+
 // Service role client — full access, used only in backend
 // Never expose this key to the mobile app
 export const supabase = createClient(supabaseUrl, supabaseServiceKey, {
@@ -14,6 +23,7 @@ export const supabase = createClient(supabaseUrl, supabaseServiceKey, {
     autoRefreshToken: false,
     persistSession: false,
   },
+  global: { fetch: resilientFetch },
 });
 
 // Throwaway client for user-context auth operations (signInWithPassword,
@@ -28,5 +38,6 @@ export const supabase = createClient(supabaseUrl, supabaseServiceKey, {
 export function createAuthClient() {
   return createClient(supabaseUrl, supabaseServiceKey, {
     auth: { autoRefreshToken: false, persistSession: false },
+    global: { fetch: resilientFetch },
   });
 }

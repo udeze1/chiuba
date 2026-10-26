@@ -311,6 +311,19 @@ Same scope discipline as `docs/INFRASTRUCTURE_ARCHITECTURE.md` §10: this pass d
 
 ---
 
+## 25. Update 2026-10-27 (Task 12, production reliability)
+
+Full detail, evidence and the five-way status split: `docs/PRODUCTION_RELIABILITY_2026-10-27.md`. What changed in this checklist:
+
+- **§4 Health checks** now has two routes: `GET /health` (readiness, bounded to 5 s, never returns the database's error text) and `GET /health/live` (liveness, no database). Point the uptime monitor at `/health`, the host's restart check at `/health/live`.
+- **§6 / env:** `TRUST_PROXY` (set to `1` behind a load balancer, otherwise every customer shares one rate-limit bucket), `SUPABASE_READ_TIMEOUT_MS`, and the production templates now list every variable the server requires. The two encryption keys are format-checked at production boot.
+- **§9 Backups:** still unverified for managed backups (the CLI lists none; the plan is unknown). A manual, restore-tested procedure exists: `docs/BACKUP_AND_RECOVERY_RUNBOOK.md`.
+- **§17 Monitoring:** unchanged in substance (nothing external watches the app). The gate now requires the attestation `uptime-monitor-configured`.
+- **§18 CI/CD:** corrected. A workflow exists (`.github/workflows/ci.yml`: typechecks, the environment-isolation test, the production-config check) and now has an offline test-suite job (its first GitHub run is not yet observed). There is still no deployment pipeline.
+- **§20 EAS:** `eas.json` exists at the repository root (this section's "no eas.json" is out of date; its profiles were not reviewed in this task).
+- **§21a gate:** the attested list is now **nine** ids; two were added: `database-backups-verified` and `uptime-monitor-configured`.
+- **`docs/INFRASTRUCTURE_ARCHITECTURE.md` is partly out of date** (it predates the CORS allowlist, the crash recorder and CI); this checklist and the reliability document are current.
+
 ## Change Policy
 
 Same convention as `docs/INFRASTRUCTURE_ARCHITECTURE.md`: update this document only when a real production decision actually gets made (a host is chosen, VFD sandbox arrives, a production Supabase project is provisioned) — not speculatively. When an item in §22 is resolved, move it here with a done-date, the same way `docs/RECOMMENDATIONS.md` tracks implemented recommendations.

@@ -1,6 +1,6 @@
 import PDFDocument from "pdfkit";
 import { supabase } from "./supabase";
-import { fetchStatementEntries, type StatementCategory } from "./statementData";
+import { fetchStatementEntries, fetchPeriodBalances, watDayStart, watDayEndExclusive, type StatementCategory } from "./statementData";
 import { encryptBuffer } from "./statementEncryption";
 
 export type StatementRequestRow = {
@@ -25,7 +25,10 @@ export async function buildPdf(params: {
   accountNumber: string;
   fullName: string;
   address: string | null;
-  balance: number | null;
+  /** The wallet's balance now (only when the customer asked for it), always shown apart from the period balances. */
+  currentBalance: { amount: number; asOf: string } | null;
+  openingBalance: number;
+  closingBalance: number;
   periodLabel: string;
   entries: Awaited<ReturnType<typeof fetchStatementEntries>>;
   summary: { totalIn: number; totalOut: number; count: number };
@@ -43,7 +46,9 @@ export async function buildPdf(params: {
     doc.text(`Account Holder: ${params.fullName}`);
     doc.text(`Account Number: ${params.accountNumber}`);
     doc.text(`Statement Period: ${params.periodLabel}`);
-    if (params.balance !== null) doc.text(`Current Balance: ${formatNaira(params.balance)}`);
+    doc.text(`Opening Balance: ${formatNaira(params.openingBalance)}`);
+    doc.text(`Closing Balance: ${formatNaira(params.closingBalance)}`);
+    if (params.currentBalance) doc.text(`Current Balance (as of ${new Date(params.currentBalance.asOf).toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" })} WAT): ${formatNaira(params.currentBalance.amount)}`);
     if (params.address) doc.text(`Address: ${params.address}`);
     doc.moveDown(1);
 
@@ -90,11 +95,16 @@ export async function buildPdf(params: {
   });
 }
 
-export function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntries>>): Buffer {
+export function buildCsv(
+  entries: Awaited<ReturnType<typeof fetchStatementEntries>>,
+  balances?: { openingBalance: number; closingBalance: number; start: string; end: string },
+): Buffer {
   // A cell that starts with = + - or @ is run as a formula by spreadsheet programs, even inside quotes. Descriptions can
   // contain text written by other users (a transfer note, a name), so such a cell is prefixed with an apostrophe.
   const escape = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`;
-  const header = ["Date", "Description", "Category", "Status", "Reference", "Debit", "Credit", "Fee", "Balance After"].join(",");
+  // "Fee Charged" is the fee that was charged on that payment; the fee is ALSO its own line (category charges_fees), so
+  // it is already inside the Debit total and must not be added again.
+  const header = ["Date", "Description", "Category", "Status", "Reference", "Debit", "Credit", "Fee Charged", "Balance After"].join(",");
   const rows = entries.map((e) => {
     const debit = e.entryType === "debit" ? e.amount.toFixed(2) : "";
     const credit = e.entryType === "credit" ? e.amount.toFixed(2) : "";
@@ -110,7 +120,12 @@ export function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntrie
       e.balanceAfter !== null ? e.balanceAfter.toFixed(2) : "",
     ].join(",");
   });
-  return Buffer.from([header, ...rows].join("\n"), "utf-8");
+  // Opening and closing balance rows bracket the period (newest first: closing on top, opening at the bottom).
+  const balanceRow = (label: string, at: string, amount: number) => [at, escape(label), "balance", "", "", "", "", "", amount.toFixed(2)].join(",");
+  const lines = balances
+    ? [header, balanceRow("Closing balance", balances.end, balances.closingBalance), ...rows, balanceRow("Opening balance", balances.start, balances.openingBalance)]
+    : [header, ...rows];
+  return Buffer.from(lines.join("\n"), "utf-8");
 }
 
 // Full pipeline: fetch -> render -> encrypt -> upload -> mark row completed.
@@ -123,8 +138,9 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
   ]);
   if (!account) throw new Error("Account not found for statement request");
 
-  const startDate = new Date(`${request.start_date}T00:00:00Z`).toISOString();
-  const endDateExclusive = new Date(new Date(`${request.end_date}T00:00:00Z`).getTime() + 24 * 60 * 60 * 1000).toISOString();
+  // The requested dates are Nigerian calendar days (WAT), from the start of the first day to the end of the last.
+  const startDate = watDayStart(request.start_date);
+  const endDateExclusive = watDayEndExclusive(request.end_date);
 
   const entries = await fetchStatementEntries({
     accountId: request.account_id,
@@ -135,6 +151,7 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
     status: "all",
   });
 
+  const balances = await fetchPeriodBalances({ accountId: request.account_id, startDate, endDate: endDateExclusive });
   const summary = entries.reduce(
     (acc, e) => {
       if (e.entryType === "credit") acc.totalIn += e.amount;
@@ -145,19 +162,21 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
     { totalIn: 0, totalOut: 0, count: 0 }
   );
 
-  const periodLabel = `${new Date(request.start_date).toLocaleDateString("en-NG", { dateStyle: "medium" })} - ${new Date(request.end_date).toLocaleDateString("en-NG", { dateStyle: "medium" })}`;
+  const periodLabel = `${new Date(request.start_date).toLocaleDateString("en-NG", { dateStyle: "medium", timeZone: "Africa/Lagos" })} - ${new Date(request.end_date).toLocaleDateString("en-NG", { dateStyle: "medium", timeZone: "Africa/Lagos" })}`;
 
   const fileBuffer = request.format === "pdf"
     ? await buildPdf({
         accountNumber: account.account_number,
         fullName: profile?.full_name ?? "CHiUBA User",
         address: request.include_address ? (profile?.address ?? null) : null,
-        balance: request.include_balance ? account.balance : null,
+        currentBalance: request.include_balance ? { amount: account.balance, asOf: new Date().toISOString() } : null,
+        openingBalance: balances.openingBalance,
+        closingBalance: balances.closingBalance,
         periodLabel,
         entries,
         summary,
       })
-    : buildCsv(entries);
+    : buildCsv(entries, { ...balances, start: startDate, end: new Date(new Date(endDateExclusive).getTime() - 1).toISOString() });
 
   const { ciphertext, iv } = encryptBuffer(fileBuffer);
   const filePath = `${request.user_id}/${request.id}.${request.format}.enc`;

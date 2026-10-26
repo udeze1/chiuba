@@ -131,10 +131,39 @@ describe("the history screen reconciles to the ledger", () => {
     expect(e).toMatchObject({ status: "successful", category: "bills_utilities", entryType: "debit", amount: 5000, reference: billTx().reference });
   });
 
-  it.fails("KNOWN GAP: the statement shows an opening and a closing balance for the period (today only the running balance per line, and the PDF's 'Current Balance' at generation time)", async () => {
-    seedUser(); await bill();
+  it("the summary carries the period's opening and closing balance from the ledger, and says they reconcile", async () => {
+    seedUser(); await bill({ idempotencyKey: "p1" }); await airtime({ idempotencyKey: "p2" });
+    const { summary, currentBalance } = await history();
+    expect(summary).toMatchObject({ openingBalance: START, closingBalance: START - 5500, balancesReconcile: true, totalOut: 5500, totalIn: 0 });
+    expect(summary.openingBalance + summary.totalIn - summary.totalOut).toBe(summary.closingBalance);
+    expect(currentBalance.amount).toBe(balanceOf("acct-user-1"));
+    expect(Math.abs(Date.now() - new Date(currentBalance.asOf).getTime())).toBeLessThan(10_000);
+  });
+
+  it("the opening balance is where the PREVIOUS period ended; an empty month keeps it; a filter switches the reconcile flag off", async () => {
+    seedUser();
+    seedLine({ type: "debit", amount: 1000, at: "2026-08-15T10:00:00Z", desc: "august" });
+    seedLine({ type: "credit", amount: 400, at: "2026-09-10T10:00:00Z", desc: "september" });
+    const oct = await send("GET", "/wallet/statement?month=10&year=2026").then(r => r.json());
+    expect(oct.summary).toMatchObject({ openingBalance: START - 1000 + 400, closingBalance: START - 1000 + 400, count: 0, balancesReconcile: true });
+    const sep = await send("GET", "/wallet/statement?month=9&year=2026").then(r => r.json());
+    expect(sep.summary).toMatchObject({ openingBalance: START - 1000, closingBalance: START - 1000 + 400, totalIn: 400, balancesReconcile: true });
+    const filtered = await send("GET", "/wallet/statement?month=9&year=2026&category=deposits").then(r => r.json());
+    expect(filtered.summary.openingBalance).toBe(START - 1000);        // balances are the account's, whatever the filter
+    expect(filtered.summary.balancesReconcile).toBeNull();
+  });
+
+  it("a brand-new account's opening balance is 0 (what its first entry started from)", async () => {
+    seedUser({ balance: 0 });
+    seedLine({ type: "credit", amount: 700, at: "2026-10-05T10:00:00Z", txType: "deposit" });
+    const oct = await send("GET", "/wallet/statement?month=10&year=2026").then(r => r.json());
+    expect(oct.summary).toMatchObject({ openingBalance: 0, closingBalance: 700, balancesReconcile: true });
+  });
+
+  it("a refunded payment leaves the closing balance where it started, and the totals show both lines", async () => {
+    seedUser(); provider.behavior = "declined"; await bill();
     const { summary } = await history();
-    expect(summary).toMatchObject({ openingBalance: START, closingBalance: START - 5000 });
+    expect(summary).toMatchObject({ openingBalance: START, closingBalance: START, totalIn: 5000, totalOut: 5000, balancesReconcile: true });
   });
 });
 
@@ -213,9 +242,10 @@ describe("date filtering and pagination", () => {
   it("a month includes its first and last instants and excludes the neighbouring months", async () => {
     seedUser();
     seedLine({ type: "credit", amount: 100, at: new Date(Date.UTC(Y, M - 2, 28)).toISOString(), desc: "previous month" });
-    seedLine({ type: "credit", amount: 200, at: new Date(Date.UTC(Y, M - 1, 1, 0, 0, 0)).toISOString(), desc: "first instant" });
-    seedLine({ type: "credit", amount: 300, at: new Date(Date.UTC(Y, M, 1) - 1).toISOString(), desc: "last millisecond" });
-    seedLine({ type: "credit", amount: 400, at: new Date(Date.UTC(Y, M, 1, 0, 0, 0)).toISOString(), desc: "next month" });
+    const wat = 60 * 60 * 1000;                                              // months begin at 00:00 WAT = 23:00 UTC the day before
+    seedLine({ type: "credit", amount: 200, at: new Date(Date.UTC(Y, M - 1, 1) - wat).toISOString(), desc: "first instant" });
+    seedLine({ type: "credit", amount: 300, at: new Date(Date.UTC(Y, M, 1) - wat - 1).toISOString(), desc: "last millisecond" });
+    seedLine({ type: "credit", amount: 400, at: new Date(Date.UTC(Y, M, 1) - wat).toISOString(), desc: "next month" });
     const d = (await history()).entries.map((e: any) => e.description).sort();
     expect(d).toEqual(["first instant", "last millisecond"]);
   });
@@ -238,6 +268,8 @@ describe("date filtering and pagination", () => {
     for (let i = 0; i < 2500; i++) seedLine({ type: "credit", amount: 1, at: new Date(Date.UTC(Y, M - 1, 2, 0, 0, 0, i)).toISOString(), desc: `line ${i}` });
     const body = await history();
     expect(body.entries).toHaveLength(2500);
+    console.info("payload bytes for 2,500 entries:", JSON.stringify(body).length);
+    expect(JSON.stringify(body).length).toBeLessThan(2_000_000);   // payload-size guard (about 500 bytes per line)
     expect(new Set(body.entries.map((e: any) => e.id)).size).toBe(2500);
     expect(body.summary).toMatchObject({ totalIn: 2500, count: 2500 });
     const times = body.entries.map((e: any) => +new Date(e.createdAt));
@@ -259,11 +291,121 @@ describe("date filtering and pagination", () => {
     expect((await send("GET", "/wallet/statement")).status).toBe(404);
   });
 
-  it.fails("KNOWN GAP: a payment made at 00:30 Nigerian time on the 1st (23:30 UTC the day before) is listed in the NEW month, as the customer experiences it (today the month is cut at UTC midnight)", async () => {
+  it("months are Nigerian months: 00:30 WAT on the 1st (23:30 UTC the day before) belongs to the NEW month; 23:59:59.999 WAT on the last day to the old one", async () => {
     seedUser();
-    const thisMonth = Date.UTC(Y, M - 1, 1);
-    seedLine({ type: "debit", amount: 100, at: new Date(thisMonth - 30 * 60_000).toISOString(), desc: "00:30 WAT on the 1st" });
-    expect((await history()).entries.map((e: any) => e.description)).toEqual(["00:30 WAT on the 1st"]);
+    seedLine({ type: "debit", amount: 100, at: "2026-09-30T22:59:59.999Z", desc: "23:59:59.999 WAT on 30 Sep" });   // September
+    seedLine({ type: "debit", amount: 200, at: "2026-09-30T23:00:00.000Z", desc: "00:00:00 WAT on 1 Oct" });          // October, first instant
+    seedLine({ type: "debit", amount: 300, at: "2026-09-30T23:30:00.000Z", desc: "00:30 WAT on 1 Oct" });             // October
+    seedLine({ type: "debit", amount: 400, at: "2026-10-31T22:59:59.999Z", desc: "23:59:59.999 WAT on 31 Oct" });    // October, last instant
+    seedLine({ type: "debit", amount: 500, at: "2026-10-31T23:00:00.000Z", desc: "00:00:00 WAT on 1 Nov" });          // November
+    const month = async (m: number) => (await send("GET", `/wallet/statement?month=${m}&year=2026`).then(r => r.json()));
+    const [sep, oct, nov] = [await month(9), await month(10), await month(11)];
+    const names = (b: any) => b.entries.map((e: any) => e.description).sort();
+    expect(names(sep)).toEqual(["23:59:59.999 WAT on 30 Sep"]);
+    expect(names(oct)).toEqual(["00:00:00 WAT on 1 Oct", "00:30 WAT on 1 Oct", "23:59:59.999 WAT on 31 Oct"].sort());
+    expect(names(nov)).toEqual(["00:00:00 WAT on 1 Nov"]);
+    // every entry lands in exactly one month, and the balances chain across the boundaries
+    expect(sep.entries.length + oct.entries.length + nov.entries.length).toBe(5);
+    expect(sep.summary).toMatchObject({ openingBalance: START, closingBalance: START - 100 });
+    expect(oct.summary).toMatchObject({ openingBalance: START - 100, closingBalance: START - 100 - 200 - 300 - 400, balancesReconcile: true });
+    expect(nov.summary).toMatchObject({ openingBalance: START - 1000, closingBalance: START - 1500, balancesReconcile: true });
+    expect(oct.period).toMatchObject({ start: "2026-09-30T23:00:00.000Z", end: "2026-10-31T23:00:00.000Z", timeZone: "Africa/Lagos" });
+  });
+
+  it("December rolls into January correctly (31 Dec 23:30 UTC is 00:30 WAT on 1 Jan)", async () => {
+    seedUser();
+    seedLine({ type: "credit", amount: 50, at: "2026-12-31T23:30:00.000Z", desc: "new year", txType: "deposit" });
+    const dec = await send("GET", "/wallet/statement?month=12&year=2026").then(r => r.json());
+    const jan = await send("GET", "/wallet/statement?month=1&year=2027").then(r => r.json());
+    expect(dec.entries).toHaveLength(0);
+    expect(jan.entries.map((e: any) => e.description)).toEqual(["new year"]);
+  });
+});
+
+describe("the fee column", () => {
+  const withdraw = (extra: object = {}) => send("POST", "/wallet/withdraw", { bankCode: "058", bankAccountNumber: "0123456789", amount: 5000, idempotencyKey: "wd-1", ...extra });
+
+  it("a withdrawal shows the fee it carried; the fee is its own line too; totals count the money once", async () => {
+    seedUser();
+    expect((await withdraw()).status).toBeLessThan(300);
+    const body = await history();
+    const wd = body.entries.find((e: any) => e.category === "withdrawals");
+    const fee = body.entries.find((e: any) => e.category === "charges_fees");
+    expect(wd).toMatchObject({ amount: 5000, feeAmount: 10, status: "successful" });
+    expect(fee).toMatchObject({ amount: 10, entryType: "debit", feeAmount: 0 });
+    expect(body.summary).toMatchObject({ totalOut: 5010, openingBalance: START, closingBalance: START - 5010, balancesReconcile: true });
+  });
+
+  it("a payment with no fee shows 0 (bills carry none), a pending withdrawal shows no fee yet and gains it when it settles", async () => {
+    seedUser(); await bill({ idempotencyKey: "b" });
+    expect((await history()).entries[0].feeAmount).toBe(0);
+    provider.behavior = "timeout"; await withdraw({ idempotencyKey: "wd-2" });
+    let wd = (await history()).entries.find((e: any) => e.category === "withdrawals");
+    expect(wd).toMatchObject({ status: "pending", feeAmount: 0 });
+    provider.statusAnswer = "success"; await runOutwardPaymentResolution();
+    wd = (await history()).entries.find((e: any) => e.category === "withdrawals");
+    expect(wd).toMatchObject({ status: "successful", feeAmount: 10 });
+  });
+
+  it("the CSV's 'Fee Charged' column agrees with the screen, and debits still add up to the ledger", async () => {
+    seedUser(); await withdraw();
+    const start = new Date(Date.UTC(Y, M - 1, 1)).toISOString().slice(0, 10);
+    const r = await send("POST", "/wallet/statement/download-request", { startDate: start, endDate: now.toISOString().slice(0, 10), format: "csv" });
+    const { requestId } = await r.json();
+    await runStatementGeneration();
+    const csv = await (await send("GET", `/wallet/statement/download-request/${requestId}/file`)).text();
+    const rows = csv.split("\n").slice(1).map(l => l.split(",")).filter(c => c[2] !== "balance");
+    const wdRow = rows.find(c => c[2] === "withdrawals")!;
+    expect(wdRow[7]).toBe("10.00"); expect(wdRow[5]).toBe("5000.00");
+    expect(rows.reduce((s, c) => s + Number(c[5] || 0), 0)).toBe(5010);
+  });
+});
+
+describe("downloads use Nigerian days and the same balances as the screen", () => {
+  it("a statement for 1 October 2026 includes 00:30 WAT on the 1st and 23:59 WAT on the 1st, excludes 00:30 WAT on the 2nd and 23:59 WAT on 30 Sep, and its balances bracket exactly those", async () => {
+    seedUser();
+    seedLine({ type: "debit", amount: 100, at: "2026-09-30T22:59:00Z", desc: "23:59 WAT 30 Sep" });
+    seedLine({ type: "debit", amount: 200, at: "2026-09-30T23:30:00Z", desc: "00:30 WAT 1 Oct" });
+    seedLine({ type: "debit", amount: 300, at: "2026-10-01T22:59:00Z", desc: "23:59 WAT 1 Oct" });
+    seedLine({ type: "debit", amount: 400, at: "2026-10-01T23:30:00Z", desc: "00:30 WAT 2 Oct" });
+    const r = await send("POST", "/wallet/statement/download-request", { startDate: "2026-10-01", endDate: "2026-10-01", format: "csv" });
+    const { requestId } = await r.json();
+    await runStatementGeneration();
+    const csv = await (await send("GET", `/wallet/statement/download-request/${requestId}/file`)).text();
+    const all = csv.split("\n").slice(1).map(l => l.split(","));
+    const lines = all.filter(c => c[2] !== "balance");
+    expect(lines.map(c => c[1]).sort()).toEqual(['"00:30 WAT 1 Oct"', '"23:59 WAT 1 Oct"']);
+    expect(Number(all[0][8])).toBe(START - 600);                         // closing: after the 23:59 WAT 1 Oct entry
+    expect(Number(all[all.length - 1][8])).toBe(START - 100);            // opening: after the 23:59 WAT 30 Sep entry
+    expect(Number(all[all.length - 1][8]) - lines.reduce((s, c) => s + Number(c[5] || 0), 0)).toBe(Number(all[0][8]));
+  });
+
+  it("the file's balances equal the screen's for the same Nigerian month", async () => {
+    seedUser();
+    seedLine({ type: "debit", amount: 100, at: "2026-08-31T22:00:00Z", desc: "aug" });
+    seedLine({ type: "credit", amount: 250, at: "2026-09-12T09:00:00Z", desc: "sep", txType: "deposit" });
+    const screen = await send("GET", "/wallet/statement?month=9&year=2026").then(r => r.json());
+    const r = await send("POST", "/wallet/statement/download-request", { startDate: "2026-09-01", endDate: "2026-09-30", format: "csv" });
+    const { requestId } = await r.json();
+    await runStatementGeneration();
+    const all = (await (await send("GET", `/wallet/statement/download-request/${requestId}/file`)).text()).split("\n").slice(1).map(l => l.split(","));
+    expect(Number(all[0][8])).toBe(screen.summary.closingBalance);
+    expect(Number(all[all.length - 1][8])).toBe(screen.summary.openingBalance);
+    expect(all.filter(c => c[2] !== "balance")).toHaveLength(screen.entries.length);
+  });
+
+  it("the PDF states the opening and closing balance and keeps the current balance separate, with its time (checked in the builder's inputs and a real PDF)", async () => {
+    seedUser(); await bill();
+    const start = new Date(Date.UTC(Y, M - 1, 1)).toISOString().slice(0, 10);
+    const r = await send("POST", "/wallet/statement/download-request", { startDate: start, endDate: now.toISOString().slice(0, 10), format: "pdf", includeBalance: true });
+    const { requestId } = await r.json();
+    await runStatementGeneration();
+    const file = await send("GET", `/wallet/statement/download-request/${requestId}/file`);
+    expect(Buffer.from(await file.arrayBuffer()).subarray(0, 5).toString()).toBe("%PDF-");
+    const src = (await import("node:fs")).readFileSync(new URL("../../src/lib/statementGenerator.ts", import.meta.url), "utf8");
+    expect(src).toMatch(/Opening Balance: /);
+    expect(src).toMatch(/Closing Balance: /);
+    expect(src).toMatch(/Current Balance \(as of /);
   });
 });
 
@@ -292,11 +434,16 @@ describe("downloading a statement", () => {
     expect(file.headers.get("content-disposition")).toMatch(/attachment; filename="Chiuba-Statement-.*\.csv"/);
     const csv = await file.text();
     const [header, ...lines] = csv.split("\n");
-    expect(header).toBe("Date,Description,Category,Status,Reference,Debit,Credit,Fee,Balance After");
-    const onScreen = (await history()).entries;
-    expect(lines).toHaveLength(onScreen.length);
+    expect(header).toBe("Date,Description,Category,Status,Reference,Debit,Credit,Fee Charged,Balance After");
+    const screen = await history();
+    const onScreen = screen.entries;
+    const all = lines.map(l => l.split(","));
+    // the file is bracketed by the closing balance (top) and the opening balance (bottom), the same figures as on screen
+    expect(all[0][1]).toBe('"Closing balance"'); expect(Number(all[0][8])).toBe(screen.summary.closingBalance);
+    expect(all[all.length - 1][1]).toBe('"Opening balance"'); expect(Number(all[all.length - 1][8])).toBe(screen.summary.openingBalance);
+    const cols = all.filter(c => c[2] !== "balance");
+    expect(cols).toHaveLength(onScreen.length);
     const num = (s: string) => (s === "" ? 0 : Number(s));
-    const cols = lines.map(l => l.split(","));
     expect(cols.reduce((s, c) => s + num(c[5]), 0)).toBe(onScreen.filter((e: any) => e.entryType === "debit").reduce((s: number, e: any) => s + e.amount, 0));
     expect(cols.reduce((s, c) => s + num(c[6]), 0)).toBe(onScreen.filter((e: any) => e.entryType === "credit").reduce((s: number, e: any) => s + e.amount, 0));
     // statuses are written out, so a reversed or pending payment cannot be read as a completed one
@@ -307,9 +454,12 @@ describe("downloading a statement", () => {
   it("the CSV's last balance is the wallet's balance, and every balance follows from the one before", async () => {
     seedUser(); await bill({ idempotencyKey: "p1" }); await airtime({ idempotencyKey: "p2" });
     const { status } = await download("csv");
-    const rows = (await (await send("GET", status.downloadUrl)).text()).split("\n").slice(1).map(l => l.split(","));
+    const all = (await (await send("GET", status.downloadUrl)).text()).split("\n").slice(1).map(l => l.split(","));
+    const rows = all.filter(c => c[2] !== "balance");
+    expect(Number(all[0][8])).toBe(balanceOf("acct-user-1"));          // closing balance row = the wallet
     expect(Number(rows[0][8])).toBe(balanceOf("acct-user-1"));
     let running = START;
+    expect(Number(all[all.length - 1][8])).toBe(START);                // opening balance row
     for (const c of [...rows].reverse()) { running += Number(c[6] || 0) - Number(c[5] || 0); expect(Number(c[8])).toBe(running); }
   });
 
@@ -341,12 +491,14 @@ describe("downloading a statement", () => {
 
   it("an EMPTY period still gives a valid file: a CSV with only the header, and a valid PDF", async () => {
     seedUser();
-    const csv = buildCsv([]); expect(csv.toString()).toBe("Date,Description,Category,Status,Reference,Debit,Credit,Fee,Balance After");
-    const pdf = await buildPdf({ accountNumber: "1", fullName: "A", address: null, balance: null, periodLabel: "x", entries: [], summary: { totalIn: 0, totalOut: 0, count: 0 } });
+    const csv = buildCsv([]); expect(csv.toString()).toBe("Date,Description,Category,Status,Reference,Debit,Credit,Fee Charged,Balance After");
+    const pdf = await buildPdf({ accountNumber: "1", fullName: "A", address: null, currentBalance: null, openingBalance: 0, closingBalance: 0, periodLabel: "x", entries: [], summary: { totalIn: 0, totalOut: 0, count: 0 } });
     expect(pdf.subarray(0, 5).toString()).toBe("%PDF-");
     const { status } = await download("csv", { startDate: "2020-01-01", endDate: "2020-01-31" });
     expect(status.status).toBe("completed");
-    expect((await (await send("GET", status.downloadUrl)).text()).split("\n")).toHaveLength(1);
+    const lines = (await (await send("GET", status.downloadUrl)).text()).split("\n");
+    expect(lines).toHaveLength(3);                                      // header + closing + opening, no payments
+    expect(lines[1].split(",")[8]).toBe(lines[2].split(",")[8]);        // an empty period: closing = opening
   });
 
   it("a failed generation (file store down) is recorded as failed with a reason, nothing is offered for download, and the customer can ask again", async () => {

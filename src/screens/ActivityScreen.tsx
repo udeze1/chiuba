@@ -25,11 +25,19 @@ export type StatementEntry = {
   createdAt: string;
 };
 
+type MonthSummary = {
+  totalIn: number; totalOut: number; count: number;
+  // From the ledger, for the Nigerian calendar month; the balances are the account's, whatever filter is on.
+  openingBalance?: number; closingBalance?: number;
+};
+type CurrentBalance = { amount: number; asOf: string };
+
 type MonthPage = {
   key: string;
   month: number;
   year: number;
-  summary: { totalIn: number; totalOut: number; count: number };
+  summary: MonthSummary;
+  currentBalance?: CurrentBalance;
   entries: StatementEntry[];
 };
 
@@ -197,7 +205,7 @@ export function ActivityScreen({ navigation, route }: TabScreenProps<"Activity">
     const params = new URLSearchParams({ month: String(month), year: String(year) });
     if (cat !== "all") params.set("category", cat);
     if (stat !== "all") params.set("status", stat);
-    return apiRequest<{ success: boolean; summary: { totalIn: number; totalOut: number; count: number }; entries: StatementEntry[]; accountCreatedAt: string | null }>(
+    return apiRequest<{ success: boolean; summary: MonthSummary; currentBalance?: CurrentBalance; entries: StatementEntry[]; accountCreatedAt: string | null }>(
       `/wallet/statement?${params.toString()}`
     );
   }, []);
@@ -213,7 +221,7 @@ export function ActivityScreen({ navigation, route }: TabScreenProps<"Activity">
       const result = await fetchMonth(startMonth, startYear, cat, stat);
       if (myRequest !== requestId.current) return;
       setAccountCreatedAt(result.accountCreatedAt);
-      setPages([{ key: `${startYear}-${startMonth}`, month: startMonth, year: startYear, summary: result.summary, entries: result.entries }]);
+      setPages([{ key: `${startYear}-${startMonth}`, month: startMonth, year: startYear, summary: result.summary, currentBalance: result.currentBalance, entries: result.entries }]);
       setCursor({ month: startMonth, year: startYear });
 
       const createdDate = result.accountCreatedAt ? new Date(result.accountCreatedAt) : null;
@@ -280,6 +288,7 @@ export function ActivityScreen({ navigation, route }: TabScreenProps<"Activity">
   const sections = pages.map((p) => ({
     title: `${MONTH_NAMES[p.month - 1]} ${p.year}`,
     summary: p.summary,
+    currentBalance: p.currentBalance,
     data: p.entries,
   }));
 
@@ -329,6 +338,16 @@ export function ActivityScreen({ navigation, route }: TabScreenProps<"Activity">
                   <Text style={[typography.cardTitle, { fontSize: 14, color: tokens.textPrimary }]}>{section.summary.count}</Text>
                 </View>
               </View>
+              {section.summary.openingBalance != null && section.summary.closingBalance != null ? (
+                <Text style={[typography.caption, { color: tokens.textSecondary, marginTop: 8 }]}>
+                  Opening balance {formatNaira(section.summary.openingBalance)} · Closing balance {formatNaira(section.summary.closingBalance)}
+                </Text>
+              ) : null}
+              {section.currentBalance ? (
+                <Text style={[typography.caption, { color: tokens.textSecondary, marginTop: 2 }]}>
+                  Balance now {formatNaira(section.currentBalance.amount)} (as of {new Date(section.currentBalance.asOf).toLocaleTimeString("en-NG", { hour: "numeric", minute: "2-digit", timeZone: "Africa/Lagos" })} WAT)
+                </Text>
+              ) : null}
             </View>
           )}
           renderSectionFooter={({ section }) =>

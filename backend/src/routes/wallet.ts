@@ -18,7 +18,7 @@ import {
 import { authMiddleware } from "../middleware/auth";
 import { transferLimiter, statementLimiter } from "../middleware/rateLimiter";
 import { paymentProvider } from "../lib/payments";
-import { fetchStatementEntries, getAccountCreatedAt, summarize, type StatementCategory, type StatementStatus } from "../lib/statementData";
+import { fetchStatementEntries, fetchPeriodBalances, getAccountCreatedAt, summarize, watMonthRange, type StatementCategory, type StatementStatus } from "../lib/statementData";
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
@@ -390,8 +390,8 @@ router.get("/statement", async (req, res) => {
   const category = (req.query.category as string) || "all";
   const status = (req.query.status as string) || "all";
 
-  const rangeStart = new Date(Date.UTC(year, month - 1, 1)).toISOString();
-  const rangeEnd = new Date(Date.UTC(year, month, 1)).toISOString();
+  // The month is a Nigerian calendar month (WAT), not a UTC one: see watMonthRange.
+  const { start: rangeStart, end: rangeEnd } = watMonthRange(year, month);
 
   try {
     const account = await getUserAccount(req.userId);
@@ -400,7 +400,7 @@ router.get("/statement", async (req, res) => {
       return;
     }
 
-    const [entries, accountCreatedAt] = await Promise.all([
+    const [entries, accountCreatedAt, balances] = await Promise.all([
       fetchStatementEntries({
         accountId: account.id,
         userId: req.userId,
@@ -410,13 +410,23 @@ router.get("/statement", async (req, res) => {
         status: status as StatementStatus | "all",
       }),
       getAccountCreatedAt(account.id),
+      fetchPeriodBalances({ accountId: account.id, startDate: rangeStart, endDate: rangeEnd }),
     ]);
+
+    const totals = summarize(entries);
+    // opening + money in - money out = closing, from the ledger. Only meaningful for the unfiltered month (a filter
+    // shows part of the movements), so it is null when a filter is on.
+    const unfiltered = category === "all" && status === "all";
+    const balancesReconcile = unfiltered ? balances.openingBalance + totals.totalIn - totals.totalOut === balances.closingBalance : null;
 
     res.json({
       success: true,
       month,
       year,
-      summary: summarize(entries),
+      period: { start: rangeStart, end: rangeEnd, timeZone: "Africa/Lagos" },
+      summary: { ...totals, openingBalance: balances.openingBalance, closingBalance: balances.closingBalance, balancesReconcile },
+      // The wallet's balance right now, shown apart from the period's opening/closing balances.
+      currentBalance: { amount: account.balance, asOf: new Date().toISOString() },
       entries,
       accountCreatedAt,
     });

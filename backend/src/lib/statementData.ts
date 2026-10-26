@@ -4,6 +4,26 @@ import { supabase } from "./supabase";
 // PDF/CSV generation — both must show identical data for the same range, so
 // the classification and fetch logic lives in exactly one place.
 
+// A statement month, and a statement's start/end dates, are Nigerian calendar days (WAT, UTC+1, no daylight saving).
+// A payment at 00:30 on the 1st belongs to the new month as the customer experiences it, although it is 23:30 UTC the
+// day before.
+export const WAT_OFFSET_MS = 60 * 60 * 1000;
+/** [start, end) of a calendar month in Nigerian time, as ISO instants. month is 1-12. */
+export function watMonthRange(year: number, month: number): { start: string; end: string } {
+  return {
+    start: new Date(Date.UTC(year, month - 1, 1) - WAT_OFFSET_MS).toISOString(),
+    end: new Date(Date.UTC(year, month, 1) - WAT_OFFSET_MS).toISOString(),
+  };
+}
+/** The instant a Nigerian calendar day (YYYY-MM-DD) begins. */
+export function watDayStart(day: string): string {
+  return new Date(new Date(`${day}T00:00:00Z`).getTime() - WAT_OFFSET_MS).toISOString();
+}
+/** The instant the day AFTER a Nigerian calendar day (YYYY-MM-DD) begins: the exclusive end of a date range. */
+export function watDayEndExclusive(day: string): string {
+  return new Date(new Date(`${day}T00:00:00Z`).getTime() + 24 * 60 * 60 * 1000 - WAT_OFFSET_MS).toISOString();
+}
+
 export type StatementCategory =
   | "transfers" | "group_savings" | "bills_utilities" | "airtime_data"
   | "deposits" | "withdrawals" | "interest" | "charges_fees" | "other";
@@ -18,6 +38,7 @@ export type StatementEntry = {
   category: StatementCategory;
   status: StatementStatus;
   amount: number;
+  /** Fee charged on this transaction. The fee is ALSO listed as its own line (category "charges_fees"); it is not added to totals twice. */
   feeAmount: number;
   balanceAfter: number | null;
   description: string;
@@ -120,6 +141,9 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
   const entries: StatementEntry[] = [];
   // Transactions that already have a line from the ledger. Their attempt row must not be listed a second time.
   const ledgerTransactionIds = new Set<string>();
+  // Fees are separate ledger lines (a "fee" transaction pointing at the payment it was charged on). Collected here so
+  // the payment's own line can show the fee it carried.
+  const feeByOriginalTransaction = new Map<string, number>();
 
   // ── Money that actually moved: sourced from the ledger. Always read (whatever the status filter), because the
   // attempt rows below must skip a payment the ledger already shows. A line's STATUS comes from the payment, not just
@@ -171,6 +195,10 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
       if (!isRefundLine) ledgerTransactionIds.add(row.transaction_id);
       const entryCategory = classifyCategory(transactionType);
 
+      if (transactionType === "fee" && !isRefundLine && row.entry_type === "debit") {
+        const original = (txMetadata as { originalTransactionId?: string } | null)?.originalTransactionId;
+        if (original) feeByOriginalTransaction.set(original, (feeByOriginalTransaction.get(original) ?? 0) + row.amount);
+      }
       if (category !== "all" && entryCategory !== category) continue;
       if (status !== "all" && status !== entryStatus) continue;
 
@@ -182,7 +210,7 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
         category: entryCategory,
         status: entryStatus,
         amount: row.amount,
-        feeAmount: row.fee_amount ?? 0,
+        feeAmount: 0,   // filled in below, once every fee line in the period is known
         balanceAfter: row.balance_after,
         description: describeEntry(row.description, transactionType, isCredit, txMetadata),
         counterparty: counterpartyFor(transactionType, isCredit, txMetadata),
@@ -237,8 +265,38 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
     }
   }
 
+  for (const e of entries) {
+    if (e.entryType === "debit" && e.category !== "charges_fees") e.feeAmount = feeByOriginalTransaction.get(e.transactionId) ?? 0;
+  }
+
   entries.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
   return entries;
+}
+
+export type PeriodBalances = { openingBalance: number; closingBalance: number };
+
+// Opening and closing balance of an account for [startDate, endDate), read from the ledger and nothing else:
+//  - opening = the balance after the last entry BEFORE the period (if the account has none, the balance the first entry
+//    in the period started from, else 0);
+//  - closing = the balance after the last entry IN the period (no entries: unchanged, so closing = opening).
+// Each ledger entry carries the balance before and after it under the account's lock, so these are the account's real
+// balances at those instants, independent of filters.
+export async function fetchPeriodBalances(params: { accountId: string; startDate: string; endDate: string }): Promise<PeriodBalances> {
+  const { accountId, startDate, endDate } = params;
+  const one = async (q: PromiseLike<{ data: unknown; error: { message: string } | null }>) => {
+    const { data, error } = await q;
+    if (error) throw new Error(`Statement read failed: ${error.message}`);
+    return data as { balance_before?: number; balance_after?: number } | null;
+  };
+  const prior = await one(supabase.from("ledger_entries").select("balance_after").eq("account_id", accountId).lt("created_at", startDate)
+    .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(1).maybeSingle());
+  const first = await one(supabase.from("ledger_entries").select("balance_before").eq("account_id", accountId).gte("created_at", startDate).lt("created_at", endDate)
+    .order("created_at", { ascending: true }).order("id", { ascending: true }).limit(1).maybeSingle());
+  const last = await one(supabase.from("ledger_entries").select("balance_after").eq("account_id", accountId).gte("created_at", startDate).lt("created_at", endDate)
+    .order("created_at", { ascending: false }).order("id", { ascending: false }).limit(1).maybeSingle());
+  const openingBalance = Number(prior?.balance_after ?? first?.balance_before ?? 0);
+  const closingBalance = Number(last?.balance_after ?? openingBalance);
+  return { openingBalance, closingBalance };
 }
 
 export function summarize(entries: StatementEntry[]) {

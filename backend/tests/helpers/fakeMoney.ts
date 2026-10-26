@@ -46,6 +46,7 @@ export function from(table: string) {
   let range: [number, number] | null = null;
   let payload: Row = {};
   const filters: Array<(r: Row) => boolean> = [];
+  const sorters: Array<{ c: string; asc: boolean }> = [];
   let head = false, wantRow = false, one: "single" | "maybe" | null = null, max = Infinity;
 
   const run = async () => {
@@ -67,7 +68,19 @@ export function from(table: string) {
       rows.push(row);
       return { data: wantRow ? row : null, error: null, count: null };
     }
-    let matched = rows.filter(r => filters.every(f => f(r))).slice(0, max);
+    let matched = rows.filter(r => filters.every(f => f(r)));
+    if (sorters.length) {
+      // like the database: order by the given columns (later ones break ties); a missing value sorts as equal
+      matched = matched.map((r, i) => ({ r, i })).sort((x, y) => {
+        for (const { c, asc } of sorters) {
+          const a = x.r[c], b = y.r[c];
+          if (a === undefined || b === undefined || a === b) continue;
+          return (a < b ? -1 : 1) * (asc ? 1 : -1);
+        }
+        return x.i - y.i;
+      }).map(o => o.r);
+    }
+    matched = matched.slice(0, max);
     if (range) matched = matched.slice(range[0], range[1] + 1);
     if (op === "select" && matched.length > limits.maxRows) matched = matched.slice(0, limits.maxRows);
     if (op === "update" && faults.failUpdate && faults.failUpdate.table === table) {
@@ -99,7 +112,7 @@ export function from(table: string) {
     not: (c: string, op: string, v: unknown) => { filters.push(r => (op === "is" ? (r[c] ?? null) !== v : op === "eq" ? r[c] !== v : true)); return b; },
     ilike: (c: string, pat: string) => { const re = new RegExp("^" + pat.replace(/[.*+?^${}()|[]\]/g, "\    contains: (c: string").replace(/%/g, ".*") + "$", "i"); filters.push(r => typeof r[c] === "string" && re.test(r[c])); return b; },
     contains: (c: string, p: Record<string, unknown>) => { filters.push(r => contains(r[c], p)); return b; },
-    order: () => b,
+    order: (c: string, o?: { ascending?: boolean }) => { sorters.push({ c, asc: o?.ascending !== false }); return b; },
     limit: (n: number) => { max = n; return b; },
     maybeSingle: () => { one = "maybe"; return run(); },
     single: () => { one = "single"; return run(); },

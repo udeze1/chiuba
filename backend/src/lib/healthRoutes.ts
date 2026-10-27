@@ -15,10 +15,16 @@ export type HealthDeps = {
   version: () => string;
   logError: (message: string, context: Record<string, unknown>) => void;
   timeoutMs?: number;
+  /** True once the process has begun shutting down: /health then answers 503 "draining" so a load balancer or monitor stops sending traffic. /health/live stays 200. */
+  isDraining?: () => boolean;
 };
 
 export function registerHealthRoutes(app: Express, deps: HealthDeps): void {
   app.get("/health", async (_req, res) => {
+    if (deps.isDraining?.()) {
+      res.status(503).json({ status: "draining", service: "chiuba-backend", timestamp: new Date().toISOString() });
+      return;
+    }
     const probe = await probeDatabase(deps.dbCheck, deps.timeoutMs);
     if (probe.ok) {
       const provider = deps.provider();

@@ -15,6 +15,9 @@ jobs:
       - name: Backend typecheck
         working-directory: backend
         run: npm ci && npx tsc --noEmit -p .
+      - name: No floating promises (an unhandled rejection ends the process)
+        working-directory: backend
+        run: npm run check:floating
       - name: Environment-isolation tests (no database needed)
         working-directory: backend
         run: npx vitest run tests/devEdition/environment-isolation.test.ts

@@ -20,10 +20,10 @@ beforeEach(() => { vi.spyOn(console, "error").mockImplementation(() => undefined
 
 const SECRET_DB_TEXT = "password authentication failed for user \"postgres\" at db.example.internal:5432";
 
-function healthApp(dbCheck: () => PromiseLike<{ error: { message: string } | null }>, timeoutMs = 150) {
+function healthApp(dbCheck: () => PromiseLike<{ error: { message: string } | null }>, timeoutMs = 150, isDraining?: () => boolean) {
   const app = express();
   const logged: Array<{ message: string; context: Record<string, unknown> }> = [];
-  registerHealthRoutes(app, { dbCheck, provider: () => ({ name: "vfd", mock: true }), version: () => "abc123", logError: (message, context) => logged.push({ message, context }), timeoutMs });
+  registerHealthRoutes(app, { dbCheck, provider: () => ({ name: "vfd", mock: true }), version: () => "abc123", logError: (message, context) => logged.push({ message, context }), timeoutMs, isDraining });
   return { app, logged };
 }
 
@@ -72,6 +72,32 @@ describe("GET /health and /health/live over HTTP", () => {
     expect(await res.json()).toMatchObject({ status: "alive" });
     expect(dbCheck).not.toHaveBeenCalled();
     expect((await fetch(`${base}/health`)).status).toBe(503);    // while readiness correctly reports the outage
+  });
+});
+
+describe("GET /health while the process is draining (shutdown has begun)", () => {
+  it("answers 503 \"draining\" WITHOUT touching the database, so the load balancer / monitor stops routing here", async () => {
+    const dbCheck = vi.fn(async () => ({ error: null }));
+    const { app } = healthApp(dbCheck, 150, () => true);
+    const res = await fetch(`${await listen(app)}/health`);
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ status: "draining", service: "chiuba-backend" });
+    expect(dbCheck).not.toHaveBeenCalled();
+  });
+
+  it("/health/live stays 200 while draining (the host must not kill a process that is finishing work early)", async () => {
+    const { app } = healthApp(async () => ({ error: null }), 150, () => true);
+    const res = await fetch(`${await listen(app)}/health/live`);
+    expect(res.status).toBe(200);
+  });
+
+  it("flips from 200 to 503 the moment draining starts", async () => {
+    let draining = false;
+    const { app } = healthApp(async () => ({ error: null }), 150, () => draining);
+    const base = await listen(app);
+    expect((await fetch(`${base}/health`)).status).toBe(200);
+    draining = true;
+    expect((await fetch(`${base}/health`)).status).toBe(503);
   });
 });
 

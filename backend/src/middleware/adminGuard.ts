@@ -20,6 +20,8 @@ export function installAdminGuards(app: Express): void {
   app.use(ADMIN_GUARDED_PATHS, authMiddleware, requireAdmin, adminLimiter);
   app.use(MANAGE_SYSTEM_PATHS, (req: Request, res: Response, next: NextFunction) => {
     if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return next();
-    void requireManageSystem(req, res, next);
+    // Express 5 does not wait for a promise returned from a plain middleware, so a rejection here must be sent to the error handler
+    // explicitly: dropped with `void` it became an unhandled rejection, which ends the whole process and leaves this request hanging.
+    requireManageSystem(req, res, next).catch(next);
   });
 }

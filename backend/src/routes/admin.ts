@@ -37,6 +37,7 @@ import {
 } from "../lib/ai/aiFindings";
 import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
 import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
+import { runInBackground } from "../lib/backgroundTask";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -1060,7 +1061,9 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     // types recordOutcome's own OperationType union actually covers (a
     // reversed fee/reward/refund/etc. isn't a modeled operation type here).
     if (OPERATION_TYPES_FOR_OUTCOMES.has(tx.transaction_type)) {
-      recordOutcome({
+      // Not awaited (as before): the reversal has already happened and the outcome record must never delay or fail it. Tracked, so a
+      // failure is logged and a shutdown waits for it.
+      runInBackground("admin-reversal-outcome", () => recordOutcome({
         transactionId:  txId,
         eventId:        reversedEvent.id,
         operationType:  tx.transaction_type as OperationType,
@@ -1071,7 +1074,7 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
         frictionType:   "reversal",
         resolvedBy:     req.userId,
         metadata:       { reason, adminReversal: true },
-      });
+      }), { context: { transactionId: txId } });
     }
 
     await logAdminAction({

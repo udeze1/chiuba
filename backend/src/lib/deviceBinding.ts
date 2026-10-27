@@ -1,6 +1,7 @@
 import crypto from "crypto";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { runInBackground } from "./backgroundTask";
 import { geoLocationProvider } from "./geoLocation";
 import { decodeSupabaseSessionId } from "./deviceTracking";
 
@@ -354,8 +355,8 @@ export async function consumeChallengeNonce(challenge: string, userId: string | 
   // Opportunistic pruning: rows older than the challenge lifetime can never
   // matter again (the challenge's own HMAC-authenticated expiry rejects it).
   if (Math.random() < 0.02) {
-    void supabase.from("device_request_nonces").delete().lt("expires_at", new Date(now - 3_600_000).toISOString())
-      .then(({ error: pruneError }) => { if (pruneError) console.error("[DEVICE_BINDING] nonce prune failed:", pruneError.message); });
+    runInBackground("device-nonce-prune", () => supabase.from("device_request_nonces").delete().lt("expires_at", new Date(now - 3_600_000).toISOString())
+      .then(({ error: pruneError }) => { if (pruneError) console.error("[DEVICE_BINDING] nonce prune failed:", pruneError.message); }));
   }
 
   if (!error) return "consumed";

@@ -9,7 +9,11 @@
     "start": "node dist/index.js",
     "test": "vitest run",
     "test:isolated": "vitest run",
-    "test:live": "vitest run --config vitest.live.config.ts"
+    "test:live": "vitest run --config vitest.live.config.ts",
+    "check:floating": "node scripts/check-floating-promises.js"
+  },
+  "engines": {
+    "node": ">=20"
   },
   "keywords": [],
   "author": "",

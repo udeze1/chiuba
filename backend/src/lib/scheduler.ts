@@ -650,7 +650,16 @@ export async function waitForRunningJobs(timeoutMs: number, pollMs = 100): Promi
   return { drained: runningJobs.size === 0, pending: [...runningJobs.values()] };
 }
 
+// Set when the process begins shutting down: from then on no job may START (a cron tick that fires during the drain, or a
+// manual trigger, is skipped). Jobs already running are left to finish (waitForRunningJobs).
+let schedulerStopped = false;
+export function isSchedulerStopped(): boolean { return schedulerStopped; }
+
 async function executeJob(job: JobDef): Promise<ExecOutcome> {
+  if (schedulerStopped) {
+    console.warn(`[SCHEDULER] ${job.name} — not started: the process is shutting down`);
+    return { skipped: true };
+  }
   const token = Symbol(job.name);
   runningJobs.set(token, job.name);
   try { return await executeJobUntracked(job); }
@@ -740,7 +749,16 @@ async function cleanupAbandonedRuns(): Promise<void> {
 
 const activeTasks: ReturnType<typeof cron.schedule>[] = [];
 
+/** Stop every cron task and refuse to start any further job. Idempotent. Called by the shared shutdown (lib/lifecycle.ts). */
+export function stopScheduler(): void {
+  if (!schedulerStopped) console.log("[SCHEDULER] Shutting down — stopping all cron tasks.");
+  schedulerStopped = true;
+  activeTasks.forEach(t => t.stop());
+  activeTasks.length = 0;
+}
+
 export function startScheduler(): void {
+  schedulerStopped = false;
   cleanupAbandonedRuns().catch(err =>
     console.warn("[SCHEDULER] Startup cleanup error:", (err as Error).message)
   );
@@ -759,13 +777,8 @@ export function startScheduler(): void {
     console.log(`[SCHEDULER] Registered: ${job.name} | ${job.schedule} ${job.timezone}`);
   }
 
-  const shutdown = () => {
-    console.log("[SCHEDULER] Shutting down — stopping all cron tasks.");
-    activeTasks.forEach(t => t.stop());
-    activeTasks.length = 0;
-  };
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT",  shutdown);
+  // No signal handlers here: the one shutdown path (lib/lifecycle.ts) calls stopScheduler(), so a signal and an
+  // unhandled-rejection exit stop the scheduler the same way, and there is a single place that decides when to exit.
 
   console.log(`[SCHEDULER] Active. ${JOBS.length} jobs scheduled. Instance: ${INSTANCE_ID}`);
 }
@@ -789,6 +802,9 @@ export async function triggerJobNow(jobName: string): Promise<{
     };
   }
 
+  if (schedulerStopped) {
+    return { triggered: false, skipped: true, message: `${jobName} was not started: the process is shutting down.` };
+  }
   const outcome = await executeJob(job);
   if (outcome.skipped) {
     return {

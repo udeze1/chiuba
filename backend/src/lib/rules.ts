@@ -13,6 +13,7 @@ import {
   EMERGENCY_FUND_DEBT_CONFIG,
 } from "../config/groupSavingsConfig";
 import { getOutstandingDebtSummary } from "./emergencyFundDebt";
+import { runInBackground } from "./backgroundTask";
 import { getNewDeviceRestriction, getExternalOutflowSince, NEW_DEVICE_OUTFLOW_CAP, NEW_DEVICE_WINDOW_HOURS } from "./deviceBinding";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
@@ -1062,7 +1063,7 @@ function logBlock(
 ): void {
   console.warn(`[RULES] BLOCKED user=${userId} action=${action} severity=${severity}${note ? ` | ${note}` : ""}`);
 
-  supabase.from("rule_execution_log").insert({
+  runInBackground("rule-execution-log", () => supabase.from("rule_execution_log").insert({
     rule_id:        ruleId,
     user_id:        userId,
     event_id:       eventId ?? null,
@@ -1073,5 +1074,5 @@ function logBlock(
     executed_at:    new Date().toISOString(),
   }).then(({ error }) => {
     if (error) console.error("[RULES] Failed to write execution log:", error.message);
-  });
+  }));
 }

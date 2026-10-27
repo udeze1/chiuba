@@ -80,11 +80,14 @@ import { recordCrash, recordStartup } from "./lib/crashReporting";
 import { buildInfo } from "./lib/buildInfo";
 import {
   startScheduler,
+  stopScheduler,
   triggerJobNow,
   getSchedulerRuns,
   getSchedulerStatus,
   waitForRunningJobs,
 } from "./lib/scheduler";
+import { createLifecycle } from "./lib/lifecycle";
+import { setCriticalFailureReporter, waitForBackgroundTasks } from "./lib/backgroundTask";
 import {
   getCurrentMetrics,
   getMetricsHistory,
@@ -217,6 +220,26 @@ app.use("/auth", authLimiter);
 // routes). Defined in middleware/adminGuard.ts so tests use the same wiring.
 installAdminGuards(app);
 
+// ── Shutdown / crash policy (one place: lib/lifecycle.ts) ──────────────────────
+// SIGTERM/SIGINT drain then exit 0; an unhandled rejection drains (10 s) then exits 1; an uncaught exception exits 1 at once.
+// `server` is created further down; the closures only run at shutdown, long after it exists.
+const lifecycle = createLifecycle({
+  closeServer:            (done) => server.close(() => done()),
+  stopScheduler,
+  waitForJobs:            waitForRunningJobs,
+  waitForBackgroundTasks,
+  recordCrash,
+  log:                    logger,
+  exit:                   (code) => process.exit(code),
+});
+// A critical background task that fails is also written to the system-event table, not only the log.
+setCriticalFailureReporter((task, message) => ingestSystemEvent({
+  event_type: "background_task_failed", source_layer: 19, entity_type: "background_task", severity: "high",
+  metadata: { task, message },
+}));
+// While draining, tell keep-alive clients to close the connection so they do not hold the shutdown open.
+app.use((_req, res, next) => { if (lifecycle.isDraining()) res.setHeader("Connection", "close"); next(); });
+
 // ── Health check (public — no auth) ───────────────────────────────────────────
 // /health = readiness (database answered, within a bound; never returns the database's error text). /health/live = liveness (no
 // database). Point the uptime monitor at /health and the host's restart check at /health/live. See lib/healthRoutes.ts.
@@ -225,6 +248,7 @@ registerHealthRoutes(app, {
   provider: () => ({ name: paymentProvider.name, mock: paymentProvider.isMockMode() }),
   version:  () => buildInfo().gitSha,
   logError: (message, context) => logger.error(message, context),
+  isDraining: () => lifecycle.isDraining(),   // 503 "draining" once shutdown has begun, so the load balancer / monitor stops routing here
 });
 
 // ── Event processing endpoints (internal / admin use only) ───────────────────
@@ -1443,42 +1467,8 @@ const server = app.listen(PORT, () => {
 
 configureServerTimeouts(server); // keep-alive longer than a load balancer's idle timeout (avoids sporadic 502s)
 
-// ── Layer 19: Graceful shutdown ────────────────────────────────────────────────
-// On SIGTERM / SIGINT: stop accepting new requests, let in-flight ones finish,
-// then exit cleanly. Prevents mid-transaction kills during deploys.
-function shutdown(signal: string): void {
-  logger.info(`Received ${signal} — shutting down gracefully`);
-  server.close(() => {
-    // Let jobs that are mid-run finish (bounded, inside the 15 s hard limit below) before the process exits.
-    waitForRunningJobs(10_000).then(({ drained, pending }) => {
-      if (!drained) logger.warn("Exiting with scheduled jobs still running", { pending });
-      logger.info("HTTP server closed. Exiting.");
-      process.exit(0);
-    });
-  });
-
-  // Force exit after 15s if connections don't drain
-  setTimeout(() => {
-    logger.warn("Graceful shutdown timeout — forcing exit");
-    process.exit(1);
-  }, 15_000);
-}
-
-process.on("SIGTERM", () => shutdown("SIGTERM"));
-process.on("SIGINT",  () => shutdown("SIGINT"));
-
-// Catch unhandled promise rejections — log and exit so the process restarts clean
-process.on("unhandledRejection", (reason) => {
-  logger.error("Unhandled promise rejection", {
-    reason: reason instanceof Error ? reason.message : String(reason),
-    stack:  reason instanceof Error ? reason.stack  : undefined,
-  });
-  void recordCrash("unhandled_rejection", reason).finally(() => process.exit(1));
-});
-
-process.on("uncaughtException", (err) => {
-  logger.error("Uncaught exception", { message: err.message, stack: err.stack });
-  void recordCrash("uncaught_exception", err).finally(() => process.exit(1));
-});
+// ── Layer 19: process signals and crash handlers ───────────────────────────────
+// Registered once, here; every path (SIGTERM, SIGINT, unhandled rejection, uncaught exception) is handled by lib/lifecycle.ts.
+lifecycle.install(process);
 
 export default app;

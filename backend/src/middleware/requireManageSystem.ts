@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from "express";
 import { hasPermission, logAdminAction } from "../lib/security";
+import { runInBackground } from "../lib/backgroundTask";
 
 // Gate for mutating operational endpoints (run a job, trigger the scheduler,
 // run reconciliation, resolve a mismatch, snapshot treasury, run analytics).
@@ -17,10 +18,11 @@ export async function requireManageSystem(req: Request, res: Response, next: Nex
     return;
   }
   res.on("finish", () => {
-    void logAdminAction({
+    // Runs after the response is sent, so it cannot be awaited by the request. Critical: the admin audit trail must not fail quietly.
+    runInBackground("admin-action-log", () => logAdminAction({
       actorId: req.userId, actionType: "system_operation", targetEntityType: "system",
       metadata: { method: req.method, path, status: res.statusCode },
-    });
+    }), { critical: true });
   });
   next();
 }

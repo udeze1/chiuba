@@ -753,7 +753,11 @@ const activeTasks: ReturnType<typeof cron.schedule>[] = [];
 export function stopScheduler(): void {
   if (!schedulerStopped) console.log("[SCHEDULER] Shutting down — stopping all cron tasks.");
   schedulerStopped = true;
-  activeTasks.forEach(t => t.stop());
+  for (const t of activeTasks) {
+    // node-cron's stop() may return a promise; a failure to stop one task must not stop the others or become an unhandled rejection.
+    try { Promise.resolve(t.stop()).catch(err => console.error("[SCHEDULER] could not stop a cron task:", (err as Error).message)); }
+    catch (err) { console.error("[SCHEDULER] could not stop a cron task:", (err as Error).message); }
+  }
   activeTasks.length = 0;
 }
 

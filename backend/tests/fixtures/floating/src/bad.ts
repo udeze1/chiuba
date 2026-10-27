@@ -8,4 +8,8 @@ export function dropped(): void {
   void work();                    // 2: `void` hides it from the reader but not from the process
   asThenable();                   // 3: a thenable statement
   work().then(() => undefined);   // 4: .then without a rejection handler
+  [1].forEach(() => work());      // 5: a promise returned into a callback nothing awaits
+  setTimeout(() => void work(), 1);   // 6: void as an arrow body
+  Math.random() > 2 && work();    // 7: short-circuit statement
+  work().catch(() => undefined).then(() => work());   // 8: a .then after .catch can reject again
 }

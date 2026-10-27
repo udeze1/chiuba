@@ -67,6 +67,24 @@ describe("stopping the scheduler", () => {
     expect(runs().some(x => x.job_name === JOB && x.status !== "running")).toBe(true);
   });
 
+  it("a cron task whose stop() throws or rejects does not stop the others and is not an unhandled rejection", async () => {
+    const unhandled: unknown[] = []; const h = (r: unknown) => { unhandled.push(r); }; process.on("unhandledRejection", h);
+    // plain functions, not vi.fn: vitest attaches its own handler to a promise a mock returns, which would hide an unhandled rejection
+    const stopCalls: number[] = []; let n = 0;
+    vi.spyOn(cron, "schedule").mockImplementation((() => {
+      const i = n++; stopCalls[i] = 0;
+      const stop = () => { stopCalls[i]++; if (i === 0) throw new Error("sync stop failure"); if (i === 1) return Promise.reject(new Error("async stop failure")); return undefined; };
+      return { stop } as any;
+    }) as any);
+    startScheduler();
+    expect(() => stopScheduler()).not.toThrow();
+    await new Promise(r => setTimeout(r, 50));
+    expect(stopCalls.length).toBeGreaterThan(5);
+    expect(stopCalls.every(c => c === 1)).toBe(true);                   // every task was stopped exactly once, including after the two that failed
+    expect(unhandled).toEqual([]);
+    process.off("unhandledRejection", h);
+  });
+
   it("the scheduler registers NO process signal handlers of its own any more", () => {
     const sigterm = process.listenerCount("SIGTERM"), sigint = process.listenerCount("SIGINT");
     startScheduler();

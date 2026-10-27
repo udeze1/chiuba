@@ -40,6 +40,27 @@ export type Lifecycle = {
   install: (proc: Pick<NodeJS.Process, "on">) => void;
 };
 
+/**
+ * server.close() stops new connections and closes the IDLE ones, but a connection whose request was still in flight when it was called
+ * becomes idle only afterwards and then stays open for the whole keep-alive timeout (65 s here), so the close callback would not fire
+ * inside the 10 s drain limit even though every request had finished. Closing idle connections repeatedly until the server is closed
+ * removes that wait. Never throws; calls done exactly once.
+ */
+export function closeHttpServer(
+  server: { close: (cb?: (err?: Error) => void) => unknown; closeIdleConnections?: () => void },
+  done: () => void,
+  pollMs = 100,
+): void {
+  let finished = false;
+  let timer: ReturnType<typeof setInterval> | undefined;
+  const finish = (): void => { if (finished) return; finished = true; if (timer) clearInterval(timer); done(); };
+  const sweep = (): void => { try { server.closeIdleConnections?.(); } catch { /* best effort */ } };
+  try { server.close(() => finish()); } catch { finish(); return; }
+  sweep();
+  timer = setInterval(sweep, pollMs);
+  timer.unref?.();
+}
+
 export function createLifecycle(deps: LifecycleDeps): Lifecycle {
   const drainLimit = deps.drainLimitMs ?? DRAIN_LIMIT_MS;
   const hardExit = deps.hardExitMs ?? HARD_EXIT_MS;
@@ -82,26 +103,36 @@ export function createLifecycle(deps: LifecycleDeps): Lifecycle {
     try { deps.stopScheduler(); } catch (e) { deps.log.error("Could not stop the scheduler", { message: (e as Error).message }); }
 
 
+    const deadline = Date.now() + drainLimit;
     let serverDone = false;
     const serverClosed = new Promise<void>(resolve => { try { deps.closeServer(() => { serverDone = true; resolve(); }); } catch { serverDone = true; resolve(); } });
     const jobs = deps.waitForJobs(drainLimit).catch((): Drained => ({ drained: false, pending: ["(job wait failed)"] }));
-    const tasks = deps.waitForBackgroundTasks(drainLimit).catch((): Drained => ({ drained: false, pending: ["(task wait failed)"] }));
     const limit = new Promise<"limit">(resolve => { const t = setTimeout(() => resolve("limit"), drainLimit); t.unref?.(); });
 
-    const settled = await Promise.race([Promise.all([serverClosed, jobs, tasks]).then(r => ({ r })), limit]);
+    // Order matters. Background tasks are waited for LAST, after the last in-flight request has finished and no job can start: that
+    // request's after-response work (an audit write) is only started then, and a wait that began earlier would already have seen "nothing running".
+    const drainAll = (async () => {
+      const [, j] = await Promise.all([serverClosed, jobs]);
+      const t = await deps.waitForBackgroundTasks(Math.max(0, deadline - Date.now())).catch((): Drained => ({ drained: false, pending: ["(task wait failed)"] }));
+      return { j, t };
+    })();
+    drainAll.catch(() => undefined);
+
+    const settled = await Promise.race([drainAll, limit]);
     let pending: string[] = [];
     let limitHit = false;
     if (settled === "limit") {
       limitHit = true;
-      // The job and task waits were given the same limit, so they finish within a poll of it: a short grace lets us NAME what was still running.
-      const grace = (p: Promise<Drained>): Promise<Drained> => Promise.race([p, new Promise<Drained>(r => { const t = setTimeout(() => r({ drained: false, pending: ["(still running)"] }), 300); t.unref?.(); })]);
-      const [j, t] = await Promise.all([grace(jobs), grace(tasks)]);
+      // A zero-length wait returns at once with whatever is still running, so the log can NAME it.
+      const [j, t] = await Promise.all([
+        deps.waitForJobs(0).catch((): Drained => ({ drained: false, pending: ["(unknown)"] })),
+        deps.waitForBackgroundTasks(0).catch((): Drained => ({ drained: false, pending: ["(unknown)"] })),
+      ]);
       if (!serverDone) pending.push("http connections still open");
       pending.push(...j.pending, ...t.pending);
     } else {
-      const [, j, t] = settled.r;
-      pending = [...j.pending, ...t.pending];
-      limitHit = !j.drained || !t.drained;
+      pending = [...settled.j.pending, ...settled.t.pending];
+      limitHit = !settled.j.drained || !settled.t.drained;
     }
 
     await crashRecorded;

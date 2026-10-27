@@ -3,7 +3,10 @@ import { describe, it, expect, vi } from "vitest";
 // The one shutdown path (src/lib/lifecycle.ts): signals, unhandled rejections and uncaught exceptions. Pure logic with fakes for the
 // server, scheduler, jobs and exit; short limits stand in for the real 10 s / 15 s. No server, no database, no network.
 
-import { createLifecycle, DRAIN_LIMIT_MS, HARD_EXIT_MS, type LifecycleDeps } from "../../src/lib/lifecycle";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import { createLifecycle, closeHttpServer, DRAIN_LIMIT_MS, HARD_EXIT_MS, type LifecycleDeps } from "../../src/lib/lifecycle";
+import { runInBackground, waitForBackgroundTasks } from "../../src/lib/backgroundTask";
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -188,5 +191,44 @@ describe("installation", () => {
     hb.SIGTERM();
     await sleep(120);
     expect(b.exits).toEqual([0]);
+  });
+});
+
+describe("races found in review", () => {
+  it("a background task started by the LAST in-flight request (e.g. its after-response audit write) is still waited for", async () => {
+    let auditDone = false;
+    const h = harness({
+      // the last request finishes at ~50 ms, and its response handler starts a tracked task, AFTER the first task wait already saw nothing running
+      closeServer: (done) => { setTimeout(() => { runInBackground("audit-after-response", async () => { await sleep(80); auditDone = true; }); done(); }, 50); },
+      waitForBackgroundTasks,
+      drainLimitMs: 1000, hardExitMs: 3000,
+    });
+    await h.lc.beginShutdown("SIGTERM", 0);
+    expect(auditDone).toBe(true);
+    expect(h.exits).toEqual([0]);
+  });
+});
+
+describe("closeHttpServer", () => {
+  it("completes promptly when a request that was IN FLIGHT at shutdown leaves an idle keep-alive connection (plain server.close() waits for the 65 s keep-alive timeout)", async () => {
+    const server = http.createServer((_req, res) => { setTimeout(() => res.end("done"), 250); });
+    server.keepAliveTimeout = 65_000;
+    await new Promise<void>(r => server.listen(0, "127.0.0.1", () => r()));
+    const agent = new http.Agent({ keepAlive: true });
+    const port = (server.address() as AddressInfo).port;
+    const responded = new Promise<void>(resolve => { http.get({ host: "127.0.0.1", port, agent }, res => { res.resume(); res.on("end", () => resolve()); }); });
+    await sleep(80);                                           // the request is in flight
+    const started = Date.now();
+    const closed = new Promise<void>(resolve => closeHttpServer(server, () => resolve(), 25));
+    await responded;
+    await Promise.race([closed, sleep(3000).then(() => { throw new Error("server never closed: held open by an idle keep-alive connection"); })]);
+    expect(Date.now() - started).toBeLessThan(2000);
+    agent.destroy();
+  });
+
+  it("calls back once even if the server is not running, and never throws", async () => {
+    const server = http.createServer();
+    const calls = await new Promise<number>(resolve => { let n = 0; closeHttpServer(server, () => { n++; setTimeout(() => resolve(n), 80); }, 20); });
+    expect(calls).toBe(1);
   });
 });

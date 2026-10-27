@@ -86,7 +86,7 @@ import {
   getSchedulerStatus,
   waitForRunningJobs,
 } from "./lib/scheduler";
-import { createLifecycle } from "./lib/lifecycle";
+import { createLifecycle, closeHttpServer } from "./lib/lifecycle";
 import { setCriticalFailureReporter, waitForBackgroundTasks } from "./lib/backgroundTask";
 import {
   getCurrentMetrics,
@@ -224,7 +224,7 @@ installAdminGuards(app);
 // SIGTERM/SIGINT drain then exit 0; an unhandled rejection drains (10 s) then exits 1; an uncaught exception exits 1 at once.
 // `server` is created further down; the closures only run at shutdown, long after it exists.
 const lifecycle = createLifecycle({
-  closeServer:            (done) => server.close(() => done()),
+  closeServer:            (done) => closeHttpServer(server, done),
   stopScheduler,
   waitForJobs:            waitForRunningJobs,
   waitForBackgroundTasks,

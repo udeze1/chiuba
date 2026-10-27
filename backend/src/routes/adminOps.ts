@@ -441,8 +441,10 @@ async function decideApproval(req: import("express").Request, res: import("expre
     fail(res, err, "Failed to record decision");
   }
 }
-router.post("/approvals/:requestId/approve", (req, res) => void decideApproval(req, res, "approve"));
-router.post("/approvals/:requestId/reject", (req, res) => void decideApproval(req, res, "reject"));
+// decideApproval handles its own failures, but a promise dropped with `void` would end the process if anything outside its try ever threw:
+// pass any rejection to the error handler instead.
+router.post("/approvals/:requestId/approve", (req, res, next) => { decideApproval(req, res, "approve").catch(next); });
+router.post("/approvals/:requestId/reject", (req, res, next) => { decideApproval(req, res, "reject").catch(next); });
 
 // ── Provider & infrastructure ───────────────────────────────────────────────
 

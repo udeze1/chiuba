@@ -57,6 +57,9 @@ export type CapturedRankingMember = {
   member_id: string; user_id: string; made: number | null; missed: number | null; joined_at: string | null;
   trust_row_present: boolean; trust_score: number | null; trust_computed_at: string | null;
   behavior_row_present: boolean; behavior_score: number | null; behavior_computed_at: string | null; migration_paid_claim: boolean;
+  /** Added by migration 20261105110000; absent in snapshots taken before it. Reported only for a Trust record carrying the engine's evidence block (a column default is not a measurement); otherwise null = unknown. */
+  trust_evidence_recorded?: boolean | null; trust_confidence_band?: string | null; trust_confidence_score?: number | string | null; trust_window_start?: string | null; trust_window_end?: string | null; trust_model_version?: number | null; trust_cold_start?: boolean | null;
+  behavior_window_start?: string | null; behavior_window_end?: string | null;
   /** Stage 3B Task 3 (only present when TRUST_THREE_STATE_ENFORCEMENT was on at decision time): the three-state result of this member's stored Trust row. */
   trust_state?: "measured_favourable" | "measured_unfavourable" | "insufficient"; trust_band_decision?: Band | null; trust_reasons?: string[];
 };
@@ -171,6 +174,8 @@ export type CreateInputs = {
   trust_row_present: boolean; trust_score_used: number | null; trust_band: string;
   /** Stage 3B Task 3, only when the three-state treatment applied: 'insufficient' means no band and no decision-grade score (trust_score_used is null, trust_band is "none"). */
   trust_three_state?: boolean; trust_state?: "measured_favourable" | "measured_unfavourable" | "insufficient"; trust_reasons?: string[]; trust_score_audit_only?: number | null; min_score_group_create: number; bands_allowed_to_create: string[];
+  /** Added with the component block: confidence and observation window of the stored Trust record, ONLY when it carries the engine's evidence block (otherwise absent = unknown). */
+  trust_evidence_recorded?: boolean; trust_confidence_band?: string | null; trust_confidence_score?: number | string | null; trust_window_start?: string | null; trust_window_end?: string | null; trust_cold_start?: boolean | null;
   outstanding_ef_debt: EfDebt; requested_contribution: number; band_ceiling: number | null; groups_led_now: number; max_groups_led: number; active_memberships: number; max_active_groups: number;
 };
 export type EligibilityInputs = LeadershipInputs | JoinInputs | CreateInputs;
@@ -185,16 +190,19 @@ export async function captureJoinInputs(userId: string): Promise<JoinInputs> {
 }
 export async function captureCreateInputs(userId: string, requestedContribution: number): Promise<CreateInputs> {
   const [{ data: te }, debt, led, active] = await Promise.all([
-    supabase.from("trust_engine").select("chiuba_trust_score, inputs_snapshot").eq("user_id", userId).maybeSingle(),
+    supabase.from("trust_engine").select("chiuba_trust_score, inputs_snapshot, confidence_band, confidence_score, window_start, window_end, is_cold_start").eq("user_id", userId).maybeSingle(),
     getOutstandingDebtSummary(userId), countGroupsLed(userId), countActiveMemberships(userId),
   ]);
+  // confidence / window are reported only for a row the engine really computed (its evidence block is present); a column default is not a measurement
+  const ev = !!(te as { inputs_snapshot?: { evidence?: unknown } } | null)?.inputs_snapshot?.evidence;
+  const tdetail = te && ev ? { trust_evidence_recorded: true, trust_confidence_band: (te as any).confidence_band ?? null, trust_confidence_score: (te as any).confidence_score ?? null, trust_window_start: (te as any).window_start ?? null, trust_window_end: (te as any).window_end ?? null, trust_cold_start: (te as any).is_cold_start ?? null } : { trust_evidence_recorded: false };
   if (isTrustThreeStateEnforced()) {
     const ts = trustStateFromStored(te as never); const insufficient = ts.state === "insufficient";
     return {
       trust_row_present: !!te, trust_score_used: insufficient ? null : ts.auditScoreNotForDecisions, trust_band: insufficient ? "none" : (ts.band as string), min_score_group_create: MIN_SCORE_GROUP_CREATE, bands_allowed_to_create: [...BANDS_ALLOWED_TO_CREATE_GROUP],
       outstanding_ef_debt: debt, requested_contribution: requestedContribution, band_ceiling: insufficient ? null : ((GROUP_CONTRIBUTION_LIMITS as Record<string, number>)[ts.band as string] ?? null),
       groups_led_now: led, max_groups_led: GROUP_LIMITS.MAX_GROUPS_LED_BY_USER, active_memberships: active, max_active_groups: GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER,
-      trust_three_state: true, trust_state: ts.state, trust_reasons: ts.reasons, trust_score_audit_only: ts.auditScoreNotForDecisions,
+      trust_three_state: true, trust_state: ts.state, trust_reasons: ts.reasons, trust_score_audit_only: ts.auditScoreNotForDecisions, ...tdetail,
     };
   }
   const score = Number((te?.chiuba_trust_score as number | string | null | undefined) ?? 0);     // rules.ts getUserTrustScore: a missing row reads as 0
@@ -202,7 +210,7 @@ export async function captureCreateInputs(userId: string, requestedContribution:
   return {
     trust_row_present: !!te, trust_score_used: score, trust_band: band, min_score_group_create: MIN_SCORE_GROUP_CREATE, bands_allowed_to_create: [...BANDS_ALLOWED_TO_CREATE_GROUP],
     outstanding_ef_debt: debt, requested_contribution: requestedContribution, band_ceiling: (GROUP_CONTRIBUTION_LIMITS as Record<string, number>)[band] ?? null,
-    groups_led_now: led, max_groups_led: GROUP_LIMITS.MAX_GROUPS_LED_BY_USER, active_memberships: active, max_active_groups: GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER,
+    groups_led_now: led, max_groups_led: GROUP_LIMITS.MAX_GROUPS_LED_BY_USER, active_memberships: active, max_active_groups: GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER, ...tdetail,
   };
 }
 
@@ -259,7 +267,7 @@ export async function recordEligibilityDecision(p: {
     decision_key: `${category}:${p.decisionType}:${p.groupId ?? "none"}:${p.userId}:${p.requestKey}:${digest16({ inputs: p.inputs, live: p.live })}`, category, decision_type: p.decisionType,
     subject_user_id: p.userId, group_id: p.groupId ?? null, decided_at: decidedAt, outcome: p.live.allowed ? "eligible" : "ineligible",
     outcome_detail: { action: p.action, live_decision: p.live, reproduced_from_inputs: reproduced, consistent, out_of_scope_block: outOfScope },
-    inputs: { ...p.inputs, intelligence_components: eligibilityComponents(p.action, { trust_row_present: (p.inputs as CreateInputs).trust_row_present }, LEADERSHIP_ENGINE_VERSION) }, evidence_refs: [{ type: "group_emergency_fund_debts", user_id: p.userId }, { type: "group_members", user_id: p.userId }, { type: "trust_engine", user_id: p.userId }],
+    inputs: { ...p.inputs, intelligence_components: eligibilityComponents(p.action, (({ trust_row_present, trust_state, trust_evidence_recorded, trust_confidence_band, trust_confidence_score, trust_window_start, trust_window_end, trust_cold_start }) => ({ trust_row_present, trust_state, trust_evidence_recorded, trust_confidence_band, trust_confidence_score, trust_window_start, trust_window_end, trust_cold_start }))(p.inputs as CreateInputs), LEADERSHIP_ENGINE_VERSION) }, evidence_refs: [{ type: "group_emergency_fund_debts", user_id: p.userId }, { type: "group_members", user_id: p.userId }, { type: "trust_engine", user_id: p.userId }],
     engine_version: LEADERSHIP_ENGINE_VERSION,
     policy_versions: { action: p.action, rule_ids_in_scope: scope(p.action), engine: LEADERSHIP_ENGINE_VERSION },
     thresholds: p.action === "group_create" ? { min_score_group_create: (p.inputs as CreateInputs).min_score_group_create, max_groups_led: (p.inputs as CreateInputs).max_groups_led, max_active_groups: (p.inputs as CreateInputs).max_active_groups }

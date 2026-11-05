@@ -21,6 +21,8 @@ import { fakeSupabase, db as fdb, resetAll } from "../helpers/fakeMoney";
 
 const MIG = path.join(__dirname, "..", "..", "..", "supabase", "migrations", "20261101100000_decision_snapshots.sql");
 const migSql = () => fs.readFileSync(MIG, "utf8");
+const CONF_MIG = path.join(__dirname, "..", "..", "..", "supabase", "migrations", "20261105110000_decision_snapshot_trust_confidence_and_window.sql");
+const CONF_DOWN = path.join(__dirname, "..", "..", "..", "supabase", "proposed", "20261105110000_decision_snapshot_trust_confidence_and_window.down.sql");
 const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const G = "11111111-1111-4111-8111-111111111111";
 
@@ -36,8 +38,12 @@ async function boot(mutate?: (sql: string) => string): Promise<PGlite> {
       chiuba_trust_score numeric, raw_trust_score numeric, trust_model_version text, computation_version text, computed_at timestamptz, window_start timestamptz, window_end timestamptz,
       account_age_days integer, total_circles_completed integer, minimum_inputs_reached boolean DEFAULT true, is_cold_start boolean DEFAULT false, severe_violation boolean DEFAULT false,
       in_recovery_mode boolean DEFAULT false, score_velocity_cap numeric, max_single_drop numeric, recovery_cap numeric, velocity_cap_hit boolean DEFAULT false,
-      display_message text, inputs_snapshot jsonb, UNIQUE (user_id, window_type));`);
+      display_message text, inputs_snapshot jsonb, UNIQUE (user_id, window_type));
+    -- columns the 20261105110000 function reads (the live columns; trust_engine.confidence_band really defaults to 'low' on Chiuba-dev, reproduced here)
+    ALTER TABLE trust_engine ADD COLUMN IF NOT EXISTS confidence_band text DEFAULT 'low'; ALTER TABLE trust_engine ADD COLUMN IF NOT EXISTS confidence_score numeric DEFAULT 0;
+    ALTER TABLE group_behavior_metrics ADD COLUMN IF NOT EXISTS window_start timestamptz; ALTER TABLE group_behavior_metrics ADD COLUMN IF NOT EXISTS window_end timestamptz;`);
   await db.exec(mutate ? mutate(migSql()) : migSql());
+  await db.exec(fs.readFileSync(CONF_MIG, "utf8"));   // 20261105110000: confidence + observation window in the ranking inputs
   holder.rpc = async (name: string, args: any) => {
     const sql: Record<string, string> = {
       record_decision_snapshot: "SELECT * FROM public.record_decision_snapshot($1::jsonb, $2::jsonb)",
@@ -450,8 +456,8 @@ describe("decision snapshots state which intelligence components contributed (St
     const e = explainDecision(await header(db));
     expect(e.components_that_contributed).toHaveLength(3); expect((e.components_that_did_not_contribute as string[])).toContain("financial_capacity");
     expect(e.rules_and_versions).toMatchObject({ engine_version: "payout-rank-lexicographic-v1", component_block_version: COMPONENT_BLOCK_VERSION });
-    expect(e.observation_period).toEqual(expect.arrayContaining([{ component: "trust", window: "30_day", as_of: expect.any(String) }]));
-    expect(e.confidence).toBe("not_captured_in_this_decision"); expect(e.downstream_consumer).toMatchObject({ name: "payout_ranking" });
+    expect(e.observation_period).toEqual(expect.arrayContaining([expect.objectContaining({ component: "trust", window: "30_day", as_of: expect.any(String) })]));
+    expect(e.confidence).toMatchObject({ recorded: 0, not_recorded: 1 });   /* the seeded Trust row has no evidence block, so its confidence is UNKNOWN (not the column default) */ expect(e.downstream_consumer).toMatchObject({ name: "payout_ranking" });
     expect(e.reproducible_from_stored_inputs).toBe(true);
     await recordDecisionSnapshot(hdr("payout_ranking:old:1:1:m9"), [cand(1, 1)] as any);
     const old = explainDecision((await q(db, "select * from decision_snapshots where decision_key = 'payout_ranking:old:1:1:m9'"))[0]);
@@ -483,5 +489,138 @@ describe("eligibility snapshots state which components contributed", () => {
     expect(noTrust.contributed.find(c => c.component === "trust")).toMatchObject({ state: "unknown", kind: "unknown" });
     expect(noTrust.unknown_or_insufficient).toEqual([{ component: "trust", subjects: 1, treated_as: "score 0 (no Trust row)" }]);
     for (const b of [lead, withTrust, noTrust]) for (const n of ["financial_capacity", "capital_intelligence", "group_health", "financial_identity"]) expect(b.did_not_contribute).toContain(n as never);
+  });
+});
+
+// ── Snapshot confidence and observation period (migration 20261105110000). Real PostgreSQL engine (PGlite). Nothing is invented: unknown stays unknown. ───────────────────────────────────────
+import { summariseTrustRecords } from "../../src/lib/decisionComponents";
+describe("ranking snapshots preserve Trust confidence and observation period; unknown stays unknown", () => {
+  const now = () => new Date("2026-11-01T10:00:00Z");
+  const header = async (db: PGlite) => (await q(db, "select * from decision_snapshots where category = 'ranking'"))[0];
+  /** make a Trust row look like one the evidence-recording engine really computed */
+  const engineRow = (db: PGlite, n: number, o: { band?: string; score?: number; start?: string | null; end?: string | null; cold?: boolean } = {}) =>
+    db.query(`UPDATE trust_engine SET inputs_snapshot = '{"evidence":{"note":"engine"}}'::jsonb, confidence_band = $2, confidence_score = $3, window_start = $4, window_end = $5, is_cold_start = $6, trust_model_version = 1 WHERE user_id = $1`,
+      [U(n), o.band ?? "high", o.score ?? 0.75, o.start === undefined ? "2026-10-02T10:00:00Z" : o.start, o.end === undefined ? "2026-11-01T09:00:00Z" : o.end, o.cold ?? false]);
+
+  it("an engine-computed Trust row: confidence and observation window are captured as stored, in the inputs AND summarised in the component block", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60 }, { n: 2, made: 4, trust: 0.35, behavior: 50 }]);
+    await engineRow(db, 1, { band: "high", score: 0.75 }); await engineRow(db, 2, { band: "very_high", score: 0.9, start: "2026-09-20T00:00:00Z", end: "2026-10-20T00:00:00Z" });
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const h = await header(db); const m1 = h.inputs.members.find((m: any) => m.user_id === U(1));
+    expect(m1).toMatchObject({ trust_evidence_recorded: true, trust_confidence_band: "high", trust_cold_start: false }); expect(Number(m1.trust_model_version)).toBe(1);   // (the fixture column is text; live it is an integer)
+    expect(Number(m1.trust_confidence_score)).toBeCloseTo(0.75, 6); expect(new Date(m1.trust_window_start).toISOString()).toBe("2026-10-02T10:00:00.000Z");
+    const trust = h.inputs.intelligence_components.contributed.find((c: any) => c.component === "trust");
+    expect(trust.confidence).toMatchObject({ recorded: 2, not_recorded: 0, bands: { high: 1, very_high: 1 }, cold_start_subjects: 0 });
+    expect(trust.confidence.scores.min).toBeCloseTo(0.75, 6); expect(trust.confidence.scores.max).toBeCloseTo(0.9, 6);
+    expect(trust.observation).toEqual({ recorded: 2, unknown: 0, earliest_start: "2026-09-20T00:00:00.000Z", latest_end: "2026-11-01T09:00:00.000Z" });
+    const e = explainDecision(h); expect(e.confidence).toMatchObject({ recorded: 2 }); expect(JSON.stringify(e.observation_period)).toContain("2026-09-20T00:00:00.000Z");
+  });
+
+  it("UNKNOWN STAYS UNKNOWN: a Trust row the engine did not compute reports NO confidence even though the column holds the default 'low'; the observation start is null, never a date", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60 }, { n: 2, made: 4, trust: 0.35, behavior: 50 }]);
+    // user 2 is a legacy / directly-seeded row: the column default confidence_band = 'low' is present, the evidence block is not; give it a window too
+    await db.query("UPDATE trust_engine SET window_start = '2026-10-01T00:00:00Z', window_end = '2026-10-31T00:00:00Z' WHERE user_id = $1", [U(2)]);
+    await engineRow(db, 1);
+    expect((await q(db, "select confidence_band from trust_engine where user_id = $1", [U(2)]))[0].confidence_band).toBe("low");   // the default really is there
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const h = await header(db); const m2 = h.inputs.members.find((m: any) => m.user_id === U(2));
+    expect(m2).toMatchObject({ trust_evidence_recorded: false, trust_confidence_band: null, trust_confidence_score: null, trust_window_start: null, trust_window_end: null, trust_cold_start: null });
+    const trust = h.inputs.intelligence_components.contributed.find((c: any) => c.component === "trust");
+    expect(trust.confidence).toMatchObject({ recorded: 1, not_recorded: 1, bands: { high: 1 } }); expect(trust.confidence.bands.low).toBeUndefined();
+    expect(trust.observation).toMatchObject({ recorded: 1, unknown: 1 });
+    expect(h.inputs.intelligence_components.not_captured.join(" | ")).toMatch(/confidence for 1 member.*unknown \(not defaulted\)/);
+    expect(h.inputs.intelligence_components.not_captured.join(" | ")).toMatch(/observation window for 1 member.*unknown \(not replaced by a date\)/);
+  });
+
+  it("a member with NO Trust row at all stays unknown in every new field", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 4, trust: null, behavior: 60 }]);
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const h = await header(db); expect(h.inputs.members[0]).toMatchObject({ trust_row_present: false, trust_evidence_recorded: false, trust_confidence_band: null, trust_window_start: null });
+    expect(h.inputs.intelligence_components.contributed.find((c: any) => c.component === "trust").confidence).toMatchObject({ recorded: 0, not_recorded: 1 });
+  });
+
+  it("INCONSISTENT input: an observation window that ends before it starts is listed as inconsistent and treated as unknown (not repaired, not used)", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60 }]);
+    await engineRow(db, 1, { start: "2026-11-01T00:00:00Z", end: "2026-10-01T00:00:00Z" });
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const b = (await header(db)).inputs.intelligence_components; const trust = b.contributed.find((c: any) => c.component === "trust");
+    expect(b.inconsistent_inputs.join(" ")).toMatch(/ends before it starts/); expect(trust.observation).toEqual({ recorded: 0, unknown: 1, earliest_start: null, latest_end: null });
+    expect(trust.confidence.recorded).toBe(1);                       // the confidence itself is not contradicted
+  });
+
+  it("STALE input: a Trust score computed more than 48 hours before the decision is flagged stale AND its recorded confidence is still preserved as it was", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60, trustAt: "2026-10-20T00:00:00Z" }]);
+    await engineRow(db, 1, { band: "moderate", score: 0.55 });
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const h = await header(db);
+    expect(h.missing_evidence.some((m: any) => m.item === "trust_score" && m.status === "stale")).toBe(true);
+    expect(h.inputs.intelligence_components.contributed.find((c: any) => c.component === "trust").confidence.bands).toEqual({ moderate: 1 });
+  });
+
+  it("evidence sufficiency is stated honestly: the legacy path says it is NOT assessed; the cold-start count is preserved", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 1, trust: 0.2, behavior: 10 }, { n: 2, made: 1, trust: 0.2, behavior: 10 }]);
+    await engineRow(db, 1, { band: "low", score: 0.15, cold: true }); await engineRow(db, 2, { band: "low", score: 0.15, cold: false });
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const trust = (await header(db)).inputs.intelligence_components.contributed.find((c: any) => c.component === "trust");
+    expect(trust.sufficiency).toMatch(/not assessed in this decision/); expect(trust.confidence.cold_start_subjects).toBe(1);
+  });
+
+  it("HISTORICAL REPRODUCIBILITY: later changes to the Trust row do not change a stored snapshot, and explainDecision reads only the stored snapshot", async () => {
+    const db = await open();
+    await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60 }]); await engineRow(db, 1, { band: "high", score: 0.75 });
+    await decidePayoutOrderRecorded(G, { purpose: "activation", responsibleProcess: "t", now });
+    const before = JSON.stringify(explainDecision(await header(db)));
+    await db.exec("UPDATE trust_engine SET confidence_band = 'low', confidence_score = 0.1, window_start = '2020-01-01T00:00:00Z', inputs_snapshot = null");
+    expect(JSON.stringify(explainDecision(await header(db)))).toBe(before);
+  });
+
+  it("older snapshots (before the migration, block v1) are NOT rewritten and say 'not captured' rather than inventing a confidence", async () => {
+    const db = await open();
+    await recordDecisionSnapshot(hdr("payout_ranking:v1:1:1:z", { inputs: { members: [], intelligence_components: { block_version: "intelligence-components-v1", decision_type: "payout_ranking", consumer: { name: "payout_ranking", reads: "x" }, contributed: [{ component: "trust", contributed: true, kind: "calculated_assessment", state: "measured", version: null, note: "x" }], did_not_contribute: [], unknown_or_insufficient: [], not_captured: ["trust confidence band"], separation_note: "x" } } }), [cand(1, 1)] as any);
+    const e = explainDecision((await q(db, "select * from decision_snapshots where decision_key = 'payout_ranking:v1:1:1:z'"))[0]);
+    expect(e.confidence).toBe("not_captured_in_this_block_version"); expect(e.inconsistent_inputs).toEqual([]);
+    expect(JSON.stringify(e.evidence_sufficiency)).toContain("not_captured_in_this_block_version");
+  });
+
+  it("the function change is additive: every earlier key is still returned with the same meaning, and the grants are unchanged (service role only)", async () => {
+    const db = await open(); await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60 }]);
+    const r = await holder.rpc("decision_payout_ranking_inputs", { p_group_id: G }); expect(r.error).toBeNull(); const m = r.data.members[0];
+    for (const k of ["member_id", "user_id", "made", "missed", "joined_at", "trust_row_present", "trust_score", "trust_computed_at", "behavior_row_present", "behavior_score", "behavior_computed_at", "migration_paid_claim"]) expect(m, k).toHaveProperty(k);
+    expect(m).toMatchObject({ made: 4, trust_row_present: true, behavior_row_present: true });
+    for (const role of ["anon", "authenticated"]) expect((await q(db, `select has_function_privilege('${role}', 'public.decision_payout_ranking_inputs(uuid)', 'EXECUTE') p`))[0].p, role).toBe(false);
+    expect((await q(db, "select has_function_privilege('service_role', 'public.decision_payout_ranking_inputs(uuid)', 'EXECUTE') p"))[0].p).toBe(true);
+  });
+
+  it("the rollback restores the previous function exactly (the new keys disappear; everything else keeps working)", async () => {
+    const db = await open(); await seedGroup(db, [{ n: 1, made: 4, trust: 0.45, behavior: 60 }]);
+    await db.exec(fs.readFileSync(CONF_DOWN, "utf8"));
+    const r = await holder.rpc("decision_payout_ranking_inputs", { p_group_id: G }); expect(r.error).toBeNull(); const m = r.data.members[0];
+    expect(m).not.toHaveProperty("trust_confidence_band"); expect(m).toMatchObject({ trust_row_present: true, behavior_row_present: true });
+    const k = await decidePayoutOrderRecorded(G, { purpose: "after_rollback", responsibleProcess: "t", now }); expect(k.order).toHaveLength(1);
+  });
+});
+
+describe("the confidence / observation summary and the eligibility block (pure)", () => {
+  it("a confidence value WITHOUT the engine's evidence block is treated as a possible column default: not recorded, and listed as inconsistent", () => {
+    const s = summariseTrustRecords([{ trust_confidence_band: "low", trust_evidence_recorded: false }, { trust_confidence_band: "high", trust_evidence_recorded: true, trust_window_start: "2026-10-01T00:00:00Z", trust_window_end: "2026-10-31T00:00:00Z" }]);
+    expect(s.confidence).toMatchObject({ recorded: 1, not_recorded: 1, bands: { high: 1 } }); expect(s.inconsistent.join(" ")).toMatch(/could be a column default/);
+    expect(s.observation).toMatchObject({ recorded: 1, unknown: 1 });
+  });
+  it("no record at all, or a record with nothing captured, is entirely unknown (never a date, never a band)", () => {
+    const s = summariseTrustRecords([{}, { trust_evidence_recorded: true }]);
+    expect(s.confidence).toMatchObject({ recorded: 0, not_recorded: 2, bands: {} }); expect(s.observation).toEqual({ recorded: 0, unknown: 2, earliest_start: null, latest_end: null });
+  });
+  it("group-creation eligibility carries the captured confidence and window of the stored Trust record, and says nothing for a record the engine did not compute", async () => {
+    const { eligibilityComponents } = await import("../../src/lib/decisionComponents");
+    const rec = eligibilityComponents("group_create", { trust_row_present: true, trust_evidence_recorded: true, trust_confidence_band: "very_high", trust_confidence_score: 0.9, trust_window_start: "2026-10-01T00:00:00Z", trust_window_end: "2026-10-31T00:00:00Z", trust_state: "measured_favourable" }, "v");
+    const t = rec.contributed.find(c => c.component === "trust")!; expect(t.confidence).toMatchObject({ recorded: 1, bands: { very_high: 1 } }); expect(t.observation).toMatchObject({ recorded: 1, earliest_start: "2026-10-01T00:00:00.000Z" }); expect(t.sufficiency).toMatch(/measured_favourable/);
+    const unk = eligibilityComponents("group_create", { trust_row_present: true, trust_evidence_recorded: false }, "v").contributed.find(c => c.component === "trust")!;
+    expect(unk.confidence).toMatchObject({ recorded: 0, not_recorded: 1 }); expect(unk.observation).toMatchObject({ recorded: 0, unknown: 1 });
   });
 });

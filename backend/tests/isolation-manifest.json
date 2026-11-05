@@ -48,6 +48,7 @@
     "tests/intelligence/stage3b-trust-snapshots.isolated.test.ts",
     "tests/intelligence/stage3b-trust-capabilities.isolated.test.ts",
     "tests/intelligence/stage3b-activation-evaluations.isolated.test.ts",
+    "tests/decisionSnapshots/function-columns-exist.isolated.test.ts",
     "tests/intelligence/stage3b-correction-notification.isolated.test.ts",
     "tests/intelligence/stage3b-correction-notification-behaviour.isolated.test.ts",
     "tests/intelligence/stage3b-test-account-dependencies.isolated.test.ts",

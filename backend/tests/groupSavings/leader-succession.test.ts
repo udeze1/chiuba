@@ -176,4 +176,44 @@ describe("Leader Succession / Removal", () => {
       .maybeSingle();
     expect(notif).toBeTruthy();
   });
+
+  // L4 additions (leadership limit of 2 live groups; needs the leadership-cap trigger applied). Each makes a person lead two OTHER
+  // live groups, which is exactly the limit, so they cannot be given a third.
+  async function leadTwoOtherLiveGroups(userId: string) {
+    for (let i = 0; i < 2; i++) {
+      const { data: g, error } = await supabase.from("groups").insert({
+        name: `ZZ_TEST_LEADERSUCC_OTHER_${Date.now()}_${i}`, created_by: userId, contribution_amount: 1000, contribution_frequency: "weekly",
+        start_date: new Date().toISOString().slice(0, 10), status: "active", current_cycle: 1, current_member_count: 1,
+      }).select("id").single();
+      if (error || !g) throw new Error(`other group: ${error?.message}`);
+      const { error: mErr } = await supabase.from("group_members").insert({ group_id: g.id, user_id: userId, role: "leader", status: "active", joined_at: new Date().toISOString() });
+      if (mErr) throw new Error(`other group leader: ${mErr.message}`);
+    }
+  }
+
+  it("the top-ranked successor is already at the leadership limit: skipped, the next-ranked eligible member takes over", async () => {
+    const { groupId, members, memberIds } = await setupGroup(3);
+    await setTrustScore(members[1].userId, 0.30);
+    await setTrustScore(members[2].userId, 0.90); // would win on trust ...
+    await leadTwoOtherLiveGroups(members[2].userId); // ... but already leads two live groups
+
+    await removeDefaultingMember({ groupId, memberId: memberIds[0], reason: "test: top-ranked successor at the cap" });
+
+    expect((await getRole(memberIds[0])).status).toBe("removed");
+    expect((await getRole(memberIds[2])).role).toBe("member");   // skipped, not promoted
+    expect((await getRole(memberIds[1])).role).toBe("leader");   // next eligible
+  });
+
+  it("the only candidate is at the leadership limit: the leader is still removed and the group is left leaderless, never half-done", async () => {
+    const { groupId, members, memberIds } = await setupGroup(2);
+    await setTrustScore(members[1].userId, 0.80);
+    await leadTwoOtherLiveGroups(members[1].userId);
+
+    await removeDefaultingMember({ groupId, memberId: memberIds[0], reason: "test: only candidate at the cap" });
+
+    expect((await getRole(memberIds[0])).status).toBe("removed");
+    expect((await getRole(memberIds[1])).role).toBe("member");
+    const { data: leaders } = await supabase.from("group_members").select("id").eq("group_id", groupId).eq("role", "leader").eq("status", "active");
+    expect(leaders ?? []).toHaveLength(0);
+  });
 });

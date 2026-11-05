@@ -18,10 +18,12 @@ export type Table = keyof typeof db;
 /** Failure injection: ledger operations that throw once, and a table update that fails (returns an error) on its Nth call. */
 export const faults = {
   ledger: {} as Record<string, number>,                       // e.g. { split: 1 } => the next split throws once
-  failUpdate: null as null | { table: string; nth: number; seen: number },
+  ledgerDbCode: null as null | string,                        // when set, the injected ledger error carries this PostgreSQL code (a DEFINITIVE database refusal); otherwise it looks like a lost/unreadable answer
+  failUpdate: null as null | { table: string; nth: number | number[]; seen: number; message?: string },   // nth: the call number(s) that fail
+  failInsert: null as null | { table: string; code: string; message?: string },   // the next insert into this table is refused once, with this database error code (for example 23505, a unique violation)
 };
-export const resetFaults = () => { faults.ledger = {}; faults.failUpdate = null; };
-const ledgerFault = (op: string) => { if ((faults.ledger[op] ?? 0) > 0) { faults.ledger[op] -= 1; throw new Error(`injected ${op} failure`); } };
+export const resetFaults = () => { faults.ledger = {}; faults.ledgerDbCode = null; faults.failUpdate = null; faults.failInsert = null; };
+const ledgerFault = (op: string) => { if ((faults.ledger[op] ?? 0) > 0) { faults.ledger[op] -= 1; const e: any = new Error(`injected ${op} failure`); if (faults.ledgerDbCode) e.dbCode = faults.ledgerDbCode; throw e; } };
 export const events: Row[] = [];
 export const signals: Row[] = [];
 export const reserves = { locked: [] as string[], released: [] as Array<{ id: string; reason: string }> };
@@ -41,7 +43,7 @@ const contains = (value: any, pattern: Record<string, unknown>) => !!value && Ob
 
 export function from(table: string) {
   const rows = (db as Record<string, Row[]>)[table] ?? ((db as Record<string, Row[]>)[table] = []);
-  let op: "select" | "insert" | "update" | "upsert" = "select";
+  let op: "select" | "insert" | "update" | "upsert" | "delete" = "select";
   let upsertOn: string[] = [];
   let range: [number, number] | null = null;
   let payload: Row = {};
@@ -50,6 +52,10 @@ export function from(table: string) {
   let head = false, wantRow = false, one: "single" | "maybe" | null = null, max = Infinity;
 
   const run = async () => {
+    if (op === "insert" && faults.failInsert && faults.failInsert.table === table) {
+      const f = faults.failInsert; faults.failInsert = null;
+      return { data: null, error: { code: f.code, message: f.message ?? "injected insert failure" }, count: null };
+    }
     await sleep();
     if ((op === "insert" || op === "upsert") && Array.isArray(payload)) {
       for (const item of payload as Row[]) {
@@ -66,6 +72,9 @@ export function from(table: string) {
       const copyOf = JSON.parse(JSON.stringify(stored));
       if (one) return { data: copyOf, error: null, count: null };
       return { data: wantRow ? [copyOf] : null, error: null, count: null };
+    }
+    if (op === "insert" && !Array.isArray(payload) && payload.id !== undefined && rows.some(r => r.id === payload.id)) {
+      return { data: null, error: { code: "23505", message: `duplicate key value violates unique constraint "${table}_pkey"` }, count: null };
     }
     if (op === "insert") {
       if (table === "transactions" && payload.idempotency_key && rows.some(r => r.idempotency_key === payload.idempotency_key)) {
@@ -100,8 +109,9 @@ export function from(table: string) {
     if (op === "select" && matched.length > limits.maxRows) matched = matched.slice(0, limits.maxRows);
     if (op === "update" && faults.failUpdate && faults.failUpdate.table === table) {
       faults.failUpdate.seen += 1;
-      if (faults.failUpdate.seen === faults.failUpdate.nth) return { data: null, error: { message: "injected update failure" }, count: null };
+      if ([faults.failUpdate.nth].flat().includes(faults.failUpdate.seen)) return { data: null, error: { message: faults.failUpdate.message ?? "injected update failure" }, count: null };
     }
+    if (op === "delete") { for (const r of matched) rows.splice(rows.indexOf(r), 1); return { data: wantRow ? matched.map(r => ({ id: r.id })) : null, error: null, count: null }; }
     if (op === "update") { matched.forEach(r => Object.assign(r, payload)); return { data: wantRow ? matched.map(r => ({ id: r.id })) : null, error: null, count: null }; }
     // A real database hands back COPIES: code that does `row.balance += x` on a result must not change the stored row.
     const copy = <T,>(v: T): T => (v == null ? v : JSON.parse(JSON.stringify(v)));
@@ -117,8 +127,10 @@ export function from(table: string) {
     upsert: (p: Row, o?: { onConflict?: string }) => { op = "upsert"; payload = p; upsertOn = (o?.onConflict ?? "id").split(","); return b; },
     range: (from: number, to: number) => { range = [from, to]; return b; },
     update: (p: Row) => { op = "update"; payload = p; return b; },
+    delete: () => { op = "delete"; return b; },
     eq: (c: string, v: unknown) => { filters.push(r => r[c] === v); return b; },
     neq: (c: string, v: unknown) => { filters.push(r => r[c] !== v); return b; },
+    gt: (c: string, v: unknown) => { filters.push(r => r[c] > (v as never)); return b; },
     gte: (c: string, v: unknown) => { filters.push(r => r[c] >= (v as never)); return b; },
     lt: (c: string, v: unknown) => { filters.push(r => r[c] < (v as never)); return b; },
     lte: (c: string, v: unknown) => { filters.push(r => r[c] <= (v as never)); return b; },
@@ -148,7 +160,21 @@ export function from(table: string) {
   };
   return b;
 }
-export const fakeSupabase = { from };
+/** Database functions (supabase.rpc) a test registers; an unregistered one behaves like a function that does not exist. */
+export const rpcHandlers: Record<string, (args: any) => Promise<{ data: any; error: any }> | { data: any; error: any }> = {};
+/** The real reconcile_fail_transaction_if_no_ledger: fail only if still pending AND no ledger entry exists (the lock is implicit here: one thread). */
+export function fakeFailIfNoLedger(transactionId: string): "failed" | "has_ledger" | "not_pending" {
+  const t = db.transactions.find((x: any) => x.id === transactionId);
+  if (!t || t.status !== "pending") return "not_pending";
+  if (db.ledger_entries.some((e: any) => e.transaction_id === transactionId)) return "has_ledger";
+  t.status = "failed"; return "failed";
+}
+export const fakeSupabase = {
+  from,
+  rpc: async (name: string, args: any) => rpcHandlers[name] ? rpcHandlers[name](args)
+    : name === "reconcile_fail_transaction_if_no_ledger" ? { data: fakeFailIfNoLedger(args.p_transaction_id), error: null }
+    : { data: null, error: { message: `function ${name} does not exist` } },
+};
 
 // ── ledger ──────────────────────────────────────────────────────────────────────
 const acct = (id: string) => { const a = db.accounts.find(x => x.id === id); if (!a) throw new Error(`Account not found: ${id}`); return a; };
@@ -179,8 +205,10 @@ export const fakeLedger = {
     await post("debit", { accountId: p.senderAccountId, transactionId: p.transactionId, amount: p.totalAmount });
     const pb = acct(p.poolAccountId).balance; await post("credit", { accountId: p.poolAccountId, transactionId: p.transactionId, amount: p.poolAmount });
     const eb = acct(p.emergencyFundAccountId).balance; await post("credit", { accountId: p.emergencyFundAccountId, transactionId: p.transactionId, amount: p.emergencyFundAmount });
+    ledgerFault("splitAfterCommit"); // the money moved, but the caller is told it failed (a lost answer)
     return { senderBalanceBefore: sb, senderBalanceAfter: sender.balance, poolBalanceBefore: pb, poolBalanceAfter: acct(p.poolAccountId).balance, emergencyFundBalanceBefore: eb, emergencyFundBalanceAfter: acct(p.emergencyFundAccountId).balance };
   },
+  failTransactionIfNoLedger: async (transactionId: string) => { const r: any = await fakeSupabase.rpc("reconcile_fail_transaction_if_no_ledger", { p_transaction_id: transactionId }); if (r.error) throw new Error(r.error.message); return r.data; },
   creditAccount: (p: any) => post("credit", p),
   debitAccount: (p: any) => post("debit", p),
   chargePlatformFee: async (p: any) => {

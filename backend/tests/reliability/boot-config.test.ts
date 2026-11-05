@@ -6,11 +6,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 import { validateEnv } from "../../src/lib/env";
 import { runProductionReadinessGate } from "../../src/lib/productionReadinessGate";
+import { isProductionEnvironment, normalizeProductionEnvironment } from "../../src/lib/productionEnvironment";
 
 const HEX64 = "a".repeat(64);
 const ALL_IDS = [
   "separate-prod-supabase-project", "service-role-key-rotated", "schema-regenerated", "supabase-auth-sms-provider-enabled",
-  "rls-reverified-on-prod-project", "vfd-credentials-tested-live", "database-backups-verified", "uptime-monitor-configured", "rollback-tag-created",
+  "rls-reverified-on-prod-project", "vfd-credentials-tested-live", "database-backups-verified", "uptime-monitor-configured", "decision-snapshots-verified", "rollback-tag-created",
 ];
 
 class Exit extends Error { constructor(public code: number | undefined) { super(`exit ${code}`); } }
@@ -24,7 +25,7 @@ function productionEnv(over: Record<string, string | undefined> = {}) {
     VFD_MOCK_MODE: "false", VFD_BASE_URL: "https://vfd.example.test", VFD_CLIENT_ID: "placeholder", VFD_CLIENT_SECRET: "placeholder", VFD_WEBHOOK_SECRET: "placeholder",
     SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64,
     OTP_MOCK_MODE: undefined, SMS_MOCK_MODE: undefined, EMAIL_MOCK_MODE: undefined, AI_MOCK_MODE: undefined, TRUST_PROXY: undefined, RATE_LIMIT_DEV_BYPASS: undefined,
-    PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), DEV_TOOLS_ENABLED: undefined,
+    PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), DEV_TOOLS_ENABLED: undefined, ENABLE_DECISION_SNAPSHOTS: "true",
     ...over,
   };
   for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v as string);
@@ -114,6 +115,25 @@ describe("production readiness gate", () => {
     expect(r?.out).not.toMatch(/\[ \] rollback-tag-created/);
   });
 
+  it("DECISION SNAPSHOTS release gate: a production boot is refused when the switch is off, unset or not exactly true", () => {
+    for (const v of [undefined, "false", "1", "TRUE", ""]) {
+      productionEnv({ ENABLE_DECISION_SNAPSHOTS: v });
+      const r = refusal(runProductionReadinessGate);
+      expect(r?.code, `value ${JSON.stringify(v)}`).toBe(1); expect(r?.out).toMatch(/ENABLE_DECISION_SNAPSHOTS is not "true"/); expect(r?.out).toMatch(/Mandatory Pre-Release/);
+    }
+  });
+
+  it("DECISION SNAPSHOTS release gate: the verification must also be attested (decision-snapshots-verified), named in the refusal", () => {
+    productionEnv({ PRODUCTION_READINESS_ATTESTED: ALL_IDS.filter(i => i !== "decision-snapshots-verified").join(",") });
+    const r = refusal(runProductionReadinessGate);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(/\[ \] decision-snapshots-verified/);
+  });
+
+  it("DECISION SNAPSHOTS release gate: development is untouched (no switch, no attestation needed)", () => {
+    productionEnv({ NODE_ENV: "development", APP_ENV: "development", ENABLE_DECISION_SNAPSHOTS: undefined, PRODUCTION_READINESS_ATTESTED: "" });
+    expect(refusal(runProductionReadinessGate)).toBeNull();
+  });
+
   it("refuses the old seven-item list: an environment attested before these two items existed must re-attest", () => {
     productionEnv({ PRODUCTION_READINESS_ATTESTED: ALL_IDS.slice(0, 6).concat("rollback-tag-created").join(",") });
     expect(refusal(runProductionReadinessGate)?.code).toBe(1);
@@ -125,8 +145,69 @@ describe("production readiness gate", () => {
   });
 
   it("does nothing outside production", () => {
-    productionEnv({ NODE_ENV: "development", PRODUCTION_READINESS_ATTESTED: "" });
+    productionEnv({ NODE_ENV: "development", APP_ENV: "development", PRODUCTION_READINESS_ATTESTED: "" });
     expect(refusal(runProductionReadinessGate)).toBeNull();
     expect(printed).toEqual([]);
+  });
+});
+
+// Stage 2 remediation: production is declared by NODE_ENV OR APP_ENV (trimmed, case-insensitive), so a wrong NODE_ENV can no longer skip the safety checks.
+describe("production is declared by either NODE_ENV or APP_ENV", () => {
+  const WRONG_NODE_ENVS: (string | undefined)[] = [undefined, "", "Production", "PRODUCTION", " production ", "development", "test", "staging", "prod"];
+
+  it.each(WRONG_NODE_ENVS)("APP_ENV=production with NODE_ENV=%j: the readiness gate STILL refuses an unsafe configuration", (nodeEnv) => {
+    productionEnv({ NODE_ENV: nodeEnv, ENABLE_DECISION_SNAPSHOTS: undefined });
+    const r = refusal(runProductionReadinessGate);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(/ENABLE_DECISION_SNAPSHOTS is not "true"/);
+  });
+
+  it.each(WRONG_NODE_ENVS)("APP_ENV=production with NODE_ENV=%j: every attested blocker is still enforced", (nodeEnv) => {
+    productionEnv({ NODE_ENV: nodeEnv, PRODUCTION_READINESS_ATTESTED: "" });
+    const r = refusal(runProductionReadinessGate);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(/\[ \] decision-snapshots-verified/);
+  });
+
+  it.each(WRONG_NODE_ENVS)("APP_ENV=production with NODE_ENV=%j: env validation still demands the production-only settings (VFD_MOCK_MODE=false)", (nodeEnv) => {
+    productionEnv({ NODE_ENV: nodeEnv, VFD_MOCK_MODE: "true" });
+    const r = refusal(validateEnv);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(/VFD_MOCK_MODE must be explicitly "false" in production/);
+  });
+
+  it.each([undefined, "Production", " production "])("NODE_ENV=%j alone (no APP_ENV) is production too", (nodeEnv) => {
+    productionEnv({ NODE_ENV: nodeEnv ?? "PRODUCTION", APP_ENV: undefined, ENABLE_DECISION_SNAPSHOTS: undefined });
+    expect(refusal(runProductionReadinessGate)?.code).toBe(1);
+  });
+
+  it("a complete, valid production configuration still boots with a mis-declared NODE_ENV (nothing was made stricter than the real gate)", () => {
+    productionEnv({ NODE_ENV: "Production" });
+    expect(refusal(runProductionReadinessGate)).toBeNull();
+  });
+
+  it("development and test are untouched: neither variable says production, so no gate, no refusal, nothing changed", () => {
+    for (const env of [{ NODE_ENV: "development", APP_ENV: "development" }, { NODE_ENV: "test", APP_ENV: undefined }, { NODE_ENV: undefined, APP_ENV: undefined }, { NODE_ENV: "development", APP_ENV: "staging" }, { NODE_ENV: "development", APP_ENV: "sandbox" }]) {
+      productionEnv({ ...env, ENABLE_DECISION_SNAPSHOTS: undefined, PRODUCTION_READINESS_ATTESTED: "", VFD_MOCK_MODE: "true" });
+      expect(refusal(runProductionReadinessGate)).toBeNull();
+      expect(isProductionEnvironment()).toBe(false);
+    }
+  });
+
+  it("the boot normaliser makes every NODE_ENV-keyed check see production, and never touches a non-production process", () => {
+    const prod: Record<string, string | undefined> = { NODE_ENV: "development", APP_ENV: "Production" };
+    expect(normalizeProductionEnvironment(prod)).toEqual({ changed: true, from: "development" }); expect(prod.NODE_ENV).toBe("production");
+    const unset: Record<string, string | undefined> = { APP_ENV: "production" };
+    expect(normalizeProductionEnvironment(unset)).toEqual({ changed: true, from: undefined }); expect(unset.NODE_ENV).toBe("production");
+    const already: Record<string, string | undefined> = { NODE_ENV: "production" };
+    expect(normalizeProductionEnvironment(already).changed).toBe(false);
+    for (const dev of [{ NODE_ENV: "development" }, { NODE_ENV: "test", APP_ENV: "development" }, {}, { NODE_ENV: "staging", APP_ENV: "staging" }]) {
+      const e: Record<string, string | undefined> = { ...dev }; const before = JSON.stringify(e);
+      expect(normalizeProductionEnvironment(e).changed).toBe(false); expect(JSON.stringify(e)).toBe(before);
+    }
+  });
+
+  it("index.ts loads the normaliser right after dotenv and before anything else reads the environment", () => {
+    const fs = require("node:fs"); const path = require("node:path");
+    const src: string = fs.readFileSync(path.join(__dirname, "..", "..", "src", "index.ts"), "utf8");
+    const lines = src.split(/\r?\n/).filter(l => l.startsWith("import "));
+    expect(lines[0]).toContain("dotenv/config"); expect(lines[1]).toContain("lib/bootEnvironment");
   });
 });

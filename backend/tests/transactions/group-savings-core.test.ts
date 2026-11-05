@@ -166,7 +166,7 @@ describe("1. contributions are recorded exactly once and reflected in the ledger
 
   it("the ledger failing mid-contribution: nothing moves, the transaction is recorded as failed, the claim is released, and a retry is taken exactly once", async () => {
     seedGroup(); const before = totalMoney();
-    faults.ledger.split = 1;
+    faults.ledger.split = 1; faults.ledgerDbCode = "P0001";             // the DATABASE refuses (a confirmed failure). An uncoded throw is a lost answer = UNKNOWN: see contribute-route / money-outcome tests
     const failed = await contrib("u1", "will-fail");
     expect(failed.status).toBe(500);
     expect(balanceOf("w-u1")).toBe(10_000);
@@ -332,7 +332,7 @@ describe("4. loopholes", () => {
   it("DEFECT (fixed): a member who PAID, but whose cycle row was left 'pending' by a failed bookkeeping write, is not marked missed or removed", async () => {
     seedGroup();
     // the claim update (1st update on the table) succeeds; the 'mark paid' update (2nd) fails after the money moved
-    faults.failUpdate = { table: "group_cycle_contributions", nth: 2, seen: 0 };
+    faults.failUpdate = { table: "group_cycle_contributions", nth: [2, 3], seen: 0 };   // persistent: the write and its one retry both fail (a single transient failure is now absorbed by the retry)
     const res = await contrib("u1", "paid-but-unrecorded");
     expect(res.status).toBe(201);
     faults.failUpdate = null;

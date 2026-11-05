@@ -26,6 +26,50 @@ that would need to be satisfied before it could be built.
 
 ## Open Recommendations
 
+### R-050 — Run the Stage 1 protection verification on a schedule (trigger modes, ownership, ACLs)
+
+**Priority:** Medium. **Found:** 2026-10-31. A data-only `pg_restore --disable-triggers` silently turns the eight protection triggers from ALWAYS to ORIGIN, and an owner can disable triggers; `run_evidence_divergence_check()` compares data, not catalog state. **Done so far (2026-10-31):** `supabase/proposed/stage1_protection_verification.sql`, a read-only 43-check script (trigger modes, ownership, privileges, RLS, search_path, baseline provenance, identity counters) that detected all six deliberate tamperings in a scratch copy; run by hand after any restore, promotion or migration. **Still recommended:** a read-only SQL function version called by the existing hourly evidence job so a drift pages by itself. **Dependencies:** a migration (needs approval).
+
+### R-051 — Acknowledge or resolve divergence findings so a persistent finding is not re-recorded every hour
+
+**Priority:** Low. The hourly check appends a new `evidence_divergence_findings` row for every divergence still present, so one unresolved finding becomes ~24 rows a day (the log is append-only by design). Alerting is already throttled (6 h). **What:** an append-only `resolution` record keyed by source row (or a "known since" marker the check consults). **Dependencies:** a decision on who may acknowledge a finding and how.
+
+### R-053 — Restrict EXECUTE on the public database functions (security) — PROPOSAL READY, AWAITING APPROVAL
+
+**Priority:** High. **Verified 2026-10-31:** 43 functions in `public` (9 money-moving, 10 account / membership, the rest triggers and reads) are executable by PUBLIC, anon and authenticated, and the Data API exposes them (a read-only probe with the public anon key answered 200); 19 of the 33 SECURITY DEFINER functions have no fixed `search_path`; new functions inherit the exposure. Nothing was called that writes. **Ready for review:** `supabase/proposed/20261031120000_restrict_function_execute.sql` with an exact rollback (`.down.sql`), tested on a full local copy of the schema (the whole live suite passes as the backend's role, anonymous callers are refused, rollback is exact) and by `tests/security/function-execute-proposal.isolated.test.ts`. **Needs:** the founder's explicit approval (it touches the frozen Wallet & Ledger area), then application in a quiet window followed by `stage1_protection_verification.sql`. Details: STAGE1_EVIDENCE_PROTECTION_DESIGN.md §16.4.
+
+### R-054 — One-time, reviewed settlement of the historical pending money movements on Chiuba-dev
+
+**Priority:** Medium. Record-level review (read-only, 2026-10-31, `docs/stage1-review/RECONCILIATION_AND_RULE_REVIEW.md` and the CSV): of 55 pending movements, **22 EF repayments have a complete, unique, matching ledger movement (propose: record success) and 33 have no ledger entry (17 contributions, 16 EF repayments; propose: record failure, release 2 claims); none is unresolved**. Created 2026-08-01 to 2026-10-09. The new `group_money_outcome_reconciliation` job deliberately ignores anything older than 14 days. **What:** review the list, then settle each from its ledger evidence with the same rules (success once / failure with claim release). **Dependencies:** the founder's go-ahead; mostly test data.
+
+### R-055 — Member and group counters for a contribution recovered by reconciliation
+
+**Priority:** Medium. A contribution settled by the reconciliation job is correct in the ledger, the transaction and the cycle row, but `total_contributions_made`, `total_amount_contributed`, `consecutive_on_time` and the group counter are not incremented (they are accumulated from request-time values and cannot be re-applied exactly once from a job). **Decision needed:** whether to recompute them from the ledger for affected members, and how that interacts with migrated members whose counters began above zero. Trust / Group Health inputs are not changed here.
+
+### R-056 — External heartbeat for the scheduler itself
+
+**Priority:** Medium. Every monitoring and paging job runs inside the one scheduler process; if the process or host stops, nothing detects it. **What:** an external uptime / heartbeat check on `/health` plus a "last scheduler run" probe, alerting a person outside the platform.
+
+### R-057 — Route operational pages to a named accountable administrator
+
+**Priority:** Medium. Pages go to ALL active `admin_users`. **What:** an on-call role or rota (and who covers overnight) so exactly one accountable person is paged first, then escalate. Needs a product decision on ownership.
+
+### R-058 — Give `service_role` a statement timeout
+
+**Priority:** Low. Correction 2026-10-31: role settings on Chiuba-dev are anon 3 s, authenticated 8 s, authenticator 8 s with lock_timeout 8 s, and service_role has none of its own but inherits the session's 8 s limits when PostgREST switches to it, so the database side IS bounded. The unbounded part is the CLIENT: writes and RPCs have no deadline in `resilientFetch.ts` (Node default ≈ 5 min). **What:** consider a request-level deadline for money routes (see the ten-minute-rule options) rather than a role timeout.
+
+### R-060 — Ledger uniqueness and status constraints
+
+**Priority:** Medium-High. `ledger_entries` has only a primary key (no unique (transaction_id, account_id, entry_type)), `transactions.status` has no check constraint, and Chiuba-dev already has 3 duplicate ledger triples (2026-08-05 test data). The reconciler treats "at least the expected number of entries" as posted. **What:** review the 3 triples, then the prepared `supabase/proposed/20261026000000_ledger_integrity_guards.sql`; make "more entries than expected" UNKNOWN. Touches the frozen ledger: needs approval.
+
+### R-061 — Scheduler heartbeat endpoint and external monitor
+
+**Priority:** High before launch. See STAGE1_EVIDENCE_PROTECTION_DESIGN.md §18.3 (supersedes the framing of R-056 with a concrete design).
+
+### R-059 — Outcome classification for provider-backed money movements
+
+**Priority:** Deferred. Deposits, webhook-settled credits, withdrawals and bills depend on a provider's confirmation; applying "the ledger decides" safely needs a verified provider status lookup / idempotency (VFD work is on hold). Not assumed and not built.
+
 ### R-040 — `checkUnbalancedTransactions()`/`success_without_ledger` lack the `NULL initiated_by` test-exclusion other checks have
 
 - **Source:** Existing-Group Migration Phase 1 verification pass, 2026-08-15 — a full 8-check reconciliation sweep run to confirm Phase 1's schema change left reconciliation healthy surfaced 763 pre-existing criticals, independently confirmed to have zero overlap with any migration-created data (exactly 1 group in the entire database carries a `migration_checkpoint_id`, this pass's own `ZZ_TEST_MIGRATION_GROUP_*` test fixture, referenced by none of the 763).
@@ -365,9 +409,52 @@ that would need to be satisfied before it could be built.
 
 **Priority:** Low. **Context:** the Notifications remaining-gap pass (R-5) gave staff an "awaiting staff" badge and "Waiting" tags on the ops dashboard, plus scheduled ops alerts (`support_ticket_awaiting_staff`, `support_queue_backlog`). A push to staff phones was considered and deliberately not built: the ops team works in the web dashboard, so it would only help staff who also have the customer app installed with push credentials, and it needs a change to the frozen 148-event Canonical Event Registry (two new events, like RT-07/RT-08, fanned out to active `admin_users`). **Benefit:** awareness when nobody has the dashboard tab open. **Dependencies:** a product decision that staff carry the app (or an email channel for staff), working push/email credentials, and approval to extend the registry.
 
+### R-042 — Repair the Chiuba-dev migration history — DONE (Phase 3, 2026-10-30)
+
+24 of the 25 unrecorded migrations were verified fully applied against the hosted database and recorded one at a time (history 163 rows, one per file); the liveness backfill was proven already applied (5,746 rows with one identical timestamp) and never replayed. The mislabelled 20260906 row was also corrected (approved): history is 163 rows, one per file, names match. Full evidence matrix: docs/MIGRATION_RECONCILIATION_PHASE3.md. **Standing rule (2026-10-30, founder delegated):** every new migration is named YYYYMMDDHHMMSS_name.sql, never a letter suffix or date-only version; existing files are never renamed; enforced by scripts/check-migration-names.js (CI step, frozen legacy list in scripts/migration-name-legacy.json). Still true: never run `supabase db push` (letter-suffixed files are invisible to the CLI); production has not been touched.
+
+### R-043 — Friendly handling of the database's leadership-cap refusal on the remaining callers
+
+**Priority:** Low. **Context:** now that `supabase/migrations/20261028150000_leadership_cap_guard.sql` is applied to Chiuba-dev (2026-10-30), the database refuses (error text starting `leadership_limit:`, code `23514`) to make a person a leader of more than two live groups when two requests race past the application's pre-check; the calling function rolls back whole. Added 2026-10-30: `isLeadershipLimitError()` and plain 409 messages in `lib/groupLimits.ts`, used by `POST /groups/create`, `/groups/:id/leave` and `/groups/:id/transfer-leadership`, and a checked, restoring promotion in `resolveLeader` (`lib/groupMigration.ts`). Callers that still surface a refusal as a generic failure (no data risk, presentation only): the admin group-creation seed in `routes/admin.ts`, the migration activation's leader assignment (`lib/groupMigration.ts`, already checked and rolled back, but its message carries the raw database text), and the automatic leader-removal succession in `lib/groupMembership.ts` (logs and returns; the group is left as the RPC left it). **Benefit:** consistent, plain messages. **Dependencies:** none beyond approval, since these are frozen Group Savings callers.
+
+### R-044 — Test the backend callers end to end against the real leadership-cap trigger
+
+**Priority:** Medium. **Status:** open. **Context:** the trigger itself is verified: locally on a multi-connection PostgreSQL (13/13 live tests) and on Chiuba-dev with statements that always roll back. The application's handling of its refusal (`isLeadershipLimitError`, the 409 responses on create / leave / transfer-leadership, and the checked, compensating promotion in `resolveLeader`) is covered by tests that inject the exact error text the hosted trigger produced over an in-memory database. It has NOT been exercised by driving the real routes and `resolveLeader` against a real database that raises the refusal. **Benefit:** closes the last unproven link (the real error shape arriving through PostgREST into the callers). **Dependencies:** the local PostgreSQL stack (about 1 GB of free memory), fixtures for a migration checkpoint, and approval to add a live test file. Not claimed as done anywhere.
+
+### R-045 — Production deployment of the leadership-cap safeguard
+
+**Priority:** Decision required before launch. **Status:** not started. **Context:** the safeguard is applied to Chiuba-dev (`pjvspgmciblnmmulkena`) only. Production has not been accessed or changed. **Needs:** its own go decision; a fresh read-only pre-flight on that database (trigger and function absent, people over the limit, migration history state); the same single-file application through a supported procedure (never `supabase db push`, see R-042, whose history gap may exist there too); the rollback ready; the caller fixes shipped with the backend deploy.
+
+### R-046 — A failed leader change followed by a failed restore can leave a group without a leader
+
+**Priority:** Medium (narrow: needs two consecutive database failures). **Status:** mitigated, NOT fully solved. **Context:** in `resolveLeader` (re-designation path) the demotion of the previous leader and the promotion of the new one are two separate writes. If the promotion is refused or fails, the code puts the previous leader back; if that restore also fails, the group is left without a leader. Current behaviour: the caller is told the group may have no leader, and an `admin_actions` entry `migrate_group_leader_restore_failed` is written. Nothing recovers it automatically; it needs manual correction. **Possible hardening:** do the demote and promote in one database function so they are atomic (as `transfer_group_leadership_atomic` is), and alert operations on that audit event. **Dependencies:** approval; this is frozen Group Savings code.
+
+### R-047 — What still stands between the invitation link and a working launch journey (all external)
+
+**Priority:** Required before `ENABLE_GROUP_INVITATIONS` is switched on for native groups (launch admission is by invitation or migration only). **Status (2026-10-30, second pass):** everything that can be built and verified without a phone, an Apple or Google account, a signed build or a store listing is done: server, redirect, Android install recovery, the iPhone original-link path, the home-screen card, boot-time configuration checks, the offline repository check (also in CI), the Netlify rule generator, the post-deployment verifier, and the hosted database safeguard. What remains is external. Exact steps, in order: `docs/INVITATION_LINK_PLATFORM_SETUP.md` section 6. Device tests: `docs/CHiUBA_REAL_DEVICE_TESTING.md` section 7C (rows 114–141, all pending).
+1. **Production app identifiers do not exist** (`app.json` has no `ios.bundleIdentifier` or `android.package`; only the Developer Edition has `app.chiuba.dev`). Founder decision. `node scripts/check-invite-link-config.js --strict` fails until they exist.
+2. **A public backend address.** None is deployed or recorded. Needed for the Netlify rules: `node scripts/render-hosting-rules.js --host netlify --backend <address> --out website/public`. `chiuba.com` is on Netlify (confirmed from response headers), with no `_redirects` yet; today `/invite/*` and the two `.well-known` files return the website's 404.
+3. **Association values** in the backend environment: `APPLE_TEAM_ID`, `IOS_BUNDLE_IDS`, `ANDROID_PACKAGE_NAMES`, `ANDROID_SHA256_FINGERPRINTS` (Apple account; EAS credentials or Play Console).
+4. **Signed native builds** carrying the new `associatedDomains` / intent filters and `expo-application` (not an over-the-air update).
+5. **Store listings** and `IOS_APP_STORE_URL` / `ANDROID_PLAY_STORE_URL`. Until set, the link falls back to the website home.
+6. **Verify** with `node scripts/verify-invite-routing.js https://chiuba.com` (12 checks; all currently FAIL, as expected, before routing exists), then the device tests.
+7. **iPhone install recovery is a decision, not a gap in this version.** Agreed approach: no provider and no landing page; after installing and creating an account the person taps the original link again. A provider (for example Branch) can be added later; it needs an account, SDK, native rebuild, privacy disclosures and a compatibility check with React Native 0.86 / Expo 57. Revisit if testing shows too many invitees are lost on iPhone.
+
+### R-048 — "One active invitation link per group" as a database guarantee — DONE on Chiuba-dev 2026-10-30
+
+Migration `supabase/migrations/20261030120000_group_invitation_one_open_link.sql` (partial unique index on `group_invitation_links (group_id) WHERE revoked_at IS NULL`; refuses to run, changing nothing, if a group already has two unrevoked links) with rollback `supabase/proposed/20261030120000_group_invitation_one_open_link.down.sql`. **Applied to Chiuba-dev (`pjvspgmciblnmmulkena`) and verified in the hosted catalog** (unique, valid, ready, column `group_id`, predicate `(revoked_at IS NULL)`); migration history records exactly `20261030120000 group_invitation_one_open_link` (136 -> 137 rows, no duplicates). Hosted tests in aborting transactions: second open link refused with 23505 naming the index; regeneration allowed; expired-unrevoked still counts as open; other groups independent; three real simultaneous sessions serialised; rollback SQL rehearsed. Record counts and the balance sum unchanged. Also tested locally (PGlite, 11 tests) and on the local rehearsal database with eight racing sessions (1 committed, 7 refused). The application maps the refusal to a clear 409. Production untouched.
+
+### R-049 — Phase 2 follow-ups (all founder decisions made 2026-10-30; only production deployment remains)
+
+The completed-group and join-by-code rejoin items are DONE (GROUP_ADMISSION_MIGRATION_RENEWAL_IMPLEMENTATION.md section 21). Decided 2026-10-30: (1) forming, active and paused groups count toward the 2-group limit, completed and dissolved do not (confirmed, no change needed). Still open: (2) leave-and-rejoin window: DECIDED 2026-10-30, none; rejoin only while forming with a free seat and full eligibility; (3) deploying 20261030140000 and 20261030150000 to production follows R-045, and R-042 history reconciliation still applies.
+
 ---
 
 ## Implemented Recommendations
+
+### R-052 — Page (not only record) a persistent bookkeeping failure — Done 2026-10-31
+
+Built without extending the frozen event registry: `bookkeeping_failure_watch` (every 15 min) and `bookkeeping_failure_escalation` (hourly, 24 h unacknowledged, its own page throttle) in the existing scheduler, paging the active ops admins through the existing `scheduled_job_failure_alert` path; acknowledgement is the existing `PATCH /system/events/:id/status` (open / investigating / resolved); pages carry counts, operations, ages and ids only; each job checks the other ran. Also fixed: a page that reached nobody no longer consumes the 6-hour throttle. Tests: `bookkeeping-watch.isolated` (14), `monitoring.live` on real PostgreSQL (10). Remaining limits are R-056 (scheduler-wide heartbeat) and R-057 (who is accountable). See STAGE1_EVIDENCE_PROTECTION_DESIGN.md §16.2.
 
 ### R-034 — Wire the real wallet balance into `BalanceCard`, `ChiubaTransferScreen`, and `OtherBankTransferScreen` — Done 2026-07-22
 
@@ -376,3 +463,21 @@ Completed as its own scoped pass, exactly as this recommendation's own "Dependen
 ### R-017 — Wire `NotificationInboxScreen` to real backend data — Done 2026-07-21
 
 Originally recorded during the Layer 17 final verification pass the same day. Built the same day: `GET /notifications` (paginated, server-resolved deep links), `POST /notifications/:id/read`, `POST /notifications/read-all`, `GET /notifications/unread-count`, a `notifications.read_at` column, and `NotificationInboxScreen` rewired to real data with its exact UI preserved. See CLAUDE.md's Notification Inbox entry for full detail and live verification.
+
+## Stage 1 focused verification (2026-10-31): optional items, none implemented
+- **Transaction-status guard adoption** (`supabase/proposed/20261031130000_transaction_status_guard.sql`): needs approval to touch frozen call sites; tests exist (13/13).
+- **`movement_key` on ledger writes** for the mirror and fee paths plus a report-only "repeated movement" reconciliation check, instead of a blanket unique index.
+- **Remove the unusable 10-argument `create_group_with_pool` overload** (ambiguous with the 11-argument form).
+- **Scheduler heartbeat and role-based paging:** requirements now live in `docs/OPS_DASHBOARD_ARCHITECTURE.md` ("Operational monitoring and accountability requirements"); not duplicated here.
+
+
+## Stage 1 outstanding-findings register (2026-10-31, later)
+- **OPEN, mandatory pre-launch:** managed backups + PITR and a real hosted restoration rehearsal (`docs/BACKUP_AND_RECOVERY_RUNBOOK.md` section 9).
+- **OPEN, mandatory pre-launch:** provider-backed transaction protection: guard the first debit of withdrawals/bills/airtime/data (needs approval to touch the frozen Transaction Engine), classify VFD codes, and obtain VFD's written answers Q5/Q7/Q8/Q9/Q11 plus sandbox wiring (`docs/VFD_PROVIDER_TRANSACTION_PROTECTION.md`).
+- **OPEN, founder decision:** compensating NGN 1,000 entry on `mfb_mirror` for the 2026-08-05 duplicate test credit, or keep it documented (`docs/stage1-review/LEDGER_AND_COUNTER_FINDINGS.md` B).
+- **OPEN, optional:** a failed dissolution refund spends its idempotency key, so a refund closed as failed needs manual follow-up (a retry-with-new-key policy would need a founder decision).
+- **CLOSED:** admin dissolve refunds; orphan EF record `ZZEFR-1785960167590`; the 10 ledger-less success test contributions are documented as not genuine contributions (counters unchanged).
+
+
+## Stage 2 decision snapshots (2026-11-01)
+- The Stage 2 stage-plan item "decision snapshots" of `CHIUBA_CORE_INTELLIGENCE_ARCHITECTURE_AUDIT.md` section 16 is implemented locally for payout order at activation, leadership hand-over eligibility and Trust band/maturity changes. Remaining decision points, linkage to payout transactions, failure policy and retention are tracked as D-S2-02 to D-S2-08 in `docs/FOUNDER_DECISION_REGISTER.md`; the register is the single place for their status.

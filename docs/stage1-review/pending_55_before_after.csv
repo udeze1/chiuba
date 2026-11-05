@@ -1,0 +1,56 @@
+id,reference,group,amount,before_status,after_status,ledger_entries_before,ledger_entries_after,claims_before,claims_held_after,action,applied
+bff4556d-b3a4-4f26-94f8-95f64ae70657,CON-1790897406787-GFHROU,B_17_contributions_no_ledger,1000,pending,failed,0,0,6617e14f-a77e-4250-ac66-4c78f87be6b9,0,mark failed (atomic, ledger re-read),true
+3b298215-4523-4398-a2fb-fc0e8987b4b8,CON-1790897563239-UGBS75,B_17_contributions_no_ledger,1000,pending,failed,0,0,199e96cc-96b1-4cf0-9481-b1377251a083,0,mark failed (atomic, ledger re-read),true
+36f4a5e9-48cb-4c50-8f58-58d3bcfd9506,ZZT-CAP-1791127917427-FLIJMW,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+c4a84fff-5358-4c16-b61e-78d07a3d782b,ZZT-CAP-1791127917427-TFOXE5,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+0b4afde1-9fc3-4837-9f5e-0ab07cf70c42,ZZT-CAP-1791127917427-P5S4M7,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+159fbe1d-6370-4559-8513-1e88a18da09c,ZZT-CAP-1791129539935-RD7LYB,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+7469c347-b573-4e08-b575-6bde0777e06e,ZZT-CAP-1791129539935-5XAMGF,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+8edb1c97-9a62-4c5e-8829-fd5667e69bd7,ZZT-CAP-1791129539936-LVJDNN,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+08ee35fe-7b88-4c1c-aed6-167672219c02,ZZT-CAP-1791132242997-58K68C,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+31fa03a9-fc64-4d52-93cb-d5bf0ad7ec37,ZZT-CAP-1791132242997-3U1SPN,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+586750dd-86da-4b2c-b0e3-07562454af87,ZZT-CAP-1791132242997-N8PH0X,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+f94cff1b-f82a-42eb-9f91-48c26f29e772,ZZT-CAP-1791144434924-D47HRG,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+22b0a7ed-f873-454e-a77a-4159b2a52495,ZZT-CAP-1791144434924-U0UXBB,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+8613e08c-d7fa-4c69-a0d6-8e8354aee9fd,ZZT-CAP-1791144434924-HLXGN2,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+5c5a9aec-f4df-4c4f-a01c-040f13ca4289,ZZT-CAP-1791502807718-FO63TW,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+b6685de8-fa7b-4d20-b9ea-ec315e89eba4,ZZT-CAP-1791502807718-5H418Q,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+f9c46dae-fe74-4b9b-85b7-2f965f4f47a9,ZZT-CAP-1791502807718-1WQLBW,B_17_contributions_no_ledger,30000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+faa5e4ec-da15-49d1-898a-8dbec0b51abd,REF-1785583478275-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+b600a435-55d7-4e8d-8fe0-9237ce039ed0,REF-1785597630017-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+34b966da-757b-4c7b-8c7e-03004d017a17,REF-1785605538750-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+111c93ee-661e-4fa3-bfb0-f41fad2dbb20,REF-1785606491440-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+eb7f1fd2-4c7b-4722-9deb-47f8aa678204,REF-1785658451395-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+5d25a0a8-c1fa-466a-a8d5-b8ae200f566d,ZZEFR-1785960167590,C_16_ef_repayments_no_ledger,100,pending,pending,0,0,,0,mark failed (atomic, ledger re-read),false
+46d28505-3db9-4caf-838e-a4848e356c68,REF-1785962529147-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+3c4e52e9-ea56-4c1a-8128-0cdb383e534f,REF-1785967034063-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+d7f1ee00-b94a-4247-a093-b0974cbb4703,REF-1785968159434-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+ffa384f8-9d7e-4c88-96f6-5e4c30b707df,REF-1785973428703-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+077c3cd6-8483-46a7-b9ed-cad1ed013d29,REF-1786540813073-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+e56cc114-3d00-4973-99b5-40bf88cfe9d9,REF-1786563212795-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+d7c796e1-2f2f-437b-9759-f912f77c634b,REF-1786613244442-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+1be3988f-c009-41da-8983-d71ca749f652,REF-1786628288911-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+368c4629-2778-4f7b-bd32-50f288791320,REF-1786655949858-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+cc0450b0-0652-4cc8-86bc-f4cd1bff39b8,REF-1786656308103-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+5fa6aca0-3831-423d-b2f7-5891f264fe46,REF-1786703696146-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+bda816bb-8cf5-4f27-b074-20fbf28939e7,REF-1786824673150-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+7b44bf06-8bfe-4ddb-b465-fb9ee05341fa,REF-1786830483142-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+37cb429b-54bd-4c71-98d5-fbbdf7cc93b6,REF-1787222829151-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+39eeeb95-916e-482c-906d-4acf2d88d804,REF-1787229512282-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+22d9c961-6775-45b9-aa71-7adc15075c46,REF-1790286494972-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+7232f2f0-8a50-440f-aa35-2684a24df59f,REF-1790287389930-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+548ccde7-35df-48c1-bd12-b1196c52c52b,REF-1790288300563-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+1512ed51-e505-46c2-9fec-309a2b2b926d,REF-1790383102059-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+ba65fb59-f4ca-49d3-9957-d3ca837c29dd,REF-1790441302317-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+4f6728e8-38f1-4a41-96f8-c7076d8e0d1e,REF-1790461827409-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+682ab210-a8ff-43c4-a1f3-27775ed62b13,REF-1790498734297-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+a1fb373b-9957-49a4-9da2-df248583cc14,REF-1790499538175-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+a284ad26-7b57-428c-ad43-629ec7745125,REF-1790995212208-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+dce01c9c-0b4f-45f3-9243-6b38948ff709,REF-1791040623726-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+86344d23-0881-4507-a4f8-663f42daeb33,REF-1791120772442-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+84d96fc1-4a38-47f9-954d-ea65326afcd4,REF-1791128016285-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+12048196-785f-452c-9fb4-fe0ccfd790e0,REF-1791131453704-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+d3a461a2-aed4-4786-9b38-85636f2130b1,REF-1791161528184-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true
+bb61194e-e8cf-4186-b551-c8aa3e5335da,REF-1791164028439-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+391f0b63-e288-4455-afb7-e1e4aa41d7c2,REF-1791535592949-RACEB,A_22_ef_repayments_with_complete_ledger,1000,pending,success,2,2,,0,mark success,true
+0a366408-8b90-46da-907e-ba51fbccb323,REF-1791564910862-RACEB,C_16_ef_repayments_no_ledger,1000,pending,failed,0,0,,0,mark failed (atomic, ledger re-read),true

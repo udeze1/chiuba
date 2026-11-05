@@ -122,6 +122,8 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 
 ## 9. Backups — ⚪ DECISION NEEDED / UNKNOWN
 
+> **UPDATE 2026-10-31: HIGH-PRIORITY PRE-LAUNCH BLOCKER.** The founder has decided to subscribe to a suitable Supabase plan before launch (the plan decision is closed; the work is not done). Real customer financial operations must not launch until managed backups + PITR are enabled, independent encrypted logical backups exist, and a restoration has been verified end to end (balances, ledger integrity, Stage 1 evidence, trigger modes, permissions, function security). Requirements, objects to protect, procedure and checklist: `docs/BACKUP_AND_RECOVERY_RUNBOOK.md` section 8. Not complete until verified on the subscribed production project; the boot gate attestation `database-backups-verified` stays required.
+
 **Current:** no repo-level backup automation exists, and whether Supabase's own managed backups/PITR (point-in-time recovery) are enabled for Chiuba-dev is a dashboard/billing-plan setting entirely invisible from the codebase (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §9.3).
 
 **Needed:** a human needs to check the Supabase dashboard directly and confirm the production project's plan tier includes PITR with a retention window that actually satisfies CLAUDE.md §14's "financial records must be reproducible during audits" requirement — this matters considerably more for CHiUBA than for a typical app, and shouldn't be left at whatever the default free/starter tier happens to offer.
@@ -269,6 +271,8 @@ Mobile side: `src/lib/apiConfig.ts` now throws immediately, instead of silently 
 
 ## 22. Consolidated Go-Live Blocker List
 
+> **Also a mandatory release gate (not yet met): Decision Snapshots.** See `docs/CHiUBA_REAL_DEVICE_TESTING.md`, "Decision Snapshots — Mandatory Pre-Release Verification", and register D-S2-12. The production boot gate refuses to start unless `ENABLE_DECISION_SNAPSHOTS=true` and the attestation `decision-snapshots-verified` is present.
+
 🔴 **Critical — blocks a real launch:**
 1. Choose and provision production hosting for backend + ops-dashboard — §2
 2. Provision a genuinely separate production Supabase project — §5, §7
@@ -327,3 +331,42 @@ Full detail, evidence and the five-way status split: `docs/PRODUCTION_RELIABILIT
 ## Change Policy
 
 Same convention as `docs/INFRASTRUCTURE_ARCHITECTURE.md`: update this document only when a real production decision actually gets made (a host is chosen, VFD sandbox arrives, a production Supabase project is provisioned) — not speculatively. When an item in §22 is resolved, move it here with a done-date, the same way `docs/RECOMMENDATIONS.md` tracks implemented recommendations.
+
+
+## Stage 1 final remediation status (2026-10-31)
+R-053, the transaction-status guard and the ledger movement key are applied on Chiuba-dev only. Backups: none exist (`backups: []`, PITR off); a local restore rehearsal passed but the attestation `database-backups-verified` must remain unset until a managed-backup restoration passes. See `docs/stage1-review/FINAL_REMEDIATION_REPORT.md`.
+
+
+## Stage 1 outstanding items status (2026-10-31, later)
+Admin group-dissolution refunds fixed and tested (local PostgreSQL); orphan EF record resolved; MFB mirror duplicate and counter analysis documented (`docs/stage1-review/LEDGER_AND_COUNTER_FINDINGS.md`). **Still open and mandatory before launch:** (1) managed backups + PITR and a real hosted restoration rehearsal (procedure and scripts prepared in `docs/BACKUP_AND_RECOVERY_RUNBOOK.md` section 9; `database-backups-verified` stays unattested); (2) provider-backed transaction protection requires VFD answers and sandbox wiring (`docs/VFD_PROVIDER_TRANSACTION_PROTECTION.md`).
+
+
+## Stage 2 (Decision Snapshots) status (2026-11-01)
+Implemented and tested on local engines only (`docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md`); the migration `20261101100000_decision_snapshots.sql` is NOT applied to Chiuba-dev (register D-S2-01) and `ENABLE_DECISION_SNAPSHOTS` is off. Stage 2 changed no financial or intelligence policy. The Stage 1 launch blockers (hosted backup + restoration, provider-backed transaction protection) remain OPEN: see `docs/FOUNDER_DECISION_REGISTER.md` section A.
+
+## Launch blockers: OPEN (maintained here and in the register; unchanged by Stage 2)
+1. **Hosted managed backups/PITR and a successful hosted restoration** (register D-S1-01). `database-backups-verified` stays unset.
+2. **Provider-backed transaction protection against delayed first-debit requests** (register D-S1-02; scope D-S1-06).
+3. **Outstanding VFD requirements, sandbox verification and provider integration** (register D-S1-08; `docs/VFD_PROVIDER_TRANSACTION_PROTECTION.md`).
+None of these is complete, and none is moved into a Stage 2 completion list. Stage 2 (decision snapshots) is a separate track: see `docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md` section 6. Stage 3 (full intelligence-pipeline audit) has not begun: `docs/FOUNDER_DECISION_REGISTER.md` section E.
+
+## Stage 2 status update (2026-11-01, after founder decisions)
+Decision-snapshot infrastructure is applied to Chiuba-dev (not production) and verified; `ENABLE_DECISION_SNAPSHOTS` stays OFF. Not complete: promotion/early-payout snapshots (Stage 3), Group Health and Financial Identity decision interfaces, remaining callers, detector scheduling, retention (legal review) and explanation access. The three launch blockers above (hosted backup + restoration, first-debit protection, VFD requirements) are unchanged and OPEN. See `docs/FOUNDER_DECISION_REGISTER.md` section H.
+
+## 21c. Decision Snapshots: mandatory production release gate (2026-11-01)
+Production must not ship without Decision Snapshots enabled and verified, and must not silently ship with them off. Requirements, procedures and the bundling rule: `docs/CHiUBA_REAL_DEVICE_TESTING.md` section "Decision Snapshots — Mandatory Pre-Release Verification". Enforcement in code: `backend/src/lib/productionReadinessGate.ts` (automated: `ENABLE_DECISION_SNAPSHOTS` must be exactly `true`; attested: `decision-snapshots-verified`). Current state: switch OFF everywhere (development included); migration applied and verified on Chiuba-dev only; gate NOT met. Separate from, and in addition to, the three Stage 1 launch blockers (hosted backup + restoration, first-debit protection, VFD requirements), which remain OPEN.
+
+## Stage 2 status update (2026-11-01, completion pass)
+Remaining agreed callers wired behind the (off) switch; gap detector scheduled; audited explanation route built but disabled; application decision paths verified in a local controlled environment (8 of 8); Decision Snapshots made a mandatory release gate with a production boot gate (section 21c). Stage 2 is NOT complete: see `docs/FOUNDER_DECISION_REGISTER.md` section H for the exact classification and remaining blockers. Stage 1 launch blockers unchanged and OPEN.
+
+## Stage 2 formal closure (2026-11-02) — NOT launch readiness
+Stage 2 (Decision Snapshots) is formally closed as implementation: 60 test files / 1,099 tests passing, TypeScript clean, mutation checks detected every deliberately reverted safeguard. Both Decision Snapshots switches remain OFF; `VFD_MOCK_MODE=true`; no migration, deployment or production change. Founder-approved: automatic leader removal proceeds when its snapshot cannot be recorded; the gap stays detectable and reconcilable; outstanding limitations (no durable retry of a failed removal; if the audit write and the system-event write both fail only a log line remains) are documented in the register, section H.
+
+**Still OPEN and blocking production (unchanged, not downgraded):**
+- D-S1-01 hosted managed backup/PITR and an independent restore verification.
+- D-S1-02 provider-backed first-debit protection.
+- D-S1-08 outstanding VFD requirements and live integration.
+- Decision Snapshots release gate (D-S2-12): production database migration, release-candidate verification of every path (Procedures B2 and C2), live gap-monitor operation, explicit release approval to enable the switch.
+- The `decision-snapshots-verified` attestation is a bare name, not bound to a release, commit or database (separate founder decision).
+- D-S2-06 retention (not approved; legal/privacy review) and D-S2-07 explanation access (endpoint must stay off).
+- Production environment configuration: `NODE_ENV=production` and `APP_ENV=production`, separate production database, every readiness attestation, `ENABLE_DECISION_SNAPSHOTS=true` through the release procedure.

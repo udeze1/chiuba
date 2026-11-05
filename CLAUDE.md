@@ -1,3 +1,5 @@
+READ FIRST (every session): before acting, read `docs/FOUNDER_DECISION_REGISTER.md` (founder decisions, pending approvals, Stage 1 launch blockers, Stage 2 policy boundaries) and the stage document for the work at hand (`docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md`, `docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md`, `docs/stage1-review/FINAL_OUTSTANDING_ITEMS_REPORT.md`). The chat transcript is not the authoritative record: the register and these documents are. Anything not marked approved in the register is not approved. Stage 1 launch blockers (hosted backup + restoration, provider-backed transaction protection) remain OPEN and must not be marked complete from local tests. No score formula, weight, threshold, band, eligibility or leadership policy changes without founder approval.
+
 Since you’re asking for a reusable document draft, here’s the unified version with the auditability section fully integrated:
 
 CHIUBA — FOUNDATION (CLAUDE.md CORE + FULL STACK + BRAND SYSTEM)

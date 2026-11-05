@@ -2,6 +2,66 @@
 
 **Status:** Required final gate before production release. CHiUBA does not ship until this checklist has been completed by the founder, personally, on physical devices.
 
+## Decision Snapshots — Mandatory Pre-Release Verification
+
+**Status: MANDATORY PRODUCTION RELEASE GATE. NOT YET MET.** Production must not be built, bundled or released until every box below is ticked with its evidence. **Decision Snapshots must not be forgotten or silently left disabled when the production app is prepared.** Activation is an explicit release-gate action performed through this procedure and an explicit release approval; it is NOT enabled now merely because this section exists (the switch `ENABLE_DECISION_SNAPSHOTS` is OFF everywhere today). Register: `docs/FOUNDER_DECISION_REGISTER.md` D-S2-12 (and D-S2-01, D-S2-06, D-S2-07, D-S2-09). Design: `docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md`.
+
+**What it is:** every important intelligence decision (payout order at activation, leadership hand-over and succession, group join/create eligibility, Trust band and maturity changes) is preserved as an immutable, explainable snapshot. Without the switch on, none of it is recorded.
+
+### The 8 requirements (tick each only with its evidence)
+- [ ] **1. Migration.** `20261101100000_decision_snapshots.sql` is applied and verified on the database the release uses. Chiuba-dev: DONE 2026-10-31 (`docs/stage2-review/HOSTED_APPLICATION_REPORT_2026-10-31.md`). **Production database: NOT DONE** (no production database exists yet). Evidence: `supabase db query --linked -f supabase/proposed/stage2_snapshot_verification.sql` all PASS, `stage1_protection_verification.sql` all PASS, migration history lists the version.
+- [ ] **2. Application decision paths, switch ON, in a controlled test environment (every path in Procedure B2, not only Procedure B).** Local disposable environment: DONE (8 of 8, `backend/tests/decisionSnapshots/decision-paths.live.test.ts`, real route handlers against the real table definitions). **Release-candidate environment (the backend build and database that will ship): NOT DONE.** Run the scenarios in "Procedure B" below against it.
+- [ ] **3. Expected snapshots.** Payout ranking at activation, leadership hand-over, join/create eligibility (route and admission) and succession each produce the expected snapshot with candidates, inputs, reason codes and versions (Procedure B table).
+- [ ] **4. Failure visibility and recovery.** A snapshot failure must (a) refuse activation and approvals with 503 and change nothing, (b) never block a Trust write or unrelated money movement, (c) be recorded in `decision_snapshot_failures` and shown by `report_decision_snapshot_gaps`, (d) be recoverable with `reconcile_trust_snapshot_gap` (labelled late snapshot, no history rewritten). Local: DONE. Release candidate: NOT DONE (Procedure C).
+- [ ] **5. Append-only, permissions, auditability, traceability.** Snapshots cannot be updated, deleted or truncated by any role; API roles hold no access; explanation access is audit-logged; a payout traces to its activation ranking (`ranking_decision_id` in the payout metadata). Hosted Chiuba-dev: protections DONE; payout trace: local only. Release candidate: NOT DONE (Procedure D).
+- [ ] **6. Trust gap detector scheduled, monitored, operational.** Jobs `decision_snapshot_gap_check` (every 3 hours) and `decision_snapshot_gap_watchdog` (every 6 hours) exist in the scheduler and page the ops admins; they are inert until the switch is on. Verify in the release environment that both have recent `scheduler_runs` rows and the watchdog passes (Procedure E). Code: DONE; operation in a running release environment: NOT DONE.
+- [ ] **7. Retention and explanation access resolved.** The legal/privacy review of retention (D-S2-06) is complete and recorded, and the explanation-access design (D-S2-07: `view_decisions`, super-admin only, audit-logged, members never see others' records) is confirmed, BEFORE any decision explanation is exposed. The explanation route exists but is OFF by its own switch `ENABLE_DECISION_EXPLANATIONS`; leave it off unless this item is ticked. Status: **OPEN (legal/privacy review pending)**.
+- [ ] **8. Release configuration.** The release configuration deliberately sets `ENABLE_DECISION_SNAPSHOTS=true` (backend). The production boot gate enforces this: `NODE_ENV=production` refuses to start unless the switch is exactly `true` AND the attestation id `decision-snapshots-verified` is present in `PRODUCTION_READINESS_ATTESTED` (code: `backend/src/lib/productionReadinessGate.ts`, tested in `tests/reliability/boot-config.test.ts`).
+
+### Bundling and launch rule
+When the production release is prepared, in this order:
+1. Verify requirements 1–7 above are ticked with evidence.
+2. Confirm the **production** database has migration `20261101100000` (history row + the verification script all PASS).
+3. Confirm the application build and the backend configuration agree: the backend release environment sets `ENABLE_DECISION_SNAPSHOTS=true` and `PRODUCTION_READINESS_ATTESTED` includes `decision-snapshots-verified`; the mobile build points at that backend. (The switch is read by the backend only; the mobile app never sees it, so the check is on the backend environment and the boot log.)
+4. Enable `ENABLE_DECISION_SNAPSHOTS` through the approved release procedure and an explicit release approval (never earlier, never implicitly).
+5. **Verify decision recording after activation** (Procedure F): perform one controlled decision and confirm its snapshot exists, then confirm the gap-check job ran.
+6. **If any prerequisite fails, BLOCK the release.** Do not ship without Decision Snapshots, and do not ship with the switch silently off. The production boot gate refuses to start in either case.
+
+### Procedures (run in the environment being verified; record the evidence beside each box)
+- **A. Migration:** the commands in requirement 1.
+- **B. Decision paths with the switch ON (controlled test environment, test groups only):** (i) create a group with a user whose Trust score is at least the create minimum, then with one below it: expect `group_create_eligibility` snapshots, one eligible, one ineligible (reason `TRUST_BELOW_CREATE_MINIMUM`); (ii) activate a forming group with the required members: expect one `payout_order_activation` snapshot whose candidates equal the members and whose ranks equal each member's stored payout position; (iii) hand over leadership: one `leader_transfer_eligibility` snapshot (eligible) and the leader changed; (iv) leader leaves: one `leader_succession_ranking` plus `leader_succession_eligibility` for each candidate considered, and the chosen successor leads; (v) admit a member: one `group_join_eligibility`; (vi) a first payout carries `ranking_decision_id` in its transaction metadata. Local reference run: `~/chiuba-tools/s1live/run_live_s1.sh tests/decisionSnapshots/decision-paths.live.test.ts`.
+- **B2. Coverage of EVERY decision path (Stage 2 final remediation).** Procedure B covers the five routes that can be exercised today. The table below is the complete list of paths that record a snapshot; each must be exercised end to end in the release-candidate environment and its evidence recorded. **Static wiring tests (they only prove the code calls the recorder) are NOT end-to-end verification and never tick a row.** For a path behind a disabled feature switch, end-to-end verification is REQUIRED WHEN THAT SWITCH IS ENABLED (the switch must not be enabled for release until its row is verified); if the feature stays off in the release, the row is recorded as "not applicable: feature disabled" with the switch value as evidence.
+
+| # | Path | Snapshot expected | Feature switch | Verified so far | Required at release |
+|---|---|---|---|---|---|
+| 1 | Automatic removal of a defaulting leader (missed-contribution job) | `leader_succession_ranking` + `leader_succession_eligibility` per candidate; with a snapshot failure the removal still proceeds and a `decision_snapshot_not_recorded` gap row exists until resolved | none (always on) | isolated tests only (failure path); success path via the shared succession recorder (local live) | exercise both the success path and the forced-failure path end to end |
+| 2 | Voluntary succession (leader leaves) | as above, but a recording failure refuses the leave (503), nothing changed | none | local live (8 of 8) | release-candidate run |
+| 3 | `POST /groups/join` | `group_join_eligibility` | `ENABLE_PUBLIC_GROUP_JOINING` (off) | not exercised end to end (route unreachable while off) | required when the switch is enabled |
+| 4 | `POST /groups/join-request` | `group_join_eligibility` | `ENABLE_PUBLIC_GROUP_JOINING` (off) | not exercised end to end | required when the switch is enabled |
+| 5 | Invitation-link redemption | `group_join_eligibility` | `ENABLE_GROUP_INVITATIONS` (off) | static wiring test only | required when the switch is enabled |
+| 6 | Admission (shared library) | `group_join_eligibility` | none | local live | release-candidate run |
+| 7 | Renewal | `leader_transfer_eligibility` / `group_join_eligibility` as wired in `groupRenewal.ts` | `ENABLE_GROUP_RENEWAL` (off) | static wiring test only | required when the switch is enabled |
+| 8 | Migration, both checks (`resolveLeader`, `addMemberClaim`) | leadership / join eligibility | migration feature flag(s) as wired in `groupMigration.ts` | static wiring test only | required when the migration feature is enabled |
+| 9 | Payout metadata traceability | `ranking_decision_id`, `ranking_decision_scope`, `ranking_decision_recorded_position`, `ranking_decision_slot_matches` in the payout transaction metadata | none | isolated tests only | trace one real first payout back to its activation snapshot in the release-candidate environment |
+| 10 | Create group, activation payout order, leadership hand-over | as Procedure B | none | local live (8 of 8) | release-candidate run |
+- **C. Failure behaviour:** in the test environment only, make snapshot writes fail (the test adds a failing CHECK constraint and removes it), then confirm activation and hand-over answer 503 with nothing changed, an unrelated Trust update still succeeds, a failure row exists, the gap report lists it, and after the constraint is removed the same requests succeed.
+- **C2. Automatic leader removal when the snapshot cannot be recorded (the one fail-open actioned decision).** In the test environment make snapshot writes fail, then run the missed-contribution removal for a defaulting leader: the removal PROCEEDS (it is the existing removal rule), the succession rule is unchanged, one `decision_snapshot_not_recorded` row exists in `audit_logs` (written before the removal; it names the group, member, error, the order the rule used and the successor chosen), and `decision_snapshot_gap_check` fails and pages until the gap is resolved with `resolveSnapshotGap` (an appended, attributed, noted row; the original is never changed). Nothing retries the removal itself; do not rely on a retry.
+- **D. Protections:** attempt UPDATE, DELETE and TRUNCATE on a snapshot (each refused); confirm `anon`/`authenticated` cannot read or call anything; confirm one explanation access (only if requirement 7 is met) writes an `admin_actions` row.
+- **E. Detector:** in the release environment, confirm `decision_snapshot_gap_check` and `decision_snapshot_gap_watchdog` appear in the scheduler status with recent completed runs and no `SNAPSHOT_GAPS`/`CHECKER_FAILED` result.
+- **F. After activation:** run one controlled decision (for example a leadership hand-over in a staff test group) and confirm exactly one new snapshot; confirm the next gap-check run is clean.
+
+### Verified so far (do not read this as the gate being met)
+| Item | State |
+|---|---|
+| Migration on Chiuba-dev, protections, Trust trigger behaviour (rolled-back tests) | Hosted-verified 2026-10-31 |
+| Application decision paths with the switch on (8 of 8), including fail-closed and switch-off baseline | Verified on the LOCAL disposable environment only |
+| Gap detector job code, scheduling, paging, no look-back window (unresolved gaps stay visible until explicitly resolved), skipped-when-off (status `skipped`, never completed or clean), three-state watchdog | Verified in isolated tests; not yet running in a live release environment |
+| Automatic leader removal proceeds when the snapshot cannot be recorded; gap recorded durably and reported until resolved | Verified in isolated tests; not exercised end to end (Procedure C2) |
+| Paths behind disabled feature switches (join, join-request, invitation, renewal, migration) | Wired; static wiring tests ONLY; end-to-end verification REQUIRED when the switch is enabled (Procedure B2) |
+| Explanation route, permission, audit-first behaviour | Verified in isolated tests; OFF by default; not exposed |
+| Retention (D-S2-06), explanation exposure (D-S2-07) | OPEN, legal/privacy review pending |
+| Production database, release-candidate verification, switch value in the release configuration | NOT DONE; this gate |
+
 ## 1. Why we are moving to real-device testing
 
 Until now CHiUBA has been exercised through Expo Go and through testing performed by Claude Code (typechecks, automated tests, live backend verification scripts). That is valuable but it has hard limits:
@@ -459,6 +519,74 @@ What CHiUBA can now know: "accepted by Expo" → later **receipt ok** (Expo hand
 
 **Limits worth knowing before you test:** a scheduled-airtime purchase uses the same record path but has not been separately exercised in this pass.
 
+## 7C. Group invitation link — journey verification (DEFERRED: pending a signed build and devices)
+
+**Status: every row in this section is NOT TESTED — PENDING SIGNED BUILD / DEVICE.** Physical-device testing of the invitation journey is deliberately deferred because the feature switches are off and neither the signed production build nor the store listings exist. The automated tests behind the journey (`invite-app-journey`, `invite-home-card`, `invite-link-routing`, `invite-link-config`, `invitation-link-one-open`, `admission-limits`, `activation-routes`) replace the phone libraries or run in-process; they show the logic is right, **not** that an operating system opens the app, that a store listing exists, or that Google Play returns an install referrer. **A row may be marked passed only by a person who did it on a real phone and holds the evidence listed for it.** Do not mark anything passed from a test run.
+
+**The link:** `https://chiuba.com/invite/<token>`. One reusable link per group, valid 24 hours, replaced whenever the leader generates a new one. Opening it never admits anyone; each person accepts for themselves on the Home card. **No website invitation page is ever shown.**
+
+**Agreed iPhone behaviour (this version):** no third-party deferred-link provider and no landing page. If Chiuba is not installed the person goes straight to the App Store; after installing and creating an account they **tap the original link again**. Chiuba then authenticates them and re-checks the invitation with the server before showing it. Automatic recovery after an iPhone install is **not supported** in this version (see row 120).
+
+### Prerequisites for the whole section (none is in place today; track them here)
+- [ ] **Production or Developer Edition identifiers in the association files.** Testers use the Developer Edition (`app.chiuba.dev`, iOS and Android) because no production app exists; the production bundle identifier and package name have not been chosen.
+- [ ] **A new signed native build** declaring `chiuba.com` (config is in `app.json`; a native build is required, an over-the-air update is not enough). iPhone: Associated Domains capability on the Apple developer account, signed with a profile that includes it. Android: signed with the key whose SHA-256 fingerprint is published.
+- [ ] **`chiuba.com` routing live (Netlify):** `_redirects` rendered with `node scripts/render-hosting-rules.js --host netlify --backend <backend address> --out website/public` and the site redeployed. The backend must be publicly reachable over HTTPS.
+- [ ] **Backend environment set:** `APPLE_TEAM_ID`, `IOS_BUNDLE_IDS`, `ANDROID_PACKAGE_NAMES`, `ANDROID_SHA256_FINGERPRINTS`, `IOS_APP_STORE_URL`, `ANDROID_PLAY_STORE_URL`.
+- [ ] **`node scripts/verify-invite-routing.js https://chiuba.com` reports every check PASS** (attach its output to row 114). Today it reports 12 of 12 FAIL.
+- [ ] **App Store and Google Play listings exist** (an internal-testing track is enough for Android; TestFlight is enough for iPhone only if the App Store address in the redirect is a TestFlight/App Store address that opens the install).
+- [ ] **A test backend with `ENABLE_GROUP_INVITATIONS=true` for the test only.** The switch is `false` in the repository and must stay false until you decide to launch. The invitation migrations are applied to Chiuba-dev (`group_invitation_links`, `admit_member_atomic`, `20261030120000_group_invitation_one_open_link`).
+- [ ] **Test accounts:** one leader with a forming group; several recipients (some with Chiuba, some without); one recipient already at the membership limit; one test group with exactly one free place.
+
+### 7C.0 Routing and association files (any computer; needs the prerequisites above)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 114 | Run `node scripts/verify-invite-routing.js https://chiuba.com`. | All 12 checks PASS: both association files served directly as JSON with the right shape; iPhone → App Store address; Android → Google Play with `referrer=chiuba_invite=<token>`; desktop → website home; every redirect is bare (302, no body). | The full command output, saved with the date and the build under test. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 115 | On an iPhone and an Android phone, open `https://chiuba.com/invite/<a made-up token>` in the browser with the app NOT installed. | The phone goes straight to the store listing. No website page appears at any moment. | Screen recording from the tap to the store listing. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+
+### 7C.1 iPhone
+**Platform and prerequisites:** a physical iPhone (note model and iOS version); the signed build installed for installed-app rows, removed for the others; the whole prerequisites list above.
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 116 | **Installed-app Universal Link.** With Chiuba installed and signed in, the leader sends the group link by Messages and by WhatsApp; tap it on the iPhone (also once from Notes). | **Chiuba opens directly** with no browser page and no website invitation page. (Typing the link into Safari's address bar is a platform exception and may go to the store; note it, it is not a failure.) | Screen recording of the tap through to Chiuba opening; the iOS version. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 117 | **App not installed → App Store.** Remove Chiuba. Tap the link from Messages. | The phone goes **straight to the Chiuba App Store listing**. No intermediate page. | Screen recording; screenshot of the listing reached. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 118 | **Reopen the original link after installation and account creation.** Install from the listing, open the app, create an account, finish sign-up and unlock. Then tap the SAME original link again from the chat. | Chiuba opens; the invitation appears in the Home card (row 128 for placement); the leader did **not** have to send another link. | Screen recording from install to the card; the leader confirming no second link was sent. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 119 | **Authentication before the invitation.** Tap the link while the app is installed but **signed out / locked**. Sign in with the PIN or Face ID. | Nothing about the invitation is shown before authentication. After unlock the invitation appears on Home. A locked app stays locked until unlocked. | Screen recording showing the lock screen first, then Home with the card. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 120 | **Expected limitation (record, do not fix):** after installing from the App Store and creating an account but **without** tapping the link again, open Home. | No invitation appears by itself. This is the agreed behaviour; automatic iPhone recovery is not supported in this version. | Screenshot of Home with no invitation; a note of exactly what the person saw. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 121 | **Accept and Decline from the Home card.** With two pending invitations: Accept one, Decline the other. | Accept: you become a member, the card disappears, the group appears in your groups, the leader's member count rises by one. Decline: the card disappears and you are not a member. | Recording of both actions; the groups screen; the leader's count before and after. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+
+### 7C.2 Android
+**Platform and prerequisites:** a physical Android phone (note make and Android version) with Google Play; the signed build; the whole prerequisites list above, including a published `assetlinks.json` whose fingerprint matches the signing key of the build under test.
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 122 | **Installed-app App Link.** With Chiuba installed, signed in, tap the group link from Messages and from WhatsApp. Then check `adb shell pm get-app-links <package>`. | **Chiuba opens directly**, no browser page, no chooser dialog. The package shows the domain as `verified`. | Screen recording; the `pm get-app-links` output. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 123 | **App not installed → Play Store.** Remove Chiuba. Tap the link. | The phone goes **straight to the Chiuba Google Play listing** with no website page. | Screen recording; screenshot of the listing. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 124 | **Install Referrer recovery.** From that listing install, open the app, create an account, finish sign-up. Do **not** tap the link again. | The invitation appears on the Home card by itself, naming the right group, and the leader sent no second link. | Screen recording from the listing through install and sign-up to the card. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 125 | **Referrer is used once.** After row 124, sign out, uninstall and reinstall **from a normal Play search** (not the link), create an account. | No old invitation is re-applied. | Screen recording of the second install ending on an empty Home. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 126 | **Expired, revoked and replaced.** (a) Use a link older than 24 hours. (b) The leader stops the link, then someone opens it. (c) The leader replaces the link; a person who opened the OLD link tries to accept. | (a) says the link has expired; (b) says it is no longer valid; (c) the old invitation shows as closed with a reason and a Dismiss button, and opening the **new** link makes it acceptable. No case admits anyone. | One short recording per case; the leader's screen for each. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 127 | **Accept and Decline from the Home card** (same as row 121). | Same result as row 121. | Same evidence. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+
+### 7C.3 Both platforms (run each on iPhone and on Android)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 128 | **Placement.** Sign in with a pending invitation. | The invitation card is **directly below the wallet/balance card** on Home, above Quick Actions. No modal appears and you are not moved to another screen. | Screenshot of Home showing balance card then invitation card. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 129 | **Multiple pending invitations.** Have two or three groups invite the same account. | One card per group, each with the right group and leader; accepting one leaves the others. | Screenshot of Home with the cards; the group names. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 130 | **Details expand and collapse.** Tap "View details", then "Hide details". | Details (cycles and start date, payout order, places left) appear and disappear; the group, leader and contribution always show. Terms match the group as the leader set it. | Recording of expand and collapse beside the group's settings screen. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 131 | **Refresh after returning to the app.** With Home showing one card, have the leader (or an admin) cause a change (a second group invites you, or the leader stops the link), then return to the app from the background. | The card list updates by itself without a manual reload. Killing and reopening the app also shows the correct list. | Recording of the change then the return. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 132 | **No duplicate cards.** Tap the link several times quickly; open it on two phones with the same account; return to Home repeatedly. | Exactly one card per invitation; one membership row on acceptance. | Screenshots; the leader's pending list showing one entry for the account. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 133 | **No intermediate website page.** At every step of rows 116–127. | No Chiuba invitation web page is ever displayed. The only things shown are the app, the store listing, or (desktop/unknown device) the normal website home. | The recordings of rows 116–127 reviewed for this. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 134 | **No token leakage.** Cause every refusal in row 126; open the app's error messages and share sheets; read the backend's request log for those requests; look in the phone's visible logs (Android logcat during the test). | No error message, alert, share text, screenshot or log line shows the invitation token or its hash. Backend log lines for invite paths read `/invite/[REDACTED]`. | The backend log excerpt; the logcat excerpt; screenshots of the messages. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+
+### 7C.4 Leader, limits and capacity (Android and iPhone, each)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 135 | **Generate, copy, share, replace, stop** (Group Settings > Invite Members). | One link; expiry (24 hours) and places used shown. Copy and Share carry the real link. Replacing asks for confirmation and the old link stops at once. Stopping ends it for everyone, including people who already opened it. | Recordings; the old link failing from a second phone. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 136 | **Same leader, second phone.** Open Settings on another phone as the same leader. | The link shows as active with its expiry, but only the phone that generated it can copy or share; the other offers to generate a new one. | Screenshots of both phones. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 137 | **Loss of leadership.** Hand leadership to another member. | The old leader's link stops working immediately and the old leader can no longer generate one. | Recording; the old link failing. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 138 | **Several recipients, one link.** Three phones open the same link and each accepts. | All three join independently; nobody is admitted by merely opening it; the member count is exact. | Recordings; the leader's member list. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 139 | **Full group.** One place left; two phones accept at the same moment. | Exactly one joins; the other is told the group is full and stays pending; the group never exceeds its size. | Recording of both phones; the member count. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 140 | **Membership limit.** An account already in the maximum number of groups opens the link and tries to accept. | Refused with a clear reason; the invitation stays pending; nothing is changed. | Recording; the account's groups unchanged. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+| 141 | **Preview privacy.** Read everything the invitation shows. | Only the group's terms, the leader's name and picture, and places left: no phone numbers, member list, balances or account details. | Screenshots of every invitation view. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
+
 ## 8. Release gate
 
 Production release is blocked until:
@@ -466,8 +594,10 @@ Production release is blocked until:
 - [ ] Section 7A (Notifications — full product verification) is completed on Android **and** iPhone
 
 - [ ] Section 7B (Airtime, Data, history, receipts and statements) is completed on Android **and** iPhone
+- [ ] Section 7C (Group invitation link) is completed on Android **and** iPhone (rows 114–141), each row marked passed only with the evidence it lists; the prerequisites at the top of 7C (association files and routing verified by `scripts/verify-invite-routing.js`, signed builds, store listings, production identifiers) are in place; and the agreed iPhone behaviour (tap the original link again after installing; no automatic recovery) is accepted or replaced by a decision
 - [ ] Section 7.2 (support & push, REAL DEVICE / HUMAN VERIFICATION) is completed in full
 - [ ] Section 7.3 (LAUNCH OPERATIONS VERIFICATION) is completed in full
+- [ ] **Decision Snapshots — Mandatory Pre-Release Verification** (top of this document) is completed in full, the production database has migration `20261101100000`, and `ENABLE_DECISION_SNAPSHOTS=true` is set through the approved release procedure (the production boot gate refuses to start otherwise)
 
 - [ ] Every checklist item above is passed (or consciously accepted) on a physical Android device
 - [ ] Every checklist item above is passed (or consciously accepted) on a physical iPhone

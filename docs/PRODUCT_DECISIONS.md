@@ -6,6 +6,10 @@ one place to look instead of being archaeology through prompt history.
 
 ---
 
+> Policy decisions, pending approvals, launch blockers and Stage 2 boundaries are recorded in `docs/FOUNDER_DECISION_REGISTER.md`; read it first.
+
+---
+
 ## Group Health
 
 **Decision (MVP / Early Launch):** Group Health is fully calculated and

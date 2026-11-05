@@ -1,0 +1,27 @@
+--- a/backend/src/lib/groupMembership.ts
++++ b/backend/src/lib/groupMembership.ts
+@@ -4,7 +4,7 @@
+ import { resolveLatestPredictionForEntity } from "./predictions";
+ import { triggerGroupHealth } from "./groupHealth";
+ import { triggerGroupBehavior } from "./groupBehavior";
+-import { rankPayoutOrder } from "./rules";
++import { rankPayoutOrder, enforceRules } from "./rules";
+ 
+ // System-driven removal — see docs/GROUP_MANAGEMENT_MODEL.md §2. The leader
+ // never removes a member directly; this runs after 2 consecutive missed
+@@ -55,7 +55,14 @@
+     // leave): a defaulting leader can't use "no successor" to block their
+     // own removal — the group is left explicitly leaderless instead.
+     const ranked = await rankPayoutOrder(groupId);
+-    const successor = ranked.find(r => r.memberId !== memberId) ?? null;
++    // The first-ranked member who is ALLOWED to lead (same gate as a voluntary leave and a hand-over: no Emergency Fund debt, not
++    // already at the leadership limit). Without this the top-ranked member took over unchecked, and a database leadership-limit
++    // guard would then refuse the whole removal every time that member was already at the limit. None eligible: leaderless.
++    let successor: (typeof ranked)[number] | null = null;
++    for (const candidate of ranked) {
++      if (candidate.memberId === memberId) continue;
++      if ((await enforceRules(candidate.userId, "group_lead_transfer", { groupId })).allowed) { successor = candidate; break; }
++    }
+ 
+     const { data: rpcResult, error: rpcError } = await (supabase as any).rpc(
+       "remove_leader_with_succession_atomic",

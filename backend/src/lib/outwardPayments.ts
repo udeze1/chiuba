@@ -342,8 +342,7 @@ async function reverseFailed(tx: Tx, by: { source: ResolveSource; actorId: strin
       eventType: "withdrawal_reversed", aggregateId: tx.initiated_by!, aggregateType: "user",
       payload: { transactionId: tx.id, reversalId, amount, reason: "provider_failure_confirmed" }, amount, transactionId: tx.id, source: "wallet",
     });
-    emitSignal({ userId: tx.initiated_by!, eventId: ev.id, eventType: "withdrawal_reversed", ruleId: RULES.WITHDRAWAL_REVERSED, signalCore: "recovery", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId: tx.id })
-      .catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
+    // Stage 3 / Phase 3: A confirmed provider failure (reason provider_failure_confirmed). Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
     await recordOutcome({ transactionId: tx.id, eventId: ev.id, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal", resolvedBy: by.actorId });
   } else {
     await emitEvent({

@@ -15,6 +15,7 @@ import { getSchedulerStatus } from "../lib/scheduler";
 import { assessJob, cronIntervalMinutes } from "../lib/opsOverview";
 import { summariseCalls, judgeProvider } from "../lib/providerHealth";
 import { getSuspenseAccount, getChiubaOperatingAccount, getMfbMirrorAccount } from "../lib/platformAccounts";
+import { buildUserIntelligenceView, buildGroupIntelligenceView, identityRecordBlock } from "../lib/intelligenceEvidenceView";
 import { listUnresolvedOutwardPayments, resolveOutwardPaymentByOperator } from "../lib/outwardPayments";
 
 // Operational Dashboard read APIs (Command Center and the investigation views).
@@ -266,6 +267,8 @@ router.get("/people/:userId", async (req, res) => {
       q(supabase.from("disputes").select("id, status, priority, description, created_at").eq("user_id", userId).order("created_at", { ascending: false }).limit(10)),
     ]);
     if (!profile.data) { res.status(404).json({ error: "User not found" }); return; }
+    // Stage 3B R4 (FD-04): the explainable four-part record is the PRIMARY identity view; the legacy composite below it is preserved unchanged and keeps its notice.
+    const identityRecord = await identityRecordBlock(userId);
 
     let aml: unknown = { restricted: true };
     if (hasPermission(req.adminRole, "manage_aml_cases")) {
@@ -278,6 +281,9 @@ router.get("/people/:userId", async (req, res) => {
       profile: profile.data, wallet, accounts: wallets.data ?? [], kyc: kyc.data, adminState: adminState.data,
       transactions: { recent: recentTx.data ?? [], total: txCount ? (txCount as any).count ?? null : null },
       trust: { current: trust.data, history: trustHistory.data ?? [], scale: "0-1" },
+      financialIdentityRecord: identityRecord,
+      financialIdentityPresentation: { primary: "financialIdentityRecord", legacy: "financialIdentity", note: "Show the four-part record first (verified facts, observed behaviour, calculated assessments, unknown). The legacy composite is kept for history and compatibility and is labelled legacy." },
+      financialIdentityNotice: "reputation_strength and identity_class are the LEGACY composite: they read a missing capacity, behaviour or group input as 0, so the class can move on missing data alone. The authoritative design is the four-part record (verified facts, observed behaviour, calculated assessments, unknown) at /admin/ops/people/:userId/intelligence. The legacy values are unchanged and are not used by any decision or shown to members.",
       financialIdentity: { current: identity.data, history: identityHistory.data ?? [], evidence: evidence.data ?? [], traits: traits.data ?? [], snapshots: snapshots.data ?? [] },
       behaviour: behavioral.data, capacity: capacity.data, risk: risk.data,
       fraudFlags: fraud.data ?? [], aml, disputes: disputes.data ?? [],
@@ -287,6 +293,21 @@ router.get("/people/:userId", async (req, res) => {
   } catch (err: unknown) {
     fail(res, err, "Failed to load user");
   }
+});
+
+// GET /admin/ops/people/:userId/intelligence - the Stage 3 calculated evidence for one user (lifetime completed cycles, post-payout obligation performance, capital
+// dwell, exposure, the four-part Financial Identity record). Read-only; every block reports "unavailable" with a reason rather than an empty value.
+router.get("/people/:userId/intelligence", async (req, res) => {
+  const { userId } = req.params;
+  if (!isUuid(userId)) { res.status(400).json({ error: "User id must be a UUID" }); return; }
+  try { res.json({ success: true, ...(await buildUserIntelligenceView(userId)) }); } catch (err: unknown) { fail(res, err, "Failed to build the intelligence view"); }
+});
+
+// GET /admin/ops/groups/:groupId/intelligence - a group's lifetime completed cycles, collective obligation health and descriptive evidence. Read-only.
+router.get("/groups/:groupId/intelligence", async (req, res) => {
+  const groupId = String(req.params.groupId);
+  if (!isUuid(groupId)) { res.status(400).json({ error: "Group id must be a UUID" }); return; }
+  try { res.json({ success: true, ...(await buildGroupIntelligenceView(groupId)) }); } catch (err: unknown) { fail(res, err, "Failed to build the group intelligence view"); }
 });
 
 // ── Business intelligence ───────────────────────────────────────────────────

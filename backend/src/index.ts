@@ -13,6 +13,7 @@
 process.env.TZ = "Africa/Lagos";
 
 import "dotenv/config";
+import "./lib/bootEnvironment"; // ── declares production when EITHER NODE_ENV or APP_ENV says so, before anything reads NODE_ENV
 import { validateEnv } from "./lib/env";
 validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
 
@@ -40,6 +41,7 @@ import { supabase } from "./lib/supabase";
 import authRoutes from "./routes/auth";
 import walletRoutes from "./routes/wallet";
 import groupRoutes from "./routes/groups";
+import invitePublicRoutes from "./routes/invitePublic";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
 import adminOpsRoutes from "./routes/adminOps";
@@ -250,6 +252,10 @@ registerHealthRoutes(app, {
   logError: (message, context) => logger.error(message, context),
   isDraining: () => lifecycle.isDraining(),   // 503 "draining" once shutdown has begun, so the load balancer / monitor stops routing here
 });
+
+// ── Invitation link routing (public — no auth, no database) ──────────────────
+// The store redirect and the iOS/Android link-association files for https://chiuba.com/invite/<token>. See routes/invitePublic.ts.
+app.use(invitePublicRoutes);
 
 // ── Event processing endpoints (internal / admin use only) ───────────────────
 // POST /events/process — advance pending events to processed state

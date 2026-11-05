@@ -3,6 +3,7 @@ import { supabase } from "./supabase";
 import { getChiubaOperatingAccount } from "./platformAccounts";
 import { isTpvType } from "./tpv";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { getRotationInfo, getRotationInfos, cycleInCurrentRotation, type RotationInfo } from "./groupRotation";
 
 // ── Layer 15 — Analytics & Intelligence Layer ─────────────────────────────────
 //
@@ -574,10 +575,22 @@ export async function getGroupHealthKPIs(groupId: string): Promise<{
     }
   }
 
-  // 4. Payout success rate: payouts completed / payouts expected by current cycle
-  const cyclesElapsed    = group.current_cycle ?? 0;
+  // 4. Payout success rate: payouts completed / payouts expected by current cycle.
+  // Cycle numbers keep counting across renewals (rotation 2 of a 5-cycle group runs cycles 6..10) and the group's payout
+  // counter is lifetime, so for a renewed group both are measured within the CURRENT rotation. A group still in its first
+  // rotation (every group today) takes the unchanged path.
+  let rotation: RotationInfo | undefined;
+  try { rotation = await getRotationInfo(groupId); } catch { rotation = undefined; }   // unreadable: behave as before
+  const renewed = !!rotation && rotation.rotationNumber > 1;
+  const cyclesElapsed    = cycleInCurrentRotation(rotation, group.current_cycle);
   const expectedPayouts  = cyclesElapsed; // one payout per cycle
-  const completedPayouts = group.total_payouts_completed ?? 0;
+  let completedPayouts = group.total_payouts_completed ?? 0;
+  if (renewed) {
+    const { count } = await supabase
+      .from("group_cycles").select("id", { count: "exact", head: true })
+      .eq("group_id", groupId).eq("status", "completed").gte("cycle_number", rotation!.startCycle);
+    completedPayouts = count ?? 0;
+  }
   const payoutSuccessRate = expectedPayouts > 0
     ? Math.round((Math.min(completedPayouts, expectedPayouts) / expectedPayouts) * 10000) / 10000
     : 1;
@@ -700,6 +713,7 @@ export async function computeCommunityMetrics(groupId?: string, date?: string): 
     : await groupQuery.in("status", ["active", "completed"]);
 
   if (!groups || groups.length === 0) return;
+  const rotations = await getRotationInfos(groups.map(g => g.id));   // fail-soft: empty map = stored cycle, as before
 
   for (const group of groups) {
     const made   = group.total_contributions_made  ?? 0;
@@ -707,7 +721,7 @@ export async function computeCommunityMetrics(groupId?: string, date?: string): 
     const total  = made + missed;
 
     const cycleCompletionRate    = (group.total_cycles_planned ?? 0) > 0
-      ? Math.min(1, (group.current_cycle ?? 0) / (group.total_cycles_planned ?? 1))
+      ? Math.min(1, cycleInCurrentRotation(rotations.get(group.id), group.current_cycle) / (group.total_cycles_planned ?? 1))
       : 0;
     const contributionConsistency = total > 0 ? made / total : 1;
     const defaultRate             = total > 0 ? missed / total : 0;

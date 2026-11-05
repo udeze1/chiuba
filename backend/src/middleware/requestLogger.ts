@@ -33,6 +33,12 @@ export function requestId(req: Request, _res: Response, next: NextFunction): voi
   next();
 }
 
+// An invitation link's token is a bearer secret and travels in the path (/invite/<token>, /groups/invite/<token>/preview); it must
+// never reach a log line. Everything after "/invite/" up to the next slash is masked.
+export function loggablePath(path: string): string {
+  return path.replace(/(\/invite\/)[^/?#]+/g, "$1[REDACTED]");
+}
+
 export function requestLogger(req: Request, res: Response, next: NextFunction): void {
   res.on("finish", () => {
     const durationMs = req.startTime ? Date.now() - req.startTime : null;
@@ -40,7 +46,7 @@ export function requestLogger(req: Request, res: Response, next: NextFunction): 
                      : res.statusCode >= 400 ? "warn"
                      : "info";
 
-    logger[level](`${req.method} ${req.path}`, {
+    logger[level](`${req.method} ${loggablePath(req.path)}`, {
       requestId:  req.requestId,
       status:     res.statusCode,
       durationMs,

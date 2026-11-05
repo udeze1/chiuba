@@ -23,11 +23,36 @@ export const MIN_GROUP_CONTRIBUTION = 500; // ₦500 — was ₦100
 export const MIN_GROUP_MEMBERS = 5;
 export const MAX_GROUP_MEMBERS = 20;
 
-// MVP: the targeted "leader invites a specific phone number, they accept/
-// decline" subsystem is feature-flagged off. The plain shareable invite-code
-// + POST /groups/join self-serve path is NOT part of this flag — it has to
-// keep working for "everyone may join" (see GROUP_JOIN policy below).
+// Launch admission policy: members are admitted ONLY by an authorized leader's
+// invitation (which the invitee explicitly accepts) or by an approved
+// migration. Self-service joining by invite code (POST /groups/join) and
+// join requests (POST /groups/join-request + approval) are disabled. Flipping
+// this one flag back to true re-enables those paths with no rebuild; they
+// still run every admission rule when enabled.
+export const ENABLE_PUBLIC_GROUP_JOINING = false;
+
+// The leader-invitation subsystem (invite a person, they see it in the app and
+// accept or decline). Gates the invite routes and the invitation-link routes.
 export const ENABLE_GROUP_INVITATIONS = false;
+
+// Same-group renewal: a completed group can run another rotation (lib/groupRenewal.ts).
+// OFF until the group_rotations migration has been applied and tested and the
+// scoring change that keeps a renewed member's completed circle has been approved.
+export const ENABLE_GROUP_RENEWAL = false;
+
+// Leader invitation links. A link is a random token (stored only as a hash). A group has
+// ONE active link at a time, which its leader can share with many people; it expires 24
+// hours after it is created and is replaced (the old one stops working) whenever the
+// leader generates a new one. Opening it only creates a pending invitation for the
+// signed-in account; each person still accepts explicitly, and a "use" of the link is a
+// successful admission, not a view.
+export const INVITATION_LINK = {
+  TTL_HOURS: 24,
+  // Most admissions one link can ever produce. This is also the upper bound the
+  // group_invitation_links table accepts (max_uses between 1 and 50). The cap for a given
+  // link is the group's free capacity when the link is created, never more than this.
+  MAX_ADMISSIONS_CEILING: 50,
+};
 
 // Group Health is fully calculated and immediately recalculated (not just
 // nightly) on every join/leave/leadership-transfer/contribution/miss/

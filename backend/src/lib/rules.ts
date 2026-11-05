@@ -1,3 +1,5 @@
+import { trustStateFromStored, rankingBandsForSet, isTrustThreeStateEnforced } from "./trustThreeState";
+import { assessMemberObligations, consumerActive, decideFromResolved, effectiveCountersFor, isResolverObserving, memberKey, observe } from "./obligationAssessment";
 import { supabase } from "./supabase";
 import { evaluateRiskPolicy } from "./riskPolicy";
 import { logPrediction } from "./predictions";
@@ -13,6 +15,9 @@ import {
   EMERGENCY_FUND_DEBT_CONFIG,
 } from "../config/groupSavingsConfig";
 import { getOutstandingDebtSummary } from "./emergencyFundDebt";
+import { countActiveMemberships, countGroupsLed } from "./groupLimits";
+import { drawKey, payoutDrawSeed } from "./payoutDraw";
+import { getRotationInfo } from "./groupRotation";
 import { runInBackground } from "./backgroundTask";
 import { getNewDeviceRestriction, getExternalOutflowSince, NEW_DEVICE_OUTFLOW_CAP, NEW_DEVICE_WINDOW_HOURS } from "./deviceBinding";
 
@@ -71,7 +76,7 @@ export const CBN_LIMITS: Record<number, { dailyLimit: number; maxBalance: number
 
 // ── Trust score thresholds for feature access ─────────────────────────────────
 // chiuba_trust_score is 0–1 from trust_engine
-const MIN_SCORE_GROUP_CREATE  = 0.4;  // Trusted and above — deliberately the same bar as early payout
+export const MIN_SCORE_GROUP_CREATE  = 0.4;  // Trusted and above — deliberately the same bar as early payout
 // Early payout's own trust-band gate is no longer a separate hardcoded
 // threshold here — it reads trust_engine.early_payout directly (see Rule 3
 // below), which is the same 0.4/Trusted+ bar, computed once in trust.ts.
@@ -137,6 +142,12 @@ async function getUserLivenessStatus(userId: string): Promise<boolean> {
   return data?.selfie_verified ?? false;
 }
 
+// Stage 3B Task 3 (T1-T5): the stored Trust row WITH its recorded input states, for the three-state treatment (only read when TRUST_THREE_STATE_ENFORCEMENT is on).
+async function getUserTrustRow(userId: string) {
+  const { data } = await supabase.from("trust_engine").select("chiuba_trust_score, early_payout, inputs_snapshot").eq("user_id", userId).maybeSingle();
+  return data;
+}
+
 async function getUserTrustScore(userId: string): Promise<number> {
   const { data } = await supabase
     .from("trust_engine")
@@ -157,11 +168,13 @@ async function getUserEarlyPayoutSignals(userId: string): Promise<{
 }> {
   const { data } = await supabase
     .from("trust_engine")
-    .select("early_payout, severe_violation, in_recovery_mode")
+    .select("early_payout, severe_violation, in_recovery_mode, chiuba_trust_score, inputs_snapshot")
     .eq("user_id", userId)
     .maybeSingle();
+  // Stage 3B T3/T5: with three-state enforcement on, the Trusted+ flag counts only if the Trust evidence is measured (a flag computed from missing inputs is not a band).
+  const evidenceOk = !isTrustThreeStateEnforced() || trustStateFromStored(data).state !== "insufficient";
   return {
-    earlyPayoutBand: data?.early_payout ?? false,
+    earlyPayoutBand: evidenceOk ? (data?.early_payout ?? false) : false,
     severeViolation: data?.severe_violation ?? false,
     inRecoveryMode:  data?.in_recovery_mode ?? false,
   };
@@ -451,7 +464,17 @@ export async function enforceRules(
     // removal note below for why CBN limits don't apply to internal group
     // movement at all).
     if (action === "group_create") {
-      const trustScore = await getUserTrustScore(userId);
+      let trustScore = await getUserTrustScore(userId);
+      let enforcedBand: string | null = null;
+      if (isTrustThreeStateEnforced()) {
+        // T3/T5: no band without measured evidence. "No band" is NOT "lowest band" and the audit score is not used: the person simply cannot be assessed yet.
+        const ts = trustStateFromStored(await getUserTrustRow(userId));
+        if (ts.state === "insufficient") {
+          logBlock(userId, action, ENFORCEMENT_RULES.TRUST_GROUP_CREATE, "medium", eventId, groupId, `Trust evidence insufficient (${ts.reasons.join(", ")}): no band, so group creation is not yet assessable`);
+          return { allowed: false, decision: "restrict_action", reason: "You need more transaction history before creating a group. Keep using CHiUBA — your access will unlock as you build your record.", ruleId: ENFORCEMENT_RULES.TRUST_GROUP_CREATE, riskSeverity: "medium" };
+        }
+        trustScore = ts.auditScoreNotForDecisions ?? 0; enforcedBand = ts.band;   // measured state: the score is decision-grade
+      }
       if (trustScore < MIN_SCORE_GROUP_CREATE) {
         logBlock(userId, action, ENFORCEMENT_RULES.TRUST_GROUP_CREATE, "medium", eventId, groupId,
           `Trust score ${trustScore.toFixed(2)} below minimum ${MIN_SCORE_GROUP_CREATE}`);
@@ -464,7 +487,7 @@ export async function enforceRules(
         };
       }
 
-      const band = scoreToBand(trustScore);
+      const band = enforcedBand ?? scoreToBand(trustScore);
       const allowedBands: readonly string[] = BANDS_ALLOWED_TO_CREATE_GROUP;
       if (!allowedBands.includes(band)) {
         // trustScore >= MIN_SCORE_GROUP_CREATE (0.4) already guarantees this
@@ -522,14 +545,9 @@ export async function enforceRules(
       // MVP flat cap on groups led — see GROUP_LIMITS in groupSavingsConfig.ts.
       // Creating a group makes the creator its leader, so this belongs on the
       // create gate specifically (not the general group_join gate below).
-      const { count: ledCount } = await supabase
-        .from("group_members")
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", userId)
-        .eq("role", "leader")
-        .eq("status", "active");
+      const ledCount = await countGroupsLed(userId);
 
-      if ((ledCount ?? 0) >= GROUP_LIMITS.MAX_GROUPS_LED_BY_USER) {
+      if (ledCount >= GROUP_LIMITS.MAX_GROUPS_LED_BY_USER) {
         logBlock(userId, action, ENFORCEMENT_RULES.MAX_GROUPS_LED_EXCEEDED, "low", eventId, groupId,
           `Already leads ${ledCount} groups, max ${GROUP_LIMITS.MAX_GROUPS_LED_BY_USER}`);
         return {
@@ -537,6 +555,21 @@ export async function enforceRules(
           decision: "restrict_action",
           reason: `You're already leading ${GROUP_LIMITS.MAX_GROUPS_LED_BY_USER} group(s), the current limit. Wait for one to finish before starting another.`,
           ruleId: ENFORCEMENT_RULES.MAX_GROUPS_LED_EXCEEDED,
+          riskSeverity: "low",
+        };
+      }
+
+      // Creating a group also makes the creator an active member of it, so the
+      // membership limit applies here too (it was only ever checked at join).
+      const createMemberCount = await countActiveMemberships(userId);
+      if (createMemberCount >= GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER) {
+        logBlock(userId, action, ENFORCEMENT_RULES.MAX_ACTIVE_GROUPS_EXCEEDED, "low", eventId, groupId,
+          `Already in ${createMemberCount} groups, max ${GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER}`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: `You're already in ${GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER} group(s), the current limit. Leave or complete one before creating another.`,
+          ruleId: ENFORCEMENT_RULES.MAX_ACTIVE_GROUPS_EXCEEDED,
           riskSeverity: "low",
         };
       }
@@ -603,7 +636,18 @@ export async function enforceRules(
         const made   = member?.total_contributions_made   ?? 0;
         const missed = member?.total_contributions_missed ?? 0;
 
-        if (made < MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT || missed > 0) {
+        // Stage 3B Part A: the legacy counter rule, optionally replaced (own switch, default OFF) by the shared resolver (lib/obligationAssessment). Observation (own switch, default OFF) only logs.
+        let blockEarly = made < MIN_ON_TIME_CONTRIBUTIONS_FOR_EARLY_PAYOUT || missed > 0;
+        const earlyActive = groupId ? await consumerActive("early_payout") : false;   // Stage 3B Task 7: manual override, kill switch, or the recorded automatic activation
+        if (groupId && (earlyActive || isResolverObserving())) {
+          try {
+            const resolved = await assessMemberObligations({ userId, groupId, counters: { made, missed } });
+            const obs = observe("early_payout", blockEarly ? "yes" : "no", resolved);
+            if (obs.differs) console.info(JSON.stringify({ evt: "obligation_resolver_difference", userId, groupId, ...obs, reason: resolved.reason }));
+            if (earlyActive) { const d = decideFromResolved("early_payout", resolved, { legacyAdverse: blockEarly }).decision; blockEarly = d === "yes" ? true : d === "no" ? false : blockEarly; }   // Unknown keeps the legacy outcome: it neither relieves nor adds a restriction
+          } catch { /* observation or resolver failure never changes the legacy decision */ }
+        }
+        if (blockEarly) {
           logBlock(userId, action, ENFORCEMENT_RULES.TRUST_EARLY_PAYOUT, "medium", eventId, groupId,
             `Contribution history in this group insufficient: made=${made}, missed=${missed}`);
           return {
@@ -642,13 +686,9 @@ export async function enforceRules(
         };
       }
 
-      const { count: activeCount } = await supabase
-        .from("group_members")
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", userId)
-        .eq("status", "active");
+      const activeCount = await countActiveMemberships(userId);
 
-      if ((activeCount ?? 0) >= GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER) {
+      if (activeCount >= GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER) {
         logBlock(userId, action, ENFORCEMENT_RULES.MAX_ACTIVE_GROUPS_EXCEEDED, "low", eventId, groupId,
           `Already in ${activeCount} groups, max ${GROUP_LIMITS.MAX_ACTIVE_GROUPS_PER_USER}`);
         return {
@@ -697,6 +737,23 @@ export async function enforceRules(
           reason: "This member has an outstanding Emergency Fund balance in another group. They need to settle it before becoming a group leader.",
           ruleId: ENFORCEMENT_RULES.EMERGENCY_FUND_DEBT_BLOCK,
           riskSeverity: "medium",
+        };
+      }
+
+      // The leadership limit applies to anyone who becomes a leader, however
+      // they get there: a hand-over, automatic succession when a leader leaves,
+      // or a migration's designated leader (previously only group creation
+      // checked it).
+      const leadingNow = await countGroupsLed(userId);
+      if (leadingNow >= GROUP_LIMITS.MAX_GROUPS_LED_BY_USER) {
+        logBlock(userId, action, ENFORCEMENT_RULES.MAX_GROUPS_LED_EXCEEDED, "low", eventId, groupId,
+          `Already leads ${leadingNow} groups, max ${GROUP_LIMITS.MAX_GROUPS_LED_BY_USER}`);
+        return {
+          allowed: false,
+          decision: "restrict_action",
+          reason: `This member is already leading ${GROUP_LIMITS.MAX_GROUPS_LED_BY_USER} group(s), the current limit.`,
+          ruleId: ENFORCEMENT_RULES.MAX_GROUPS_LED_EXCEEDED,
+          riskSeverity: "low",
         };
       }
     }
@@ -798,8 +855,12 @@ export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[
   // (checked above) already excludes any migrated member who hasn't
   // confirmed yet (they're still 'invited') regardless of this block.
   const { data: groupRow } = await supabase.from("groups").select("migration_checkpoint_id").eq("id", groupId).maybeSingle();
+  const rotationForRanking = await getRotationInfo(groupId);
   let candidateMembers = members;
-  if (groupRow?.migration_checkpoint_id) {
+  // Only the INITIAL rotation: a renewed rotation of a migrated group is run
+  // entirely on Chiuba, every member is eligible, and nothing from the migration
+  // (the leader's order, who was "already paid") plays any part in it.
+  if (groupRow?.migration_checkpoint_id && rotationForRanking.rotationNumber === 1) {
     const { data: paidClaims } = await supabase
       .from("group_migration_members")
       .select("user_id")
@@ -812,21 +873,29 @@ export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[
   if (candidateMembers.length === 0) return [];
 
   const userIds = candidateMembers.map(m => m.user_id);
+  const drawSeed = payoutDrawSeed(groupId, rotationForRanking.rotationNumber);
 
   const [trustRes, behaviorRes] = await Promise.all([
-    supabase.from("trust_engine").select("user_id, chiuba_trust_score").in("user_id", userIds),
+    supabase.from("trust_engine").select("user_id, chiuba_trust_score, inputs_snapshot").in("user_id", userIds),
     supabase.from("group_behavior_metrics").select("user_id, group_behavior_score").in("user_id", userIds).eq("window_type", "lifetime"),
   ]);
 
   const trustMap    = new Map((trustRes.data    ?? []).map(r => [r.user_id, r.chiuba_trust_score    ?? 0]));
+  // Stage 3B T3: with three-state enforcement on, the Trust-band criterion is skipped for the WHOLE set if anyone lacks a band (never a lowest-band stand-in for one person).
+  const enforcedBands = isTrustThreeStateEnforced() ? rankingBandsForSet(new Map(userIds.map(u => [u, (trustRes.data ?? []).find(r => r.user_id === u)]))) : null;
   const behaviorMap = new Map((behaviorRes.data ?? []).map(r => [r.user_id, r.group_behavior_score  ?? 0]));
 
+  // Stage 3B: with the ranking switch ON (default OFF) the made/missed counts come from the shared resolver (one batch read for the whole group); otherwise exactly the counters below.
+  const eff = await effectiveCountersFor("ranking", { groupId }, new Map(candidateMembers.map(m => [memberKey(groupId, m.user_id), { made: m.total_contributions_made ?? 0, missed: m.total_contributions_missed ?? 0 }])));
   const ranked = rankByCriteria(candidateMembers.map(m => {
-    const totalAttempts = (m.total_contributions_made ?? 0) + (m.total_contributions_missed ?? 0);
+    const e = eff?.get(memberKey(groupId, m.user_id));
+    const madeCount = e ? e.made : (m.total_contributions_made ?? 0);
+    const missedCount = e ? e.missed : (m.total_contributions_missed ?? 0);
+    const totalAttempts = madeCount + missedCount;
     // Neutral 0.5 for a brand-new member with no history yet in this group —
     // same "hasn't proven or failed yet" convention groupHealth.ts uses.
     const contributionConsistency = totalAttempts > 0
-      ? (m.total_contributions_made ?? 0) / totalAttempts
+      ? madeCount / totalAttempts
       : 0.5;
 
     return {
@@ -834,9 +903,11 @@ export async function rankPayoutOrder(groupId: string): Promise<PayoutRankEntry[
       criteria: payoutRankCriteria({
         groupBehaviorScore: behaviorMap.get(m.user_id) ?? 0,
         contributionConsistency,
-        completedContributionHistory: m.total_contributions_made ?? 0,
-        trustBand: scoreToBand(trustMap.get(m.user_id) ?? 0),
-        earliestTiebreakMs: m.joined_at ? new Date(m.joined_at).getTime() : Date.now(),
+        completedContributionHistory: madeCount,
+        trustBand: enforcedBands ? (enforcedBands.get(m.user_id) ?? null) : scoreToBand(trustMap.get(m.user_id) ?? 0),
+        // Reproducible seeded draw (lib/payoutDraw.ts), NOT joined_at: when all else
+        // ties, arriving, accepting or being approved first earns no advantage.
+        drawKey: drawKey(drawSeed, m.user_id),
       }),
     };
   }));

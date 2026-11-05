@@ -204,13 +204,14 @@ export async function contribute(p: { groupId: string; userId: string; timing?: 
   const efAmount = Math.round(amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
   const transactionId = uuidv4();
   await insertIdempotentTransaction({
-    id: transactionId, reference: ref("CONTRIB"), transaction_type: "contribution", status: "success", total_amount: amount, currency: "NGN",
+    id: transactionId, reference: ref("CONTRIB"), transaction_type: "contribution", status: "pending", total_amount: amount, currency: "NGN",   // pending until the money moves: the ledger guard refuses a transaction that is already closed
     initiated_by: p.userId, metadata: simMeta({ group_id: p.groupId, emergency_fund_amount: efAmount, cycle, timing }),
   });
   await creditAccountsSplit({
     senderAccountId: wallet.id, poolAccountId: pool.id, emergencyFundAccountId: ef.id, transactionId,
     totalAmount: amount, poolAmount: amount - efAmount, emergencyFundAmount: efAmount, description: `${DEV_MONEY_LABEL} (contribution)`,
   });
+  await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);
 
   const now = new Date().toISOString();
   const status = timing === "early" ? "paid_early" : timing === "late" ? "paid_late" : "paid_on_time";

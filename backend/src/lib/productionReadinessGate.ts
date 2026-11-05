@@ -48,6 +48,10 @@
 // can prevent — production accidentally pointed at the shared dev database,
 // alongside every mock-mode test account this project's history has ever
 // created (docs/PRODUCTION_READINESS.md §5).
+// Pure and side-effect-free on import (a constants file and a function library), so they do not disturb the "before any other import" rule.
+import { ENABLE_GROUP_INVITATIONS } from "../config/groupSavingsConfig";
+import { linkConfigReadiness, loadLinkPlatformConfig } from "./inviteRouting";
+
 const KNOWN_DEV_SUPABASE_URL = "https://pjvspgmciblnmmulkena.supabase.co";
 
 type AttestationItem = { id: string; description: string };
@@ -88,10 +92,16 @@ const REQUIRED_ATTESTATIONS: AttestationItem[] = [
     description: "An external uptime monitor checks GET /health at least every minute and alerts a named person, and the host restarts the process on GET /health/live (docs/PRODUCTION_RELIABILITY_2026-10-27.md)",
   },
   {
+    id: "decision-snapshots-verified",
+    description: "Decision Snapshots release verification is complete (docs/CHiUBA_REAL_DEVICE_TESTING.md, \"Decision Snapshots — Mandatory Pre-Release Verification\"): migration 20261101100000 confirmed on THIS production database, the application decision paths tested with the switch on, the Trust gap check scheduled and running, retention/explanation-access decisions resolved, and ENABLE_DECISION_SNAPSHOTS=true in this release configuration",
+  },
+  {
     id: "rollback-tag-created",
     description: "A git tag/checkpoint has been created at this exact deploy commit, so this release can be identified and rolled back to if needed",
   },
 ];
+
+import { isProductionEnvironment } from "./productionEnvironment";
 
 function fail(lines: string[]): never {
   console.error("\n[READINESS GATE] ❌ Production boot refused.\n");
@@ -101,7 +111,8 @@ function fail(lines: string[]): never {
 }
 
 export function runProductionReadinessGate(): void {
-  if (process.env.NODE_ENV !== "production") return; // zero interference with development
+  // Production is declared by NODE_ENV OR APP_ENV (trimmed, case-insensitive): an unset, miscapitalised or different NODE_ENV can no longer skip the gate.
+  if (!isProductionEnvironment()) return; // zero interference with development and test
 
   // ── Automated check: refuse the one known-catastrophic misconfiguration ──
   if (process.env.SUPABASE_URL === KNOWN_DEV_SUPABASE_URL) {
@@ -142,6 +153,34 @@ export function runProductionReadinessGate(): void {
   }
   if (!process.env.STATEMENT_ENCRYPTION_KEY) {
     console.warn("[READINESS GATE] ⚠️  STATEMENT_ENCRYPTION_KEY is not set: Download Statement requests will fail until it is (64 hex characters).");
+  }
+
+  // ── Automated check: invitation-link platform settings (lib/inviteRouting.ts) ──
+  // A value that is present but malformed is ignored by the redirect and the association files, which would quietly switch part of the
+  // invitation journey off, so it refuses the boot. A value that is simply absent is only a problem once invitations are switched on:
+  // then the journey needs the store addresses, the Apple team id, the bundle ids, the Android package names and the signing
+  // fingerprints, and boot is refused until they are all there. With invitations off, absence is just reported. Values are never printed.
+  const linkReadiness = linkConfigReadiness(loadLinkPlatformConfig());
+  if (linkReadiness.problems.length > 0) {
+    fail(["These invitation-link settings are present but malformed (they would be ignored):", ...linkReadiness.problems.map(p => `  ${p}`)]);
+  }
+  if (linkReadiness.missing.length > 0) {
+    if (ENABLE_GROUP_INVITATIONS) {
+      fail(["Group invitations are switched on, but these invitation-link settings are not set:", ...linkReadiness.missing.map(m => `  ${m}`)]);
+    }
+    console.warn(`[READINESS GATE] ⚠️  Invitation-link settings not set (invitations are off): ${linkReadiness.missing.join(", ")}`);
+  }
+
+  // ── Automated check: Decision Snapshots must be ON in a production release (register D-S2-09; docs/CHiUBA_REAL_DEVICE_TESTING.md) ──
+  // Activation is a mandatory, explicit release-gate action. A production boot with the switch off (or unset) would silently ship without decision
+  // records, which the release rule forbids, so it refuses to boot. This only ever applies when NODE_ENV=production; development is untouched.
+  if (process.env.ENABLE_DECISION_SNAPSHOTS !== "true") {
+    fail([
+      "ENABLE_DECISION_SNAPSHOTS is not \"true\" in a production environment.",
+      "Decision Snapshots are a mandatory release requirement (docs/CHiUBA_REAL_DEVICE_TESTING.md, \"Decision Snapshots — Mandatory Pre-Release",
+      "Verification\"). Complete that verification, confirm migration 20261101100000 is on this production database, and enable the switch through the",
+      "approved release procedure. A release must not ship without it, and must not silently ship with it off.",
+    ]);
   }
 
   // ── Attested checks: real blockers this process cannot verify itself ────

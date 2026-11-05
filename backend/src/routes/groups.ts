@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { trustStateFromStored, isTrustThreeStateEnforced } from "../lib/trustThreeState";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
@@ -12,20 +13,31 @@ import { triggerGroupBehavior } from "../lib/groupBehavior";
 import { enforceRules, rankPayoutOrder } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
+import { claimCycleContribution, claimFailureResponse } from "../lib/contributionClaim";
+import { runChecked, reportBookkeepingFailure } from "../lib/bookkeeping";
+import { decideMoneyOutcome, flagLedgerStateUnknown, closeAsFailedUnlessMoved } from "../lib/moneyOutcome";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
-import { generateCycleSchedule, openCycle, awardMilestone } from "../lib/groupCycles";
+import { generateCycleSchedule, openCycle, openCycleOrThrow, rollbackFailedActivation, awardMilestone } from "../lib/groupCycles";
 import { classifyContributionTiming } from "../lib/groupCalendar";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { blockIfInvitationsDisabled } from "../middleware/groupInvitationGate";
+import { blockIfPublicJoiningDisabled } from "../middleware/publicJoiningGate";
+import { admitPendingMember } from "../lib/groupAdmission";
+import { createInvitationLink, getInvitationLinkStatus, revokeInvitationLinks, revokeLinksIssuedBy, cancelPendingInvitation, redeemInvitationLink, previewInvitationLink, acceptInvitation, invitationAccess } from "../lib/groupInvitationLinks";
 import { blockIfPaidEarlyAccessDisabled } from "../middleware/paidEarlyAccessGate";
 import { earlyAccessLimiter } from "../middleware/rateLimiter";
-import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
+import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS, ENABLE_PUBLIC_GROUP_JOINING, ENABLE_GROUP_RENEWAL } from "../config/groupSavingsConfig";
+import { validateScheduleRecipients } from "../lib/migrationActivationPlan";
+import { getRotationInfo, getRotationInfos } from "../lib/groupRotation";
+import { renewGroup } from "../lib/groupRenewal";
+import { markRotationActive } from "../lib/groupRotationHistory";
 import { creditReferralRewardIfEligible } from "../lib/referrals";
 import { voluntarilyRepayDebt } from "../lib/emergencyFundDebt";
 import { computeGroupReputation } from "../lib/groupReputation";
 import { getOwnClaim, confirmOwnClaim, disputeOwnClaim } from "../lib/groupMigration";
+import { isLeadershipLimitError, isMembershipLimitError, LEADERSHIP_LIMIT_YOU, LEADERSHIP_LIMIT_SUCCESSOR, MEMBERSHIP_LIMIT_YOU } from "../lib/groupLimits";
 
 const router = Router();
 router.use(authMiddleware);
@@ -60,6 +72,11 @@ import {
   EMERGENCY_FUND_CONTRIBUTION_RATE,
 } from "../lib/groupAccounts";
 import { getGroupEmergencyFundOwnership } from "../lib/groupOwnership";
+import { decisionSnapshotsEnabled, decidePayoutOrderRecorded, enforceRulesRecorded, decideSuccessor, DecisionSnapshotError } from "../lib/decisionSnapshots";
+
+// Stage 2: a request key for decision snapshots (the client's Idempotency-Key when present, else one per request) and the fail-closed answer.
+const reqKey = (req: { headers: Record<string, unknown> }): string => (req.headers["idempotency-key"] as string | undefined) ?? uuidv4();
+const snapshotUnavailable = (res: { status: (n: number) => { json: (b: unknown) => unknown } }) => res.status(503).json({ code: "DECISION_SNAPSHOT_UNAVAILABLE", error: "The decision could not be safely recorded, so nothing was changed. Please try again in a moment." });
 
 // ─── POST /groups/create ──────────────────────────────────────────────────────
 // Creates group + pool account + leader membership atomically via Postgres RPC
@@ -89,7 +106,9 @@ router.post("/create", async (req, res) => {
   try {
     // Trust band + per-band contribution ceiling + max-groups-led check —
     // see rules.ts's group_create rule and groupSavingsConfig.ts.
-    const createRule = await enforceRules(req.userId, "group_create", { amount: contributionAmount });
+    let createRule;
+    try { createRule = await enforceRulesRecorded(req.userId, "group_create", { amount: contributionAmount }, { requestKey: reqKey(req), process: "routes/groups.ts POST /create", decisionType: "group_create_eligibility" }); }
+    catch (snapErr) { if (snapErr instanceof DecisionSnapshotError) { snapshotUnavailable(res); return; } throw snapErr; }
     if (!createRule.allowed) {
       res.status(403).json({ error: createRule.reason, decision: createRule.decision });
       return;
@@ -116,6 +135,15 @@ router.post("/create", async (req, res) => {
 
     if (rpcError) {
       console.error("[groups/create] RPC error:", rpcError.message);
+      if (isLeadershipLimitError(rpcError)) {
+        // The database's last-resort cap refused (a simultaneous request got there first); the create rolled back whole.
+        res.status(409).json({ error: LEADERSHIP_LIMIT_YOU() });
+        return;
+      }
+      if (isMembershipLimitError(rpcError)) {
+        res.status(409).json({ error: MEMBERSHIP_LIMIT_YOU() });
+        return;
+      }
       res.status(500).json({ error: `Failed to create group: ${rpcError.message}` });
       return;
     }
@@ -143,7 +171,7 @@ router.post("/create", async (req, res) => {
 });
 
 // ─── POST /groups/join ────────────────────────────────────────────────────────
-router.post("/join", async (req, res) => {
+router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
   const { inviteCode } = req.body;
 
   if (!inviteCode) {
@@ -168,7 +196,9 @@ router.post("/join", async (req, res) => {
     // ahead of the atomic RPC since it's a per-user cap, not a per-group
     // capacity race — the RPC below is what closes the actual race (two
     // concurrent joiners near a group's max_members).
-    const joinRule = await enforceRules(req.userId, "group_join", { groupId: group.id });
+    let joinRule;
+    try { joinRule = await enforceRulesRecorded(req.userId, "group_join", { groupId: group.id }, { requestKey: reqKey(req), process: "routes/groups.ts POST /join", decisionType: "group_join_eligibility" }); }
+    catch (snapErr) { if (snapErr instanceof DecisionSnapshotError) { snapshotUnavailable(res); return; } throw snapErr; }
     if (!joinRule.allowed) {
       res.status(403).json({ error: joinRule.reason, decision: joinRule.decision });
       return;
@@ -188,6 +218,10 @@ router.post("/join", async (req, res) => {
 
     if (joinRpcError) {
       console.error("[groups/join] RPC error:", joinRpcError.message);
+      if (isMembershipLimitError(joinRpcError)) {
+        res.status(409).json({ error: MEMBERSHIP_LIMIT_YOU() });
+        return;
+      }
       res.status(500).json({ error: "Failed to join group" });
       return;
     }
@@ -200,8 +234,13 @@ router.post("/join", async (req, res) => {
       res.status(400).json({ error: "This group is not accepting new members" });
       return;
     }
+    if (joinStatus === "already_started") {
+      // Past the activation boundary: a first join and a rejoin are both refused, and the earlier membership record is untouched.
+      res.status(400).json({ code: "GROUP_ALREADY_STARTED", error: "This group has already started, so it can't take new members or let a former member back in." });
+      return;
+    }
     if (joinStatus === "full") {
-      res.status(400).json({ error: "Group is full" });
+      res.status(400).json({ code: "GROUP_FULL", error: "Every place in this group is now taken, so you can't join or rejoin it." });
       return;
     }
     if (joinStatus === "already_member") {
@@ -408,11 +447,20 @@ router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDe
           .eq("id", cycleContribution.transaction_id)
           .maybeSingle();
         if (claimTx && claimTx.status === "failed") {
-          await supabase
+          // Releasing a dead attempt's claim is safe to repeat (it only matches while the claim is still that failed transaction's). If it still
+          // cannot be released nothing has been taken yet, so say so and let the member retry, rather than carrying on as if the claim were gone
+          // (which would end in a false "already contributed").
+          const released = await runChecked(() => supabase
             .from("group_cycle_contributions")
             .update({ transaction_id: null, updated_at: new Date().toISOString() })
             .eq("id", cycleContribution.id)
-            .eq("transaction_id", claimTx.id);
+            .eq("transaction_id", claimTx.id));
+          if (!released.ok) {
+            reportBookkeepingFailure({ operation: "contribution.release_stale_claim", moneyMoved: false, next: "retry_next_run", entityType: "group_cycle_contributions", entityId: cycleContribution.id, transactionId: claimTx.id, detail: released.error ?? "unknown" });
+            const failure = claimFailureResponse("error", { cycle: currentCycle, groupName: group.name });
+            res.status(failure.status).json(failure.body);
+            return;
+          }
           cycleContribution.transaction_id = null;
         } else {
           res.status(409).json({
@@ -421,6 +469,24 @@ router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDe
           });
           return;
         }
+      }
+    }
+
+    // A group with no cycle record has no claim to protect it, so the only thing standing between a member and a second movement while an earlier
+    // one is UNRESOLVED (its answer was lost) is this check on the pending transaction itself. With a cycle record the claim above already does it.
+    if (!cycleContribution) {
+      const { data: unresolved, error: unresolvedError } = await supabase
+        .from("transactions").select("id")
+        .eq("initiated_by", req.userId).eq("transaction_type", "contribution").in("status", ["pending", "processing"])
+        .contains("metadata", { group_id: groupId, cycle: currentCycle }).limit(1);
+      if (unresolvedError) {
+        const failure = claimFailureResponse("error", { cycle: currentCycle, groupName: group.name });
+        res.status(failure.status).json(failure.body);
+        return;
+      }
+      if ((unresolved ?? []).length > 0) {
+        res.status(409).json({ error: "An earlier contribution for this cycle is still being confirmed. Please wait for its result before trying again.", alreadyContributed: false, processing: true });
+        return;
       }
     }
 
@@ -508,19 +574,12 @@ router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDe
     // cycle record to claim (same fallback the timing classification above
     // already makes) — for them the idempotency key remains the only guard.
     if (cycleContribution) {
-      const { data: claimedRows, error: claimError } = await supabase
-        .from("group_cycle_contributions")
-        .update({ transaction_id: transactionId, updated_at: now.toISOString() })
-        .eq("id", cycleContribution.id)
-        .is("transaction_id", null)
-        .in("status", ["pending", "missed"])
-        .select("id");
-      if (claimError || !claimedRows || claimedRows.length === 0) {
+      // Zero rows from a SUCCESSFUL query is a genuine duplicate (409); a failed query is not (503, never "alreadyContributed").
+      const claimOutcome = await claimCycleContribution({ contributionId: cycleContribution.id, transactionId, nowIso: now.toISOString() });
+      if (claimOutcome !== "claimed") {
         await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
-        res.status(409).json({
-          error: `You've already contributed for cycle ${currentCycle} of ${group.name} — this second payment was not taken.`,
-          alreadyContributed: true,
-        });
+        const failure = claimFailureResponse(claimOutcome, { cycle: currentCycle, groupName: group.name });
+        res.status(failure.status).json(failure.body);
         return;
       }
     }
@@ -533,7 +592,7 @@ router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDe
     // Re-throws so the outer catch below keeps producing the exact same
     // response it always has — this only adds the missing event + a clean
     // "failed" transaction status, never changes what the caller sees.
-    let result;
+    let result: { senderBalanceBefore: number; senderBalanceAfter: number; poolBalanceBefore: number; poolBalanceAfter: number; emergencyFundBalanceBefore: number; emergencyFundBalanceAfter: number };
     try {
       result = await creditAccountsSplit({
         senderAccountId: userAccount.id,
@@ -546,34 +605,81 @@ router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDe
         description: `Contribution to ${group.name}`,
       });
     } catch (err) {
-      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
-      // Release this transaction's duplicate-protection claim so the member
-      // can retry — conditional on the claim still being ours, never blind.
-      if (cycleContribution) {
-        await supabase
-          .from("group_cycle_contributions")
-          .update({ transaction_id: null, updated_at: new Date().toISOString() })
-          .eq("id", cycleContribution.id)
-          .eq("transaction_id", transactionId);
+      // A thrown ledger call does not say whether money moved (the database may have committed and the answer been lost). The immutable ledger
+      // decides, never the error (lib/moneyOutcome.ts): SUCCEEDED -> carry on as completed; FAILED (no entry and a definitive database refusal)
+      // -> the cleanup below; UNKNOWN -> keep the transaction pending and the claim in place, flag it, and let the reconciliation job settle it.
+      const verdict = await decideMoneyOutcome(transactionId, [
+        { accountId: userAccount.id, entryType: "debit" }, { accountId: poolAccount.id, entryType: "credit" }, { accountId: emergencyFundAccount.id, entryType: "credit" },
+      ], err);
+      if (verdict.kind === "succeeded") {
+        console.error("[groups/contribute] split call errored but the ledger shows it posted; continuing as completed", { transactionId });
+        const [debit, poolCredit, efCredit] = verdict.entries;
+        result = {
+          senderBalanceBefore: Number(debit.balance_before), senderBalanceAfter: Number(debit.balance_after),
+          poolBalanceBefore: Number(poolCredit.balance_before), poolBalanceAfter: Number(poolCredit.balance_after),
+          emergencyFundBalanceBefore: Number(efCredit.balance_before), emergencyFundBalanceAfter: Number(efCredit.balance_after),
+        };
+      } else if (verdict.kind === "unknown") {
+        await flagLedgerStateUnknown({ transactionId, operationType: "contribution", product: "group_savings", amount, accountId: userAccount.id, reason: `contribution_ledger_state_unknown: ${verdict.reason}` });
+        reportBookkeepingFailure({
+          operation: "contribution.outcome_unknown", moneyMoved: "unknown", next: "needs_reconciliation",
+          entityType: "transactions", entityId: transactionId, transactionId, detail: verdict.reason,
+        });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your contribution is being checked. Please do not try again. Check your group's history for the result.",
+        });
+        return;
+      } else {
+        // CONFIRMED failure (no ledger entry, and the database itself refused): both writes below are idempotent and checked, and a persistent
+        // failure to write them is reported for reconciliation.
+        // Closed atomically (lib/moneyOutcome.ts closeAsFailedUnlessMoved): under the same lock the guarded movement takes, the ledger is read again. If a
+        // delayed statement moved the money after our verdict, this is NOT a failure: keep the claim, flag it, and let reconciliation settle it as paid.
+        const closed = await closeAsFailedUnlessMoved(transactionId);
+        if (closed.kind === "moved") {
+          await flagLedgerStateUnknown({ transactionId, operationType: "contribution", product: "group_savings", amount, accountId: userAccount.id, reason: "contribution_moved_after_failure_verdict: a delayed statement committed" });
+          reportBookkeepingFailure({ operation: "contribution.moved_after_failure_verdict", moneyMoved: true, next: "needs_reconciliation", entityType: "transactions", entityId: transactionId, transactionId, detail: "the ledger shows the money moved after a failure verdict; claim kept" });
+          res.status(202).json({ success: true, status: "processing", transactionId, reference, amount, message: "Your contribution is being checked. Please do not try again. Check your group's history for the result." });
+          return;
+        }
+        const markedFailed = closed.kind === "error" ? { ok: false as const, error: closed.error } : { ok: true as const };
+        // Release this transaction's duplicate-protection claim so the member
+        // can retry — conditional on the claim still being ours, never blind.
+        const released = cycleContribution
+          ? await runChecked(() => supabase
+            .from("group_cycle_contributions")
+            .update({ transaction_id: null, updated_at: new Date().toISOString() })
+            .eq("id", cycleContribution.id)
+            .eq("transaction_id", transactionId))
+          : { ok: true as const };
+        if (!markedFailed.ok || !released.ok) {
+          reportBookkeepingFailure({
+            operation: "contribution.cleanup_after_failed_money_movement", moneyMoved: false, next: "needs_reconciliation",
+            entityType: "group_cycle_contributions", entityId: cycleContribution?.id, transactionId,
+            detail: [!markedFailed.ok && `transaction not marked failed: ${markedFailed.error}`, !released.ok && `claim not released: ${(released as { error?: string }).error}`].filter(Boolean).join("; "),
+          });
+        }
+        await emitEvent({
+          eventType: "contribution_failed",
+          aggregateId: groupId,
+          aggregateType: "group",
+          payload: { groupId, userId: req.userId, groupName: group.name, date: cycleRow?.due_date ?? null, reason: (err as Error).message },
+          amount,
+          transactionId,
+          initiatedBy: req.userId,
+          destinationId: req.userId,
+          source: "groups",
+        }).catch(emitErr => console.error("[EVENTS] contribution_failed failed:", (emitErr as Error).message));
+        throw err;
       }
-      await emitEvent({
-        eventType: "contribution_failed",
-        aggregateId: groupId,
-        aggregateType: "group",
-        payload: { groupId, userId: req.userId, groupName: group.name, date: cycleRow?.due_date ?? null, reason: (err as Error).message },
-        amount,
-        transactionId,
-        initiatedBy: req.userId,
-        destinationId: req.userId,
-        source: "groups",
-      }).catch(emitErr => console.error("[EVENTS] contribution_failed failed:", (emitErr as Error).message));
-      throw err;
     }
 
     // 3. Mark success + update contribution tracking
-    await Promise.all([
-      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
-      supabase.from("group_members").update({
+    // The money has moved. Each write below sets absolute values (safe to repeat), is now checked, and a persistent failure is reported with
+    // the transaction id so it can be reconciled. The member is still told the contribution succeeded: it did.
+    const bookkeeping = await Promise.all([
+      runChecked(() => supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId)),
+      runChecked(() => supabase.from("group_members").update({
         total_contributions_made: (member.total_contributions_made ?? 0) + 1,
         total_amount_contributed: (member.total_amount_contributed ?? 0) + amount,
         last_contribution_at: new Date().toISOString(),
@@ -583,20 +689,31 @@ router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDe
         consecutive_on_time: isOnTimeOrEarly ? (member.consecutive_on_time ?? 0) + 1 : 0,
         consecutive_missed_cycles: 0,
         emergency_fund_contributed: (member.emergency_fund_contributed ?? 0) + efAmount,
-      }).eq("id", member.id),
+      }).eq("id", member.id)),
       cycleContribution
-        ? supabase.from("group_cycle_contributions").update({
+        ? runChecked(() => supabase.from("group_cycle_contributions").update({
             status: contributionStatus, paid_at: now.toISOString(), transaction_id: transactionId, updated_at: now.toISOString(),
-          }).eq("id", cycleContribution.id)
-        : Promise.resolve(),
+          }).eq("id", cycleContribution.id))
+        : Promise.resolve({ ok: true as const, attempts: 0 }),
       // Bug fix (found this pass): the group-level counters groupHealth.ts's
       // scoring reads (total_contributions_made/missed) were never written
       // anywhere — performance score always fell back to the neutral 0.5
       // default. Now kept in sync alongside the member-level counter above.
-      supabase.from("groups").update({
+      runChecked(() => supabase.from("groups").update({
         total_contributions_made: (group.total_contributions_made ?? 0) + 1,
-      }).eq("id", groupId),
+      }).eq("id", groupId)),
     ]);
+    const bookkeepingLabels = ["transaction_status", "member_counters", "cycle_row_paid_status", "group_counter"];
+    const bookkeepingFailed = bookkeeping.map((r, i) => (r.ok ? null : `${bookkeepingLabels[i]}: ${(r as { error?: string }).error}`)).filter(Boolean);
+    if (bookkeepingFailed.length > 0) {
+      // A transaction left 'pending' after its money moved is the serious one (reconciliation must settle it); a cycle row left 'pending' is repaired by
+      // the missed-contribution job when it sees the claimed transaction succeeded.
+      reportBookkeepingFailure({
+        operation: "contribution.paid_bookkeeping", moneyMoved: true,
+        next: bookkeeping[0].ok ? "retry_next_run" : "needs_reconciliation",
+        entityType: "transactions", entityId: transactionId, transactionId, detail: bookkeepingFailed.join("; "),
+      });
+    }
 
     // Platform fee — a separate transaction from the contribution itself,
     // posted only once the contribution is confirmed successful (a fee is
@@ -901,7 +1018,7 @@ router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, 
   // changes which Express route-typing overload TS picks, and the less
   // specific one types params as `string | string[]` even though a single
   // `:groupId` segment is always a plain string at runtime.
-  const groupId = req.params.groupId as string;
+  const groupId = String(req.params.groupId) as string;
   const { idempotencyKey } = req.body ?? {};
 
   try {
@@ -962,11 +1079,12 @@ router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, 
     // applied here, since paying is a different, narrower-gated path).
     const { data: trustRow } = await supabase
       .from("trust_engine")
-      .select("early_payout")
+      .select("early_payout, chiuba_trust_score, inputs_snapshot")
       .eq("user_id", req.userId)
       .maybeSingle();
 
-    if (!trustRow?.early_payout) {
+    // Stage 3B T3/T5: with three-state enforcement on, the Trusted+ flag counts only when the Trust evidence is measured.
+    if (!trustRow?.early_payout || (isTrustThreeStateEnforced() && trustStateFromStored(trustRow).state === "insufficient")) {
       res.status(403).json({ error: "Paid Early Access is available to Trusted, Respected, and Elder members only." });
       return;
     }
@@ -1021,7 +1139,7 @@ router.post("/:groupId/activate", async (req, res) => {
   try {
     const { data: group } = await supabase
       .from("groups")
-      .select("id, name, status, current_member_count, contribution_frequency, total_cycles_planned")
+      .select("id, name, status, current_member_count, max_members, contribution_frequency, total_cycles_planned")
       .eq("id", groupId)
       .single();
 
@@ -1045,10 +1163,37 @@ router.post("/:groupId/activate", async (req, res) => {
       res.status(403).json({ error: "Only the group leader can activate the group" });
       return;
     }
-    // Item 6: a group must reach its real intended minimum operating size
-    // before it starts moving money — was previously a loose "at least 2".
-    if ((group.current_member_count ?? 0) < MIN_GROUP_MEMBERS) {
+    // Activation commits a payout schedule of exactly one cycle per member, so
+    // the members, the group's target size and its planned cycles must all
+    // agree first. (A group short of its target used to activate anyway and
+    // end with cycles that had no recipient, which the payout job skips
+    // silently.) To start with fewer members, the leader first reduces the
+    // target while the group is forming (PATCH max_members), which recalculates
+    // the planned cycles with it.
+    const { data: activeRows } = await supabase
+      .from("group_members")
+      .select("id, user_id, role")
+      .eq("group_id", groupId)
+      .eq("status", "active");
+    const memberRows = activeRows ?? [];
+    const target = group.max_members;
+    const planned = group.total_cycles_planned ?? target;
+    if (memberRows.length < MIN_GROUP_MEMBERS) {
       res.status(400).json({ error: `Need at least ${MIN_GROUP_MEMBERS} members before activating` });
+      return;
+    }
+    if (memberRows.length !== target || planned !== target || (group.current_member_count ?? 0) !== memberRows.length) {
+      const short = target - memberRows.length;
+      res.status(400).json({
+        code: "ACTIVATION_SIZE_MISMATCH",
+        error: short > 0
+          ? `Your group has ${memberRows.length} of ${target} members. Invite ${short} more, or reduce the group size to ${memberRows.length} before activating.`
+          : "This group's size and member count don't match, so it can't be activated. Please contact Chiuba support.",
+      });
+      return;
+    }
+    if (memberRows.filter(m => m.role === "leader").length !== 1) {
+      res.status(400).json({ code: "ACTIVATION_LEADER_MISMATCH", error: "A group needs exactly one leader to be activated. Please contact Chiuba support." });
       return;
     }
 
@@ -1059,34 +1204,89 @@ router.post("/:groupId/activate", async (req, res) => {
       return;
     }
 
-    const activatedAtDate = new Date();
-    const activatedAt = activatedAtDate.toISOString();
-    await supabase
-      .from("groups")
-      .update({ status: "active", cycle_started_at: activatedAt, current_cycle: 1 })
-      .eq("id", groupId);
-
     // Payout order — decided once, by the Rule Engine, from Trust + Group
     // Behavioral Intelligence + this group's own history (rankPayoutOrder).
     // Neither of those systems decides the order themselves — they only
-    // provide the inputs rules.ts combines.
-    const rankedOrder = await rankPayoutOrder(groupId);
-    for (const entry of rankedOrder) {
-      await supabase
-        .from("group_members")
-        .update({ payout_position: entry.position, position_assigned_at: activatedAt, position_assigned_by: null })
-        .eq("id", entry.memberId);
+    // provide the inputs rules.ts combines. Read-only, so it runs (and is
+    // validated) BEFORE anything is written: one recipient per cycle, no gaps,
+    // no duplicates, only members of this group.
+    // Stage 2 (docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md): with ENABLE_DECISION_SNAPSHOTS=true the order is decided from one consistent read and preserved as an
+    // immutable snapshot BEFORE anything is written; if it cannot be persisted, activation stops (fail closed, nothing written). Same ranking arithmetic; off by default.
+    let rankedOrder;
+    if (decisionSnapshotsEnabled()) {
+      try {
+        rankedOrder = (await decidePayoutOrderRecorded(groupId, { purpose: "activation", responsibleProcess: "routes/groups.ts POST /:groupId/activate" })).order;
+      } catch (snapErr) {
+        console.error("[groups/activate] decision snapshot not recorded, nothing written:", (snapErr as Error).message);
+        res.status(503).json({ code: "DECISION_SNAPSHOT_UNAVAILABLE", error: "The payout order could not be safely recorded, so the group was not activated. Please try again in a moment." });
+        return;
+      }
+    } else {
+      rankedOrder = await rankPayoutOrder(groupId);
+    }
+    const totalCyclesPlanned = planned;
+    const scheduleProblems = validateScheduleRecipients({
+      totalCycles: totalCyclesPlanned,
+      recipients: rankedOrder.map(r => ({ cycleNumber: r.position, userId: r.userId })),
+      memberUserIds: memberRows.map(m => m.user_id),
+    });
+    if (scheduleProblems.length > 0) {
+      console.error("[groups/activate] invalid payout schedule, nothing written:", scheduleProblems.join("; "));
+      res.status(500).json({ code: "ACTIVATION_SCHEDULE_INVALID", error: "The payout schedule couldn't be built for this group, so it was not activated. Please contact Chiuba support." });
+      return;
     }
 
-    const totalCyclesPlanned = group.total_cycles_planned ?? group.current_member_count ?? rankedOrder.length;
-    await generateCycleSchedule({
-      groupId,
-      cycleStartedAt: activatedAtDate,
-      frequency: group.contribution_frequency,
-      totalCyclesPlanned,
-      rankedOrder,
-    });
-    await openCycle(groupId, 1);
+    const activatedAtDate = new Date();
+    const activatedAt = activatedAtDate.toISOString();
+    // A first rotation starts at cycle 1; a renewed rotation continues the numbers.
+    const rotation = await getRotationInfo(groupId);
+    const previousCurrentCycle = rotation.startCycle > 1 ? rotation.startCycle - 1 : null;
+
+    // Claim the activation: only one request can move forming -> active, so a
+    // double tap or two simultaneous requests cannot write two schedules.
+    const { data: claimed, error: claimError } = await supabase
+      .from("groups")
+      .update({ status: "active", cycle_started_at: activatedAt, current_cycle: rotation.startCycle })
+      .eq("id", groupId)
+      .eq("status", "forming")
+      .select("id");
+    if (claimError) {
+      res.status(500).json({ error: `Activation failed: ${claimError.message}` });
+      return;
+    }
+    if (!claimed || claimed.length === 0) {
+      res.status(409).json({ error: "This group is already being activated" });
+      return;
+    }
+
+    try {
+      for (const entry of rankedOrder) {
+        const { error } = await supabase
+          .from("group_members")
+          .update({ payout_position: entry.position, position_assigned_at: activatedAt, position_assigned_by: null })
+          .eq("id", entry.memberId);
+        if (error) throw new Error(`Could not record a payout position: ${error.message}`);
+      }
+      await generateCycleSchedule({
+        groupId,
+        cycleStartedAt: activatedAtDate,
+        frequency: group.contribution_frequency,
+        totalCyclesPlanned,
+        rankedOrder,
+        cycleOffset: rotation.startCycle - 1,
+      });
+      await openCycleOrThrow(groupId, rotation.startCycle);
+      await markRotationActive(groupId, rotation, totalCyclesPlanned, activatedAt);
+    } catch (activationErr) {
+      console.error("[groups/activate] activation failed, rolling back:", (activationErr as Error).message);
+      // Nothing was contributed or paid yet, so put the group back exactly as it
+      // was and let the leader try again.
+      let note = "";
+      try { await rollbackFailedActivation(groupId, { fromCycle: rotation.startCycle, previousCurrentCycle }); }
+      catch (rollbackErr) { note = ` (it could not be reset automatically: ${(rollbackErr as Error).message})`; }
+      res.status(500).json({ code: "ACTIVATION_FAILED", error: `Activation failed and nothing was started${note}. Please try again.` });
+      return;
+    }
 
     // GS-03 goes to every active member, not just whoever triggered activation —
     // one event per member keeps the existing one-event-one-user mapping
@@ -1160,8 +1360,13 @@ router.post("/:groupId/leave", async (req, res) => {
         return;
       }
 
-      const ranked = await rankPayoutOrder(groupId);
-      const successor = ranked.find(r => r.memberId !== member.id);
+      // The first-ranked member who is ALLOWED to lead (no Emergency Fund debt,
+      // and not already at the leadership limit). Previously the top-ranked
+      // member took over without either check.
+      let successor: { userId: string; memberId: string; position: number } | undefined;
+      try {
+        successor = (await decideSuccessor({ groupId, leavingMemberId: member.id, process: "routes/groups.ts POST /:groupId/leave", requestKey: reqKey(req) })).successor ?? undefined;
+      } catch (snapErr) { if (snapErr instanceof DecisionSnapshotError) { snapshotUnavailable(res); return; } throw snapErr; }
 
       if (!successor) {
         res.status(400).json({
@@ -1177,6 +1382,11 @@ router.post("/:groupId/leave", async (req, res) => {
 
       if (successionRpcError) {
         console.error("[groups/leave] succession RPC error:", successionRpcError.message);
+        if (isLeadershipLimitError(successionRpcError)) {
+          // The chosen successor reached the leadership limit after the pre-check; the leave rolled back whole, so you are still the leader.
+          res.status(409).json({ error: LEADERSHIP_LIMIT_SUCCESSOR() });
+          return;
+        }
         res.status(500).json({ error: "Failed to leave group" });
         return;
       }
@@ -1190,6 +1400,8 @@ router.post("/:groupId/leave", async (req, res) => {
         });
         return;
       }
+      // The departing leader's invitation link stops working with their authority.
+      await revokeLinksIssuedBy(groupId, req.userId);
 
       const { data: remainingMembers } = await supabase
         .from("group_members")
@@ -1399,9 +1611,21 @@ router.patch("/:groupId", async (req, res) => {
       res.status(400).json({ error: "frequency must be daily, weekly, biweekly, or monthly" });
       return;
     }
-    if (body.max_members !== undefined && (body.max_members < MIN_GROUP_MEMBERS || body.max_members > MAX_GROUP_MEMBERS)) {
-      res.status(400).json({ error: `maxMembers must be between ${MIN_GROUP_MEMBERS} and ${MAX_GROUP_MEMBERS}` });
+    if (body.max_members !== undefined && (!Number.isInteger(body.max_members) || body.max_members < MIN_GROUP_MEMBERS || body.max_members > MAX_GROUP_MEMBERS)) {
+      res.status(400).json({ error: `maxMembers must be a whole number between ${MIN_GROUP_MEMBERS} and ${MAX_GROUP_MEMBERS}` });
       return;
+    }
+    if (body.max_members !== undefined) {
+      // The target can never drop below the people already in the group.
+      const { count: presentMembers } = await supabase
+        .from("group_members")
+        .select("id", { count: "exact", head: true })
+        .eq("group_id", groupId)
+        .eq("status", "active");
+      if (body.max_members < (presentMembers ?? 0)) {
+        res.status(400).json({ error: `The group already has ${presentMembers} members, so its size can't be set lower than that.` });
+        return;
+      }
     }
     if (body.contribution_amount !== undefined && (typeof body.contribution_amount !== "number" || body.contribution_amount < MIN_GROUP_CONTRIBUTION)) {
       res.status(400).json({ error: `Minimum contribution amount is ₦${MIN_GROUP_CONTRIBUTION}` });
@@ -1417,15 +1641,28 @@ router.patch("/:groupId", async (req, res) => {
       res.status(400).json({ error: "No valid fields to update" });
       return;
     }
+    // The planned number of cycles IS the group size (one payout per member), so
+    // the two always change together, in this one statement. (Changing only
+    // max_members left a group planning the old number of cycles.) Financial
+    // fields are only reachable while forming (checked above), and the update is
+    // conditional on the status we read, so a group that activates meanwhile is
+    // never edited and a committed schedule is never rewritten.
+    if (updates.max_members !== undefined) updates.total_cycles_planned = updates.max_members;
     updates.updated_at = new Date().toISOString();
 
-    const { error: updateError } = await supabase
+    const { data: updatedRows, error: updateError } = await supabase
       .from("groups")
       .update(updates)
-      .eq("id", groupId);
+      .eq("id", groupId)
+      .eq("status", group.status)
+      .select("id");
 
     if (updateError) {
       res.status(500).json({ error: `Failed to update group: ${updateError.message}` });
+      return;
+    }
+    if (!updatedRows || updatedRows.length === 0) {
+      res.status(409).json({ error: "The group changed while you were editing it. Please refresh and try again." });
       return;
     }
 
@@ -1435,101 +1672,10 @@ router.patch("/:groupId", async (req, res) => {
   }
 });
 
-// ─── POST /groups/:groupId/invite ────────────────────────────────────────────
-// Leader-only, Phase 1 — see docs/GROUP_MANAGEMENT_MODEL.md §3. Creates a
-// "invited" member row; the invitee accepts/declines via the routes below.
-router.post("/:groupId/invite", blockIfInvitationsDisabled, async (req, res) => {
-  const { groupId } = req.params;
-  const { phoneNumber } = req.body;
-
-  if (!phoneNumber) {
-    res.status(400).json({ error: "phoneNumber is required" });
-    return;
-  }
-
-  try {
-    const { data: group } = await supabase
-      .from("groups")
-      .select("id, name, status, current_member_count, max_members")
-      .eq("id", groupId)
-      .single();
-
-    if (!group) {
-      res.status(404).json({ error: "Group not found" });
-      return;
-    }
-
-    const { data: callerMember } = await supabase
-      .from("group_members")
-      .select("role")
-      .eq("group_id", groupId)
-      .eq("user_id", req.userId)
-      .single();
-
-    if (!callerMember || callerMember.role !== "leader") {
-      res.status(403).json({ error: "Only the group leader can invite members" });
-      return;
-    }
-    if (group.status !== "forming" && group.status !== "active") {
-      res.status(400).json({ error: "This group is not accepting new members" });
-      return;
-    }
-    if ((group.current_member_count ?? 0) >= group.max_members) {
-      res.status(400).json({ error: "Group is full" });
-      return;
-    }
-
-    const { data: invitee } = await supabase
-      .from("profiles")
-      .select("user_id")
-      .eq("phone_number", phoneNumber)
-      .single();
-
-    if (!invitee) {
-      res.status(404).json({ error: "No Chiuba user found with that phone number" });
-      return;
-    }
-
-    const { data: existingMember } = await supabase
-      .from("group_members")
-      .select("id, status")
-      .eq("group_id", groupId)
-      .eq("user_id", invitee.user_id)
-      .single();
-
-    if (existingMember && existingMember.status !== "left" && existingMember.status !== "removed") {
-      res.status(400).json({ error: "This person is already invited to or a member of this group" });
-      return;
-    }
-
-    const memberId = uuidv4();
-    const { error: inviteError } = await supabase.from("group_members").insert({
-      id: memberId,
-      group_id: groupId,
-      user_id: invitee.user_id,
-      role: "member",
-      status: "invited",
-    });
-
-    if (inviteError) {
-      res.status(500).json({ error: `Failed to invite member: ${inviteError.message}` });
-      return;
-    }
-
-    await emitEvent({
-      eventType: "member_invited",
-      aggregateId: invitee.user_id,
-      aggregateType: "user",
-      payload: { groupId, groupName: group.name, invitedBy: req.userId },
-      initiatedBy: req.userId,
-      source: "groups",
-    });
-
-    res.status(201).json({ success: true, groupId, memberId, message: "Invitation sent" });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to invite member" });
-  }
-});
+// ─── Inviting members ─────────────────────────────────────────────────────────
+// A leader invites people ONLY with the group's invitation link (see the routes below and
+// lib/groupInvitationLinks.ts). There is deliberately no route that invites a person by phone number:
+// it would need a lookup of who is registered, and the product does not invite that way.
 
 // ─── POST /groups/:groupId/invite-link/regenerate ────────────────────────────
 // Leader-only. Invalidates the old shareable link — plain overwrite, no
@@ -1565,6 +1711,58 @@ router.post("/:groupId/invite-link/regenerate", async (req, res) => {
   }
 });
 
+// ─── POST /groups/:groupId/renew ─────────────────────────────────────────────
+// Leader-only. Reopens a COMPLETED group for another rotation (lib/groupRenewal.ts):
+// members re-confirm by accepting a pending invitation, then the ordinary
+// activation ranks them on the latest trust data. Off until approved.
+router.post("/:groupId/renew", async (req, res) => {
+  if (!ENABLE_GROUP_RENEWAL) {
+    res.status(404).json({ error: "Renewing a group isn't available yet.", code: "GROUP_RENEWAL_DISABLED" });
+    return;
+  }
+  const result = await renewGroup({ groupId: String(req.params.groupId), leaderUserId: req.userId });
+  if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code, ...(result.problems ? { problems: result.problems } : {}) }); return; }
+  res.status(result.replay ? 200 : 201).json({ success: true, rotationNumber: result.rotationNumber, startCycle: result.startCycle, invited: result.invited, replay: result.replay });
+});
+
+// ─── The group's invitation link (leader-only; see lib/groupInvitationLinks.ts) ──
+// One reusable link per group, valid for 24 hours. POST generates it, and generating again
+// replaces it (the old link stops working): that is how a leader "regenerates". The raw link is
+// returned only here, once; only its hash is stored.
+router.post("/:groupId/invitation-links", blockIfInvitationsDisabled, async (req, res) => {
+  const result = await createInvitationLink({ groupId: String(req.params.groupId), leaderUserId: req.userId });
+  if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
+  res.status(201).json({ success: true, token: result.token, path: result.path, expiresAt: result.expiresAt, maxAdmissions: result.maxAdmissions });
+});
+
+// What the leader's screen shows about the current link (never the link itself).
+router.get("/:groupId/invitation-link", blockIfInvitationsDisabled, async (req, res) => {
+  const result = await getInvitationLinkStatus({ groupId: String(req.params.groupId), leaderUserId: req.userId });
+  if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
+  res.json({ success: true, state: result.state, link: result.link ?? null });
+});
+
+router.post("/:groupId/invitation-links/revoke", blockIfInvitationsDisabled, async (req, res) => {
+  const result = await revokeInvitationLinks({ groupId: String(req.params.groupId), leaderUserId: req.userId });
+  if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
+  res.json({ success: true, revoked: result.revoked });
+});
+
+router.post("/:groupId/invitations/:memberId/cancel", blockIfInvitationsDisabled, async (req, res) => {
+  const result = await cancelPendingInvitation({ groupId: String(req.params.groupId), memberId: String(req.params.memberId), leaderUserId: req.userId });
+  if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
+  res.json({ success: true });
+});
+
+// The signed-in user redeems a link they opened (right away, or after signing in
+// or registering). Creates their PENDING invitation; they accept it explicitly.
+router.post("/invite-links/redeem", blockIfInvitationsDisabled, async (req, res) => {
+  const token = typeof req.body?.token === "string" ? req.body.token : "";
+  const result = await redeemInvitationLink({ token, userId: req.userId });
+  if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
+  res.status(result.replay ? 200 : 201).json({ success: true, memberId: result.memberId, groupId: result.groupId, groupName: result.groupName, replay: result.replay });
+});
+
 // ─── GET /groups/invite/:code/preview ─────────────────────────────────────────
 // Any authenticated user — this is what a tapped invite link resolves to before
 // joining. Deliberately minimal (not the full GET /:groupId payload, which
@@ -1573,6 +1771,23 @@ router.get("/invite/:code/preview", async (req, res) => {
   const { code } = req.params;
 
   try {
+    // A leader invitation link (random token). Previewing never binds the link.
+    const linked = await previewInvitationLink(code);
+    if (linked.ok) {
+      res.json({ success: true, ...linked.preview });
+      return;
+    }
+    if (linked.code !== "INVALID_LINK") {
+      res.status(linked.httpStatus).json({ error: linked.error, code: linked.code });
+      return;
+    }
+    // Not a link token. The old group-wide invite code only resolves while
+    // self-service joining is on; otherwise it reveals nothing.
+    if (!ENABLE_PUBLIC_GROUP_JOINING) {
+      res.status(404).json({ error: "Invalid invitation link" });
+      return;
+    }
+
     const { data: group, error } = await supabase
       .from("groups")
       .select("id, name, status, current_member_count, max_members")
@@ -1628,7 +1843,7 @@ router.get("/invites/mine", blockIfInvitationsDisabled, async (req, res) => {
   try {
     const { data: invites, error } = await supabase
       .from("group_members")
-      .select("id, group_id")
+      .select("id, group_id, user_id, status, joined_at, migration_checkpoint_id")
       .eq("user_id", req.userId)
       .eq("status", "invited");
 
@@ -1644,35 +1859,54 @@ router.get("/invites/mine", blockIfInvitationsDisabled, async (req, res) => {
     const groupIds = invites.map(i => i.group_id);
     const { data: groupsData } = await supabase
       .from("groups")
-      .select("id, name, location, contribution_amount, contribution_frequency, created_by")
+      .select("id, name, location, contribution_amount, contribution_frequency, total_cycles_planned, start_date, payout_order_type, max_members, current_member_count")
       .in("id", groupIds);
 
     const groupsById = new Map((groupsData ?? []).map(g => [g.id, g]));
 
-    const leaderIds = [...new Set((groupsData ?? []).map(g => g.created_by))];
+    // The name shown is the group's CURRENT leader (not whoever created it, who may have handed leadership on).
+    const { data: leaderRows } = await supabase
+      .from("group_members")
+      .select("group_id, user_id")
+      .in("group_id", groupIds)
+      .eq("role", "leader")
+      .eq("status", "active");
+    const leaderUserByGroup = new Map((leaderRows ?? []).map(r => [r.group_id, r.user_id]));
     const { data: leaderProfiles } = await supabase
       .from("profiles")
       .select("user_id, full_name, profile_image_url")
-      .in("user_id", leaderIds);
+      .in("user_id", [...new Set([...leaderUserByGroup.values()])]);
     const leaderById = new Map((leaderProfiles ?? []).map(p => [p.user_id, p]));
 
-    res.json({
-      success: true,
-      invites: invites.map(invite => {
-        const group = groupsById.get(invite.group_id);
-        const leader = group ? leaderById.get(group.created_by) : undefined;
-        return {
-          id: invite.id,
-          groupId: invite.group_id,
-          groupName: group?.name ?? "A Chiuba group",
-          location: group?.location ?? "",
-          contributionAmount: group?.contribution_amount ?? 0,
-          frequency: group?.contribution_frequency ?? "",
-          invitedByName: leader?.full_name ?? "The group leader",
-          invitedByAvatarUrl: leader?.profile_image_url ?? null,
-        };
-      }),
-    });
+    const invitesOut = [];
+    for (const invite of invites) {
+      const group = groupsById.get(invite.group_id);
+      const leader = leaderById.get(leaderUserByGroup.get(invite.group_id) ?? "");
+      // An invitation made through a link is only acceptable while that link is open; say so rather than
+      // showing an Accept button that can only fail.
+      const access = await invitationAccess({ id: invite.id, group_id: invite.group_id, user_id: invite.user_id, status: invite.status, joined_at: invite.joined_at ?? null, migration_checkpoint_id: invite.migration_checkpoint_id ?? null });
+      const memberCount = group?.current_member_count ?? 0;
+      invitesOut.push({
+        id: invite.id,
+        groupId: invite.group_id,
+        groupName: group?.name ?? "A Chiuba group",
+        location: group?.location ?? "",
+        contributionAmount: group?.contribution_amount ?? 0,
+        frequency: group?.contribution_frequency ?? "",
+        totalCycles: group?.total_cycles_planned ?? null,
+        startDate: group?.start_date ?? null,
+        payoutOrder: group?.payout_order_type ?? null,
+        maxMembers: group?.max_members ?? null,
+        memberCount,
+        spotsLeft: group?.max_members != null ? Math.max(0, group.max_members - memberCount) : null,
+        invitedByName: leader?.full_name ?? "The group leader",
+        invitedByAvatarUrl: leader?.profile_image_url ?? null,
+        canAccept: access.open,
+        ...(access.open ? {} : { closedCode: access.code, closedReason: access.error }),
+      });
+    }
+
+    res.json({ success: true, invites: invitesOut });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invitations" });
   }
@@ -1700,7 +1934,7 @@ router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, async (req,
 
     const { data: group } = await supabase
       .from("groups")
-      .select("id, name, current_member_count")
+      .select("id, name")
       .eq("id", member.group_id)
       .single();
 
@@ -1709,16 +1943,16 @@ router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, async (req,
       return;
     }
 
-    const joinedAt = new Date().toISOString();
-    await supabase
-      .from("group_members")
-      .update({ status: "active", joined_at: joinedAt })
-      .eq("id", memberId);
-
-    await supabase
-      .from("groups")
-      .update({ current_member_count: (group.current_member_count ?? 0) + 1 })
-      .eq("id", group.id);
+    // Accepting is an admission like any other: group status, capacity, the
+    // Emergency Fund debt gate and the membership limit are all enforced, and
+    // the flip to active happens atomically (see lib/groupAdmission.ts). For an invitation
+    // made through the group's link, the link must still be open and a use of it is claimed
+    // first (lib/groupInvitationLinks.ts acceptInvitation).
+    const admission = await acceptInvitation({ memberId: String(memberId), userId: req.userId });
+    if (!admission.ok) {
+      res.status(admission.httpStatus).json({ error: admission.error, code: admission.code });
+      return;
+    }
 
     await emitEvent({
       eventType: "group_joined",
@@ -1801,7 +2035,7 @@ router.post("/invites/:memberId/decline", blockIfInvitationsDisabled, async (req
 // been ambiguous).
 
 // ─── POST /groups/join-request ────────────────────────────────────────────────
-router.post("/join-request", async (req, res) => {
+router.post("/join-request", blockIfPublicJoiningDisabled, async (req, res) => {
   const { inviteCode } = req.body;
 
   if (!inviteCode) {
@@ -1829,7 +2063,9 @@ router.post("/join-request", async (req, res) => {
       return;
     }
 
-    const joinRule = await enforceRules(req.userId, "group_join", { groupId: group.id });
+    let joinRule;
+    try { joinRule = await enforceRulesRecorded(req.userId, "group_join", { groupId: group.id }, { requestKey: reqKey(req), process: "routes/groups.ts POST /join-request", decisionType: "group_join_eligibility" }); }
+    catch (snapErr) { if (snapErr instanceof DecisionSnapshotError) { snapshotUnavailable(res); return; } throw snapErr; }
     if (!joinRule.allowed) {
       res.status(403).json({ error: joinRule.reason, decision: joinRule.decision });
       return;
@@ -1847,14 +2083,18 @@ router.post("/join-request", async (req, res) => {
       return;
     }
 
-    const memberId = uuidv4();
-    const { error: insertError } = await supabase.from("group_members").insert({
-      id: memberId,
-      group_id: group.id,
-      user_id: req.userId,
-      role: "member",
-      status: "requested",
-    });
+    // (group, person) is unique in the database: someone who left or was removed earlier
+    // keeps their row, so a new request reuses it rather than inserting a second.
+    const memberId = existingMember ? existingMember.id : uuidv4();
+    const { error: insertError } = existingMember
+      ? await supabase.from("group_members").update({ status: "requested", left_at: null, removed_at: null, removal_reason: null }).eq("id", existingMember.id)
+      : await supabase.from("group_members").insert({
+          id: memberId,
+          group_id: group.id,
+          user_id: req.userId,
+          role: "member",
+          status: "requested",
+        });
     if (insertError) {
       res.status(500).json({ error: `Failed to submit join request: ${insertError.message}` });
       return;
@@ -1924,7 +2164,7 @@ router.get("/:groupId/join-requests", async (req, res) => {
 });
 
 // ─── POST /groups/join-requests/:memberId/approve ─────────────────────────────
-router.post("/join-requests/:memberId/approve", async (req, res) => {
+router.post("/join-requests/:memberId/approve", blockIfPublicJoiningDisabled, async (req, res) => {
   const { memberId } = req.params;
 
   try {
@@ -1952,21 +2192,22 @@ router.post("/join-requests/:memberId/approve", async (req, res) => {
 
     const { data: group } = await supabase
       .from("groups")
-      .select("id, name, current_member_count, max_members")
+      .select("id, name")
       .eq("id", member.group_id)
       .single();
     if (!group) {
       res.status(404).json({ error: "Group not found" });
       return;
     }
-    if ((group.current_member_count ?? 0) >= group.max_members) {
-      res.status(400).json({ error: "Group is full" });
+
+    // Same admission step as invitation-accept: the requester's rules are
+    // re-checked now (their situation may have changed since they asked), and
+    // status, capacity and the membership limit hold atomically.
+    const admission = await admitPendingMember({ memberId: String(memberId), userId: member.user_id });
+    if (!admission.ok) {
+      res.status(admission.httpStatus).json({ error: admission.error, code: admission.code });
       return;
     }
-
-    const joinedAt = new Date().toISOString();
-    await supabase.from("group_members").update({ status: "active", joined_at: joinedAt }).eq("id", memberId);
-    await supabase.from("groups").update({ current_member_count: (group.current_member_count ?? 0) + 1 }).eq("id", group.id);
 
     await emitEvent({
       eventType: "group_joined",
@@ -2119,7 +2360,9 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
 
     // Emergency Fund Debt Attribution & Recovery — the incoming leader
     // cannot have outstanding Emergency Fund debt anywhere.
-    const leadDebtRule = await enforceRules(newLeaderUserId, "group_lead_transfer", { groupId });
+    let leadDebtRule;
+    try { leadDebtRule = await enforceRulesRecorded(newLeaderUserId, "group_lead_transfer", { groupId }, { requestKey: reqKey(req), process: "routes/groups.ts POST /:groupId/transfer-leadership", decisionType: "leader_transfer_eligibility" }); }
+    catch (snapErr) { if (snapErr instanceof DecisionSnapshotError) { snapshotUnavailable(res); return; } throw snapErr; }
     if (!leadDebtRule.allowed) {
       res.status(403).json({ error: leadDebtRule.reason });
       return;
@@ -2134,6 +2377,11 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
 
     if (transferRpcError) {
       console.error("[groups/transfer-leadership] RPC error:", transferRpcError.message);
+      if (isLeadershipLimitError(transferRpcError)) {
+        // The new leader reached the limit after the pre-check; the hand-over rolled back whole, so leadership is unchanged.
+        res.status(409).json({ error: LEADERSHIP_LIMIT_SUCCESSOR() });
+        return;
+      }
       res.status(500).json({ error: "Failed to transfer leadership" });
       return;
     }
@@ -2141,6 +2389,8 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
       res.status(400).json({ error: "Leadership transfer failed — please refresh and try again" });
       return;
     }
+    // The former leader's invitation link stops working with their authority.
+    await revokeLinksIssuedBy(groupId, req.userId);
 
     const { data: allMembers } = await supabase
       .from("group_members")
@@ -2218,12 +2468,18 @@ router.get("/mine", async (req, res) => {
       .in("id", groupIds);
 
     const groupsById = new Map((groupsData ?? []).map(g => [g.id, g]));
+    // After a renewal the stored cycle number keeps counting; members see it as
+    // "cycle N of M" within the current rotation.
+    const rotationInfos = await getRotationInfos(groupIds);
 
     res.json({
       success: true,
       groups: memberships.map(m => {
         const g = groupsById.get(m.group_id);
+        const rot = rotationInfos.get(m.group_id);
         return {
+          rotationNumber: rot?.rotationNumber ?? 1,
+          cycleInRotation: Math.max(0, (g?.current_cycle ?? 0) - (rot?.startCycle ?? 1) + 1),
           groupId: m.group_id,
           role: m.role,
           membershipStatus: m.status,
@@ -2793,6 +3049,11 @@ router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, requireBou
   const result = await voluntarilyRepayDebt({ userId: req.userId, debtId, amount, idempotencyKey });
 
   if (!result.ok) {
+    if (result.httpStatus === 202) {
+      // Outcome not yet known (the answer was lost): nothing was repeated, the ledger will decide.
+      res.status(202).json({ success: true, status: "processing", message: result.error });
+      return;
+    }
     res.status(result.httpStatus).json({ error: result.error });
     return;
   }
@@ -2839,7 +3100,7 @@ router.get("/:groupId", async (req, res) => {
 
     const { data: members } = await supabase
       .from("group_members")
-      .select("user_id, role, status, payout_position, total_contributions_made, total_amount_contributed, payout_collected, joined_at")
+      .select("id, user_id, role, status, payout_position, total_contributions_made, total_amount_contributed, payout_collected, joined_at")
       .eq("group_id", groupId)
       .neq("status", "left");
 
@@ -2866,10 +3127,13 @@ router.get("/:groupId", async (req, res) => {
     }
     const totalOutstandingEfDebt = [...outstandingByUser.values()].reduce((sum, v) => sum + v, 0);
 
+    const rotationInfo = (await getRotationInfos([groupId])).get(groupId);
     res.json({
       success: true,
       group: {
         ...group,
+        rotationNumber: rotationInfo?.rotationNumber ?? 1,
+        cycleInRotation: Math.max(0, (group.current_cycle ?? 0) - (rotationInfo?.startCycle ?? 1) + 1),
         poolBalance: poolAccount?.balance ?? 0,
         efBalance: efAccountForBalance?.balance ?? 0,
         efOutstandingDebt: totalOutstandingEfDebt,

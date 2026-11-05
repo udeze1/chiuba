@@ -67,6 +67,18 @@ export async function getAdminActions(params: {
 // Checks if a loaded adminRole has a specific permission key set to true.
 // Use this inside admin route handlers for fine-grained access control.
 
+/**
+ * Stage 3B R2 (I-13): an EXPLICIT permission. Unlike hasPermission, a wildcard ("*" / "all") role does NOT satisfy it: the key must be present and exactly true on the role.
+ * Used for permissions where "every administrator" must never be enough (confirming a member's responsibility, resolving an attribution conflict). A super-admin who is meant to hold
+ * the authority must be granted the key by name.
+ */
+export function hasExplicitPermission(
+  role: { permissions: Record<string, boolean> } | null | undefined,
+  permission: string
+): boolean {
+  return !!role && role.permissions[permission] === true;
+}
+
 export function hasPermission(
   role: { permissions: Record<string, boolean> } | null | undefined,
   permission: string

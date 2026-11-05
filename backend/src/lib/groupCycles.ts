@@ -1,10 +1,14 @@
 import { supabase } from "./supabase";
+import { runChecked, reportBookkeepingFailure } from "./bookkeeping";
 import { readAll } from "./pagedRead";
 import { emitEvent } from "./events";
 import { removeDefaultingMember } from "./groupMembership";
 import { getUserAccount } from "./groupAccounts";
 import { triggerGroupHealth } from "./groupHealth";
 import { triggerGroupBehavior } from "./groupBehavior";
+import { effectiveCountersFor, memberKey } from "./obligationAssessment";
+import { onEvidenceEvent } from "./intelligenceActivation";
+import { runInBackground } from "./backgroundTask";
 import {
   GRACE_PERIOD_DAYS,
   CONSECUTIVE_MISSES_BEFORE_REMOVAL,
@@ -94,10 +98,16 @@ export async function generateCycleSchedule(params: {
   historicalAssignments?: { cycleNumber: number; userId: string }[];
   firstLiveCycleNumber?: number;
   migrationCheckpointId?: string | null;
+  // A renewed rotation continues the group's cycle numbers: rotation 2 of a
+  // 5-member group is cycles 6..10. cycleOffset is the number of cycles before this
+  // rotation (5 here). Positions, due dates and the migration parameters above
+  // are all relative to the rotation (1..N); only the stored cycle_number is
+  // shifted. 0 for a first rotation, which is exactly the previous behaviour.
+  cycleOffset?: number;
 }): Promise<void> {
   const {
     groupId, cycleStartedAt, frequency, totalCyclesPlanned, rankedOrder,
-    historicalAssignments = [], firstLiveCycleNumber = 1, migrationCheckpointId = null,
+    historicalAssignments = [], firstLiveCycleNumber = 1, migrationCheckpointId = null, cycleOffset = 0,
   } = params;
 
   const historicalPositionToUser = new Map(historicalAssignments.map(h => [h.cycleNumber, h.userId]));
@@ -109,7 +119,7 @@ export async function generateCycleSchedule(params: {
     const isHistorical = cycleNumber < firstLiveCycleNumber;
     rows.push({
       group_id: groupId,
-      cycle_number: cycleNumber,
+      cycle_number: cycleOffset + cycleNumber,
       due_date: dueDate.toISOString(),
       grace_ends_at: computeGraceEndsAt(dueDate).toISOString(),
       payout_recipient_user_id: isHistorical ? (historicalPositionToUser.get(cycleNumber) ?? null) : (livePositionToUser.get(cycleNumber) ?? null),
@@ -120,7 +130,11 @@ export async function generateCycleSchedule(params: {
   }
 
   if (rows.length > 0) {
-    await supabase.from("group_cycles").insert(rows);
+    // One statement: every planned cycle is written or none is. A failure here
+    // (including UNIQUE(group_id, cycle_number) on a duplicate activation) must
+    // reach the caller; swallowing it left an "active" group with no schedule.
+    const { error } = await supabase.from("group_cycles").insert(rows);
+    if (error) throw new Error(`Failed to write the payout schedule: ${error.message}`);
   }
 }
 
@@ -128,13 +142,26 @@ export async function generateCycleSchedule(params: {
 // currently-active member. Called for cycle 1 at activation, and again for
 // cycle N+1 after cycle N's payout completes.
 export async function openCycle(groupId: string, cycleNumber: number): Promise<void> {
+  await writeCycleRows(groupId, cycleNumber);
+}
+
+// Same as openCycle, but a failure reaches the caller. Used by activation, which
+// must not leave an active group whose first cycle has no contribution rows.
+// (openCycle itself is deliberately unchanged: after a payout it must never turn
+// a successful payout into an error.)
+export async function openCycleOrThrow(groupId: string, cycleNumber: number): Promise<void> {
+  const error = await writeCycleRows(groupId, cycleNumber);
+  if (error) throw new Error(`Failed to open the first cycle: ${error.message}`);
+}
+
+async function writeCycleRows(groupId: string, cycleNumber: number): Promise<{ message: string } | null> {
   const { data: members } = await supabase
     .from("group_members")
     .select("id, user_id")
     .eq("group_id", groupId)
     .eq("status", "active");
 
-  if (!members || members.length === 0) return;
+  if (!members || members.length === 0) return null;
 
   const rows = members.map(m => ({
     group_id: groupId,
@@ -144,7 +171,30 @@ export async function openCycle(groupId: string, cycleNumber: number): Promise<v
     status: "pending",
   }));
 
-  await supabase.from("group_cycle_contributions").upsert(rows, { onConflict: "group_id,cycle_number,member_id" });
+  const { error } = await supabase.from("group_cycle_contributions").upsert(rows, { onConflict: "group_id,cycle_number,member_id" });
+  return error ?? null;
+}
+
+// Undoes a FAILED activation of a group that was forming a moment ago: nothing
+// has been contributed or paid, so there is no money to undo. Removes the
+// schedule and the empty first-cycle rows, clears assigned positions and puts the
+// group back to forming, so the leader or admin can simply try again. If any
+// contribution has already been paid in this group the rollback REFUSES (throws)
+// and changes nothing: money has moved, so the state needs a person, not a reset.
+export async function rollbackFailedActivation(
+  groupId: string,
+  // For a renewed rotation: only this rotation's cycles (fromCycle and later) are
+  // touched, never an earlier rotation's, and the group's cycle counter returns to
+  // where it was (the last cycle of the previous rotation).
+  opts: { fromCycle?: number; previousCurrentCycle?: number | null } = {},
+): Promise<void> {
+  const fromCycle = opts.fromCycle ?? 1;
+  const { count: paid } = await supabase.from("group_cycle_contributions").select("id", { count: "exact", head: true }).eq("group_id", groupId).gte("cycle_number", fromCycle).not("transaction_id", "is", null);
+  if ((paid ?? 0) > 0) throw new Error("A contribution was already paid in this group, so the failed activation cannot be rolled back automatically");
+  await supabase.from("group_cycle_contributions").delete().eq("group_id", groupId).gte("cycle_number", fromCycle).is("transaction_id", null);
+  await supabase.from("group_cycles").delete().eq("group_id", groupId).gte("cycle_number", fromCycle);
+  await supabase.from("group_members").update({ payout_position: null, payout_collected: false, payout_collected_at: null, position_assigned_at: null, position_assigned_by: null }).eq("group_id", groupId);
+  await supabase.from("groups").update({ status: "forming", cycle_started_at: null, current_cycle: opts.previousCurrentCycle ?? null }).eq("id", groupId).eq("status", "active");
 }
 
 // ── Rewards / badges (non-monetary) ───────────────────────────────────────────
@@ -245,16 +295,25 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
             .maybeSingle();
           if (claimTx?.status === "success") {
             // Money was taken: record it as paid instead of missed (the status the route would have written).
-            await supabase.from("group_cycle_contributions").update({
+            // Idempotent (conditional on the row still being pending) and now checked: if it cannot be written the row stays pending-with-a-successful-
+            // claim, which this job repairs again next run, and the failure is reported. It is never marked missed instead.
+            const repaired = await runChecked(() => supabase.from("group_cycle_contributions").update({
               status: classifyContributionTiming({ dueDate: cycleRow.due_date ?? null, wasMissed: false, now: new Date(claimTx.updated_at as string) }),
               paid_at: claimTx.updated_at, updated_at: now.toISOString(),
-            }).eq("id", row.id).eq("status", "pending");
+            }).eq("id", row.id).eq("status", "pending"));
+            if (!repaired.ok) reportBookkeepingFailure({ operation: "missed_detection.record_paid", moneyMoved: true, next: "retry_next_run", entityType: "group_cycle_contributions", entityId: row.id, transactionId: row.transaction_id, detail: repaired.error ?? "unknown" });
             continue;
           }
           if (claimTx && (claimTx.status === "pending" || claimTx.status === "processing")) continue; // payment in flight: not a miss
           // failed, or the transaction is gone: nothing was taken. Release the stale claim, then treat it as unpaid.
-          await supabase.from("group_cycle_contributions").update({ transaction_id: null, updated_at: now.toISOString() })
-            .eq("id", row.id).eq("transaction_id", row.transaction_id);
+          // Releasing a dead claim is conditional on it still being that claim, so repeating it is safe. If it cannot be released the row is NOT
+          // marked missed this run (the state is uncertain): it is looked at again next run.
+          const released = await runChecked(() => supabase.from("group_cycle_contributions").update({ transaction_id: null, updated_at: now.toISOString() })
+            .eq("id", row.id).eq("transaction_id", row.transaction_id));
+          if (!released.ok) {
+            reportBookkeepingFailure({ operation: "missed_detection.release_dead_claim", moneyMoved: false, next: "retry_next_run", entityType: "group_cycle_contributions", entityId: row.id, transactionId: row.transaction_id, detail: released.error ?? "unknown" });
+            continue;
+          }
         }
 
         // Atomic claim: the WHERE status='pending' makes this conditional
@@ -264,13 +323,19 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
         // below. A second worker racing the same row gets zero rows back
         // and skips entirely, rather than both proceeding on a stale
         // in-memory read of "it's still pending".
-        const { data: claimed } = await supabase
+        const { data: claimed, error: claimError } = await supabase
           .from("group_cycle_contributions")
           .update({ status: "missed", updated_at: now.toISOString() })
           .eq("id", row.id)
           .eq("status", "pending")
           .select("id");
 
+        // A FAILED claim is not "another worker already claimed this row" (that is a successful query returning zero rows). The row is still pending
+        // (a failed statement changes nothing), so it is simply looked at again next run; the failure is reported instead of being mistaken for a race.
+        if (claimError) {
+          reportBookkeepingFailure({ operation: "missed_detection.claim_missed", moneyMoved: false, next: "retry_next_run", entityType: "group_cycle_contributions", entityId: row.id, detail: claimError.message });
+          continue;
+        }
         if (!claimed || claimed.length === 0) continue; // another worker already claimed this row
 
         const { data: member } = await supabase
@@ -280,14 +345,17 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
           .single();
 
         const newMissCount = (member?.consecutive_missed_cycles ?? 0) + 1;
-        await supabase
+        // The row is already 'missed' and will not be claimed again, so a lost counter write would silently leave this miss out of the streak the
+        // removal rule counts. The values are absolute (safe to repeat); a persistent failure is reported for reconciliation. The rule itself is unchanged.
+        const counters = await runChecked(() => supabase
           .from("group_members")
           .update({
             consecutive_missed_cycles: newMissCount,
             consecutive_on_time: 0,
             total_contributions_missed: (member?.total_contributions_missed ?? 0) + 1,
           })
-          .eq("id", row.member_id);
+          .eq("id", row.member_id));
+        if (!counters.ok) reportBookkeepingFailure({ operation: "missed_detection.member_counters", moneyMoved: false, next: "needs_reconciliation", entityType: "group_members", entityId: row.member_id, detail: `row ${row.id} is missed but the member counters were not updated: ${counters.error}` });
 
         newlyMissedCount++;
 
@@ -325,7 +393,14 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
           console.error("[GROUP_BEHAVIOR] missed-contribution trigger failed:", (err as Error).message);
         });
 
-        if (newMissCount >= CONSECUTIVE_MISSES_BEFORE_REMOVAL) {
+        // Stage 3B: removal reads the shared resolver only when its OWN switch is on (default OFF). Evidence: the trailing run of unrecovered PERSONAL defaults (a recovered or exempt miss breaks it). Any failure/unknown keeps the counter.
+        let removalCount = newMissCount;
+        {
+          const k = memberKey(group.id, row.user_id);
+          const eff = await effectiveCountersFor("removal", { groupId: group.id, userId: row.user_id }, new Map([[k, { made: 0, missed: (member?.total_contributions_missed ?? 0) + 1, consecutiveMissed: newMissCount }]]));
+          const e = eff?.get(k); if (e && e.source === "evidence") removalCount = e.consecutiveMissed;
+        }
+        if (removalCount >= CONSECUTIVE_MISSES_BEFORE_REMOVAL) {
           await removeDefaultingMember({
             groupId: group.id,
             memberId: row.member_id,
@@ -335,15 +410,19 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
       }
 
       if (newlyMissedCount > 0) {
-        await supabase
+        const groupCounter = await runChecked(() => supabase
           .from("groups")
           .update({ total_contributions_missed: (group.total_contributions_missed ?? 0) + newlyMissedCount })
-          .eq("id", group.id);
+          .eq("id", group.id));
+        if (!groupCounter.ok) reportBookkeepingFailure({ operation: "missed_detection.group_counter", moneyMoved: false, next: "needs_reconciliation", entityType: "groups", entityId: group.id, detail: groupCounter.error ?? "unknown" });
       }
     } catch (err) {
       errors.push(`${group.id}: ${(err as Error).message}`);
     }
   }
+
+  // Stage 3B Task 7: new DATED evidence may have arrived - a reason to LOOK at readiness (never to activate by itself). Does nothing unless INTELLIGENCE_AUTO_ACTIVATION is on; never throws; not awaited by the job result.
+  runInBackground("intelligence_activation.on_evidence_event", () => onEvidenceEvent("missed_contribution_detection_run"));   // tracked background work (drained on shutdown, failures logged); a no-op unless the mechanism switch is on
 
   return { success: errors.length === 0, errors };
 }

@@ -1,4 +1,6 @@
 import crypto from "crypto";
+import { memberAttributionView } from "../lib/attributionAuthority";
+import { loadFailureAttributions } from "../lib/failureAttribution";
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
@@ -324,6 +326,21 @@ router.post("/tickets", async (req, res) => {
 
 // GET /support/tickets
 // MyTicketsScreen — list current user's tickets, filterable by status
+// GET /support/attributions - what the review of a failed payment found, for the signed-in member's OWN transactions only (FD-06). Outcome and plain explanation only: no
+// reviewer identities, no evidence values, no other member's data. A finding that counts against the member carries the route to challenge it (a support ticket linked to the
+// transaction). Read-only. The table is created by an unapplied migration; until then every failure simply reads as "No review has been recorded".
+router.get("/attributions", async (req, res) => {
+  try {
+    const { data: txs, error } = await supabase.from("transactions").select("id, transaction_type, status, total_amount, created_at").eq("initiated_by", req.userId!).in("status", ["failed", "reversed"]).order("created_at", { ascending: false }).limit(50);
+    if (error) throw error;
+    const out = [];
+    for (const t of txs ?? []) out.push({ transactionId: t.id, type: t.transaction_type, amount: t.total_amount, at: t.created_at, review: memberAttributionView(await loadFailureAttributions(t.id)) });
+    res.json({ success: true, attributions: out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load reviews" });
+  }
+});
+
 router.get("/tickets", async (req, res) => {
   const { status, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);

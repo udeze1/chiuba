@@ -6,6 +6,7 @@ import { creditAccount, debitAccount, transferBetweenAccounts, chargePlatformFee
 import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
+import { emitSignalIfMemberCaused, classifyFailureCause } from "../lib/failureAttribution";
 import { enforceRules, getUserKycTier, CBN_LIMITS } from "../lib/rules";
 import {
   triggerLiquidityEvent,
@@ -22,6 +23,7 @@ import { fetchStatementEntries, fetchPeriodBalances, getAccountCreatedAt, summar
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
 import { inspectLedgerEntries, flagLedgerStateUnknown } from "../lib/ledgerInspection";
+import { closeAsFailedUnlessMoved } from "../lib/moneyOutcome";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
@@ -690,7 +692,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
         eventType: "transfer_failed",
         aggregateId: req.userId,
         aggregateType: "user",
-        payload: { transactionId, amount, type: "deposit", reason: vfdResult.message ?? "provider_rejected" },
+        payload: { transactionId, amount, type: "deposit", reason: vfdResult.message ?? "provider_rejected", attribution: classifyFailureCause({ source: "provider_response" }) },
         amount,
         transactionId,
         initiatedBy: req.userId,
@@ -698,7 +700,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
       });
       await Promise.all([
         recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal", failureReason: "mfb_rejected" }),
-        emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] deposit transfer_failed failed:", (err as Error).message)),
+        emitSignalIfMemberCaused({ source: "provider_response" }, { userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] deposit transfer_failed failed:", (err as Error).message)),
       ]);
       res.status(502).json({ error: "Payment provider rejected deposit" });
       return;
@@ -913,7 +915,17 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
       // Real ledger-level failure (not the earlier clean "insufficient
       // funds" 400 pre-check) — MM-05, previously never emitted anywhere
       // despite having a real notification-mapping case waiting for it.
-      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      // Closed atomically: under the transaction lock the guarded transfer takes, the ledger is read again. If a delayed statement moved the money after
+      // the verdict above, this is not a failure: flag it and let reconciliation settle it from the ledger.
+      const closedTransfer = await closeAsFailedUnlessMoved(transactionId);
+      if (closedTransfer.kind === "moved") {
+        await flagLedgerStateUnknown({ transactionId, operationType: "transfer", amount, accountId: senderAccount.id, reason: "transfer_moved_after_failure_verdict: a delayed statement committed" });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your transfer is being checked. Please do not try again. Check History for the result.",
+        });
+        return;
+      }
       const failMessage = transferErr instanceof Error ? transferErr.message : "Transfer failed";
       const failedEvent = await emitEvent({
         eventType: "transfer_failed",
@@ -934,7 +946,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
       });
       await Promise.all([
         recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "transfer", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "retry", failureReason: "system_error" }),
-        emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
+        emitSignalIfMemberCaused(/insufficient/i.test(failMessage) ? { source: "none" } : { source: "ledger_error" }, { userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
       ]);
       throw transferErr;
       }
@@ -1286,18 +1298,7 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         });
         // Negative signal — VFD failure is recorded as a behavioral event so the pipeline
         // can observe reliability patterns and repeated external failures over time.
-        emitSignal({
-          userId:          req.userId,
-          eventId:         reversedEvent.id,
-          eventType:       "withdrawal_reversed",
-          ruleId:          RULES.WITHDRAWAL_REVERSED,
-          signalCore:      "recovery",
-          rawSignal:       -0.3,
-          signalDirection: "negative",
-          intentClass:     "neutral",
-          productType:     "daily_utilities",
-          transactionId,
-        }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
+        // Stage 3 / Phase 3: A reversal after a provider (VFD) failure. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
         await recordOutcome({ transactionId, eventId: reversedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
         // No triggerLiquidityEvent here: withdrawal_processed (the float
         // debit) only ever fires on VFD success, below — a failed attempt

@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { supabase } from "./supabase";
+import { reportBookkeepingFailure } from "./bookkeeping";
 
 // All values must exactly match the event_type Postgres enum.
 // Historical types (bottom section) are still valid — they exist in the DB
@@ -131,6 +132,22 @@ export type EmitEventParams = {
   source?:       string;
 };
 
+/** Stable JSON: object keys sorted recursively, so the text does not depend on key order (PostgreSQL jsonb reorders keys). */
+export function canonicalJson(v: unknown): string {
+  const norm = (x: unknown): unknown => Array.isArray(x) ? x.map(norm) : x && typeof x === "object" ? Object.fromEntries(Object.keys(x as object).sort().map(k => [k, norm((x as Record<string, unknown>)[k])])) : x;
+  return JSON.stringify(norm(v));
+}
+export type HashableEvent = { event_type: string; aggregate_id: string; payload: unknown; previous_hash: string; created_at: string };
+/** The v2 event hash: a pure function of stored fields. */
+export function eventHashFor(e: HashableEvent): string {
+  const at = new Date(e.created_at).toISOString();
+  return crypto.createHash("sha256").update(`v2:${e.event_type}:${e.aggregate_id}:${canonicalJson(e.payload)}:${e.previous_hash}:${at}`).digest("hex");
+}
+/** True when the stored hash equals the recomputed v2 hash. False means "legacy (v1) or altered": a v1 event cannot be told apart from a tampered one. */
+export function verifyEventContent(e: HashableEvent & { hash: string }): boolean {
+  try { return eventHashFor(e) === e.hash; } catch { return false; }
+}
+
 // Every action in CHiUBA that affects money or group state emits an event.
 // Events are immutable and chained by hash — the complete history of the system.
 // Idempotent: re-emitting the same eventType for the same transactionId returns the existing event.
@@ -160,8 +177,10 @@ export async function emitEvent(params: EmitEventParams) {
 
   const previousHash = lastEvent?.hash ?? "GENESIS";
 
-  const hashInput = `${params.eventType}:${params.aggregateId}:${JSON.stringify(params.payload)}:${previousHash}:${Date.now()}`;
-  const hash = crypto.createHash("sha256").update(hashInput).digest("hex");
+  // v2 hash (Stage 3, Phase 1): every input is a STORED field (event_type, aggregate_id, payload, previous_hash, created_at), so a row can be re-hashed and
+  // its content checked later (verifyEventContent). The v1 hash used Date.now(), which was never stored. Existing rows are untouched.
+  const hashedAt = new Date().toISOString();
+  const hash = eventHashFor({ event_type: params.eventType, aggregate_id: params.aggregateId, payload: params.payload, previous_hash: previousHash, created_at: hashedAt });
 
   const { data: event, error } = await supabase
     .from("events")
@@ -179,6 +198,7 @@ export async function emitEvent(params: EmitEventParams) {
       source:         params.source ?? "backend",
       hash,
       previous_hash:  previousHash,
+      created_at:     hashedAt,
       status:         "pending",
     })
     .select()
@@ -192,6 +212,8 @@ export async function emitEvent(params: EmitEventParams) {
       aggregateId: params.aggregateId,
       error:       error?.message,
     });
+    // An event that was not recorded is an evidence gap (its signal is skipped too). Make it visible to operations; never block the caller.
+    reportBookkeepingFailure({ operation: "events.emit", moneyMoved: "unknown", next: "needs_reconciliation", entityType: "events", entityId: params.aggregateId, transactionId: params.transactionId, detail: `${params.eventType}: ${error?.message ?? "no row returned"}` });
     return { id: null, event_type: params.eventType, aggregate_id: params.aggregateId };
   }
 
@@ -287,10 +309,16 @@ export async function verifyChainIntegrity(aggregateId: string): Promise<{
   valid:        boolean;
   checkedCount: number;
   firstBrokenAt?: string;
+  /** Events whose previous_hash is shared with another event of the same aggregate (a forked chain: concurrent emits read the same last hash). */
+  forks?:        number;
+  /** Events whose stored hash equals the recomputed v2 hash. */
+  contentVerified?: number;
+  /** Events that could not be content-verified: legacy (v1) events or altered rows (indistinguishable). */
+  contentUnverified?: number;
 }> {
   const { data: events, error } = await supabase
     .from("events")
-    .select("id, hash, previous_hash, created_at")
+    .select("id, event_type, aggregate_id, payload, hash, previous_hash, created_at")
     .eq("aggregate_id", aggregateId)
     .order("created_at", { ascending: true });
 
@@ -298,15 +326,21 @@ export async function verifyChainIntegrity(aggregateId: string): Promise<{
     return { valid: true, checkedCount: 0 };
   }
 
+  const seen = new Map<string, number>();
+  for (const e of events) seen.set(e.previous_hash, (seen.get(e.previous_hash) ?? 0) + 1);
+  const forks = [...seen.values()].filter(n => n > 1).reduce((a2, n) => a2 + n, 0);
+  const verified = events.filter(e => verifyEventContent(e as unknown as HashableEvent & { hash: string })).length;
+  const extra = { forks, contentVerified: verified, contentUnverified: events.length - verified };
+
   if (events[0].previous_hash !== "GENESIS") {
-    return { valid: false, checkedCount: 1, firstBrokenAt: events[0].id };
+    return { valid: false, checkedCount: 1, firstBrokenAt: events[0].id, ...extra };
   }
 
   for (let i = 1; i < events.length; i++) {
     if (events[i].previous_hash !== events[i - 1].hash) {
-      return { valid: false, checkedCount: i + 1, firstBrokenAt: events[i].id };
+      return { valid: false, checkedCount: i + 1, firstBrokenAt: events[i].id, ...extra };
     }
   }
 
-  return { valid: true, checkedCount: events.length };
+  return { valid: true, checkedCount: events.length, ...extra };
 }

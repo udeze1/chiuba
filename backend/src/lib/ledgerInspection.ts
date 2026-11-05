@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { recordOutcome } from "./outcomes";
+import { recordOutcome, type OperationType, type ProductType } from "./outcomes";
 
 // When a ledger call THROWS, the error does not say whether money moved: the database may have committed and the answer
 // been lost. The ledger itself decides, never the error. Used by the transfer and withdrawal routes (bills and airtime
@@ -39,16 +39,19 @@ export async function inspectLedgerEntries(transactionId: string, expected: Expe
  * written to the transaction itself, where the stranded-transaction job and the operations screens read it.
  */
 export async function flagLedgerStateUnknown(params: {
-  transactionId: string; operationType: "transfer" | "withdrawal"; amount: number; accountId: string; reason: string;
+  transactionId: string; operationType: OperationType; amount: number; accountId: string; reason: string;
+  /** Defaults to daily_utilities (transfers, withdrawals); group money movements pass "group_savings". */
+  product?: ProductType;
 }): Promise<void> {
   const { transactionId, operationType, amount, accountId, reason } = params;
+  const product = params.product ?? "daily_utilities";
   const { data } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
   await supabase.from("transactions").update({
     metadata: { ...((data?.metadata as Record<string, unknown> | null) ?? {}), account_id: accountId, requiresManualReview: true, manualReviewReason: reason },
     updated_at: new Date().toISOString(),
   }).eq("id", transactionId);
   await recordOutcome({
-    transactionId, operationType, product: "daily_utilities", status: "pending_review", amount, happyPath: false,
+    transactionId, operationType, product, status: "pending_review", amount, happyPath: false,
     frictionType: "manual_review", requiresManualReview: true, manualReviewReason: reason,
   }).catch(err => console.error("[ledgerInspection] recordOutcome failed:", (err as Error).message));
 }

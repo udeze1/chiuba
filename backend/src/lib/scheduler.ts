@@ -31,6 +31,10 @@ import { processPendingEvents } from "./eventProcessor";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { alertOpsAdmins } from "./opsAlerts";
 import { shouldAlertJobFailure } from "./jobAlerting";
+import { reconcileUnresolvedGroupMoney } from "./groupMoneyReconciliation";
+import { runBookkeepingFailureWatch, runBookkeepingFailureEscalation, BOOKKEEPING_WATCH_JOB, BOOKKEEPING_ESCALATION_JOB } from "./bookkeepingWatch";
+import { runDecisionSnapshotGapCheck, verifyGapCheckCoverage, SNAPSHOT_GAP_CHECK_JOB, SNAPSHOT_GAP_WATCHDOG_JOB } from "./decisionSnapshotMonitor";
+import { runEvidenceDivergenceMonitor, verifyEvidenceMonitorCoverage, EVIDENCE_CHECK_JOB, EVIDENCE_WATCHDOG_JOB } from "./evidenceMonitor";
 import { runSecuritySetupReminders } from "./securitySetup";
 import { runOutwardPaymentResolution } from "./outwardPayments";
 import { runDormantAccountReengagement } from "./reengagement";
@@ -63,7 +67,8 @@ import { runSecurityCorrelationSweep } from "./ai/securityIntelligence";
 
 const INSTANCE_ID = `${os.hostname()}-${process.pid}`;
 
-type JobResult = { success: boolean; errors: string[] };
+// `skipped`: the job deliberately did no work (a disabled feature). Recorded as status "skipped" (never "completed"), not a failure, never paged.
+type JobResult = { success: boolean; skipped?: boolean; errors: string[] };
 
 interface JobDef {
   name:        string;
@@ -390,6 +395,69 @@ const JOBS: JobDef[] = [
     },
   },
   {
+    name:        "group_money_outcome_reconciliation",
+    schedule:    "*/10 * * * *",     // every 10 minutes
+    timezone:    "Africa/Lagos",
+    description: "Group money: settles contributions / Emergency Fund covers / Emergency Fund repayments whose outcome was UNKNOWN, from the immutable ledger only (success -> recorded once; no ledger entry after the 10-minute lease -> failed and the claim released; partial or unreadable -> left and escalated). Never moves money",
+    timeoutMs:   4 * 60 * 1000,
+    run:         () => reconcileUnresolvedGroupMoney(),
+  },
+  {
+    name:        BOOKKEEPING_WATCH_JOB,
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Pages the ops admins (existing scheduled_job_failure_alert path) while an OPEN bookkeeping_write_failed system event needs a person: any needs_reconciliation failure, or a retry_next_run failure that has not healed in 2 hours. Acknowledge via PATCH /system/events/:id/status",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runBookkeepingFailureWatch(),
+  },
+  {
+    name:        BOOKKEEPING_ESCALATION_JOB,
+    schedule:    "5 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Escalation: fails (and pages again, on its own throttle) while any open bookkeeping failure is older than 24 hours, i.e. unacknowledged",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runBookkeepingFailureEscalation(),
+  },
+  {
+    name:        EVIDENCE_CHECK_JOB,
+    schedule:    "20 * * * *",       // hourly at :20 (off the :00 and :05 analytics/treasury starts)
+    timezone:    "Africa/Lagos",
+    description: "Stage 1 evidence: runs run_evidence_divergence_check() and reports unexplained divergence and known capture failures apart; a check that fails is reported as NOT VERIFIED, never as clean. Read-only apart from appending findings",
+    timeoutMs:   4 * 60 * 1000,
+    run:         () => runEvidenceDivergenceMonitor(),
+  },
+  {
+    name:        EVIDENCE_WATCHDOG_JOB,
+    schedule:    "50 */3 * * *",     // every 3 hours at :50: proves the hourly check actually executed
+    timezone:    "Africa/Lagos",
+    description: "Stage 1 evidence: fails (and pages the admins) if the divergence check has not demonstrably executed in the last 3 hours",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const report = await verifyEvidenceMonitorCoverage();
+      return { success: report.ok, errors: report.ok ? [] : [report.reason ?? "the evidence divergence check is not running"] };
+    },
+  },
+  {
+    name:        SNAPSHOT_GAP_CHECK_JOB,
+    schedule:    "35 */3 * * *",     // every 3 hours at :35 (Stage 2: Trust band changes without a decision snapshot; inert while ENABLE_DECISION_SNAPSHOTS is off)
+    timezone:    "Africa/Lagos",
+    description: "Stage 2 decision snapshots: reports recorded Trust-capture failures and Trust bands that changed without a snapshot (read-only); a check that cannot run is reported as NOT VERIFIED, never as clean",
+    timeoutMs:   4 * 60 * 1000,
+    run:         () => runDecisionSnapshotGapCheck(),   // switch off: reports status "skipped" (feature disabled), never completed/clean
+  },
+  {
+    name:        SNAPSHOT_GAP_WATCHDOG_JOB,
+    schedule:    "50 */6 * * *",     // every 6 hours at :50: proves the gap check actually executed (inert while the switch is off)
+    timezone:    "Africa/Lagos",
+    description: "Stage 2 decision snapshots: fails (and pages the admins) if the gap check has not demonstrably executed in the last 6 hours",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const report = await verifyGapCheckCoverage();
+      if (report.state === "disabled") return { success: true, skipped: true, errors: [report.reason ?? "SKIPPED_FEATURE_DISABLED"] };   // disabled: skipped, not failed, not clean
+      return { success: report.ok, errors: report.ok ? [] : [report.reason ?? "the decision-snapshot gap check is not running"] };
+    },
+  },
+  {
     name:        "group_missed_contribution_detection",
     schedule:    "0 5 * * *",        // 5am WAT daily — grace periods are day-granular, no need for finer cadence
     timezone:    "Africa/Lagos",
@@ -602,7 +670,7 @@ async function releaseLock(runId: string, result: JobResult, durationMs: number)
   const { error } = await supabase
     .from("scheduler_runs")
     .update({
-      status:       result.success ? "completed" : "failed",
+      status:       result.skipped ? "skipped" : result.success ? "completed" : "failed",
       completed_at: new Date().toISOString(),
       duration_ms:  durationMs,
       errors:       result.errors.length > 0 ? result.errors : null,
@@ -616,8 +684,8 @@ async function releaseLock(runId: string, result: JobResult, durationMs: number)
 
 function normalizeResult(raw: unknown): JobResult {
   if (raw && typeof raw === "object" && "success" in raw) {
-    const r = raw as { success: boolean; errors?: string[] };
-    return { success: r.success, errors: r.errors ?? [] };
+    const r = raw as { success: boolean; skipped?: boolean; errors?: string[] };
+    return { success: r.success, ...(r.skipped ? { skipped: true } : {}), errors: r.errors ?? [] };
   }
   return { success: true, errors: [] };
 }
@@ -633,8 +701,10 @@ function withTimeout(fn: () => Promise<unknown>, ms: number, name: string): Prom
 const lastJobFailureAlert = new Map<string, number>();
 function pageIfEssential(jobName: string, errors: string[]): void {
   if (!shouldAlertJobFailure(jobName, Date.now(), lastJobFailureAlert)) return;
+  // A page that reached nobody (or threw) must not silence the next failure for the whole throttle window: forget it so the next failure tries again.
   alertOpsAdmins("scheduled_job_failure_alert", { jobName, errors: errors.slice(0, 3) })
-    .catch(err => console.error("[OPS_ALERTS] scheduled_job_failure_alert failed:", (err as Error).message));
+    .then(sent => { if (sent && sent.reachedAnyone === false) lastJobFailureAlert.delete(jobName); })
+    .catch(err => { lastJobFailureAlert.delete(jobName); console.error("[OPS_ALERTS] scheduled_job_failure_alert failed:", (err as Error).message); });
 }
 
 type ExecOutcome = { skipped: true } | { skipped: false; result: JobResult; durationMs: number };
@@ -689,8 +759,8 @@ async function executeJobUntracked(job: JobDef): Promise<ExecOutcome> {
   try {
     result = await withTimeout(job.run, job.timeoutMs, job.name);
     const durationMs = Date.now() - startMs;
-    console.log(`[SCHEDULER] ${job.name} — ${result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
-    if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — partial errors:`, result.errors);
+    console.log(`[SCHEDULER] ${job.name} — ${result.skipped ? "SKIPPED" : result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
+    if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — ${result.skipped ? "skipped:" : "partial errors:"}`, result.errors);
     if (!result.success) {
       ingestSystemEvent({
         event_type:   "scheduled_job_failed",
@@ -820,7 +890,7 @@ export async function triggerJobNow(jobName: string): Promise<{
   return {
     triggered:  true,
     skipped:    false,
-    message:    `${jobName} triggered and completed.`,
+    message:    outcome.result.skipped ? `${jobName} triggered and skipped (feature disabled; no check was performed).` : `${jobName} triggered and completed.`,
     result:     outcome.result,
     durationMs: outcome.durationMs,
   };

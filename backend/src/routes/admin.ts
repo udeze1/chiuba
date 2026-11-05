@@ -5,6 +5,11 @@ import { creditAccount, debitAccount, transferBetweenAccounts, verifyLedgerChain
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
 import { logAdminAction, hasPermission } from "../lib/security";
+import { recordStep, confirmStep, resolveStep } from "../lib/attributionAuthority";
+import { correctStep, effectiveAttribution, loadCorrections } from "../lib/attributionCorrections";
+import { loadReadinessFacts, evaluateReadiness, evaluateAll, currentActivation, isActivationMechanismEnabled, ACTIVATION_VERSION } from "../lib/intelligenceActivation";
+import { RESOLVER_CONSUMERS, RESOLVER_SWITCH_ENV } from "../lib/obligationAssessment";
+import { loadFailureAttributions, deriveAttribution, type FailureCause } from "../lib/failureAttribution";
 import { sanitizeSearchTerm } from "../lib/opsSearch";
 import { checkApproval, consumeApproval } from "../lib/adminApprovals";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
@@ -25,6 +30,8 @@ import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { sendPlatformBroadcast, type BroadcastType } from "../lib/broadcasts";
 import { getSuspenseAccount, getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
+import { refundMemberOnDissolution, type MemberRefund } from "../lib/adminGroupDissolution";
+import { viewDecisionExplanation } from "../lib/decisionExplanations";
 import { paymentProvider } from "../lib/payments";
 import {
   createCheckpoint, listCheckpoints, getCheckpointDetail, addMemberClaim,
@@ -38,6 +45,7 @@ import {
 import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
 import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 import { runInBackground } from "../lib/backgroundTask";
+import { checkMembershipCap, checkLeadershipCap, isMembershipLimitError, isLeadershipLimitError, MEMBERSHIP_LIMIT_MEMBER, LEADERSHIP_LIMIT_SUCCESSOR } from "../lib/groupLimits";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
@@ -73,6 +81,7 @@ import { runInBackground } from "../lib/backgroundTask";
 //   reverse_transactions  — reverse a transaction or a fee (moves real money —
 //                          deliberately separate from flag_transactions)
 //   freeze_group          — freeze/unfreeze a group
+//   view_decisions        — read one decision snapshot's explanation (held by no role; super-admin only; off by ENABLE_DECISION_EXPLANATIONS)
 //   dissolve_group        — dissolve an active group with real pooled funds
 //   seed_group            — admin-created group (trust-gate bypass)
 //   remove_member         — manually remove a defaulting member
@@ -91,6 +100,9 @@ import { runInBackground } from "../lib/backgroundTask";
 //   resolve_fraud         — resolve a fraud flag
 //   manage_disputes       — open/assign/resolve/close a dispute case
 //   manage_risk_flags     — create/resolve a manual risk flag
+//   record_failure_cause  — FD-06: record a suspected or established cause of a failed payment/freeze/flag (held by no role by default)
+//   confirm_failure_attribution — FD-06: a DIFFERENT person confirms a member-responsibility finding (held by no role by default; never the recorder)
+//   resolve_attribution_conflict — FD-06: senior review of conflicting causes (held by no role by default)
 //   manage_system         — Layer 20: ingest/update system events, trigger a
 //                          risk-cluster detection scan or metrics recompute,
 //                          resolve a risk cluster (the /system/* mutating
@@ -382,10 +394,10 @@ router.post("/users/:userId/freeze", async (req, res) => {
     // significant event about this user was invisible to Trust/Behavioral
     // Intelligence. intentClass is "neutral" (an admin decision, not a
     // reflection of the user's own behavior).
-    emitSignal({
-      userId, eventId: frozenEvent.id, eventType: "account_frozen", ruleId: RULES.ADMIN_ACCOUNT_FROZEN,
-      signalCore: "stability", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] account_frozen failed:", (err as Error).message));
+    // FD-02: freezing an account. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+    // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+    // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+    // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
 
     res.json({ success: true, message: `Account frozen for user ${userId}` });
   } catch (err: unknown) {
@@ -450,10 +462,10 @@ router.post("/users/:userId/unfreeze", async (req, res) => {
       source: "admin",
     });
 
-    emitSignal({
-      userId, eventId: unfrozenEvent.id, eventType: "account_unfrozen", ruleId: RULES.ADMIN_ACCOUNT_UNFROZEN,
-      signalCore: "stability", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] account_unfrozen failed:", (err as Error).message));
+    // FD-02: unfreezing an account. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+    // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+    // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+    // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
 
     res.json({ success: true, message: `Account unfrozen for user ${userId}` });
   } catch (err: unknown) {
@@ -559,10 +571,7 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
     // and Compliance are independent inputs to the Rule Engine, not merged
     // into each other). "Invisible" and "not a scoring input" are different
     // things; this closes the former without touching the latter.
-    emitSignal({
-      userId: kycUserId, eventId: approvedEvent.id, eventType: "kyc_approved", ruleId: RULES.ADMIN_KYC_APPROVED,
-      signalCore: "engagement", rawSignal: 0.15, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] kyc_approved failed:", (err as Error).message));
+    // Stage 3 / Phase 3: A KYC approval is an identity fact, not behaviour (D-S3-04). Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
 
     if (newTier !== existing.kyc_tier) {
       await emitEvent({
@@ -648,10 +657,7 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
     });
     // intentClass "neutral", not "bad_intent" — a rejection is often a
     // document-quality issue, not evidence the user acted in bad faith.
-    emitSignal({
-      userId: kycUserId, eventId: rejectedEvent.id, eventType: "kyc_rejected", ruleId: RULES.ADMIN_KYC_REJECTED,
-      signalCore: "engagement", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] kyc_rejected failed:", (err as Error).message));
+    // Stage 3 / Phase 3: A KYC rejection is an identity fact, not behaviour (D-S3-04). Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
 
     res.json({ success: true, message: "KYC rejected." });
   } catch (err: unknown) {
@@ -1039,18 +1045,7 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     });
 
     if (tx.initiated_by) {
-      emitSignal({
-        userId:          tx.initiated_by,
-        eventId:         reversedEvent.id,
-        eventType:       "withdrawal_reversed",
-        ruleId:          RULES.WITHDRAWAL_REVERSED,
-        signalCore:      "recovery",
-        rawSignal:       -0.3,
-        signalDirection: "negative",
-        intentClass:     "neutral",
-        productType:     "daily_utilities",
-        transactionId:   txId,
-      }).catch(err => console.error("[SIGNAL] admin reversal withdrawal_reversed failed:", (err as Error).message));
+      // Stage 3 / Phase 3: An administrative reversal is an administrative action. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
     }
 
     // Found during the Operational Intelligence review: this generic
@@ -1108,6 +1103,18 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
 // POST /admin/groups/:groupId/unfreeze                — unfreeze group
 // POST /admin/groups/:groupId/dissolve                — admin-dissolves ANY status group, refunds pooled contributions
 // POST /admin/groups/:groupId/members/:memberId/remove-for-default — manual trigger for the (currently unwired) auto-removal function
+
+// Stage 2 (register D-S2-07, approved in principle): restricted, audit-logged read of ONE decision snapshot's explanation. Permission `view_decisions` (held by no role;
+// the all-permissions super-admin role passes). OFF by its own switch ENABLE_DECISION_EXPLANATIONS until the privacy/legal review (D-S2-06) is done: while off this
+// answers 404 and reads nothing. The access is audit-logged BEFORE any data is returned.
+router.get("/decisions/:id", async (req, res) => {
+  try {
+    const out = await viewDecisionExplanation({ actorId: req.userId, role: req.adminRole, snapshotId: req.params.id });
+    res.status(out.status).json(out.body);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to read decision" });
+  }
+});
 
 router.get("/groups", async (req, res) => {
   const {
@@ -1251,6 +1258,15 @@ router.post("/groups/create-seeded", async (req, res) => {
       return;
     }
 
+    // Seeding bypasses the trust gate on purpose, but not the platform limits: the
+    // leader still becomes an active member and the leader of a new group.
+    const [memberCap, leaderCap] = await Promise.all([checkMembershipCap(leaderUserId), checkLeadershipCap(leaderUserId)]);
+    if (!memberCap.ok || !leaderCap.ok) {
+      const blocked = !memberCap.ok ? memberCap : leaderCap;
+      res.status(400).json({ error: blocked.ok ? "Group limit reached" : blocked.reason, code: "GROUP_LIMIT" });
+      return;
+    }
+
     const groupId = uuidv4();
     const poolAccountNumber = generateGroupAccountNumber();
     const inviteCode = await generateInviteCode();
@@ -1273,6 +1289,11 @@ router.post("/groups/create-seeded", async (req, res) => {
     });
 
     if (rpcError) {
+      // The database's last-resort limits refused (a simultaneous request got there first); the create rolled back whole.
+      if (isMembershipLimitError(rpcError) || isLeadershipLimitError(rpcError)) {
+        res.status(409).json({ error: isMembershipLimitError(rpcError) ? MEMBERSHIP_LIMIT_MEMBER() : LEADERSHIP_LIMIT_SUCCESSOR(), code: "GROUP_LIMIT" });
+        return;
+      }
       res.status(500).json({ error: `Failed to create group: ${rpcError.message}` });
       return;
     }
@@ -1299,151 +1320,26 @@ router.post("/groups/create-seeded", async (req, res) => {
   }
 });
 
-router.post("/groups/:groupId/freeze", async (req, res) => {
+// Group freeze / unfreeze are deliberately UNAVAILABLE (HTTP 501) until a complete policy is approved (docs/ADMIN_GROUP_FREEZE_PROPOSAL.md).
+// The earlier implementation wrote an invalid status and ignored its own errors, told members a group was frozen when it was not, and
+// could activate a forming, completed or dissolved group. These handlers therefore check permission and then answer 501 BEFORE any read or
+// write: no group status change, no group_admin_state or audit row, no notification, no stability signal.
+const GROUP_FREEZE_UNAVAILABLE = { error: "Group freeze and unfreeze are not available yet; no change was made", code: "not_implemented" };
+
+router.post("/groups/:groupId/freeze", (req, res) => {
   if (!hasPermission(req.adminRole, "freeze_group")) {
     res.status(403).json({ error: "Missing permission: freeze_group" });
     return;
   }
-
-  const { groupId } = req.params;
-  const { reason } = req.body as { reason: string };
-
-  if (!reason) {
-    res.status(400).json({ error: "Freeze reason is required" });
-    return;
-  }
-
-  try {
-    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
-    if (!group) {
-      res.status(404).json({ error: "Group not found" });
-      return;
-    }
-
-    const beforeState = { status: group.status };
-
-    await Promise.all([
-      supabase.from("groups").update({ status: "frozen" }).eq("id", groupId),
-      supabase.from("group_admin_state").upsert({
-        group_id:   groupId,
-        org_id:     ORG_ID,
-        status:     "frozen",
-        updated_at: new Date().toISOString(),
-        updated_by: req.userId,
-      }, { onConflict: "group_id" }),
-      supabase.from("group_admin_actions").insert({
-        group_id:     groupId,
-        org_id:       ORG_ID,
-        action_type:  "freeze_group",
-        actor_id:     req.userId,
-        before_state: beforeState,
-        after_state:  { status: "frozen", reason },
-        reason,
-      }),
-    ]);
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "freeze_group",
-      targetEntityType: "group", targetEntityId: groupId,
-      beforeState, afterState: { status: "frozen" }, reason,
-    });
-
-    // GS-17 goes to every active member, same fan-out pattern as GS-03 —
-    // one event per member keeps the one-event-one-user mapping contract intact.
-    const { data: activeMembers } = await supabase
-      .from("group_members")
-      .select("user_id")
-      .eq("group_id", groupId)
-      .eq("status", "active");
-
-    for (const member of activeMembers ?? []) {
-      const frozenEvent = await emitEvent({
-        eventType: "group_frozen",
-        aggregateId: member.user_id,
-        aggregateType: "user",
-        payload: { groupId, groupName: group.name },
-        initiatedBy: req.userId,
-        source: "admin",
-      });
-      emitSignal({
-        userId: member.user_id, eventId: frozenEvent.id, eventType: "group_frozen", ruleId: RULES.ADMIN_GROUP_FROZEN,
-        signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "group_savings", groupId,
-      }).catch(err => console.error("[SIGNAL] group_frozen failed:", (err as Error).message));
-    }
-
-    res.json({ success: true, message: `Group ${groupId} frozen.` });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Group freeze failed" });
-  }
+  res.status(501).json(GROUP_FREEZE_UNAVAILABLE);
 });
 
-router.post("/groups/:groupId/unfreeze", async (req, res) => {
+router.post("/groups/:groupId/unfreeze", (req, res) => {
   if (!hasPermission(req.adminRole, "freeze_group")) {
     res.status(403).json({ error: "Missing permission: freeze_group" });
     return;
   }
-
-  const { groupId } = req.params;
-  const { reason } = req.body as { reason?: string };
-
-  try {
-    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
-    if (!group) {
-      res.status(404).json({ error: "Group not found" });
-      return;
-    }
-
-    await Promise.all([
-      supabase.from("groups").update({ status: "active" }).eq("id", groupId),
-      supabase.from("group_admin_state").upsert({
-        group_id:   groupId,
-        org_id:     ORG_ID,
-        status:     "active",
-        updated_at: new Date().toISOString(),
-        updated_by: req.userId,
-      }, { onConflict: "group_id" }),
-      supabase.from("group_admin_actions").insert({
-        group_id:     groupId,
-        org_id:       ORG_ID,
-        action_type:  "unfreeze_group",
-        actor_id:     req.userId,
-        before_state: { status: "frozen" },
-        after_state:  { status: "active" },
-        reason:       reason ?? null,
-      }),
-    ]);
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "unfreeze_group",
-      targetEntityType: "group", targetEntityId: groupId,
-      beforeState: { status: "frozen" }, afterState: { status: "active" }, reason,
-    });
-
-    const { data: activeMembers } = await supabase
-      .from("group_members")
-      .select("user_id")
-      .eq("group_id", groupId)
-      .eq("status", "active");
-
-    for (const member of activeMembers ?? []) {
-      const unfrozenEvent = await emitEvent({
-        eventType: "group_unfrozen",
-        aggregateId: member.user_id,
-        aggregateType: "user",
-        payload: { groupId, groupName: group.name },
-        initiatedBy: req.userId,
-        source: "admin",
-      });
-      emitSignal({
-        userId: member.user_id, eventId: unfrozenEvent.id, eventType: "group_unfrozen", ruleId: RULES.ADMIN_GROUP_UNFROZEN,
-        signalCore: "stability", rawSignal: 0.1, signalDirection: "positive", intentClass: "neutral", productType: "group_savings", groupId,
-      }).catch(err => console.error("[SIGNAL] group_unfrozen failed:", (err as Error).message));
-    }
-
-    res.json({ success: true, message: `Group ${groupId} unfrozen.` });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Group unfreeze failed" });
-  }
+  res.status(501).json(GROUP_FREEZE_UNAVAILABLE);
 });
 
 // Admin-only dissolve of a group in ANY status — unlike the leader self-service
@@ -1491,9 +1387,14 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
       .eq("status", "active");
 
     const poolAccount = await getGroupPoolAccount(groupId);
+    if (!poolAccount) {
+      res.status(409).json({ error: "The group has no pool account; nothing was changed." });
+      return;
+    }
 
-    const refunds: { userId: string; amount: number; status: "refunded" | "skipped_zero" | "failed"; error?: string }[] = [];
-
+    // Every refund is a real `refund` transaction with a deterministic key (group + member): a repeated or concurrent request finds the same row, never a
+    // second refund (lib/adminGroupDissolution.ts). Money moves only through the guarded atomic transfer, decided by the ledger.
+    const refunds: MemberRefund[] = [];
     for (const member of activeMembers ?? []) {
       const netOwed = (member.total_amount_contributed ?? 0) - (member.payout_collected ? (member.payout_amount ?? 0) : 0);
       if (netOwed <= 0) {
@@ -1502,22 +1403,37 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
       }
       try {
         const memberAccount = await getUserAccount(member.user_id);
-        if (!memberAccount || !poolAccount) throw new Error("Missing account");
-        await transferBetweenAccounts({
-          senderAccountId: poolAccount.id,
-          recipientAccountId: memberAccount.id,
-          transactionId: uuidv4(),
-          amount: netOwed,
-          description: `Refund — ${group.name} dissolved by admin`,
-        });
-        refunds.push({ userId: member.user_id, amount: netOwed, status: "refunded" });
+        if (!memberAccount) throw new Error("Missing account");
+        refunds.push(await refundMemberOnDissolution({
+          groupId, groupName: group.name, memberId: member.id, userId: member.user_id, amount: netOwed,
+          poolAccountId: poolAccount.id, memberAccountId: memberAccount.id, adminId: req.userId, reason,
+        }));
       } catch (err: unknown) {
         refunds.push({ userId: member.user_id, amount: netOwed, status: "failed", error: err instanceof Error ? err.message : "Refund failed" });
       }
     }
 
+    // A group is dissolved only when every refund is recorded as done. Otherwise it stays as it was, the outcome is audited, and the SAME request can be
+    // repeated safely: finished refunds are recognised by their key and skipped, the rest are retried.
+    const unfinished = refunds.filter(r => r.status === "failed" || r.status === "unknown");
     const beforeState = { status: group.status };
-    await supabase.from("groups").update({ status: "dissolved", updated_at: new Date().toISOString() }).eq("id", groupId);
+    if (unfinished.length > 0) {
+      await supabase.from("group_admin_actions").insert({
+        group_id: groupId, org_id: ORG_ID, action_type: "admin_dissolve_group_incomplete", actor_id: req.userId,
+        before_state: beforeState, after_state: { status: group.status, refunds }, reason,
+      });
+      res.status(409).json({
+        success: false, groupId, status: group.status, refunds,
+        message: `${group.name} was NOT dissolved: ${unfinished.length} refund(s) did not complete (${unfinished.map(r => r.status).join(", ")}). Completed refunds are kept and will not be repeated. A refund closed as failed has spent its key and needs manual follow-up by operations; an unknown one is settled from the ledger by the reconciliation job, after which this request can be repeated.`,
+      });
+      return;
+    }
+    const dissolved = await supabase.from("groups").update({ status: "dissolved", updated_at: new Date().toISOString() }).eq("id", groupId).neq("status", "dissolved").select("id");
+    if (dissolved.error) throw new Error(dissolved.error.message);
+    if (!dissolved.data || dissolved.data.length === 0) {
+      res.status(400).json({ error: "Group is already dissolved" });     // a concurrent request finished first; its refunds are the same rows, nothing was repeated
+      return;
+    }
 
     await supabase.from("group_admin_actions").insert({
       group_id:     groupId,
@@ -1544,10 +1460,7 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
-      emitSignal({
-        userId: member.user_id, eventId: dissolvedEvent.id, eventType: "group_dissolved", ruleId: RULES.ADMIN_GROUP_DISSOLVED,
-        signalCore: "stability", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "group_savings", groupId,
-      }).catch(err => console.error("[SIGNAL] group_dissolved failed:", (err as Error).message));
+      // Stage 3 / Phase 3: An administrative group dissolution is not any member's conduct. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
     }
 
     const failedRefunds = refunds.filter(r => r.status === "failed");
@@ -3482,10 +3395,10 @@ router.post("/risk-flags", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
-      emitSignal({
-        userId: entityId, eventId: flaggedEvent.id, eventType: "risk_flag_created", ruleId: RULES.ADMIN_RISK_FLAG_CREATED,
-        signalCore: "stability", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
-      }).catch(err => console.error("[SIGNAL] risk_flag_created failed:", (err as Error).message));
+      // FD-02: creating a risk flag. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+      // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+      // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+      // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
     }
 
     res.status(201).json({ success: true, flagId: flag.id });
@@ -3532,10 +3445,10 @@ router.post("/risk-flags/:flagId/resolve", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
-      emitSignal({
-        userId: flag.entity_id, eventId: resolvedEvent.id, eventType: "risk_flag_resolved", ruleId: RULES.ADMIN_RISK_FLAG_RESOLVED,
-        signalCore: "recovery", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
-      }).catch(err => console.error("[SIGNAL] risk_flag_resolved failed:", (err as Error).message));
+      // FD-02: resolving a risk flag. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+      // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+      // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+      // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
     }
 
     res.json({ success: true, message: "Risk flag resolved." });
@@ -3784,6 +3697,103 @@ router.post("/broadcasts", async (req, res) => {
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send broadcast" });
   }
+});
+
+// ── Failure attribution (FD-06 maker-checker) ────────────────────────────────
+// Recording a suspected cause, confirming a MEMBER-responsibility finding, and resolving a conflict are three separate permissions (record_failure_cause,
+// confirm_failure_attribution, resolve_attribution_conflict); none is held by any role by default. The rules live in lib/attributionAuthority.ts; these routes only
+// translate HTTP. The table is created by an UNAPPLIED migration, so until it is applied these routes answer with its error rather than guessing.
+const ATTRIBUTION_SUBJECTS = ["transaction", "risk_flag", "account_freeze"] as const;
+const subjectOf = (v: unknown) => (ATTRIBUTION_SUBJECTS as readonly string[]).includes(String(v)) ? (String(v) as (typeof ATTRIBUTION_SUBJECTS)[number]) : "transaction";
+async function attributionMemberId(subjectType: string, subjectId: string): Promise<string | undefined> {
+  if (subjectType === "account_freeze") return subjectId;
+  if (subjectType === "risk_flag") { const { data } = await supabase.from("risk_flags").select("entity_id, entity_type").eq("id", subjectId).maybeSingle(); return data?.entity_type === "user" ? data.entity_id : undefined; }
+  const { data } = await supabase.from("transactions").select("initiated_by").eq("id", subjectId).maybeSingle(); return data?.initiated_by ?? undefined;
+}
+
+// GET /admin/failure-attributions/:subjectId?subjectType= - the rows (full history) and what currently takes effect.
+router.get("/failure-attributions/:subjectId", async (req, res) => {
+  try {
+    const rows = await loadFailureAttributions(String(req.params.subjectId), subjectOf(req.query.subjectType));
+    // Stage 3B F: `effective` is what was decided (unchanged); `afterCorrections` is what counts now. Both are returned so the original stays reproducible.
+    const corrections = await loadCorrections(rows.map(r => r.id).filter((x): x is number => x != null));
+    res.json({ success: true, effective: deriveAttribution(rows), history: rows, corrections, afterCorrections: effectiveAttribution(rows, corrections) });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load attributions" }); }
+});
+
+// POST /admin/failure-attributions - { subjectId, subjectType?, cause, basis, evidence }
+router.post("/failure-attributions", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; cause?: FailureCause; basis?: string; evidence?: Record<string, unknown> };
+  if (!b.subjectId || !b.cause || !b.basis) { res.status(400).json({ error: "subjectId, cause and basis are required" }); return; }
+  try {
+    const r = await recordStep({ role: req.adminRole, actorId: req.userId!, subjectId: b.subjectId, subjectType: subjectOf(b.subjectType), cause: b.cause, basis: b.basis, evidence: b.evidence });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.status(201).json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record the attribution" }); }
+});
+
+// POST /admin/failure-attributions/:recordId/confirm - { subjectId, subjectType?, evidence }  (a member finding, by someone other than its recorder)
+router.post("/failure-attributions/:recordId/confirm", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; evidence?: Record<string, unknown> };
+  const recordId = Number(req.params.recordId);
+  if (!b.subjectId || !Number.isInteger(recordId) || !b.evidence) { res.status(400).json({ error: "subjectId, a numeric record id and evidence are required" }); return; }
+  try {
+    const st = subjectOf(b.subjectType);
+    const r = await confirmStep({ role: req.adminRole, actorId: req.userId!, recordId, subjectId: b.subjectId, subjectType: st, evidence: b.evidence, userIdForSignal: await attributionMemberId(st, b.subjectId) });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to confirm" }); }
+});
+
+// POST /admin/failure-attributions/resolve - { subjectId, subjectType?, cause, reason, evidence }  (senior review of a conflict)
+router.post("/failure-attributions/resolve", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; cause?: FailureCause; reason?: string; evidence?: Record<string, unknown>; basisId?: number };
+  if (!b.subjectId || !b.cause || !b.reason || !b.evidence) { res.status(400).json({ error: "subjectId, cause, reason and evidence are required" }); return; }
+  try {
+    const st = subjectOf(b.subjectType);
+    const r = await resolveStep({ role: req.adminRole, actorId: req.userId!, subjectId: b.subjectId, subjectType: st, cause: b.cause, reason: b.reason, evidence: b.evidence, basisId: Number.isInteger(b.basisId) ? b.basisId : undefined, userIdForSignal: await attributionMemberId(st, b.subjectId) });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve" }); }
+});
+
+// POST /admin/failure-attributions/:attributionId/correct - { subjectId, subjectType?, kind: "withdrawn"|"corrected", newCause?, reason, evidence?, signalRef?, supersedesId? }
+// Withdraws or corrects a CONFIRMED member finding that was overturned. Needs the EXPLICIT key correct_failure_attribution (a wildcard role does not satisfy it). Append-only; the original finding
+// and its signal are untouched; a repeated or concurrent request is a replay, not a second record. (Table created by 20261104100000_failure_attribution_corrections.sql.)
+router.post("/failure-attributions/:attributionId/correct", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; kind?: string; newCause?: FailureCause; reason?: string; evidence?: Record<string, unknown>; signalRef?: string; supersedesId?: number };
+  const attributionId = Number(req.params.attributionId);
+  if (!b.subjectId || !Number.isInteger(attributionId) || (b.kind !== "withdrawn" && b.kind !== "corrected") || !b.reason) { res.status(400).json({ error: "subjectId, a numeric attribution id, kind (withdrawn|corrected) and reason are required" }); return; }
+  try {
+    const r = await correctStep({ role: req.adminRole, actorId: req.userId!, subjectId: b.subjectId, subjectType: subjectOf(b.subjectType), attributionId, kind: b.kind, newCause: b.newCause, reason: b.reason, evidence: b.evidence, signalRef: b.signalRef, supersedesId: b.supersedesId });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.status(r.data.replay ? 200 : 201).json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record the correction" }); }
+});
+// ── Intelligence readiness (Stage 3B): what each of the six consumers still needs, and what was last recorded ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+// GET is read-only (any active admin, like the other read routes): it evaluates readiness NOW, per consumer, and shows the last recorded activation decision and the state of each manual switch. It writes nothing and changes
+// no switch. POST /evaluate needs manage_system and runs the same evaluation; it records a transition ONLY if INTELLIGENCE_AUTO_ACTIVATION is on (otherwise it reports "report_only").
+router.get("/intelligence/readiness", async (_req, res) => {
+  try {
+    const facts = await loadReadinessFacts();
+    const consumers = await Promise.all(RESOLVER_CONSUMERS.map(async c => {
+      const r = evaluateReadiness(c, facts); let recorded: unknown = null; let recordedError: string | null = null;
+      try { const row = await currentActivation(c); recorded = row ? { id: row.id, decision: row.decision, reason: row.reason, decidedAt: row.decided_at } : null; } catch (e) { recordedError = (e as Error).message; }   // the idempotency key is internal and not returned
+      return { consumer: c, ready: r.ready, conditions: r.conditions, qualifying: r.qualifying, evidencePeriod: r.evidencePeriod, lastRecorded: recorded, lastRecordedError: recordedError, manualSwitch: process.env[RESOLVER_SWITCH_ENV[c]] ?? "unset" };
+    }));
+    res.json({ success: true, version: ACTIVATION_VERSION, asOf: facts.asOf, mechanismEnabled: isActivationMechanismEnabled(), readable: facts.readable, datedEvents: facts.datedEvents, baselineEvents: facts.baselineEvents, consumers,
+      note: "Readiness is evidence-gated per consumer. Registration counts and elapsed time are never inputs. Nothing here switches anything on." });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to evaluate readiness" }); }
+});
+
+router.post("/intelligence/readiness/evaluate", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) { res.status(403).json({ error: "Missing permission: manage_system" }); return; }
+  try {
+    const out = await evaluateAll();
+    await logAdminAction({ actorId: req.userId!, actionType: "intelligence_readiness_evaluated", targetEntityType: "intelligence_activation", reason: "readiness evaluation",   // no targetEntityId: admin_actions.target_entity_id is a uuid and there is no single entity
+       metadata: { mechanismEnabled: isActivationMechanismEnabled(), outcomes: out.results.map(r => ({ consumer: r.consumer, ready: r.ready, applied: r.applied.outcome })) } });
+    res.json({ success: true, mechanismEnabled: isActivationMechanismEnabled(), results: out.results.map(r => ({ consumer: r.consumer, ready: r.ready, conditions: r.conditions, applied: r.applied })) });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to evaluate readiness" }); }
 });
 
 export default router;

@@ -13,6 +13,7 @@ import { getProviderByName } from "../lib/payments";
 import { creditAccount } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
+import { emitSignalIfMemberCaused, classifyFailureCause } from "../lib/failureAttribution";
 import { recordOutcome } from "../lib/outcomes";
 import { writeAuditLog } from "../lib/compliance";
 import { isUuid } from "../lib/opsSearch";
@@ -260,7 +261,7 @@ router.post("/:provider", async (req, res) => {
           eventType: "transfer_failed",
           aggregateId: transaction.initiated_by,
           aggregateType: "user",
-          payload: { transactionId: transaction.id, amount: transaction.total_amount, type: transaction.transaction_type === "deposit" ? "deposit" : transaction.transaction_type, reason: "provider_webhook_failed" },
+          payload: { transactionId: transaction.id, amount: transaction.total_amount, type: transaction.transaction_type === "deposit" ? "deposit" : transaction.transaction_type, reason: "provider_webhook_failed", attribution: classifyFailureCause({ source: "provider_webhook" }) },
           amount: transaction.total_amount,
           transactionId: transaction.id,
           initiatedBy: transaction.initiated_by,
@@ -268,7 +269,7 @@ router.post("/:provider", async (req, res) => {
         });
         await Promise.all([
           recordOutcome({ transactionId: transaction.id, eventId: failedEvent.id, operationType: transaction.transaction_type, product: "daily_utilities", status: "failed", amount: transaction.total_amount, happyPath: false, frictionType: "reversal", failureReason: "mfb_rejected" }),
-          emitSignal({ userId: transaction.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId: transaction.id }).catch(err => console.error("[SIGNAL] webhook transfer_failed failed:", (err as Error).message)),
+          emitSignalIfMemberCaused({ source: "provider_webhook" }, { userId: transaction.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId: transaction.id }).catch(err => console.error("[SIGNAL] webhook transfer_failed failed:", (err as Error).message)),
         ]);
       }
 

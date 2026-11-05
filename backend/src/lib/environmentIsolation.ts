@@ -31,6 +31,8 @@ export const DEVELOPER_SUPABASE_REFS: readonly string[] = ["pjvspgmciblnmmulkena
 // Hosts of the payment provider that are its own sandbox, where no real money moves.
 export const PROVIDER_SANDBOX_HOSTS: readonly string[] = ["api-devapps.vfdbank.systems"];
 
+import { isProductionEnvironment } from "./productionEnvironment";
+
 export type AppEnv = "development" | "sandbox" | "staging" | "production";
 export const APP_ENVS: readonly AppEnv[] = ["development", "sandbox", "staging", "production"];
 
@@ -73,7 +75,7 @@ export function evaluateIsolation(env: EnvSource): IsolationResult {
   // A process running with NODE_ENV=production is production for isolation purposes even if
   // APP_ENV was left unset, so the production rules can never be skipped by omitting it.
   const declared = appEnvOf(env);
-  const appEnv: AppEnv | null = declared ?? (env.NODE_ENV === "production" ? "production" : null);
+  const appEnv: AppEnv | null = declared ?? (isProductionEnvironment(env) ? "production" : null);
   const ref = supabaseProjectRef(env.SUPABASE_URL);
   const isDeveloperProject = ref !== null && DEVELOPER_SUPABASE_REFS.includes(ref);
   const devTools = env.DEV_TOOLS_ENABLED === "true";

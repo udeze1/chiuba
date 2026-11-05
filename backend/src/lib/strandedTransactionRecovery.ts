@@ -252,18 +252,7 @@ async function announce(tx: StuckTx, reversalTxId: string, meta: Record<string, 
   }).catch(err => { console.error("[STRANDED_RECOVERY] event emit failed:", (err as Error).message); return null; });
 
   if (reversedEvent && isWithdrawal) {
-    emitSignal({
-      userId: tx.initiated_by as string,
-      eventId: reversedEvent.id,
-      eventType,
-      ruleId: RULES.WITHDRAWAL_REVERSED,
-      signalCore: "recovery",
-      rawSignal: -0.3,
-      signalDirection: "negative",
-      intentClass: "neutral",
-      productType: "daily_utilities",
-      transactionId: tx.id,
-    }).catch(err => console.error("[STRANDED_RECOVERY] signal emit failed:", (err as Error).message));
+    // Stage 3 / Phase 3: A reversal recovering a provider/platform double failure. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
   }
   if (reversedEvent) {
     await recordOutcome({ transactionId: tx.id, eventId: reversedEvent.id, operationType: tx.transaction_type as OperationType, product: "daily_utilities", status: "reversed", amount: tx.total_amount, happyPath: false, frictionType: "reversal" });

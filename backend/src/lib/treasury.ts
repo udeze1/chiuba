@@ -193,9 +193,16 @@ export async function recordLiquidityEvent(params: {
           description: `MFB balance mirror: ${eventType}`,
           referenceId: referenceId,
           referenceType: referenceType ?? "liquidity_event",
+          // At most one mirror entry per (event type, money transaction): a repeated event (the 2026-08-05 double mirror credit) is refused by the
+          // ledger_entries_movement_key_uniq index instead of silently inflating the mirror.
+          metadata: { movement_key: `mfb_mirror:${eventType}:${referenceId}` },
         });
       }
     } catch (mirrorErr) {
+      if (/ledger_entries_movement_key_uniq|duplicate key/i.test((mirrorErr as Error).message)) {
+        console.error("[TREASURY] mfb_mirror: this exact movement is already mirrored; not posted twice", { eventType, referenceId });
+        return;
+      }
       console.error("[TREASURY] mfb_mirror update failed:", (mirrorErr as Error).message, { eventType, amount });
     }
   }

@@ -1,9 +1,11 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
+import { reportBookkeepingFailure } from "./bookkeeping";
 import { emitEvent } from "./events";
 import { triggerTrust } from "./trust";
 import { getUserAccount, getGroupEmergencyFundAccount } from "./groupAccounts";
-import { processVoluntaryDebtRepayment } from "./ledger";
+import { processVoluntaryDebtRepayment, type VoluntaryDebtRepaymentResult } from "./ledger";
+import { decideMoneyOutcome, flagLedgerStateUnknown, closeAsFailedUnlessMoved } from "./moneyOutcome";
 import { insertIdempotentTransaction, findIdempotentReplay } from "./idempotency";
 import { recordOutcome } from "./outcomes";
 import { loadBackedDisbursements, keepProvenDebts, provenDisbursements } from "./efDisbursementEvidence";
@@ -311,7 +313,7 @@ export async function voluntarilyRepayDebt(params: {
       return { ok: true, idempotentReplay: true, transactionId: txInsert.transaction.transactionId, reference: txInsert.transaction.reference };
     }
 
-    let rpcResult;
+    let rpcResult: VoluntaryDebtRepaymentResult;
     try {
       rpcResult = await processVoluntaryDebtRepayment({
         memberAccountId: memberAccount.id,
@@ -322,8 +324,33 @@ export async function voluntarilyRepayDebt(params: {
         description: "Emergency Fund debt repayment",
       });
     } catch (err) {
-      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
-      return { ok: false, httpStatus: 400, error: err instanceof Error ? err.message : "Repayment failed" };
+      // The ledger decides what a thrown call meant, never the error (lib/moneyOutcome.ts). The debt row is updated in the SAME database
+      // transaction as the ledger entries, so a posted ledger means the debt was reduced too.
+      const verdict = await decideMoneyOutcome(transactionId, [{ accountId: memberAccount.id, entryType: "debit" }, { accountId: efAccount.id, entryType: "credit" }], err);
+      if (verdict.kind === "succeeded") {
+        console.error("[EMERGENCY_FUND_DEBT] repayment call errored but the ledger shows it posted; continuing as completed", { transactionId });
+        const [debit, credit] = verdict.entries;
+        const { data: debtNow } = await supabase.from("group_emergency_fund_debts").select("remaining_amount, status").eq("id", debtId).maybeSingle();
+        rpcResult = {
+          memberBalanceBefore: Number(debit.balance_before), memberBalanceAfter: Number(debit.balance_after),
+          efBalanceBefore: Number(credit.balance_before), efBalanceAfter: Number(credit.balance_after),
+          appliedAmount: Number(debit.balance_before) - Number(debit.balance_after),
+          debtRemainingAfter: Number(debtNow?.remaining_amount ?? 0),
+          debtStatusAfter: debtNow?.status === "repaid" ? "repaid" : "partially_repaid",
+        };
+      } else if (verdict.kind === "unknown") {
+        await flagLedgerStateUnknown({ transactionId, operationType: "emergency_fund_repayment", product: "group_savings", amount, accountId: memberAccount.id, reason: `emergency_fund_repayment_ledger_state_unknown: ${verdict.reason}` });
+        reportBookkeepingFailure({ operation: "ef_repayment.outcome_unknown", moneyMoved: "unknown", next: "needs_reconciliation", entityType: "transactions", entityId: transactionId, transactionId, detail: verdict.reason });
+        return { ok: false, httpStatus: 202, error: "Your repayment is being checked. Please do not try again. Check your group for the result." };
+      } else {
+        const closed = await closeAsFailedUnlessMoved(transactionId);     // atomic: refuses if a delayed statement moved the money after the verdict
+        if (closed.kind === "moved") {
+          await flagLedgerStateUnknown({ transactionId, operationType: "emergency_fund_repayment", product: "group_savings", amount, accountId: memberAccount.id, reason: "emergency_fund_repayment_moved_after_failure_verdict" });
+          reportBookkeepingFailure({ operation: "ef_repayment.moved_after_failure_verdict", moneyMoved: true, next: "needs_reconciliation", entityType: "transactions", entityId: transactionId, transactionId, detail: "the ledger shows the money moved after a failure verdict" });
+          return { ok: false, httpStatus: 202, error: "Your repayment is being checked. Please do not try again. Check your group for the result." };
+        }
+        return { ok: false, httpStatus: 400, error: err instanceof Error ? err.message : "Repayment failed" };
+      }
     }
 
     await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId);

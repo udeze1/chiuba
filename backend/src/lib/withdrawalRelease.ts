@@ -4,6 +4,7 @@ import { creditAccount, debitAccount, chargePlatformFee } from "./ledger";
 import { getChiubaOperatingAccount } from "./platformAccounts";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
+import { emitSignalIfMemberCaused, classifyFailureCause } from "./failureAttribution";
 import { recordOutcome } from "./outcomes";
 import { paymentProvider } from "./payments";
 import { callOutwardProvider, markOutwardPaymentUnknown } from "./outwardPayments";
@@ -129,10 +130,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
         payload: { transactionId, reversalId, amount, reason: "provider_failure" },
         amount, transactionId, source: "admin",
       });
-      emitSignal({
-        userId: tx.initiated_by, eventId: reversedEvent.id, eventType: "withdrawal_reversed", ruleId: RULES.WITHDRAWAL_REVERSED,
-        signalCore: "recovery", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId,
-      }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
+      // Stage 3 / Phase 3: A reversal after a provider failure. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
       await recordOutcome({ transactionId, eventId: reversedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal", resolvedBy: adminId });
       // No triggerLiquidityEvent here — same reasoning as /wallet/withdraw's
       // own failure branch: withdrawal_processed never fired for this
@@ -206,12 +204,12 @@ export async function rejectHeldWithdrawal(transactionId: string, adminId: strin
 
   const failedEvent = await emitEvent({
     eventType: "transfer_failed", aggregateId: tx.initiated_by, aggregateType: "user",
-    payload: { transactionId, amount: tx.total_amount, type: "withdrawal", reason },
+    payload: { transactionId, amount: tx.total_amount, type: "withdrawal", reason, attribution: classifyFailureCause({ source: "admin_decision" }) },
     amount: tx.total_amount, transactionId, initiatedBy: adminId, source: "admin",
   });
   await Promise.all([
     recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "failed", amount: tx.total_amount, happyPath: false, frictionType: "manual_review", requiresManualReview: false, manualReviewReason: reason, resolvedBy: adminId, failureReason: "manual_review_rejected" }),
-    emitSignal({ userId: tx.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.1, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] withdrawal reject failed:", (err as Error).message)),
+    emitSignalIfMemberCaused({ source: "admin_decision" }, { userId: tx.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.1, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] withdrawal reject failed:", (err as Error).message)),
   ]);
 
   await writeAuditLog({ action: "withdrawal_manual_review_rejected", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { reason } });

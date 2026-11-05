@@ -6,6 +6,7 @@
 
 import { otpModeConfigError } from "./otpMode";
 import { parseTrustProxy } from "./trustProxy";
+import { isProductionEnvironment } from "./productionEnvironment";
 
 
 const REQUIRED: string[] = [
@@ -54,7 +55,7 @@ export function validateEnv(): void {
     if (!process.env[key]) missing.push(key);
   }
 
-  if (process.env.NODE_ENV === "production") {
+  if (isProductionEnvironment()) {
     for (const key of REQUIRED_IN_PRODUCTION) {
       if (!process.env[key]) missing.push(key);
     }
@@ -76,7 +77,7 @@ export function validateEnv(): void {
   // verification to always return true (VFDPaymentProvider.ts) for every
   // inbound webhook. Same "crash loudly, don't half-boot" philosophy as the
   // missing-required-vars check above.
-  if (process.env.NODE_ENV === "production" && process.env.VFD_MOCK_MODE !== "false") {
+  if (isProductionEnvironment() && process.env.VFD_MOCK_MODE !== "false") {
     console.error("\n[ENV] ❌ VFD_MOCK_MODE must be explicitly \"false\" in production.");
     console.error("       Mock mode short-circuits webhook signature verification to always pass.");
     console.error("       Set VFD_MOCK_MODE=false and restart.\n");
@@ -139,7 +140,7 @@ export function validateEnv(): void {
   }
 
   // Warn about production risks in non-production
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProductionEnvironment()) {
     if (process.env.VFD_MOCK_MODE !== "true") {
       console.warn("[ENV] ⚠️  VFD_MOCK_MODE is false in a non-production environment");
     }

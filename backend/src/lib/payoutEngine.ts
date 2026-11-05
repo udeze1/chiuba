@@ -1,4 +1,8 @@
+import { rankingBandsForSet, isTrustThreeStateEnforced } from "./trustThreeState";
+import { assessMemberObligations, consumerActive, decideFromResolved, effectiveCountersFor, isResolverObserving, memberKey, observe } from "./obligationAssessment";
 import { v4 as uuidv4 } from "uuid";
+import { runChecked, reportBookkeepingFailure } from "./bookkeeping";
+import { decideMoneyOutcome, flagLedgerStateUnknown, closeAsFailedUnlessMoved } from "./moneyOutcome";
 import { readAll } from "./pagedRead";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
@@ -20,6 +24,12 @@ import {
 } from "./groupAccounts";
 import { scoreToBand } from "./trust";
 import { rankByCriteria, payoutRankCriteria } from "./payoutRanking";
+import { promotionAllowed, isMigratedInitialRotation } from "./migrationTrustBoundary";
+import { drawKey, payoutDrawSeed } from "./payoutDraw";
+import { getRotationInfo, rotationEndCycle } from "./groupRotation";
+import { findOriginatingRankingDecision } from "./decisionSnapshots";
+import { loadRotationVerdict } from "./rotationEvidence";
+import { recordCompletedRotation } from "./groupRotationHistory";
 import { ENABLE_PAID_EARLY_ACCESS } from "../config/groupSavingsConfig";
 import { creditReferralRewardIfEligible } from "./referrals";
 import { reconcileEmergencyFundDebtsForCycle, getOutstandingDebtsForMemberInGroup } from "./emergencyFundDebt";
@@ -155,6 +165,8 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
   // notification needs the real attempted amount, not a blank/zero one, but
   // `payoutAmount` itself is block-scoped to try and unreachable from catch.
   let payoutAmountForFailureReport: number | undefined;
+  // Set once the payout's transaction id and accounts are known, i.e. once money may start to move. A thrown error AFTER that point is judged by the ledger.
+  let payoutLedgerWatch: { transactionId: string; poolAccountId: string; recipientAccountId: string } | undefined;
 
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
@@ -288,13 +300,26 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       const claimedIds: string[] = [];
       const claimTimestamp = new Date().toISOString();
       for (const row of missedForClaim ?? []) {
-        const { data: claimed } = await supabase
+        const { data: claimed, error: claimError } = await supabase
           .from("group_cycle_contributions")
           .update({ ef_coverage_claimed_at: claimTimestamp })
           .eq("id", row.id)
           .eq("status", "missed")
           .is("ef_coverage_claimed_at", null)
           .select("id");
+        if (claimError) {
+          // A FAILED claim is not "another worker already took it" (that is a successful query returning zero rows). Whether this statement
+          // committed is unknown, and nothing has been disbursed yet, so undo what this run claimed (including this row, only where the claim
+          // carries OUR timestamp, never another worker's) and stop: the payout is retried by the next run, which claims afresh.
+          const ours = [...claimedIds, row.id];
+          const undone = await runChecked(() => supabase.from("group_cycle_contributions").update({ ef_coverage_claimed_at: null }).in("id", ours).eq("ef_coverage_claimed_at", claimTimestamp));
+          reportBookkeepingFailure({
+            operation: "payout.ef_coverage_claim", moneyMoved: false, next: undone.ok ? "retry_next_run" : "needs_reconciliation",
+            entityType: "group_cycle_contributions", entityId: row.id,
+            detail: `claim failed: ${claimError.message}${undone.ok ? "; this run's claims were undone" : `; undoing this run's claims ALSO failed (${undone.error}) -- rows ${ours.join(",")} may be left claimed with no disbursement`}`,
+          });
+          return { ok: false, httpStatus: 503, error: "The Emergency Fund cover could not be set up just now and nothing was paid. The payout will be retried automatically." };
+        }
         if (claimed && claimed.length > 0) claimedIds.push(row.id);
       }
 
@@ -310,14 +335,16 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
         if (emergencyFundAccount && topUpAmount > 0) {
           const efTransactionId = uuidv4();
+          let transferred = false;
           try {
             // Pending-first, same convention as every other real money
             // movement in this codebase (e.g. wallet.ts's transfer route) --
             // the prior version inserted this row as already "success"
             // before the transfer was even attempted, so a thrown transfer
             // would have left a real transaction row claiming success with
-            // no corresponding ledger movement behind it.
-            await supabase.from("transactions").insert({
+            // no corresponding ledger movement behind it. The claimed obligation ids are recorded on the row so a later
+            // reconciliation can release exactly this run's claims if the disbursement is proven never to have happened.
+            const inserted = await supabase.from("transactions").insert({
               id: efTransactionId,
               reference: `EFD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
               transaction_type: "emergency_fund_disbursement",
@@ -325,16 +352,78 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
               total_amount: topUpAmount,
               currency: "NGN",
               initiated_by: actorId,
-              metadata: { group_id: groupId, group_name: group.name, cycle: currentCycle, reason: "payout_shortfall_cover" },
+              metadata: {
+                group_id: groupId, group_name: group.name, cycle: currentCycle, reason: "payout_shortfall_cover",
+                claimed_obligation_ids: claimedIds, claim_timestamp: claimTimestamp,
+                emergency_fund_account_id: emergencyFundAccount.id, pool_account_id: poolAccount.id,
+              },
             });
-            await transferBetweenAccounts({
-              senderAccountId: emergencyFundAccount.id,
-              recipientAccountId: poolAccount.id,
-              transactionId: efTransactionId,
-              amount: topUpAmount,
-              description: `Emergency Fund cover for ${group.name}, cycle ${currentCycle}`,
-            });
-            await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", efTransactionId);
+            if (inserted.error) throw new Error(`could not record the disbursement: ${inserted.error.message}`);   // nothing was attempted: the cleanup below is correct
+            try {
+              await transferBetweenAccounts({
+                senderAccountId: emergencyFundAccount.id,
+                recipientAccountId: poolAccount.id,
+                transactionId: efTransactionId,
+                amount: topUpAmount,
+                description: `Emergency Fund cover for ${group.name}, cycle ${currentCycle}`,
+              });
+              transferred = true;
+            } catch (transferErr) {
+              // A thrown transfer does not say whether the money moved. The ledger decides (lib/moneyOutcome.ts): posted -> the cover stands;
+              // confirmed failure -> the cleanup below; unknown -> KEEP the claims and the pending disbursement (releasing them could let the same
+              // obligation be covered twice), flag it, and stop this run. The reconciliation job settles it from the ledger.
+              const verdict = await decideMoneyOutcome(efTransactionId, [
+                { accountId: emergencyFundAccount.id, entryType: "debit" }, { accountId: poolAccount.id, entryType: "credit" },
+              ], transferErr);
+              if (verdict.kind === "succeeded") {
+                console.error("[EMERGENCY_FUND] top-up call errored but the ledger shows it posted; continuing as completed", { efTransactionId });
+                transferred = true;
+              } else if (verdict.kind === "unknown") {
+                await flagLedgerStateUnknown({ transactionId: efTransactionId, operationType: "payout", product: "group_savings", amount: topUpAmount, accountId: emergencyFundAccount.id, reason: `emergency_fund_disbursement_ledger_state_unknown: ${verdict.reason}` });
+                reportBookkeepingFailure({
+                  operation: "payout.ef_disbursement_outcome_unknown", moneyMoved: "unknown", next: "needs_reconciliation",
+                  entityType: "transactions", entityId: efTransactionId, transactionId: efTransactionId, detail: `${verdict.reason}; claims kept: ${claimedIds.join(",")}`,
+                });
+                return { ok: false, httpStatus: 503, error: "The Emergency Fund cover is being confirmed and nothing further was paid. The payout will be retried automatically." };
+              } else {
+                throw transferErr;   // confirmed failure
+              }
+            }
+          } catch (efErr) {
+            // Confirmed: the transfer never happened (no ledger entry and the database itself refused, or nothing was attempted). Release
+            // the claim so a future retry can cleanly re-attempt it, instead
+            // of permanently stranding it in a "claimed but never covered"
+            // state. Mark the transaction failed rather than leaving it
+            // pending forever.
+            // Both writes were silently dropped before (supabase-js returns errors, so .catch never saw them). They are idempotent, so they are
+            // checked and retried; the release only matches rows still carrying THIS run's claim. If the release cannot be done the obligations stay
+            // claimed with no disbursement behind them, which nothing retries on its own: that is reported for reconciliation.
+            const closed = await closeAsFailedUnlessMoved(efTransactionId);    // atomic: refuses if a delayed statement moved the money after the verdict
+            if (closed.kind === "moved") {
+              await flagLedgerStateUnknown({ transactionId: efTransactionId, operationType: "payout", product: "group_savings", amount: topUpAmount, accountId: emergencyFundAccount.id, reason: "emergency_fund_disbursement_moved_after_failure_verdict" });
+              reportBookkeepingFailure({ operation: "payout.ef_disbursement_moved_after_failure_verdict", moneyMoved: true, next: "needs_reconciliation", entityType: "transactions", entityId: efTransactionId, transactionId: efTransactionId, detail: `claims kept: ${claimedIds.join(",")}` });
+              return { ok: false, httpStatus: 503, error: "The Emergency Fund cover is being confirmed and nothing further was paid. The payout will be retried automatically." };
+            }
+            const markedFailed = closed.kind === "error" ? { ok: false as const, error: closed.error } : { ok: true as const };
+            const released = await runChecked(() => supabase.from("group_cycle_contributions").update({ ef_coverage_claimed_at: null }).in("id", claimedIds).eq("ef_coverage_claimed_at", claimTimestamp));
+            if (!markedFailed.ok || !released.ok) {
+              reportBookkeepingFailure({
+                operation: "payout.ef_cleanup_after_failed_transfer", moneyMoved: false, next: "needs_reconciliation",
+                entityType: "transactions", entityId: efTransactionId, transactionId: efTransactionId,
+                detail: [!markedFailed.ok && `disbursement not marked failed: ${markedFailed.error}`, !released.ok && `claims not released (${claimedIds.join(",")}): ${released.error}`].filter(Boolean).join("; "),
+              });
+            }
+            console.error("[EMERGENCY_FUND] top-up transfer failed" + (released.ok ? ", claim released for retry:" : ", claim NOT released:"), (efErr as Error).message);
+          }
+
+          if (transferred) {
+            // The transfer committed (the call returned, or the ledger proves it). Everything below is bookkeeping: an error here must NOT be
+            // mistaken for a failed transfer (it used to fall into the cleanup above and release the claims of a cover that had really been paid).
+            // Marking the disbursement successful is idempotent; if it persistently fails the cover still stands and the transaction is reported.
+            const markedSuccess = await runChecked(() => supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", efTransactionId));
+            if (!markedSuccess.ok) {
+              reportBookkeepingFailure({ operation: "payout.ef_disbursement_status", moneyMoved: true, next: "needs_reconciliation", entityType: "transactions", entityId: efTransactionId, transactionId: efTransactionId, detail: markedSuccess.error ?? "unknown" });
+            }
 
             emergencyFundToppedUp = topUpAmount;
             poolAccount.balance += topUpAmount;
@@ -352,17 +441,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
               initiatedBy: initiatedBy ?? undefined,
               destinationId: recipientUserId,
               source: "groups",
-            });
-          } catch (efErr) {
-            // Atomicity: the transfer never happened (or we can't confirm it
-            // did), so this obligation was never actually covered. Release
-            // the claim so a future retry can cleanly re-attempt it, instead
-            // of permanently stranding it in a "claimed but never covered"
-            // state. Mark the transaction failed rather than leaving it
-            // pending forever.
-            await Promise.resolve(supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", efTransactionId)).catch(() => {});
-            await Promise.resolve(supabase.from("group_cycle_contributions").update({ ef_coverage_claimed_at: null }).in("id", claimedIds)).catch(() => {});
-            console.error("[EMERGENCY_FUND] top-up transfer failed, claim released for retry:", (efErr as Error).message);
+            }).catch(err => console.error("[EVENTS] emergency_fund_disbursed failed:", (err as Error).message));
           }
         }
         // topUpAmount === 0 (EF empty or missing) is a legitimate, final
@@ -448,7 +527,9 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
     const transactionId = resume ? resume.transactionId : uuidv4();
     const reference = resume?.reference ?? `PAY-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
+    payoutLedgerWatch = { transactionId, poolAccountId: poolAccount.id, recipientAccountId: recipientAccount.id };
 
+    const rankingDecision = resume ? null : await findOriginatingRankingDecision(groupId, { recipientUserId, currentCycle });
     if (!resume) {
     let txInsert;
     try {
@@ -469,6 +550,9 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
           pool_account_id: poolAccount.id,
           recipient_account_id: recipientAccount.id,
           triggered_by: "system",
+          // Stage 2: the activation-order decision that fixed this slot (present only when decision snapshots are on and one exists). If the slot was
+          // later swapped by promotion-on-default (not yet snapshotted, register D-S2-02) this still points at the ORIGINAL order.
+          ...(rankingDecision ? { ranking_decision_id: rankingDecision.id, ranking_decision_scope: "activation_order", ranking_decision_recorded_position: rankingDecision.recorded_position, ranking_decision_slot_matches: rankingDecision.slot_matches } : {}),
         },
       });
     } catch {
@@ -603,64 +687,13 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
     const totalCyclesPlanned = group.total_cycles_planned ?? group.current_member_count ?? currentCycle;
     const nextCycle = currentCycle + 1;
+    const rotation = await getRotationInfo(groupId);
 
-    if (nextCycle > totalCyclesPlanned) {
-      await supabase.from("groups").update({ status: "completed" }).eq("id", groupId);
-      const { data: allMembersForCompletion } = await supabase
-        .from("group_members").select("id, user_id, total_contributions_missed").eq("group_id", groupId).eq("status", "active");
-
-      await supabase.from("group_members").update({ status: "completed" }).eq("group_id", groupId).eq("status", "active");
-
-      for (const m of allMembersForCompletion ?? []) {
-        // IG-11 first-circle-completion detection — checked before this
-        // member's own group_cycle_completed is emitted below, against the
-        // events table (completing a circle isn't a transaction_type, so the
-        // transactions-table count pattern GS-41/GS-42 use doesn't apply
-        // here; events is the equivalent source of truth).
-        //
-        // Cycle/Circle Semantic Correction (2026-08-08): this block only
-        // ever runs once per group, at full-rotation completion (the
-        // `nextCycle > totalCyclesPlanned` guard above) — i.e. it fires on
-        // circle completion, not per cycle. The event_type wire values
-        // "group_cycle_completed" / "first_savings_cycle_completed" are kept
-        // exactly as-is (unrenamed) for backward compatibility with every
-        // already-emitted historical event row this same count query reads;
-        // renaming the string would make this query find zero prior rows for
-        // existing users and re-fire their first-completion event. Only the
-        // human-facing registry name/copy (GS-30, IG-11) and internal
-        // variable names below were corrected to say "circle".
-        const { count: priorCircleCompletions } = await supabase
-          .from("events")
-          .select("id", { count: "exact", head: true })
-          .eq("aggregate_id", m.user_id)
-          .eq("event_type", "group_cycle_completed");
-        const isFirstCircleCompletion = (priorCircleCompletions ?? 0) === 0;
-
-        await emitEvent({
-          eventType: "group_cycle_completed",
-          aggregateId: m.user_id,
-          aggregateType: "user",
-          payload: { groupId, groupName: group.name, totalCycles: totalCyclesPlanned },
-          initiatedBy: initiatedBy ?? undefined,
-          source: "groups",
-        });
-
-        if (isFirstCircleCompletion) {
-          await emitEvent({
-            eventType: "first_savings_cycle_completed",
-            aggregateId: m.user_id,
-            aggregateType: "user",
-            payload: { groupId, groupName: group.name },
-            initiatedBy: initiatedBy ?? undefined,
-            source: "groups",
-          }).catch(err => console.error("[EVENTS] first_savings_cycle_completed failed:", (err as Error).message));
-        }
-
-        await awardMilestone({ userId: m.user_id, groupId, milestoneType: "group_completed", groupName: group.name });
-        if ((m.total_contributions_missed ?? 0) === 0) {
-          await awardMilestone({ userId: m.user_id, groupId, milestoneType: "perfect_record", groupName: group.name });
-        }
-      }
+    if (nextCycle > rotationEndCycle(rotation, totalCyclesPlanned)) {
+      // The last scheduled cycle has been paid. That alone does not make the
+      // rotation complete: finalizeRotationIfComplete checks that every turn is
+      // actually recorded as paid before the group is marked completed.
+      await finalizeRotationIfComplete(groupId, initiatedBy ?? null);
     } else {
       await supabase.from("groups").update({ current_cycle: nextCycle }).eq("id", groupId);
       await openCycle(groupId, nextCycle);
@@ -730,19 +763,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
         recoveryType: emergencyFundToppedUp > 0 ? "emergency_fund" : undefined,
         metadata: emergencyFundToppedUp > 0 ? { emergencyFundToppedUp } : undefined,
       }),
-      emitSignal({
-        userId: actorId,
-        eventId: payoutEvent.id,
-        eventType: "payout_completed",
-        ruleId: RULES.PAYOUT_COMPLETED,
-        signalCore: "consistency",
-        rawSignal: 0.5,
-        signalDirection: "positive",
-        intentClass: "good_intent",
-        productType: "group_savings",
-        groupId,
-        transactionId,
-      }),
+      Promise.resolve() /* Receiving a payout is neutral (founder principle 2; D-S3-02). No behavioural signal (Stage 3 / Phase 3). */,
     ]);
 
     triggerGroupHealth(groupId).catch(err => {
@@ -769,6 +790,27 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : "Payout failed";
     const httpStatus = message === "Insufficient funds" ? 400 : 500;
+
+    // Once money may have started to move, an error does not say whether it did. The immutable ledger decides (lib/moneyOutcome.ts):
+    //   posted  -> the payout DID happen (the failure was in the bookkeeping after it, or in the answer): it is NOT a failed payout, so no
+    //              payout_failed event; the transaction stays pending and the next run resumes the bookkeeping from the ledger (decidePayoutResume).
+    //   unknown -> the answer was lost and nothing is visible yet: no payout_failed event either; flagged for reconciliation, nothing is repeated.
+    //   failed  -> a confirmed failure: reported exactly as before.
+    if (payoutLedgerWatch) {
+      const watch = payoutLedgerWatch;
+      const verdict = await decideMoneyOutcome(watch.transactionId, [
+        { accountId: watch.poolAccountId, entryType: "debit" }, { accountId: watch.recipientAccountId, entryType: "credit" },
+      ], err);
+      if (verdict.kind === "succeeded") {
+        reportBookkeepingFailure({ operation: "payout.completed_but_not_recorded", moneyMoved: true, next: "retry_next_run", entityType: "transactions", entityId: watch.transactionId, transactionId: watch.transactionId, detail: message });
+        return { ok: false, httpStatus: 202, error: "The payout reached the ledger; its records are being completed automatically. Nothing will be paid twice." };
+      }
+      if (verdict.kind === "unknown") {
+        await flagLedgerStateUnknown({ transactionId: watch.transactionId, operationType: "payout", product: "group_savings", amount: payoutAmountForFailureReport ?? 0, accountId: watch.poolAccountId, reason: `payout_ledger_state_unknown: ${verdict.reason}` });
+        reportBookkeepingFailure({ operation: "payout.outcome_unknown", moneyMoved: "unknown", next: "needs_reconciliation", entityType: "transactions", entityId: watch.transactionId, transactionId: watch.transactionId, detail: verdict.reason });
+        return { ok: false, httpStatus: 202, error: "The payout is being confirmed. Nothing will be paid twice." };
+      }
+    }
 
     // GS-12 — payout failed. Same group-aggregate shape the existing
     // mapping case for payout_failed already expects (verified in
@@ -830,18 +872,20 @@ export async function rankEarlyPayoutCandidates(
 
   const { data: members } = await supabase
     .from("group_members")
-    .select("id, user_id, status, payout_collected, total_contributions_made, consecutive_on_time, joined_at")
+    .select("id, user_id, status, payout_collected, total_contributions_made, total_contributions_missed, consecutive_on_time, joined_at")
     .eq("group_id", groupId)
     .in("user_id", candidateUserIds);
 
   const activeUnpaid = (members ?? []).filter(m => m.status === "active" && !m.payout_collected);
   if (activeUnpaid.length === 0) return null;
+  const drawSeed = payoutDrawSeed(groupId, (await getRotationInfo(groupId)).rotationNumber);
 
   const [trustRes, behaviorRes] = await Promise.all([
-    supabase.from("trust_engine").select("user_id, chiuba_trust_score").in("user_id", activeUnpaid.map(m => m.user_id)),
+    supabase.from("trust_engine").select("user_id, chiuba_trust_score, inputs_snapshot").in("user_id", activeUnpaid.map(m => m.user_id)),
     supabase.from("group_behavior_metrics").select("user_id, group_behavior_score").in("user_id", activeUnpaid.map(m => m.user_id)).eq("window_type", "lifetime"),
   ]);
   const trustScoreByUser    = new Map((trustRes.data    ?? []).map(r => [r.user_id, r.chiuba_trust_score    ?? 0]));
+  const enforcedBands1 = isTrustThreeStateEnforced() ? rankingBandsForSet(new Map(activeUnpaid.map(m => [m.user_id, (trustRes.data ?? []).find(r => r.user_id === m.user_id)]))) : null;   // Stage 3B T3: all-or-none skip
   const behaviorScoreByUser = new Map((behaviorRes.data ?? []).map(r => [r.user_id, r.group_behavior_score ?? 0]));
 
   // enforceRules("early_payout") is the one eligibility check — Trust Band ≥
@@ -850,6 +894,8 @@ export async function rankEarlyPayoutCandidates(
   // (candidate counts per group are small — active members, not all users).
   // Ranked via the one shared engine (payoutRanking.ts) — no local
   // weighting/tuple logic duplicated here.
+  // Stage 3B: with the ranking switch ON (default OFF) "completed contribution history" comes from the shared resolver (one batch read); consecutive_on_time has no evidence analogue and stays legacy.
+  const effCounters = await effectiveCountersFor("ranking", { groupId }, new Map(activeUnpaid.map(m => [memberKey(groupId, m.user_id), { made: m.total_contributions_made ?? 0, missed: m.total_contributions_missed ?? 0 }])));
   const eligible: { entity: EarlyPayoutCandidate; criteria: ReturnType<typeof payoutRankCriteria> }[] = [];
   for (const member of activeUnpaid) {
     const rule = await enforceRules(member.user_id, "early_payout", { groupId });
@@ -871,11 +917,11 @@ export async function rankEarlyPayoutCandidates(
       criteria: payoutRankCriteria({
         groupBehaviorScore: behaviorScoreByUser.get(member.user_id) ?? 0,
         contributionConsistency: member.consecutive_on_time ?? 0,
-        completedContributionHistory: member.total_contributions_made ?? 0,
-        trustBand: scoreToBand(trustScoreByUser.get(member.user_id) ?? 0),
-        // Closest available proxy for "earliest eligible position" now that
-        // there's no user-initiated request to time-stamp.
-        earliestTiebreakMs: member.joined_at ? new Date(member.joined_at).getTime() : Date.now(),
+        completedContributionHistory: effCounters?.get(memberKey(groupId, member.user_id))?.made ?? member.total_contributions_made ?? 0,
+        trustBand: enforcedBands1 ? (enforcedBands1.get(member.user_id) ?? null) : scoreToBand(trustScoreByUser.get(member.user_id) ?? 0),
+        // The same reproducible seeded draw activation uses (lib/payoutDraw.ts),
+        // not joined_at: joining early earns no promotion advantage either.
+        drawKey: drawKey(drawSeed, member.user_id),
       }),
     });
   }
@@ -898,17 +944,41 @@ export async function promoteEarlyPayoutCandidate(params: {
   const { currentCycleRowId, currentCyclePosition, defaultingUserId, candidate } = params;
   const now = new Date().toISOString();
 
-  await supabase.from("group_cycles").update({
-    payout_recipient_user_id: candidate.userId,
-    payout_position: candidate.payoutPosition,
-    updated_at: now,
-  }).eq("id", currentCycleRowId);
+  // The two schedule rows must both change or neither. A row's payout_position
+  // travels with the PERSON (the candidate keeps their original position on the
+  // cycle they now hold), so each member's own payout_position already agrees
+  // with the row they hold and is deliberately not rewritten. Each write is
+  // conditional on what we read, so a slot that changed under us is detected
+  // instead of overwritten. If the second fails, the first is undone and the error
+  // is thrown, so the payout job pays nobody this run and retries, rather than
+  // paying against a half-swapped schedule (previously neither write was checked).
 
-  await supabase.from("group_cycles").update({
-    payout_recipient_user_id: defaultingUserId,
-    payout_position: currentCyclePosition,
-    updated_at: now,
-  }).eq("id", candidate.cycleRowId);
+  type Step = { apply: () => PromiseLike<{ data: unknown; error: { message: string } | null }>; undo: () => PromiseLike<unknown> };
+  const steps: Step[] = [
+    {
+      apply: () => supabase.from("group_cycles").update({ payout_recipient_user_id: candidate.userId, payout_position: candidate.payoutPosition, updated_at: now })
+        .eq("id", currentCycleRowId).eq("payout_recipient_user_id", defaultingUserId).select("id"),
+      undo: () => supabase.from("group_cycles").update({ payout_recipient_user_id: defaultingUserId, payout_position: currentCyclePosition, updated_at: now }).eq("id", currentCycleRowId),
+    },
+    {
+      apply: () => supabase.from("group_cycles").update({ payout_recipient_user_id: defaultingUserId, payout_position: currentCyclePosition, updated_at: now })
+        .eq("id", candidate.cycleRowId).eq("payout_recipient_user_id", candidate.userId).select("id"),
+      undo: () => supabase.from("group_cycles").update({ payout_recipient_user_id: candidate.userId, payout_position: candidate.payoutPosition, updated_at: now }).eq("id", candidate.cycleRowId),
+    },
+  ];
+
+  const applied: Step[] = [];
+  for (const step of steps) {
+    const { data, error } = await step.apply();
+    const changed = Array.isArray(data) ? data.length : 0;
+    if (error || changed === 0) {
+      for (const done of applied.reverse()) {
+        try { await done.undo(); } catch (undoErr) { console.error("[PAYOUT_ENGINE] could not undo part of a failed slot swap:", (undoErr as Error).message); }
+      }
+      throw new Error(error ? `Slot swap failed and was undone: ${error.message}` : "Slot swap failed and was undone: the schedule changed while it was being swapped");
+    }
+    applied.push(step);
+  }
 }
 
 // ── Paid Early Access (infrastructure only — see
@@ -944,7 +1014,7 @@ export async function rankPaidEarlyAccessCandidates(
 
   const { data: members } = await supabase
     .from("group_members")
-    .select("id, user_id, status, payout_collected, total_contributions_made, consecutive_on_time")
+    .select("id, user_id, status, payout_collected, total_contributions_made, total_contributions_missed, consecutive_on_time")
     .eq("group_id", groupId)
     .in("user_id", paidUserIds);
 
@@ -952,16 +1022,18 @@ export async function rankPaidEarlyAccessCandidates(
   if (activeUnpaidPayers.length === 0) return null;
 
   const [trustRes, behaviorRes] = await Promise.all([
-    supabase.from("trust_engine").select("user_id, chiuba_trust_score").in("user_id", activeUnpaidPayers.map(m => m.user_id)),
+    supabase.from("trust_engine").select("user_id, chiuba_trust_score, inputs_snapshot").in("user_id", activeUnpaidPayers.map(m => m.user_id)),
     supabase.from("group_behavior_metrics").select("user_id, group_behavior_score").in("user_id", activeUnpaidPayers.map(m => m.user_id)).eq("window_type", "lifetime"),
   ]);
   const trustScoreByUser    = new Map((trustRes.data    ?? []).map(r => [r.user_id, r.chiuba_trust_score    ?? 0]));
+  const enforcedBands2 = isTrustThreeStateEnforced() ? rankingBandsForSet(new Map(activeUnpaidPayers.map(m => [m.user_id, (trustRes.data ?? []).find(r => r.user_id === m.user_id)]))) : null;   // Stage 3B T3: all-or-none skip
   const behaviorScoreByUser = new Map((behaviorRes.data ?? []).map(r => [r.user_id, r.group_behavior_score ?? 0]));
   const paidAtByUser = new Map(paidRequests.map((r: { user_id: string; paid_at: string }) => [r.user_id, r.paid_at]));
 
   // Ranked via the one shared engine (payoutRanking.ts) — same criteria
   // shape rankEarlyPayoutCandidates uses, just "earliest payment request"
   // instead of "earliest joined" as the final tie-break.
+  const effPayers = await effectiveCountersFor("ranking", { groupId }, new Map(activeUnpaidPayers.map(m => [memberKey(groupId, m.user_id), { made: m.total_contributions_made ?? 0, missed: m.total_contributions_missed ?? 0 }])));
   const ranked = rankByCriteria(activeUnpaidPayers.map(member => {
     const paidAt = paidAtByUser.get(member.user_id) as string | undefined;
     return {
@@ -969,8 +1041,8 @@ export async function rankPaidEarlyAccessCandidates(
       criteria: payoutRankCriteria({
         groupBehaviorScore: behaviorScoreByUser.get(member.user_id) ?? 0,
         contributionConsistency: member.consecutive_on_time ?? 0,
-        completedContributionHistory: member.total_contributions_made ?? 0,
-        trustBand: scoreToBand(trustScoreByUser.get(member.user_id) ?? 0),
+        completedContributionHistory: effPayers?.get(memberKey(groupId, member.user_id))?.made ?? member.total_contributions_made ?? 0,
+        trustBand: enforcedBands2 ? (enforcedBands2.get(member.user_id) ?? null) : scoreToBand(trustScoreByUser.get(member.user_id) ?? 0),
         earliestTiebreakMs: paidAt ? new Date(paidAt).getTime() : Date.now(),
       }),
     };
@@ -1010,6 +1082,125 @@ export async function rankPaidEarlyAccessCandidates(
 // `opts.groupIds` limits the run to those groups (Developer Edition simulation). With no
 // argument, as the scheduler calls it, every active group is processed, a page at a time
 // (the old single select stopped at 1,000 rows).
+// ── Rotation completion ──────────────────────────────────────────────────────
+// Completes a rotation ONLY when every turn is shown to have been paid
+// (lib/rotationCompletion.ts); reaching the last cycle number is not enough.
+// Safe to call repeatedly: it does nothing unless the group is active and on the
+// last cycle of its rotation, and only one caller can move it to completed.
+// If the evidence is incomplete the group stays active, nothing is credited, and
+// the payout job retries this check on its next run.
+export async function finalizeRotationIfComplete(
+  groupId: string,
+  initiatedBy: string | null,
+): Promise<{ status: "completed" | "not_complete" | "not_applicable"; problems?: string[] }> {
+  const { data: group } = await supabase
+    .from("groups")
+    .select("id, name, status, current_cycle, current_member_count, total_cycles_planned, cycle_started_at, migration_checkpoint_id")
+    .eq("id", groupId)
+    .maybeSingle();
+  if (!group || group.status !== "active") return { status: "not_applicable" };
+
+  const totalCyclesPlanned = group.total_cycles_planned ?? group.current_member_count ?? 0;
+  const rotation = await getRotationInfo(groupId);
+  const endCycle = rotationEndCycle(rotation, totalCyclesPlanned);
+  if (totalCyclesPlanned < 1 || (group.current_cycle ?? 1) < endCycle) return { status: "not_applicable" };
+
+  const loaded = await loadRotationVerdict(group, rotation);
+  if ("error" in loaded) {
+    console.error(`[ROTATION] group ${groupId}: could not read the completion evidence (${loaded.error}); not completing, will retry`);
+    return { status: "not_complete", problems: [`Could not read the completion evidence: ${loaded.error}`] };
+  }
+  const verdict = loaded.verdict;
+
+  if (!verdict.complete) {
+    console.error(`[ROTATION] group ${groupId} (${group.name}) reached its last cycle but is NOT complete, left active for review: ${verdict.problems.join("; ")}`);
+    return { status: "not_complete", problems: verdict.problems };
+  }
+
+  // Participants first (idempotent), then the group: if this stops half-way the
+  // next run finds the participants already completed and finishes the group.
+  const { data: participants } = await supabase
+    .from("group_members").select("id, user_id, total_contributions_missed").eq("group_id", groupId).in("status", ["active", "completed"]);
+  await supabase.from("group_members").update({ status: "completed" }).eq("group_id", groupId).eq("status", "active");
+
+  // Claim the completion: only one caller moves active -> completed, so credit,
+  // events and milestones are issued exactly once.
+  const { data: claimed } = await supabase.from("groups").update({ status: "completed" }).eq("id", groupId).eq("status", "active").select("id");
+  if (!claimed || claimed.length === 0) return { status: "completed" };
+
+  const migratedInitial = isMigratedInitialRotation({ migration_checkpoint_id: group.migration_checkpoint_id, rotation_number: rotation.rotationNumber });
+  try {
+    await recordCompletedRotation({
+      groupId, rotation, plannedCycles: totalCyclesPlanned, startedAt: group.cycle_started_at ?? null,
+      evidence: verdict.evidence, creditEligible: !migratedInitial,
+      participants: (participants ?? []).map(p => p.user_id),
+    });
+  } catch (err) {
+    console.error("[ROTATION] could not write the rotation history record:", (err as Error).message);
+  }
+
+  // A migrated group's initial rotation is partly pre-Chiuba history that cannot
+  // be verified, so it earns no completion milestone or "first circle" event.
+  // (Its membership status still becomes completed; the trust boundary keeps it
+  // out of scoring.) Every other rotation is credited as before.
+  if (migratedInitial) return { status: "completed" };
+
+  const members = participants ?? [];
+  const group_name = group.name;
+  for (const m of members) {
+    // IG-11 first-circle-completion detection — checked before this
+    // member's own group_cycle_completed is emitted below, against the
+    // events table (completing a circle isn't a transaction_type, so the
+    // transactions-table count pattern GS-41/GS-42 use doesn't apply
+    // here; events is the equivalent source of truth).
+    //
+    // Cycle/Circle Semantic Correction (2026-08-08): this block only
+    // ever runs once per group, at full-rotation completion (the
+    // `nextCycle > totalCyclesPlanned` guard above) — i.e. it fires on
+    // circle completion, not per cycle. The event_type wire values
+    // "group_cycle_completed" / "first_savings_cycle_completed" are kept
+    // exactly as-is (unrenamed) for backward compatibility with every
+    // already-emitted historical event row this same count query reads;
+    // renaming the string would make this query find zero prior rows for
+    // existing users and re-fire their first-completion event. Only the
+    // human-facing registry name/copy (GS-30, IG-11) and internal
+    // variable names below were corrected to say "circle".
+    const { count: priorCircleCompletions } = await supabase
+      .from("events")
+      .select("id", { count: "exact", head: true })
+      .eq("aggregate_id", m.user_id)
+      .eq("event_type", "group_cycle_completed");
+    const isFirstCircleCompletion = (priorCircleCompletions ?? 0) === 0;
+
+    await emitEvent({
+      eventType: "group_cycle_completed",
+      aggregateId: m.user_id,
+      aggregateType: "user",
+      payload: { groupId, groupName: group_name, totalCycles: totalCyclesPlanned },
+      initiatedBy: initiatedBy ?? undefined,
+      source: "groups",
+    });
+
+    if (isFirstCircleCompletion) {
+      await emitEvent({
+        eventType: "first_savings_cycle_completed",
+        aggregateId: m.user_id,
+        aggregateType: "user",
+        payload: { groupId, groupName: group_name },
+        initiatedBy: initiatedBy ?? undefined,
+        source: "groups",
+      }).catch(err => console.error("[EVENTS] first_savings_cycle_completed failed:", (err as Error).message));
+    }
+
+    await awardMilestone({ userId: m.user_id, groupId, milestoneType: "group_completed", groupName: group_name });
+    if ((m.total_contributions_missed ?? 0) === 0) {
+      await awardMilestone({ userId: m.user_id, groupId, milestoneType: "perfect_record", groupName: group_name });
+    }
+  }
+
+  return { status: "completed" };
+}
+
 export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {}): Promise<{ success: boolean; errors: string[]; executed: number }> {
   const errors: string[] = [];
   let executed = 0;
@@ -1020,8 +1211,8 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
   // generateCycleSchedule), so a pre-existing group still labeled 'manual'
   // has just as real a schedule as one labeled 'automatic'. Manual order no
   // longer changes execution behavior at all (Payout System item 3).
-  const activeGroups = await readAll<{ id: string; name: string; current_cycle: number | null }>((from, to) => {
-    let q = supabase.from("groups").select("id, name, current_cycle").eq("status", "active").order("id").range(from, to);
+  const activeGroups = await readAll<{ id: string; name: string; current_cycle: number | null; migration_checkpoint_id: string | null; total_cycles_planned: number | null; current_member_count: number | null }>((from, to) => {
+    let q = supabase.from("groups").select("id, name, current_cycle, migration_checkpoint_id, total_cycles_planned, current_member_count").eq("status", "active").order("id").range(from, to);
     if (opts.groupIds) q = q.in("id", opts.groupIds);
     return q;
   });
@@ -1032,17 +1223,30 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
 
       const { data: cycleRow } = await supabase
         .from("group_cycles")
-        .select("id, grace_ends_at, payout_recipient_user_id, payout_position")
+        .select("id, status, grace_ends_at, payout_recipient_user_id, payout_position")
         .eq("group_id", group.id)
         .eq("cycle_number", currentCycle)
         .maybeSingle();
 
       if (!cycleRow?.payout_recipient_user_id) continue; // no schedule row yet for this cycle — nothing to pay out
+
+      // The last cycle of the rotation has been paid and recorded, but the group is
+      // still active: only the completion check is outstanding (it found the
+      // evidence incomplete, or stopped part-way). Re-run just that check. Nothing
+      // is paid and nothing is re-announced.
+      if (cycleRow.status === "completed") {
+        const rotationNow = await getRotationInfo(group.id);
+        const planned = group.total_cycles_planned ?? group.current_member_count ?? 0;
+        if (planned > 0 && currentCycle >= rotationEndCycle(rotationNow, planned)) {
+          await finalizeRotationIfComplete(group.id, null);
+          continue;
+        }
+      }
       if (isWithinGracePeriod(cycleRow.grace_ends_at, now)) continue; // not this cycle's turn yet
 
       const { data: recipientMember } = await supabase
         .from("group_members")
-        .select("payout_collected, total_contributions_missed")
+        .select("payout_collected, total_contributions_missed, total_contributions_made")
         .eq("group_id", group.id)
         .eq("user_id", cycleRow.payout_recipient_user_id)
         .maybeSingle();
@@ -1071,7 +1275,14 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
       // plugged in later with no change to this loop. Checked before the
       // default early-payout-on-default logic below: a paid member jumps
       // the queue regardless of whether the scheduled recipient defaulted.
-      const paidCandidate = await rankPaidEarlyAccessCandidates(group.id, currentCycle);
+      // A migrated group's initial rotation follows the order its members
+      // agreed before Chiuba; neither promotion path may reshuffle it
+      // (lib/migrationTrustBoundary.ts). Ordinary groups are unaffected.
+      const canPromote = promotionAllowed({
+        migration_checkpoint_id: group.migration_checkpoint_id,
+        rotation_number: group.migration_checkpoint_id ? (await getRotationInfo(group.id)).rotationNumber : 1,
+      });
+      const paidCandidate = canPromote ? await rankPaidEarlyAccessCandidates(group.id, currentCycle) : null;
       if (paidCandidate && paidCandidate.userId !== effectiveRecipientUserId) {
         await promoteEarlyPayoutCandidate({
           currentCycleRowId: cycleRow.id,
@@ -1089,8 +1300,9 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
       // promote from later in the queue. Never re-ranks a compliant
       // recipient out of their own turn. Skipped entirely if Paid Early
       // Access already decided this cycle's recipient above.
-      if (effectiveRecipientUserId === cycleRow.payout_recipient_user_id
-          && (recipientMember?.total_contributions_missed ?? 0) > 0) {
+      if (canPromote
+          && effectiveRecipientUserId === cycleRow.payout_recipient_user_id
+          && await promotionApplies(group.id, cycleRow.payout_recipient_user_id, recipientMember)) {
         const candidate = await rankEarlyPayoutCandidates(group.id, currentCycle);
         if (candidate) {
           await promoteEarlyPayoutCandidate({
@@ -1170,4 +1382,20 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
   }
 
   return { success: errors.length === 0, errors, executed };
+}
+
+// Stage 3B Part A: "does the scheduled recipient have a current missed contribution?" Legacy = lifetime missed counter > 0. With its own switch (default OFF) the shared resolver decides instead
+// (a recovered or exempt miss is history, not a current miss; unknown promotes nobody). Observation (own switch, default OFF) only logs a difference. A failure here falls back to legacy.
+async function promotionApplies(groupId: string, userId: string, member: { total_contributions_missed?: number | null; total_contributions_made?: number | null } | null | undefined): Promise<boolean> {
+  const legacy = (member?.total_contributions_missed ?? 0) > 0;
+  const promotionActive = await consumerActive("promotion");   // Stage 3B Task 7
+  if (!(promotionActive || isResolverObserving())) return legacy;
+  try {
+    const resolved = await assessMemberObligations({ userId, groupId, counters: { made: member?.total_contributions_made ?? 0, missed: member?.total_contributions_missed ?? 0 } });
+    const obs = observe("promotion", legacy ? "yes" : "no", resolved);
+    if (obs.differs) console.info(JSON.stringify({ evt: "obligation_resolver_difference", userId, groupId, ...obs, reason: resolved.reason }));
+    if (!promotionActive) return legacy;
+    const d = decideFromResolved("promotion", resolved, { legacyAdverse: legacy }).decision;
+    return d === "yes" ? true : d === "no" ? false : legacy;   // Unknown keeps the legacy outcome
+  } catch { return legacy; }
 }

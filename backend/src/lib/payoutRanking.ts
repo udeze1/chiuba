@@ -49,8 +49,16 @@ export type PayoutRankInputs = {
   groupBehaviorScore: number;
   contributionConsistency: number;
   completedContributionHistory: number;
-  trustBand: TrustBand;
-  earliestTiebreakMs: number; // lower (earlier) wins
+  /** null = no band (insufficient Trust evidence, Stage 3B T3): the criterion carries no information and must be null for EVERY candidate of the ranking (all-or-none), never a lowest-band stand-in for one. */
+  trustBand: TrustBand | null;
+  // The last resort when everything above ties. Exactly one is used:
+  //  - drawKey (lib/payoutDraw.ts): the reproducible seeded draw. This is what
+  //    activation, leader succession and promotion-on-default use, because it
+  //    does not reward joining, accepting or being approved first.
+  //  - earliestTiebreakMs: an earlier time wins. Only for Paid Early Access,
+  //    where "who paid first" is the point.
+  drawKey?: readonly [number, number];
+  earliestTiebreakMs?: number;
 };
 
 export const TRUST_BAND_RANK: Record<TrustBand, number> = {
@@ -58,11 +66,14 @@ export const TRUST_BAND_RANK: Record<TrustBand, number> = {
 };
 
 export function payoutRankCriteria(inputs: PayoutRankInputs): RankCriterion[] {
+  const tiebreak: RankCriterion[] = inputs.drawKey
+    ? [{ value: inputs.drawKey[0], direction: "asc" }, { value: inputs.drawKey[1], direction: "asc" }]
+    : [{ value: inputs.earliestTiebreakMs ?? 0, direction: "asc" }, { value: 0, direction: "asc" }];
   return [
     { value: inputs.groupBehaviorScore, direction: "desc" },
     { value: inputs.contributionConsistency, direction: "desc" },
     { value: inputs.completedContributionHistory, direction: "desc" },
-    { value: TRUST_BAND_RANK[inputs.trustBand], direction: "desc" },
-    { value: inputs.earliestTiebreakMs, direction: "asc" },
+    { value: inputs.trustBand === null ? 0 : TRUST_BAND_RANK[inputs.trustBand], direction: "desc" },
+    ...tiebreak,
   ];
 }

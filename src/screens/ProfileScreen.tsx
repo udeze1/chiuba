@@ -22,6 +22,7 @@ type MyGroup = {
   contributionAmount: number;
   frequency: string;
   currentCycle: number;
+  cycleInRotation?: number;
   totalCyclesPlanned: number;
 };
 
@@ -229,7 +230,7 @@ export function ProfileScreen() {
                       {group.name}
                     </Text>
                     <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 2 }]}>
-                      Cycle {group.currentCycle} of {group.totalCyclesPlanned} · {group.status === "forming" ? "Forming" : "Active"}
+                      Cycle {group.cycleInRotation ?? group.currentCycle} of {group.totalCyclesPlanned} · {group.status === "forming" ? "Forming" : "Active"}
                     </Text>
                     <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
                       ₦{group.contributionAmount.toLocaleString()} / {group.frequency}

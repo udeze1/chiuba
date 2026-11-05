@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
-import { View, Text, ScrollView, TouchableOpacity } from "react-native";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { View, Text, ScrollView, TouchableOpacity, AppState, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useNavigation, useFocusEffect } from "@react-navigation/native";
@@ -18,8 +18,9 @@ import { categoryVisual } from "../lib/statementDisplay";
 import { useProfile } from "../hooks/useProfile";
 import { UserAvatar } from "../components/UserAvatar";
 import { registerForPushNotifications, watchPushTokenChanges } from "../lib/pushRegistration";
-
-type PendingInvite = { id: string; groupName: string };
+import { GroupInviteCard } from "../components/GroupInviteCard";
+import { fetchGroupInvites, acceptGroupInvite, declineGroupInvite, invitesErrorMessage, createInvitesController, wireInvitesRefresh, type InvitesState } from "../lib/groupInvites";
+import { subscribeInvitesChanged } from "../lib/pendingInvite";
 
 function greeting(): string {
   const hour = new Date().getHours();
@@ -70,7 +71,8 @@ export function HomeScreen() {
   const { tokens } = useTheme();
   const { profile } = useProfile();
   const [hasUnreadNotifications, setHasUnreadNotifications] = useState(false);
-  const [pendingInvites, setPendingInvites] = useState<PendingInvite[]>([]);
+  const [invitesState, setInvitesState] = useState<InvitesState>({ invites: [], busyId: null });
+  const pendingInvites = invitesState.invites;
   const [recentEntries, setRecentEntries] = useState<StatementEntry[]>([]);
   const [transactionsError, setTransactionsError] = useState(false);
 
@@ -81,15 +83,30 @@ export function HomeScreen() {
     return watchPushTokenChanges();
   }, []);
 
+  // Pending group invitations come from the server every time: when the screen is shown, when the app returns to the foreground, and the moment
+  // an invitation link has been redeemed (so one opened before sign-in appears as soon as the person reaches Home). They stay until the person
+  // accepts, declines or the invitation can no longer be accepted.
+  // What the card does (loading, accepting, declining, one action at a time, never showing a stale answer) is in createInvitesController
+  // (src/lib/groupInvites.ts, tested); this screen only supplies the phone-specific parts.
+  const invites = useMemo(() => createInvitesController({
+    fetch: fetchGroupInvites, accept: acceptGroupInvite, decline: declineGroupInvite,
+    notify: (title, message) => Alert.alert(title, message), errorMessage: invitesErrorMessage, onChange: setInvitesState,
+  }), []);
+  const loadInvites = useCallback(() => { void invites.load(); }, [invites]);
+
+  useEffect(() => wireInvitesRefresh({
+    onAppState: (listener) => AppState.addEventListener("change", listener),
+    subscribeChanged: subscribeInvitesChanged,
+    load: loadInvites,
+  }), [loadInvites]);
+
   useFocusEffect(
     useCallback(() => {
       apiRequest<{ unreadCount: number }>("/notifications/unread-count")
         .then((res) => setHasUnreadNotifications(res.unreadCount > 0))
         .catch(() => {}); // badge silently stays as-is on a transient failure — not worth an error UI for a dot
 
-      apiRequest<{ invites: PendingInvite[] }>("/groups/invites/mine")
-        .then((res) => setPendingInvites(res.invites))
-        .catch(() => setPendingInvites([])); // no real invitations known → banner correctly stays hidden
+      loadInvites();
 
       const now = new Date();
       const params = new URLSearchParams({ month: String(now.getMonth() + 1), year: String(now.getFullYear()) });
@@ -100,7 +117,7 @@ export function HomeScreen() {
           setRecentEntries([]);
           setTransactionsError(true);
         });
-    }, [])
+    }, [loadInvites])
   );
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }} edges={["top"]}>
@@ -152,23 +169,17 @@ export function HomeScreen() {
 
         {pendingInvites.length > 0 && (
           <View className="px-6 mt-4">
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={() => navigation.navigate("GroupInvites")}
-              className="flex-row items-center rounded-2xl p-4"
-              style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
-            >
-              <View className="h-11 w-11 rounded-full items-center justify-center mr-3" style={{ backgroundColor: tokens.primaryLight }}>
-                <Ionicons name="mail-open-outline" size={20} color={tokens.primary} />
-              </View>
-              <View className="flex-1">
-                <Text style={[typography.cardTitle, { color: tokens.primaryDark }]}>
-                  {pendingInvites.length} group invitation{pendingInvites.length > 1 ? "s" : ""} waiting
-                </Text>
-                <Text style={[typography.caption, { color: tokens.primary, marginTop: 2 }]}>Tap to view</Text>
-              </View>
-              <Ionicons name="chevron-forward" size={18} color={tokens.primary} />
-            </TouchableOpacity>
+            {pendingInvites.map((invite) => (
+              <GroupInviteCard
+                key={invite.id}
+                invite={invite}
+                collapsible
+                busy={invitesState.busyId === invite.id}
+                tokens={tokens}
+                onAccept={() => void invites.accept(invite)}
+                onDecline={() => void invites.decline(invite)}
+              />
+            ))}
           </View>
         )}
 

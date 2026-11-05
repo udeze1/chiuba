@@ -5,19 +5,19 @@ export function Header() {
   return (
     <header className="site-header">
       <div className="container site-header__inner">
-        {/* Absolute-with-anchor (/#section) rather than bare #section — on
-            the homepage itself the browser still treats it as a same-
-            document scroll, no reload, but this form stays correct if a
-            second page is ever added later. */}
         <a href="/" className="site-header__brand" aria-label="CHiUBA — home">
-          <BrandMark size={24} />
+          <BrandMark size={26} />
           <span>CHiUBA</span>
         </a>
         <nav className="site-header__nav" aria-label="Page sections">
-          <a href="/#everyday-money">Everyday Money</a>
-          <a href="/#group-savings">Group Savings</a>
-          <a href="/#idea">About</a>
+          <a href="/#trust">Trust &amp; Protection</a>
+          <a href="/#how">How It Works</a>
+          <a href="/#vision">Our Vision</a>
+          <a href="/#journey">Our Journey</a>
         </nav>
+        <a className="btn btn--outline site-header__help" href="mailto:chiuba369@gmail.com">
+          Help
+        </a>
       </div>
     </header>
   );

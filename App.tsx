@@ -23,6 +23,8 @@ import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
 import { SplashScreen } from "./src/screens/SplashScreen";
 import { onSessionEnded } from "./src/lib/authEvents";
 import { initPushNavigation, flushPendingPushTarget } from "./src/lib/pushNavigation";
+import { flushPendingInvite, setInviteFlusher } from "./src/lib/pendingInvite";
+import { recoverInstallReferrer } from "./src/lib/installReferrer";
 import { releasePushTokenIfSignedOut } from "./src/lib/pushRegistration";
 import type { RootStackParamList } from "./src/navigation/types";
 
@@ -60,6 +62,18 @@ function NavigationRoot() {
   // until the user is unlocked; the container's onReady/onStateChange below
   // re-checks it after every navigation change (e.g. Login -> Home).
   useEffect(() => initPushNavigation(navigationRef), []);
+
+  // A leader's invitation link opened while the app is running is followed at once;
+  // one opened while locked or signed out waits (and is re-checked on every navigation
+  // change below) until the person is in the app.
+  useEffect(() => {
+    setInviteFlusher(() => void flushPendingInvite(navigationRef));
+    return () => setInviteFlusher(null);
+  }, []);
+
+  // Android only: an invitation link tapped BEFORE Chiuba was installed comes back as the Google Play install referrer. It is read once
+  // and remembered exactly like a link tapped inside the app, then redeemed after sign-in (src/lib/installReferrer.ts).
+  useEffect(() => { void recoverInstallReferrer(); }, []);
 
   // If the user signed out while offline, their push token is still registered to
   // them. On every start with no one signed in, finish releasing it (needs no
@@ -102,8 +116,8 @@ function NavigationRoot() {
         ref={navigationRef}
         theme={navigationTheme}
         linking={linking}
-        onReady={() => void flushPendingPushTarget(navigationRef)}
-        onStateChange={() => void flushPendingPushTarget(navigationRef)}
+        onReady={() => { void flushPendingPushTarget(navigationRef); void flushPendingInvite(navigationRef); }}
+        onStateChange={() => { void flushPendingPushTarget(navigationRef); void flushPendingInvite(navigationRef); }}
       >
         <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingLivenessPhone ?? pendingPinPhone ?? undefined} />
         <StatusBar style={resolvedAppearance === "dark" ? "light" : "dark"} />

@@ -11,7 +11,8 @@
       "supportsTablet": true,
       "infoPlist": {
         "NSFaceIDUsageDescription": "CHiUBA uses Face ID to unlock your account quickly and securely."
-      }
+      },
+      "associatedDomains": ["applinks:chiuba.com"]
     },
     "android": {
       "adaptiveIcon": {
@@ -22,7 +23,15 @@
       },
       "predictiveBackGestureEnabled": false,
       "allowBackup": false,
-      "blockedPermissions": ["android.permission.WRITE_CONTACTS"]
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [{ "scheme": "https", "host": "chiuba.com", "pathPrefix": "/invite" }],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"

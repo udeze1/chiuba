@@ -1,0 +1,26 @@
+-- Deterministic fingerprint of a CHiUBA database, for proving a restoration. Read-only. Run it on the SOURCE (at the recovery point) and on the RESTORED copy
+-- with:  psql -At -f backup_fingerprint.sql  and diff the two outputs: they must be identical (any difference is a failed restoration).
+-- Covers: money (accounts, ledger, hash chain heads), transactions, group savings, Stage 1 evidence, triggers (with enabled mode), functions (bodies,
+-- ACLs normalised, search_path, owner), RLS flags and policies, extensions. No data values are printed except counts, sums and hashes.
+SELECT 'ledger_entries|' || count(*) || '|' || coalesce(sum(amount),0) || '|' || coalesce(md5(string_agg(entry_hash, ',' ORDER BY id)), '-') FROM ledger_entries;
+SELECT 'accounts|' || count(*) || '|' || coalesce(sum(balance),0) || '|' || coalesce(md5(string_agg(id::text || ':' || balance::text || ':' || account_type || ':' || coalesce(owner_id::text,''), ',' ORDER BY id)), '-') FROM accounts;
+SELECT 'balance_equals_last_ledger_balance_violations|' || count(*) FROM accounts a WHERE a.balance <> coalesce((SELECT l.balance_after FROM ledger_entries l WHERE l.account_id = a.id ORDER BY l.created_at DESC, l.id DESC LIMIT 1), a.balance);
+SELECT 'ledger_entries_without_transaction|' || count(*) FROM ledger_entries l WHERE NOT EXISTS (SELECT 1 FROM transactions t WHERE t.id = l.transaction_id);
+SELECT 'transactions_by_status|' || status::text || '|' || count(*) || '|' || coalesce(sum(total_amount),0) FROM transactions GROUP BY status ORDER BY status::text;
+SELECT 'groups|' || count(*) || '|' || md5(string_agg(id::text || ':' || status || ':' || coalesce(total_contributions_made,0), ',' ORDER BY id)) FROM groups;
+SELECT 'group_members|' || count(*) || '|' || md5(string_agg(id::text || ':' || status || ':' || coalesce(total_contributions_made,0) || ':' || coalesce(total_amount_contributed,0), ',' ORDER BY id)) FROM group_members;
+SELECT 'group_cycle_contributions|' || count(*) || '|' || md5(string_agg(id::text || ':' || status || ':' || coalesce(transaction_id::text,''), ',' ORDER BY id)) FROM group_cycle_contributions;
+SELECT 'ef_debts|' || count(*) || '|' || coalesce(sum(repaid_amount),0) FROM group_emergency_fund_debts;
+SELECT 'evidence|' || t.n || '|' || t.c FROM (SELECT 'group_obligation_events' n, (SELECT count(*) FROM group_obligation_events) c UNION ALL SELECT 'group_schedule_events', (SELECT count(*) FROM group_schedule_events) UNION ALL SELECT 'evidence_capture_failures', (SELECT count(*) FROM evidence_capture_failures) UNION ALL SELECT 'evidence_divergence_findings', (SELECT count(*) FROM evidence_divergence_findings)) t ORDER BY t.n;
+SELECT 'evidence_event_hash|' || coalesce(md5(string_agg(seq::text || ':' || event_type || ':' || provenance, ',' ORDER BY seq)), '-') FROM group_obligation_events;
+SELECT 'triggers|' || c.relname || '.' || t.tgname || '|' || t.tgenabled::text FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid WHERE NOT t.tgisinternal AND c.relnamespace = 'public'::regnamespace ORDER BY 1;
+SELECT 'functions|' || md5(string_agg(p.oid::regprocedure::text || '|' || pg_get_userbyid(p.proowner) || '|' || p.prosecdef::text || '|' || coalesce((SELECT string_agg(x, ',' ORDER BY x) FROM unnest(CASE WHEN p.proacl IS NULL THEN acldefault('f', p.proowner)::text[] ELSE p.proacl::text[] END) x), '') || '|' || coalesce(array_to_string(p.proconfig, ','), '') || '|' || md5(p.prosrc), E'\n' ORDER BY p.oid::regprocedure::text)) || '|' || count(*) FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.prokind IN ('f','p');
+SELECT 'rls_tables|' || count(*) FILTER (WHERE relrowsecurity) || '|' || count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r';
+SELECT 'policies|' || count(*) || '|' || coalesce(md5(string_agg(tablename || ':' || policyname || ':' || cmd || ':' || coalesce(qual,'') || ':' || coalesce(with_check,''), ',' ORDER BY tablename, policyname)), '-') FROM pg_policies WHERE schemaname = 'public';
+SELECT 'table_privileges_api_roles|' || count(*) || '|' || coalesce(md5(string_agg(table_name || ':' || grantee || ':' || privilege_type, ',' ORDER BY table_name, grantee, privilege_type)), '-') FROM information_schema.role_table_grants WHERE table_schema = 'public' AND grantee IN ('anon', 'authenticated', 'service_role');
+SELECT 'table_owners|' || coalesce(md5(string_agg(relname || ':' || pg_get_userbyid(relowner), ',' ORDER BY relname)), '-') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r','v','S');
+SELECT 'indexes_constraints|' || (SELECT count(*) FROM pg_indexes WHERE schemaname = 'public') || '|' || (SELECT count(*) FROM pg_constraint c JOIN pg_class r ON r.oid = c.conrelid WHERE r.relnamespace = 'public'::regnamespace);
+SELECT 'sequences|' || count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'S';
+SELECT 'extensions|' || string_agg(extname, ',' ORDER BY extname) FROM pg_extension;
+SELECT 'auth_users|' || CASE WHEN to_regclass('auth.users') IS NULL THEN 'absent' ELSE (SELECT count(*)::text FROM auth.users) END;
+SELECT 'role_settings|' || coalesce(string_agg(r.rolname || ':' || array_to_string(s.setconfig, ','), ';' ORDER BY r.rolname), '') FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname IN ('anon', 'authenticated', 'authenticator', 'service_role');

@@ -24,6 +24,8 @@ type MyGroup = {
   contributionAmount: number;
   frequency: string;
   currentCycle: number;
+  // Within the current rotation (after a renewal the stored cycle keeps counting). Older servers omit it.
+  cycleInRotation?: number;
   totalCyclesPlanned: number;
   currentMemberCount: number;
   maxMembers: number;
@@ -136,7 +138,7 @@ function MyGroupCard({ group, myScheduleEntry, tokens }: { group: MyGroup; mySch
       <View className="flex-row items-center mb-1.5">
         <Ionicons name="calendar-outline" size={16} color={tokens.textSecondary} />
         <Text style={[typography.body, { marginLeft: 8, color: tokens.textSecondary }]}>
-          Cycle {group.currentCycle} of {group.totalCyclesPlanned}
+          Cycle {group.cycleInRotation ?? group.currentCycle} of {group.totalCyclesPlanned}
         </Text>
       </View>
       {myScheduleEntry && (

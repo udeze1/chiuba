@@ -42,7 +42,7 @@ function notificationIdFrom(response: Notifications.NotificationResponse): strin
   return typeof data?.notificationId === "string" ? data.notificationId : null;
 }
 
-function isUnlocked(ref: NavRef): boolean {
+export function isUnlocked(ref: NavRef): boolean {
   if (!ref.isReady()) return false;
   const route = ref.getCurrentRoute()?.name;
   return !!route && !LOCKED_OR_AUTH_ROUTES.has(route);

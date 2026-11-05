@@ -51,11 +51,6 @@ export type RootStackParamList = {
   HowItWorks: { purpose: "business" | "goal" };
   AvailableGroups: undefined;
   GroupDetails: { groupId: string };
-  JoinGroup: { groupId: string };
-  GroupInvitePreview: { inviteCode: string };
-  ReviewConfirm: {
-    groupId: string;
-  };
   JoinSuccess: {
     groupId: string;
     groupName: string;

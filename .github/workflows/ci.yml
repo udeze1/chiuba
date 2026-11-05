@@ -28,6 +28,10 @@ jobs:
         run: npm ci && npx tsc -b
       - name: Production config must be byte-identical to app.json
         run: node scripts/check-production-config.js
+      - name: Invitation link configuration (chiuba.com domain, Universal Links, App Links)
+        run: node scripts/check-invite-link-config.js
+      - name: Migration file names (full timestamp only; the Supabase CLI ignores other forms)
+        run: node scripts/check-migration-names.js
   # The offline test suite: every test that needs no database (the live-database tests are listed separately in
   # backend/tests/isolation-manifest.json and are never run here). The suite points the database address at a dead local port,
   # so it cannot reach any real project. Added 2026-10-27; configured here, its first run on GitHub has not yet been observed.

@@ -26,9 +26,6 @@ import { CreateGroupScreen } from "../screens/groupsavings/CreateGroupScreen";
 import { HowItWorksScreen } from "../screens/groupsavings/HowItWorksScreen";
 import { AvailableGroupsScreen } from "../screens/groupsavings/AvailableGroupsScreen";
 import { GroupDetailsScreen } from "../screens/groupsavings/GroupDetailsScreen";
-import { JoinGroupScreen } from "../screens/groupsavings/JoinGroupScreen";
-import { GroupInvitePreviewScreen } from "../screens/groupsavings/GroupInvitePreviewScreen";
-import { ReviewConfirmScreen } from "../screens/groupsavings/ReviewConfirmScreen";
 import { JoinSuccessScreen } from "../screens/groupsavings/JoinSuccessScreen";
 import { GroupDashboardScreen } from "../screens/groupsavings/GroupDashboardScreen";
 import { GroupLeaderDashboardScreen } from "../screens/groupsavings/GroupLeaderDashboardScreen";
@@ -267,21 +264,6 @@ export function AppNavigator({
       <Stack.Screen
         name="GroupDetails"
         component={GroupDetailsScreen}
-        options={{ animation: "slide_from_right" }}
-      />
-      <Stack.Screen
-        name="JoinGroup"
-        component={JoinGroupScreen}
-        options={{ animation: "slide_from_right" }}
-      />
-      <Stack.Screen
-        name="GroupInvitePreview"
-        component={GroupInvitePreviewScreen}
-        options={{ animation: "slide_from_right" }}
-      />
-      <Stack.Screen
-        name="ReviewConfirm"
-        component={ReviewConfirmScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

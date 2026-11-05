@@ -143,14 +143,12 @@ export function GroupDetailsScreen({
       </ScrollView>
 
       <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
-        <TouchableOpacity
-          className="rounded-full py-5 items-center"
-          style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
-          onPress={() => navigation.navigate("JoinGroup", { groupId })}
-          activeOpacity={0.8}
-        >
-          <Text style={[typography.button, { fontSize: 18, color: tokens.onPrimary }]}>Join this group</Text>
-        </TouchableOpacity>
+        <View className="rounded-2xl p-4" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
+          <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 4 }]}>Joining is by invitation</Text>
+          <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
+            Ask this group's leader to send you an invitation link. When you open it, the invitation appears in your app and you accept it there.
+          </Text>
+        </View>
       </View>
     </SafeAreaView>
   );

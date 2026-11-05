@@ -75,8 +75,14 @@ async function createAdmin(emailPrefix: string, roleName: string, permissionName
   const { data: role } = await supabase.from("admin_roles").select("id, permissions").eq("name", roleName).eq("org_id", ORG_ID).single();
   if (!role?.permissions?.[permissionName]) throw new Error(`${roleName} role missing ${permissionName}`);
   await supabase.from("admin_users").insert({ org_id: ORG_ID, user_id: admin.userId, role_id: role.id, is_active: true });
+  createdAdminUserIds.push(admin.userId);
   return admin;
 }
+
+// Stage 3B Area 1: this script used to leave every admin it created active under the shared role (the source of accumulated test admins on Chiuba-dev). It now removes the admin_users rows it inserted, the same way
+// verify_layer20 / verify_maintenance_mode / verify_operational_intelligence already do. Audit rows (admin_actions) are append-only and keep their actor ids.
+const createdAdminUserIds: string[] = [];
+async function removeCreatedAdmins() { if (createdAdminUserIds.length) await supabase.from("admin_users").delete().in("user_id", createdAdminUserIds); }
 
 async function api(token: string, method: string, path: string, body?: unknown) {
   const res = await fetch(`${API}${path}`, { method, headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` }, body: body !== undefined ? JSON.stringify(body) : undefined });
@@ -245,10 +251,12 @@ async function main() {
 
   // ── Summary ──────────────────────────────────────────────────────────────
   console.log(`\n=== ${failures === 0 ? "ALL CHECKS PASSED" : `${failures} CHECK(S) FAILED`} ===\n`);
+  await removeCreatedAdmins();
   process.exit(failures === 0 ? 0 : 1);
 }
 
-main().catch(err => {
+main().catch(async err => {
   console.error("Verification script crashed:", err);
+  await removeCreatedAdmins().catch(() => undefined);
   process.exit(1);
 });

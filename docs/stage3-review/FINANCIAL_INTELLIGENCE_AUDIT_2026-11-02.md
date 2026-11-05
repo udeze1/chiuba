@@ -239,3 +239,12 @@ Real distributions of any metric; live 1,000-row cap effect on the ledger fetch;
 ## 11. Safety confirmation
 
 Read-only inspection plus runs against an in-memory fake database in the job's temporary folder. No file in `backend/`, `src/`, `supabase/` or `docs/` (other than this new report) was edited; no migration, switch, attestation, commit, push or deployment; no PostgreSQL started; no connection to production or Chiuba-dev; `VFD_MOCK_MODE` untouched.
+
+
+---
+
+## Audit follow-up 2026-11-05 (eighth pass): findings closed, narrowed or still open
+* **Closed on Chiuba-dev (with evidence):** Trust inputs read as favourable when unmeasured no longer grant capabilities (tests + one-time recomputation + direct database verification); decision snapshots now say which components contributed and what was unknown, with Trust confidence and observation window preserved where recorded; generated types match the live schema; hosted migration history agrees with the files except the one held migration.
+* **Narrowed:** test administrator accounts (54 of 57 deactivated; 3 role-less remain); migration reproducibility (49 letter-suffixed legacy files applied but untrackable by the CLI: needs the schema rebaseline).
+* **Still open (external or founder decisions):** attribution appointments; dual-run retention (counsel); GS-51 wording (compliance); activation-evaluation migration (proposed); Class D/E policy rows; VFD answers; Stage 1 launch blockers D-S1-01 / D-S1-02 / D-S1-08.
+* **New finding, fixed:** a database function referenced a column that does not exist live; real-engine tests passed because the fixture had been given the column. A guard test now checks function column references against the generated live types.

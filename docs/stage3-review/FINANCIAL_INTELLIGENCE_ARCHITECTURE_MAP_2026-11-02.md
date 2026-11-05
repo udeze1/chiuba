@@ -1062,3 +1062,11 @@ Format per component: **Purpose · Implementation · Tables/fields · Functions 
 # Appendix B — Safety confirmation
 
 Documentation and read-only investigation only. Executed runs used an in-memory fake database from the job's temporary folder. No file in `backend/`, `src/`, `supabase/` changed; no migration, switch, attestation, score or policy change; no PostgreSQL started; no connection to production or Chiuba-dev; `VFD_MOCK_MODE` untouched; nothing committed, pushed or deployed. The only repository files added or changed in this task are this document and (earlier, on request) the register's Stage 3 status.
+
+
+---
+
+## Update 2026-11-05 (eighth pass): what changed in the architecture
+* **Trust (write path):** the stored capabilities derived from the band (early payout, emergency access, emergency loan limit) are granted only when every Trust input was measured; otherwise they are stored as not granted and the snapshot says why. Score, weights, confidence factors and band lines are unchanged. All 3,033 Chiuba-dev Trust rows now carry recorded input states (recomputed once, 2026-11-05). `TRUST_THREE_STATE_ENFORCEMENT` is still OFF.
+* **Decision Snapshot (explainability layer):** unchanged in purpose (append-only, atomic, idempotent, immutable). New in the stored snapshot: `inputs.intelligence_components` (block v2) naming which components contributed or did not, their kind (fact / observation / assessment / unknown), per-subject states, the **confidence** and **observation window** of the Trust record where the engine recorded them (unknown otherwise, never defaulted), the evidence sufficiency as far as it was captured, and any contradictory captured values. The ranking-inputs database function (migration `20261105110000`, applied to Chiuba-dev) now returns those fields. `explainDecision` reads the stored snapshot only.
+* **Separation preserved:** Financial Capacity, Capital Intelligence, Group Health, KYC and Financial Identity are listed as *not contributing* to ranking and eligibility decisions; no component's output is attributed to another.

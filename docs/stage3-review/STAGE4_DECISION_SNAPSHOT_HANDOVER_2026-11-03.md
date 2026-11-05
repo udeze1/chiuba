@@ -116,3 +116,12 @@ Do not rebuild the snapshot tables or function. Do not enable `ENABLE_DECISION_S
 * **Admin accounts on Chiuba-dev:** 54 test accounts deactivated; alerts are no longer addressed to them. 3 role-less test accounts remain (the verification scripts that created the accounts are guard-protected and cannot run on Chiuba-dev, so none will reappear).
 * **Migrations:** only `20261104110000` (dual-run) is unapplied, deliberately. A further proposed migration (`supabase/proposed/20261105100000_intelligence_activation_evaluations.sql`) awaits approval.
 * Gate unchanged: Stage 3B is not accepted; Stage 4 must not begin.
+
+
+---
+
+## Update 2026-11-05 (eighth pass) — Decision Snapshot is aligned; what Stage 4 inherits
+* **Done:** components contributed / not contributed, kind and state, confidence and observation period (where recorded), evidence sufficiency (as captured), rule / engine / block versions, the consuming decision, and the explanation, all from the stored snapshot. Historical snapshots are unchanged; an old snapshot says what it did not capture.
+* **Still not snapshotted (policy unresolved):** early-payout eligibility and promotion-on-default (D-S2-02 / D-S2-08). **Still off:** `ENABLE_DECISION_SNAPSHOTS`; retention (D-S2-06) awaits counsel; snapshot access routes are not opened.
+* **Evidence reality on Chiuba-dev:** 3,029 of 3,033 Trust rows are insufficient (no measured failure ratio); only real customer activity changes that. Do not read an empty confidence field as "low": it means unknown.
+* **Migrations:** applied through `20261105110000`; held: `20261104110000`; proposed: `supabase/proposed/20261105100000_intelligence_activation_evaluations.sql`.

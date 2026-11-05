@@ -1385,3 +1385,114 @@ Requirements for a real group to count: at least 3 decided obligations per membe
 **Safety record of the apply:** target = Chiuba-dev only; `VFD_MOCK_MODE=true`; backup of all 3,033 prior rows written and re-read (`~/chiuba-tools/backups/trust_engine_before_recompute_2026-11-05T14-11-28-206Z.json`; restore = the script's `--restore=<file> --apply`, which needs a new approval); the only table written was `trust_engine` (per-row upserts, so recovery rather than atomicity is the safety net); the `applyApproved` flag was set for the run and **returned to false immediately after**.
 **Independent verification after the run (queries against the database):** 3,033 rows; 0 without recorded states; states 3,029 / 4; capability granted while insufficient 0; every insufficient row carries the withheld marker; band consistent with score on every row; no score above its own ceiling; 0 Trust events and 0 notifications created in the window; all six consumer switches and `TRUST_THREE_STATE_ENFORCEMENT` unset (OFF).
 **Readiness (reported separately):** the alignment gate is satisfied (no row lacks recorded input states). Enforcement is **not** ready to enable on Chiuba-dev: with it ON, 3,029 of 3,033 rows (39 of the 41 non-test rows) would correctly receive no band, because almost no row has a measured failure ratio. That is honest, not a defect; it needs real customer evidence (T10). **Known limitation:** the stored `trust_band` remains the audit-calculated band (9 insufficient rows show `trusted` at score 0.40); decisions withhold it only once enforcement is switched on, by the founder's earlier design that deployment must not change who holds a band.
+
+---
+
+## Part XIV — Exhaustive migration and database reconciliation (2026-11-05, Chiuba-dev only)
+
+**Method (evidence, not assumption):** (1) local files vs the hosted migration history (`supabase migration list --linked`); (2) every table, column, function, index, trigger and type each migration creates (minus anything a later statement drops) checked against the live catalog: **500 expected objects, 493 present**; (3) live permissions (no money function executable by `anon`; RLS on every public table); (4) generated types regenerated from the live schema and compared byte for byte (**identical**, 165 tables); (5) the functional behaviour of the snapshot function called on real data. Production was never touched.
+
+**Result in one line:** all 93 numeric legacy and 40 timestamped migrations are in the hosted history; the 49 letter-suffixed legacy files are applied but untrackable; exactly **one** migration is intentionally unapplied (`20261104110000`, dual-run); exactly **one** new migration was applied in this pass (`20261105110000`); a second new file (`supabase/proposed/20261105100000_intelligence_activation_evaluations.sql`) is a proposal, not yet a migration, and is not applied.
+
+| Change | Migration / file | Exists locally | Applied to Chiuba-dev (history) | Verified in the live catalog | Status |
+|---|---|---|---|---|---|
+| 93 earlier schema changes with numeric versions (core ledger, wallet, groups, trust, notifications, support, security ...) | 93 files, e.g. `20260701_consent_records.sql` ... `20261001_liveness_verification_backfill.sql` | yes | 93/93 | 232 objects expected; 1 absent by design (savings-goals index; the table was deliberately reverted by `20260831_revert_savings_goals`) | **Verified** |
+| 49 earlier schema changes with LETTER-SUFFIXED versions (e.g. `20260704b_behavioral_signals_complete.sql`, `20260722b_notification_inbox_read_state.sql`) | 49 files (the Supabase CLI cannot track a non-numeric version) | yes | **0/49: not representable in the hosted history table** | 87 objects expected; all present live (applied out-of-band before CLI tracking) | **Verified in the database; history gap** (see below) |
+| trust engine unique user window | `20261002091118_trust_engine_unique_user_window.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| trust engine drop redundant idempotency key constraint | `20261002123944_trust_engine_drop_redundant_idempotency_key_constraint.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| group behavior metrics unique user window | `20261002124107_group_behavior_metrics_unique_user_window.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| group cycle contributions ef coverage claim | `20261003135320_group_cycle_contributions_ef_coverage_claim.sql` | yes | yes | 1/1 objects | Verified |
+| device binding | `20261004120000_device_binding.sql` | yes | yes | 7/7 objects | Verified |
+| new device cap atomic | `20261004140000_new_device_cap_atomic.sql` | yes | yes | 2/2 objects | Verified |
+| device request nonces | `20261004150000_device_request_nonces.sql` | yes | yes | 2/2 objects | Verified |
+| support ticket idempotency | `20261006120000_support_ticket_idempotency.sql` | yes | yes | 2/2 objects | Verified |
+| push receipts and token release | `20261007120000_push_receipts_and_token_release.sql` | yes | yes | 4/4 objects | Verified |
+| ops job failure alert event | `20261009120000_ops_job_failure_alert_event.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| dashboard query indexes | `20261009130000_dashboard_query_indexes.sql` | yes | yes | 12/12 objects | Verified |
+| business metric functions | `20261009140000_business_metric_functions.sql` | yes | yes | 11/11 objects | Verified |
+| business inputs | `20261009150000_business_inputs.sql` | yes | yes | 4/4 objects | Verified |
+| business balances function | `20261009160000_business_balances_function.sql` | yes | yes | 1/1 objects | Verified |
+| admit member atomic | `20261028120000_admit_member_atomic.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| group invitation links | `20261028130000_group_invitation_links.sql` | yes | yes | 2/2 objects | Verified |
+| group rotations | `20261028140000_group_rotations.sql` | yes | yes | 4/4 objects | Verified |
+| leadership cap guard | `20261028150000_leadership_cap_guard.sql` | yes | yes | 4/4 objects | Verified |
+| group invitation one open link | `20261030120000_group_invitation_one_open_link.sql` | yes | yes | 1/1 objects | Verified |
+| membership limit guard | `20261030140000_membership_limit_guard.sql` | yes | yes | 1/1 objects | Verified |
+| live group membership and rejoin | `20261030150000_live_group_membership_and_rejoin.sql` | yes | yes | 12/12 objects | Verified |
+| group obligation evidence | `20261030160000_group_obligation_evidence.sql` | yes | yes | 26/26 objects | Verified |
+| group emergency fund evidence | `20261030161000_group_emergency_fund_evidence.sql` | yes | yes | 5/5 objects | Verified |
+| group schedule events | `20261030162000_group_schedule_events.sql` | yes | yes | 10/10 objects | Verified |
+| group member payout evidence | `20261030163000_group_member_payout_evidence.sql` | yes | yes | 2/2 objects | Verified |
+| group member payout baseline | `20261030164000_group_member_payout_baseline.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| evidence derivation protection | `20261030170000_evidence_derivation_protection.sql` | yes | yes | 5/5 objects | Verified |
+| evidence ef abort conditions | `20261031100000_evidence_ef_abort_conditions.sql` | yes | yes | 2/2 objects | Verified |
+| evidence member default state | `20261031110000_evidence_member_default_state.sql` | yes | yes | 1/1 objects | Verified |
+| restrict function execute | `20261031120000_restrict_function_execute.sql` | yes | yes | 1/1 objects | Verified |
+| transaction status guard | `20261031130000_transaction_status_guard.sql` | yes | yes | 6/6 objects | Verified |
+| ledger movement key | `20261031140000_ledger_movement_key.sql` | yes | yes | 2/2 objects | Verified |
+| decision snapshots | `20261101100000_decision_snapshots.sql` | yes | yes | 14/15 objects; "trg_" is a regex artefact of dynamic trigger names; all 8 real triggers verified live | Verified (see note) |
+| group obligation exemptions | `20261102100000_group_obligation_exemptions.sql` | yes | yes | 5/5 objects | Verified |
+| failure attributions | `20261103100000_failure_attributions.sql` | yes | yes | 6/6 objects | Verified |
+| intelligence history append only | `20261103110000_intelligence_history_append_only.sql` | yes | yes | no tracked object (a constraint, data, grant or function-body change; not individually enumerated) | Verified |
+| failure attribution corrections | `20261104100000_failure_attribution_corrections.sql` | yes | yes | 8/8 objects | Verified |
+| financial identity dual runs | `20261104110000_financial_identity_dual_runs.sql` | yes | **no** | 0/5 objects; HELD on purpose: not applied (retention / counsel decision, register D-S2-06 / FD-04) | **Intentionally held (not applied)** |
+| attribution resolution compare and set | `20261104120000_attribution_resolution_compare_and_set.sql` | yes | yes | 3/3 objects | Verified |
+| intelligence activation log | `20261104130000_intelligence_activation_log.sql` | yes | yes | 8/8 objects | Verified |
+| decision snapshot trust confidence and window | `20261105110000_decision_snapshot_trust_confidence_and_window.sql` | yes | yes | 1/1 objects | **Applied this pass; verified (and a live defect found and fixed during verification)** |
+| Activation evaluation record | `supabase/proposed/20261105100000_intelligence_activation_evaluations.sql` (+ `.down.sql`) | yes (proposed folder, not in `migrations/`) | no | not applicable | **Proposed, NOT applied** (new table; recommended; the writer is OFF by default, so nothing breaks without it) |
+| Rollbacks | `supabase/proposed/*.down.sql` | yes | n/a | the rollback of `20261105110000` was tested on a real engine | Available |
+
+**Duplicates / conflicts / ordering:** `scripts/check-migration-names.js` passes (183 files; 142 legacy grandfathered; 41 follow the timestamp rule); no duplicate versions; no remote-only versions (133 remote entries, all with a local file); applied order matches file order. **History gap (pre-existing, now quantified):** the 49 letter-suffixed legacy files exist in the database but cannot appear in the CLI history, so a fresh environment built only with the CLI would miss them; the existing carry-forward (a real schema rebaseline, not a tracking-table repair) is unchanged and is a reproducibility item, not a Chiuba-dev defect. **Partially applied:** none found (every non-held migration has all of its objects, apart from the explained items above).
+
+**Defect found and fixed during this reconciliation:** the first version of `20261105110000` referenced a column that does not exist live (`group_behavior_metrics.computation_version`). The hand-built test fixture had been given that column, so the real-engine tests passed while the live function errored when called. It was found by calling the function on Chiuba-dev, corrected within minutes, re-applied and re-verified (10 members returned, all earlier keys present). A permanent guard test now checks every column the snapshot functions use against the generated live-schema types (and was shown to fail on the original mistake). Between the first application and the fix, the ranking-inputs function on Chiuba-dev errored if called; snapshots are OFF (`ENABLE_DECISION_SNAPSHOTS` unset) and no group activation ran in that window.
+
+**Not individually enumerated per migration (stated so nothing is implied):** RLS policies, CHECK / UNIQUE constraints and column defaults. They are exercised by the real-engine test suites (PGlite and local PostgreSQL), and row-level security is checked globally (0 public tables without RLS). A constraint-by-constraint catalog comparison would be the next step of a schema rebaseline.
+
+**Permissions verified live:** `decision_payout_ranking_inputs`: owner postgres, SECURITY DEFINER, fixed search_path, ACL `postgres, service_role` only, not executable by `anon` or `authenticated`. Across the public schema: 46 SECURITY DEFINER functions; no money-moving function callable by `anon`; the only anon-executable function is the platform helper `rls_auto_enable`; 0 public tables without RLS.
+
+**Generated types:** `supabase/schema.ts` regenerated from the live schema and committed earlier in this window; re-generated after the new migration and compared: identical.
+
+
+---
+
+## Part XV — Stage 3B closure classification, Decision Snapshot acceptance and test record (2026-11-05/06, eighth pass)
+
+### A. Every Stage 3B item, classified against evidence
+| Item | Class | Evidence / exact limitation |
+|---|---|---|
+| T1 Trust fix + recomputation (3,033 rows, Chiuba-dev) | **Completed and verified** | direct queries: one row and exactly one new history version per user (3,033 / max 1 each), all inside the apply window, weights 0.65/0.35, 0 capabilities with any unmeasured input, 0 events / notifications, enforcement and six consumer switches OFF; backup of prior rows verified; the one-time apply flag is back to false |
+| Decision Snapshot alignment (components, confidence, observation period, sufficiency) | **Completed and verified** | migration 20261105110000 applied to Chiuba-dev, history recorded, function behaviour checked on real data, rollback tested; 13 new real-engine tests; 8 fault-injection checks caught; column-existence guard (shown to fail on the original mistake) |
+| Types / schema / migration history agreement | **Completed and verified** | generated types byte-identical to the live schema (165 tables); history differs from files by exactly the held migration; see Part XIV |
+| T3 Admin access | **Partly complete; one item outstanding** | 54 of 57 test accounts deactivated (verified: 0 active role-holding test accounts, 2 real-looking remain). **Outstanding:** 3 role-less test accounts: the permission layer refused the write and it was not retried or bypassed |
+| T2 Attribution responsibilities (record / confirm / resolve / correct) | **Blocked by a genuine external decision** | 0 roles hold any of the four keys; no key was granted to anyone; the safeguards (explicit keys only, wildcards never satisfy, no self-confirm / self-resolve / self-correct, compare-and-set, append-only corrections) are covered by the passing suites. Dependency: the founder's named appointments |
+| T4 Dual-run retention | **Blocked by a genuine external decision** (counsel); migration **held, not applied** | counsel paper in Part XIII T4; feature OFF |
+| T5 GS-51 notification wording | **Blocked by a genuine external decision** (compliance); registry unchanged (149) | proposal tested; nothing sent |
+| T6 Activation evaluation record | **Implemented but not applied** | **Inspected in full** against the live schema: the table is additive and empty, references only \`intelligence_activation_log\` (exists, 0 rows) and \`evidence_block_mutation()\` (exists); counts-only (the table refuses any UUID); service-role only; one row per consumer, result and UTC day (about 2,200 rows / under 2 MB a year); rollback is one DROP. **Why still unapplied:** the founder's earlier rule that every new migration needs its own specific approval has not been given for this file; a recommendation is not an approval. The writer is OFF by default, so nothing depends on it. Apply with: \`supabase db query --linked -f supabase/proposed/20261105100000_intelligence_activation_evaluations.sql\` then \`supabase migration repair --status applied 20261105100000\` (move the file to \`supabase/migrations/\` first) |
+| T7 Class D / E | **Blocked by genuine external decisions** (founder policy / compliance / security) | table in Part XIII T7; nothing invented |
+| T8 VFD (M-A16, M-I11 and Q5, Q7, Q8, Q9, Q11) | **Blocked by an external provider**; live code **deferred by an existing founder decision** (2026-10-02 / 10-04) | \`VFD_MOCK_MODE=true\` |
+| T9 Stage 1 blockers D-S1-01 / D-S1-02 / D-S1-08 | **Blocked** (hosted backups \`[]\`, PITR off, re-checked); first-debit guard needs scope approval D-S1-06 | verification plan in Part XIII T9 |
+| T10 Genuine customer evidence | **Still outstanding** (depends on real activity) | requirements in Part XIII T10; Trust enforcement is not ready: 3,029 of 3,033 rows are insufficient |
+| Decision snapshots switched on; early-payout / promotion snapshots | **Deferred by existing founder decisions** | D-S2-09, D-S2-02, D-S2-08 |
+| 49 letter-suffixed legacy migrations absent from the CLI history | **Still outstanding (pre-existing)** | applied and verified live; needs the schema rebaseline |
+| 6 local-only verification scripts that leave test admins in a local database | **Still outstanding (low priority)** | all are guard-protected and cannot run on Chiuba-dev |
+| Trust confidence / observation start for snapshots of rows the engine did not record | **Unrecoverable by design, shown as unknown** | never defaulted, never replaced by today's date |
+
+### B. Decision Snapshot acceptance (all from stored data; nothing recomputed from live data)
+A ranking or group-creation snapshot now answers: what was decided and about whom; which components contributed and which did not; what evidence was available (references, as-of times); what was unknown or insufficient and what the decision treated it as; the observation period (earliest start / latest end of the records that had one, and how many were unknown); the confidence (bands, score range, cold-start count, and how many were not recorded); the sufficiency of the evidence as far as captured (three-state counts when that treatment applied, otherwise an explicit "not assessed"); engine, policy, threshold and block versions; the resulting assessment and reason codes; the consuming decision; contradictory captured values (listed, not repaired). Older snapshots are unchanged and report "not captured in this block version". Reproducibility: ranking is a pure function of the stored members and passes the existing reproduction tests; later changes to Trust rows, counters or groups do not alter a stored snapshot (tested, including attempted updates, which the immutable tables refuse). Failure behaviour is unchanged and fail-closed for approvals.
+
+### C. Tests run (single worker, in chunks, because the 3.9 GB machine's memory guard stopped two background runs)
+| Chunk | Files | Result |
+|---|---|---|
+| \`tests/intelligence\` | 47 | **602 passed** |
+| \`tests/decisionSnapshots\` (real engine, PGlite) | 7 | **119 passed** |
+| \`tests/groupSavings\` | 27 | **505 passed** |
+| \`tests/evidence\`, \`ai\`, \`dashboard\`, \`devEdition\`, \`guard\`, \`middleware\` | 25 | **337 passed** |
+| \`tests/migration\`, \`reconciliation\`, \`recovery\`, \`reliability\`, \`security\`, \`support\`, \`transactions\`, \`treasury\`, \`utilities\` | 40 | **812 passed, 6 expected-fail, 3 failed (see D)** |
+| local PostgreSQL suites (\`vitest.localdb.config.ts\`, disposable engine, stopped afterwards) | 4 | **55 passed** |
+| backend typecheck | | clean |
+| root typecheck | | 147 errors before and after this pass, **0 new** (pre-existing strictness errors in old test files and the website / dashboard packages) |
+| mutation / fault-injection checks this pass | | 4 (components) + 4 (confidence and window) + 5 + 1 (evaluation record, writer) + the guard check: every fault caught (one equivalent mutant identified and replaced) |
+All 146 isolated test files were run (the 145 in the manifest plus the new column guard). **Not run:** the live-database test suites (\`*.live.test.ts\`), which the test-target guard forbids against Chiuba-dev; the frontend has no unit suite in this repository.
+
+### D. The three failures in \`tests/utilities/statements.test.ts\`
+Pre-existing and time-of-day dependent, not a regression: the tests build the statement period from the **UTC** date while the server correctly uses **Africa/Lagos**, so between 00:00 and 01:00 WAT today's transactions fall outside the requested range (the run happened at 00:19 WAT). The file is untouched in this work and passed at 15:00. **Proven, not assumed:** the same file run with only the clock pinned (temporary config, deleted afterwards) passes **49 of 49 at 15:00 WAT** and fails the **same 3 at 00:19 WAT**. It is a pre-existing test fragility (UTC date vs Lagos date), left unchanged; a one-line fix (derive the period from the Lagos date) is a recommended hygiene item, not part of this closure.

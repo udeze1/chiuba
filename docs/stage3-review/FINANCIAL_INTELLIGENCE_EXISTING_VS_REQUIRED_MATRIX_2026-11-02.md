@@ -1289,3 +1289,14 @@ New read-only module `lib/legacyCounterComparison.ts` (imported by nothing) and 
 | M-L01 / M-L06 / FD-01 (activation observability) | evaluation record designed, tested and prepared as a **proposed, unapplied** migration with a fail-soft, default-OFF writer | **Ready for approval** |
 | Migration reconciliation | 182 local migration files vs the hosted history: exactly one unapplied (`20261104110000`, held for counsel); 414 expected objects, 407 present, the 7 absent are 5 from the held migration, 1 index dropped with its table by a deliberate revert, 1 dynamic-name artefact | **Reconciled** |
 | Class D/E, M-A16, M-I11, D-S1-01, D-S1-02, D-S1-08 | exact blockers recorded (Part XIII T7-T9); fresh read-only evidence: hosted `backups: []`, `pitr_enabled: false` | **Open / blocked** |
+
+
+---
+
+**Stage 3B / Decision Snapshot closure update (2026-11-05, eighth pass).** Detail: `STAGE3_FOLLOWUP_2026-11-03.md` Parts XIV and XV. **All 142 IDs preserved; no disposition changed; closure totals unchanged (80 / 10 / 16 / 5 / 9 / 15 / 5 / 2 = 142).**
+
+| Row / finding | Update | Status |
+|---|---|---|
+| Decision Snapshot explainability (confidence, observation period, sufficiency) | ranking-inputs function extended (migration 20261105110000, applied to Chiuba-dev, history recorded, rollback tested); component block v2; eligibility capture extended; unknown preserved; inconsistent values listed, not repaired; 13 new real-engine tests, 4 fault-injection checks, and a column-existence guard | **Completed and verified** |
+| Trust recomputation (T1) | re-verified directly: 3,033 rows, one per user, one history version each, weights 0.65/0.35, 0 capabilities with any unmeasured input, 0 events / notifications | **Completed and verified (Chiuba-dev)** |
+| Migration reconciliation | 500 expected objects, 493 present, 7 explained; 49 letter-suffixed legacy files untrackable by the CLI (reproducibility gap, pre-existing) | **Reconciled; one gap documented** |

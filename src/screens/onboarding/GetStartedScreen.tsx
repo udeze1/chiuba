@@ -8,6 +8,7 @@ import {
   Platform,
   Alert,
   ActivityIndicator,
+  type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -28,7 +29,7 @@ export function GetStartedScreen({
   // and the Login screen would just loop back here — a returning user on a new
   // phone signs in with this same phone-number-plus-code screen, so we guide them.
   const [hasSavedAccount, setHasSavedAccount] = useState(false);
-  const phoneInputRef = useRef<TextInput>(null);
+  const phoneInputRef = useRef<TextInputInstance>(null);
 
   function handleAlreadyHaveAccount() {
     if (hasSavedAccount) {

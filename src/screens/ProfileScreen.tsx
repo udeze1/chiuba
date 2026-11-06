@@ -385,7 +385,7 @@ export function ProfileScreen() {
         visible={showLogoutModal}
         transparent
         animationType="fade"
-        onRequestClose={() => !loggingOut && setShowLogoutModal(false)}
+        onRequestClose={() => { if (!loggingOut) setShowLogoutModal(false); }}
       >
         <View
           className="flex-1 items-center justify-center px-8"

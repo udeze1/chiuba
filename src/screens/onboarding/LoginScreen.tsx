@@ -9,6 +9,7 @@ import {
   ScrollView,
   ActivityIndicator,
   Alert,
+  type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -65,7 +66,7 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
   const [biometric, setBiometric] = useState<BiometricStatus | null>(null);
   const [lockedUntil, setLockedUntil] = useState<number | null>(null);
   const [now, setNow] = useState(Date.now());
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<TextInputInstance>(null);
   const biometricBusy = useRef(false);
   // True from launch until the automatic Face ID attempt has finished. While it
   // runs the screen shows only the account identity (no PIN pad flashing behind

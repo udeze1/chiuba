@@ -278,7 +278,7 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
               <TouchableOpacity activeOpacity={0.7} onPress={loadMore} className="items-center py-4">
                 <Text style={[typography.secondaryBody, { color: tokens.primary }]}>Couldn't load older tickets — tap to retry</Text>
               </TouchableOpacity>
-            ) : null
+            ) : undefined
           }
           ListEmptyComponent={
             <View className="items-center justify-center py-16">

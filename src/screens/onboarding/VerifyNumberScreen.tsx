@@ -8,6 +8,7 @@ import {
   Platform,
   Alert,
   ActivityIndicator,
+  type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -39,7 +40,7 @@ export function VerifyNumberScreen({
   const [timer, setTimer] = useState(45);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const inputRefs = useRef<(TextInput | null)[]>([]);
+  const inputRefs = useRef<(TextInputInstance | null)[]>([]);
 
   const isComplete = otp.every((d) => d !== "");
 

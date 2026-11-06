@@ -369,7 +369,7 @@ export function ActivityScreen({ navigation, route }: TabScreenProps<"Activity">
               <View className="py-6 items-center">
                 <Text style={[typography.caption, { color: tokens.textSecondary }]}>You've reached the beginning of your account</Text>
               </View>
-            ) : null
+            ) : undefined
           }
         />
       )}

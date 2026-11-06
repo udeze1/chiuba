@@ -7,6 +7,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -32,7 +33,7 @@ function PinRow({
   value: string[];
   onChange: (digits: string[]) => void;
   onComplete?: () => void;
-  inputRefs: React.MutableRefObject<(TextInput | null)[]>;
+  inputRefs: React.MutableRefObject<(TextInputInstance | null)[]>;
   tokens: ThemeTokens;
 }) {
   function handleChange(text: string, index: number) {
@@ -122,8 +123,8 @@ export function CreatePinScreen({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const pinRefs = useRef<(TextInput | null)[]>([]);
-  const confirmRefs = useRef<(TextInput | null)[]>([]);
+  const pinRefs = useRef<(TextInputInstance | null)[]>([]);
+  const confirmRefs = useRef<(TextInputInstance | null)[]>([]);
 
   const isComplete =
     pin.every((d) => d !== "") && confirmPin.every((d) => d !== "");

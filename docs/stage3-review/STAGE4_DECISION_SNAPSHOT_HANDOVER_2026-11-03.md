@@ -124,4 +124,13 @@ Do not rebuild the snapshot tables or function. Do not enable `ENABLE_DECISION_S
 * **Done:** components contributed / not contributed, kind and state, confidence and observation period (where recorded), evidence sufficiency (as captured), rule / engine / block versions, the consuming decision, and the explanation, all from the stored snapshot. Historical snapshots are unchanged; an old snapshot says what it did not capture.
 * **Still not snapshotted (policy unresolved):** early-payout eligibility and promotion-on-default (D-S2-02 / D-S2-08). **Still off:** `ENABLE_DECISION_SNAPSHOTS`; retention (D-S2-06) awaits counsel; snapshot access routes are not opened.
 * **Evidence reality on Chiuba-dev:** 3,029 of 3,033 Trust rows are insufficient (no measured failure ratio); only real customer activity changes that. Do not read an empty confidence field as "low": it means unknown.
-* **Migrations:** applied through `20261105110000`; held: `20261104110000`; proposed: `supabase/proposed/20261105100000_intelligence_activation_evaluations.sql`.
+* **Migrations (as of 2026-11-05):** applied through `20261105110000`; held: `20261104110000`. *(Superseded 2026-11-06: `20261105100000` has since been applied; see the final closure pass below.)*
+
+---
+
+## Final closure pass (2026-11-06): what Stage 4 inherits
+* Stage 3 engineering is closed (follow-up document Part XVI). **Do not start customer-facing work before B-SEC-01 is applied and production is audited.**
+* Migrations: applied to Chiuba-dev through `20261105110000` **and** `20261105100000` (activation evaluation record; writer OFF); held: `20261104110000` (counsel); proposed, not applied: `supabase/proposed/20261106100000_revoke_api_role_table_writes.sql` (B-SEC-01).
+* Chiuba-dev holds **234** trust-change decision snapshots created by the Trust recomputation (database trigger), 0 capture failures; application-level snapshot recording is still OFF.
+* A fresh environment can be built from `supabase/baseline` (proven equal to Chiuba-dev: 4,761 objects, 0 differences); regenerate it after every applied migration.
+* Still gated by people / counsel: attribution appointments, dual-run retention, GS-51 wording, reference-data curation.

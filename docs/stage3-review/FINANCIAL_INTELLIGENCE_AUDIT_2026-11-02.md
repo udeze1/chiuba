@@ -248,3 +248,12 @@ Read-only inspection plus runs against an in-memory fake database in the job's t
 * **Narrowed:** test administrator accounts (54 of 57 deactivated; 3 role-less remain); migration reproducibility (49 letter-suffixed legacy files applied but untrackable by the CLI: needs the schema rebaseline).
 * **Still open (external or founder decisions):** attribution appointments; dual-run retention (counsel); GS-51 wording (compliance); activation-evaluation migration (proposed); Class D/E policy rows; VFD answers; Stage 1 launch blockers D-S1-01 / D-S1-02 / D-S1-08.
 * **New finding, fixed:** a database function referenced a column that does not exist live; real-engine tests passed because the fixture had been given the column. A guard test now checks function column references against the generated live types.
+
+
+---
+
+## Audit follow-up 2026-11-06 (final closure pass)
+* **New finding, open:** B-SEC-01 (section A of the decision register): customers can rewrite their own KYC tier, account status and recovery contact through the Data API because the API roles hold table-write privileges. Fix tested, not applied.
+* **New finding, fixed:** the statement future-date check compared a Lagos calendar date with UTC midnight (refused "today" from 00:00 to 01:00 WAT).
+* **New finding, fixed:** migration comments/privileges: the platform's default grants left `service_role` with more than SELECT/INSERT on append-only tables; corrected for the new table and the unapplied dual-run file (the existing activation log still has them, harmless because immutability triggers hold; recorded).
+* **Closed:** migration reproducibility (baseline proven); object-level audit (all differences explained); activation observability.

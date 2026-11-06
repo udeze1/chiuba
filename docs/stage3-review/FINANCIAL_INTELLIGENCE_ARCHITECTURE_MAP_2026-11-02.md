@@ -1070,3 +1070,12 @@ Documentation and read-only investigation only. Executed runs used an in-memory 
 * **Trust (write path):** the stored capabilities derived from the band (early payout, emergency access, emergency loan limit) are granted only when every Trust input was measured; otherwise they are stored as not granted and the snapshot says why. Score, weights, confidence factors and band lines are unchanged. All 3,033 Chiuba-dev Trust rows now carry recorded input states (recomputed once, 2026-11-05). `TRUST_THREE_STATE_ENFORCEMENT` is still OFF.
 * **Decision Snapshot (explainability layer):** unchanged in purpose (append-only, atomic, idempotent, immutable). New in the stored snapshot: `inputs.intelligence_components` (block v2) naming which components contributed or did not, their kind (fact / observation / assessment / unknown), per-subject states, the **confidence** and **observation window** of the Trust record where the engine recorded them (unknown otherwise, never defaulted), the evidence sufficiency as far as it was captured, and any contradictory captured values. The ranking-inputs database function (migration `20261105110000`, applied to Chiuba-dev) now returns those fields. `explainDecision` reads the stored snapshot only.
 * **Separation preserved:** Financial Capacity, Capital Intelligence, Group Health, KYC and Financial Identity are listed as *not contributing* to ranking and eligibility decisions; no component's output is attributed to another.
+
+
+---
+
+## Update 2026-11-06 (final closure pass): structural facts added
+* **Schema reproducibility:** the repository now carries a generated, proven schema baseline (`supabase/baseline/`); the tracked migrations remain history and are not sufficient alone to rebuild the database (49 files are untrackable by the CLI; some describe columns later changed out of band).
+* **Privilege model (finding B-SEC-01):** the backend is the only database client and uses the service role; the API roles currently hold broad table privileges that nothing legitimate uses. The architecture intent (backend-only access, RLS as a second layer) is only fully true once the proposed revoke is applied.
+* **Statement periods** are Lagos calendar days everywhere, including the future-date check (`lib/lagosDate.ts`).
+* **Database triggers write Decision Snapshots** for any Trust band or maturity change independently of the application switch.

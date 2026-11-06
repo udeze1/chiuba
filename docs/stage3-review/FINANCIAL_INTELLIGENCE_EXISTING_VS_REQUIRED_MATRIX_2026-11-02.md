@@ -1300,3 +1300,18 @@ New read-only module `lib/legacyCounterComparison.ts` (imported by nothing) and 
 | Decision Snapshot explainability (confidence, observation period, sufficiency) | ranking-inputs function extended (migration 20261105110000, applied to Chiuba-dev, history recorded, rollback tested); component block v2; eligibility capture extended; unknown preserved; inconsistent values listed, not repaired; 13 new real-engine tests, 4 fault-injection checks, and a column-existence guard | **Completed and verified** |
 | Trust recomputation (T1) | re-verified directly: 3,033 rows, one per user, one history version each, weights 0.65/0.35, 0 capabilities with any unmeasured input, 0 events / notifications | **Completed and verified (Chiuba-dev)** |
 | Migration reconciliation | 500 expected objects, 493 present, 7 explained; 49 letter-suffixed legacy files untrackable by the CLI (reproducibility gap, pre-existing) | **Reconciled; one gap documented** |
+
+
+---
+
+**Stage 3 final closure pass (2026-11-06).** Detail: `STAGE3_FOLLOWUP_2026-11-03.md` Part XVI. **All 142 IDs preserved; no disposition changed; closure totals unchanged (80 / 10 / 16 / 5 / 9 / 15 / 5 / 2 = 142).**
+
+| Row / finding | Update | Status |
+|---|---|---|
+| M-L01 / FD-01 (activation observability) | evaluation record applied to Chiuba-dev (migration 20261105100000), exact least privilege, 8 parallel sessions tested; writer OFF | **Completed and verified** |
+| I-13 / M-B02 (test accounts) | 3 role-less test accounts investigated (reserved test domain, 0 admin actions, test customers); deactivation declined twice by the permission layer; left untouched and documented | **Closed except 3 accounts, deliberately left** |
+| Migration reproducibility (49 letter-suffixed legacy files; stale legacy column definitions) | generated schema baseline proven equal to Chiuba-dev (4,761 objects, 0 differences, two engines); fresh-build script; reference-data exporter | **Resolved (reference-data rows need your curation)** |
+| Individual database-object audit | 1,251 migration-derived expectations, 44 differences all explained; exposure audit | **Completed** |
+| Security finding B-SEC-01 (API-role privileges allow a customer to edit their own KYC tier / account status / recovery contact) | reproduced on a catalog-identical local database; fix tested (10 tests), NOT applied (permission layer declined); production unchecked | **OPEN launch blocker** |
+| Statement periods (Lagos calendar day) | real server defect (00:00 to 01:00 WAT) fixed with `lagosDate.ts`; test fixed; 49/49 at eight clock positions | **Completed and verified** |
+| Trust recomputation side effect | 234 append-only trust-change decision snapshots created by the database trigger (122 band, 112 maturity; 224 for fixture users) | **Disclosed; legitimate audit records** |

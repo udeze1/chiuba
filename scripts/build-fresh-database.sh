@@ -1,0 +1,26 @@
+#!/bin/bash
+# Builds a FRESH, LOCAL, DISPOSABLE CHiUBA database from supabase/baseline (prerequisites + schema baseline), then applies any later tracked migration.
+# Refuses anything that is not a local address and anything that is not an EMPTY database. Never touches a hosted project.
+#
+#   Usage: scripts/build-fresh-database.sh <database-name> [port]        (PostgreSQL client tools on PATH; server on 127.0.0.1; default port 5432; user postgres)
+#
+# What it does NOT do (on purpose): it never applies the held migration 20261104110000 (dual-run store, awaiting counsel) nor anything in supabase/proposed/.
+set -euo pipefail
+DB="${1:?usage: build-fresh-database.sh <database-name> [port]}"; PORT="${2:-5432}"; HOST=127.0.0.1; USER=postgres
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; BASE="$ROOT/supabase/baseline"
+BASELINE="$(ls "$BASE"/chiuba_schema_baseline_*.sql | sort | tail -1)"
+CUTOFF=20261105110000     # the last migration version already contained in the baseline (update together with the baseline)
+HELD="20261104110000"                                                # never applied automatically
+P="psql -h $HOST -p $PORT -U $USER -X -q -v ON_ERROR_STOP=1"
+case "$HOST" in 127.0.0.1|localhost) ;; *) echo "REFUSING: not a local address"; exit 2;; esac
+$P -d postgres -Atc "select 1" >/dev/null || { echo "cannot reach PostgreSQL on $HOST:$PORT"; exit 2; }
+if [ "$($P -d postgres -Atc "select count(*) from pg_database where datname='$DB'")" = "0" ]; then $P -d postgres -c "create database \"$DB\""; fi
+if [ "$($P -d "$DB" -Atc "select count(*) from pg_tables where schemaname='public'")" != "0" ]; then echo "REFUSING: database $DB is not empty"; exit 2; fi
+echo "1/3 platform prerequisites";  $P -d "$DB" -f "$BASE/fresh_database_prerequisites.sql"
+echo "2/3 schema baseline";         $P -d "$DB" -f "$BASELINE"
+echo "3/3 migrations newer than the baseline (version > $CUTOFF), excluding the held one"
+for f in $(ls "$ROOT"/supabase/migrations/*.sql | sort); do v="$(basename "$f" | cut -d_ -f1)"
+  case "$v" in ''|*[!0-9]*) continue;; esac
+  if [ "$v" -gt "$CUTOFF" ] && [ "$v" != "$HELD" ]; then echo "  applying $(basename "$f")"; $P -d "$DB" -f "$f"; fi
+done
+echo "done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerprint_*.json"

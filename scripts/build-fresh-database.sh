@@ -9,7 +9,7 @@ set -euo pipefail
 DB="${1:?usage: build-fresh-database.sh <database-name> [port]}"; PORT="${2:-5432}"; HOST=127.0.0.1; USER=postgres
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; BASE="$ROOT/supabase/baseline"
 BASELINE="$(ls "$BASE"/chiuba_schema_baseline_*.sql | sort | tail -1)"
-CUTOFF=20261105110000     # the last migration version already contained in the baseline (update together with the baseline)
+CUTOFF=20261106100000     # the last migration version already contained in the baseline (update together with the baseline)
 HELD="20261104110000"                                                # never applied automatically
 P="psql -h $HOST -p $PORT -U $USER -X -q -v ON_ERROR_STOP=1"
 case "$HOST" in 127.0.0.1|localhost) ;; *) echo "REFUSING: not a local address"; exit 2;; esac

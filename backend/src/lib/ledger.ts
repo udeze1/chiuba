@@ -35,6 +35,8 @@ export type WriteLedgerParams = {
   referenceId?: string;   // must be a UUID if provided — links to another entity
   referenceType?: string; // text label: "deposit", "withdrawal", "reversal", etc.
   metadata?: Record<string, unknown>;
+  /** D-S1-02: set ONLY on the FIRST debit of a withdrawal / airtime / data / bill. The debit then goes through guarded_process_ledger_debit_first, which refuses (CG001-CG004) a transaction that is unknown, closed, held for review or has already moved money, under the transaction row lock. */
+  firstMovementGuard?: boolean;
 };
 
 // Credit an account — money coming in
@@ -66,7 +68,7 @@ export async function creditAccount(params: WriteLedgerParams): Promise<LedgerRe
 // Postgres function enforces insufficient-funds check atomically
 export async function debitAccount(params: WriteLedgerParams): Promise<LedgerResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase as any).rpc("process_ledger_debit", {
+  const { data, error } = await (supabase as any).rpc(params.firstMovementGuard ? "guarded_process_ledger_debit_first" : "process_ledger_debit", {
     p_account_id: params.accountId,
     p_transaction_id: params.transactionId,
     p_amount: params.amount,
@@ -81,7 +83,8 @@ export async function debitAccount(params: WriteLedgerParams): Promise<LedgerRes
     if (error.message?.includes("Insufficient funds")) {
       throw new Error("Insufficient funds");
     }
-    throw new Error(`Ledger debit failed: ${error.message}`);
+    // keep the database's own code (CG001-CG004 from the first-debit guard, or a SQLSTATE) on the thrown error so a caller can classify it; the message is unchanged
+    throw Object.assign(new Error(`Ledger debit failed: ${error.message}`), { dbCode: (error as { code?: string }).code });
   }
   if (!data || data.length === 0) throw new Error("Ledger debit returned no result");
 

@@ -77,7 +77,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
 
   let ledgerResult;
   try {
-    ledgerResult = await debitAccount({ accountId: account.id, transactionId, amount, description: narration, referenceType: "withdrawal" });
+    ledgerResult = await debitAccount({ accountId: account.id, transactionId, amount, description: narration, referenceType: "withdrawal", firstMovementGuard: true });   // D-S1-02
   } catch (ledgerErr) {
     if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
     await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);

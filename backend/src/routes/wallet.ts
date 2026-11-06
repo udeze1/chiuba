@@ -1200,6 +1200,7 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         amount,
         description: narration,
         referenceType: "withdrawal",
+        firstMovementGuard: true,   // D-S1-02: a late or replayed first debit on a closed / already-moved transaction is refused by the database
       });
     } catch (ledgerErr) {
       // The debit call threw. The LEDGER decides what happened (see lib/ledgerInspection.ts):

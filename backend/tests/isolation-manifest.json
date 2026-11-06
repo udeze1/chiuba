@@ -149,7 +149,10 @@
     "tests/utilities/statements.test.ts",
     "tests/utilities/lagos-date.test.ts",
     "tests/migration/fresh-baseline.isolated.test.ts",
-    "tests/security/api-role-write-privileges.isolated.test.ts"
+    "tests/security/api-role-write-privileges.isolated.test.ts",
+    "tests/security/backend-operations-after-revoke.isolated.test.ts",
+    "tests/security/first-debit-guard.isolated.test.ts",
+    "tests/launch/trigger-register.isolated.test.ts"
   ],
   "live": [
     "tests/groupSavings/leadership-cap.live.test.ts",

@@ -10,10 +10,11 @@ CREATE SCHEMA IF NOT EXISTS auth;
 CREATE SCHEMA IF NOT EXISTS storage;
 GRANT USAGE ON SCHEMA public, extensions, auth, storage TO anon, authenticated, service_role;
 
--- Supabase's default privileges: every new table / sequence / function in public is granted to the API roles. The baseline then REVOKEs and re-GRANTs exactly what the live catalog shows.
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO anon, authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO anon, authenticated, service_role;
-ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO anon, authenticated, service_role;
+-- Default privileges for a CHiUBA database (after finding B-SEC-01, migration 20261106100000): only the backend role (service_role) is granted new tables, sequences and functions by default. The API roles
+-- anon / authenticated are NEVER granted anything by default; the baseline then REVOKEs and re-GRANTs exactly what the live catalog shows.
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON TABLES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT ALL ON SEQUENCES TO service_role;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT EXECUTE ON FUNCTIONS TO service_role;
 
 CREATE TABLE IF NOT EXISTS auth.users (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(), email text, phone text, encrypted_password text, email_confirmed_at timestamptz, raw_user_meta_data jsonb DEFAULT '{}'::jsonb,

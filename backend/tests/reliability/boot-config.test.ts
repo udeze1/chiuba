@@ -5,7 +5,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 // Nothing here connects to anything, and no real secret is used (every value is a placeholder made up for the test).
 
 import { validateEnv } from "../../src/lib/env";
-import { runProductionReadinessGate } from "../../src/lib/productionReadinessGate";
+import { runProductionReadinessGate, ACTIVATION_SWITCHES, unapprovedActivations } from "../../src/lib/productionReadinessGate";
 import { isProductionEnvironment, normalizeProductionEnvironment } from "../../src/lib/productionEnvironment";
 
 const HEX64 = "a".repeat(64);
@@ -26,6 +26,8 @@ function productionEnv(over: Record<string, string | undefined> = {}) {
     SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64,
     OTP_MOCK_MODE: undefined, SMS_MOCK_MODE: undefined, EMAIL_MOCK_MODE: undefined, AI_MOCK_MODE: undefined, TRUST_PROXY: undefined, RATE_LIMIT_DEV_BYPASS: undefined,
     PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), DEV_TOOLS_ENABLED: undefined, ENABLE_DECISION_SNAPSHOTS: "true",
+    // the founder rule: an activation switch that is on must ALSO be approved by name. Only the snapshot recorder is on (a standing release requirement) and it is approved; every other switch is unset.
+    LAUNCH_ACTIVATIONS_APPROVED: "ENABLE_DECISION_SNAPSHOTS", ...Object.fromEntries(ACTIVATION_SWITCHES.filter(k => k !== "ENABLE_DECISION_SNAPSHOTS").map(k => [k, undefined])),
     ...over,
   };
   for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v as string);
@@ -209,5 +211,34 @@ describe("production is declared by either NODE_ENV or APP_ENV", () => {
     const src: string = fs.readFileSync(path.join(__dirname, "..", "..", "src", "index.ts"), "utf8");
     const lines = src.split(/\r?\n/).filter(l => l.startsWith("import "));
     expect(lines[0]).toContain("dotenv/config"); expect(lines[1]).toContain("lib/bootEnvironment");
+  });
+});
+
+describe("activation approval: nothing may be on in production without an individual, named approval (Trigger Register)", () => {
+  it("every activation switch that is on but not approved refuses the boot, naming it", () => {
+    for (const k of ACTIVATION_SWITCHES.filter(x => x !== "ENABLE_DECISION_SNAPSHOTS")) {
+      productionEnv({ [k]: "true" }); const r = refusal(runProductionReadinessGate);
+      expect(r?.code, k).toBe(1); expect(r?.out, k).toMatch(new RegExp("LAUNCH_ACTIVATIONS_APPROVED[\\s\\S]*" + k)); vi.unstubAllEnvs();
+    }
+  });
+  it("the snapshot recorder (required in production) also needs its named approval", () => {
+    productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: undefined }); const r = refusal(runProductionReadinessGate);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(/ENABLE_DECISION_SNAPSHOTS/);
+  });
+  it("naming a switch approves it, with whitespace tolerated; naming one never approves another", () => {
+    productionEnv({ INTELLIGENCE_AUTO_ACTIVATION: "true", LAUNCH_ACTIVATIONS_APPROVED: " ENABLE_DECISION_SNAPSHOTS , INTELLIGENCE_AUTO_ACTIVATION " }); expect(refusal(runProductionReadinessGate)).toBeNull(); vi.unstubAllEnvs();
+    productionEnv({ INTELLIGENCE_AUTO_ACTIVATION: "true", OBLIGATION_RESOLVER_RANKING: "true", LAUNCH_ACTIVATIONS_APPROVED: "ENABLE_DECISION_SNAPSHOTS,INTELLIGENCE_AUTO_ACTIVATION" });
+    const r = refusal(runProductionReadinessGate); expect(r?.out).toMatch(/OBLIGATION_RESOLVER_RANKING/); expect(r?.out).not.toMatch(/ INTELLIGENCE_AUTO_ACTIVATION\n/);
+  });
+  it("approval is not activation: a name in the approval list with the switch unset (or false) is simply off and boots", () => {
+    productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: ACTIVATION_SWITCHES.join(",") }); expect(refusal(runProductionReadinessGate)).toBeNull(); vi.unstubAllEnvs();
+    productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: undefined, OBLIGATION_RESOLVER_RANKING: "false", ENABLE_DECISION_SNAPSHOTS: "true" }); expect(unapprovedActivations(process.env)).toEqual(["ENABLE_DECISION_SNAPSHOTS"]);
+  });
+  it("the pure function: only the string \"true\" counts as on", () => {
+    expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "TRUE" })).toEqual([]); expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "1" })).toEqual([]);
+    expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "true" })).toEqual(["TRUST_THREE_STATE_ENFORCEMENT"]); expect(unapprovedActivations({})).toEqual([]);
+  });
+  it("outside production the check is a no-op (development is never blocked)", () => {
+    vi.stubEnv("NODE_ENV", "development"); vi.stubEnv("APP_ENV", "development"); vi.stubEnv("INTELLIGENCE_AUTO_ACTIVATION", "true"); expect(refusal(runProductionReadinessGate)).toBeNull();
   });
 });

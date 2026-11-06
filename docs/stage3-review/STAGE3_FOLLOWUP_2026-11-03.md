@@ -1590,3 +1590,11 @@ GitHub holds code, tests, migration files, the baseline and documentation, **not
 | Earlier work this window | **Project work** | Trust fix and recomputation tool, snapshot components and confidence, baseline of earlier docs | committed and pushed | `ca6f569`, `bf7477c`, `06d368d`, `a560ab2`, `f2f0342`, `9ad800d`, `6e4a74c`, `de95dfe`, `e345c31` |
 
 **Nothing required is left uncommitted or unpushed without the explanation above.** The deliberately held items are not files in the worktree but decisions: migration `20261104110000` (counsel) and the proposed `20261106100000` (your go).
+
+## Final launch pass (2026-11-06)
+
+- B-SEC-01 fixed on Chiuba-dev (privileges revoked, live-verified, baseline regenerated). Production does not exist; build from the fixed baseline and verify.
+- D-S1-02 first-debit guard implemented and applied to Chiuba-dev (migration 20261106110000), including native-PostgreSQL concurrency proof.
+- Launch Trigger Register written (`docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md`), with a production boot approval gate (`LAUNCH_ACTIVATIONS_APPROVED`) and a source-level guard test (`backend/tests/launch`). Every activation switch remains OFF.
+- D-S1-01 hosted backups: read-only check 2026-11-06 shows WAL-G enabled, PITR off, zero backups on Chiuba-dev. Not enabled (needs the founder's plan/billing decision and credential custodians); no restoration test performed; still a launch BLOCKER.
+- D-S1-08 VFD: remains BLOCKED on VFD's answers and sandbox access; `VFD_MOCK_MODE=true` kept; mocked flows are not live proof.

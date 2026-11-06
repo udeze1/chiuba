@@ -79,6 +79,7 @@ export async function executeUtilityPayment(params: {
       amount,
       description,
       referenceType: "utility",
+      firstMovementGuard: true,   // D-S1-02: a late or replayed first debit on a closed / already-moved transaction is refused by the database
     });
   } catch (debitErr) {
     // The debit call threw. That does not tell us whether money moved (the database may have committed before the

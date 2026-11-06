@@ -1,0 +1,164 @@
+# CHiUBA LAUNCH TRIGGER REGISTER
+
+**Highest-priority launch-control document.** Every mechanism that can activate, enable, disable, change or automatically roll out functionality is listed here. Referenced from `docs/PRODUCTION_READINESS.md` and the final launch checklist. Last verified: **2026-11-06** (code at the commit that contains this file; Chiuba-dev database read-only).
+
+> ## LAUNCH-DAY INSTRUCTION
+> **Before opening Chiuba to real customers, review every entry in this document and explicitly approve each permitted activation. No automatic activation is assumed to be authorised.**
+> An entry that is not explicitly approved stays OFF. Approval is recorded by naming the switch in `LAUNCH_ACTIVATIONS_APPROVED` (section 9); in production the system **refuses to boot** if an activation switch is on without that named approval. Naming a switch approves it but never turns it on: approval and activation are separate acts.
+
+## 0. The founder rule this register enforces
+1. **User activity may create evidence and data. It must never grant permission to activate downstream functionality.** Nothing turns itself on because people register, log in, join a group, contribute or are paid.
+2. **Audit records are not activation.** An append-only record (a decision snapshot, an obligation event, a history row, an evaluation record) is *evidence*. No decision consumer reads those tables to decide anything (section 6; proven by a source-guard test).
+3. **Unapproved mechanisms stay OFF.** The default of every switch below is OFF/unset, and nothing in the repository sets one.
+4. **Do not enable anything merely to satisfy a checklist.**
+
+## 1. Current state at a glance (2026-11-06)
+| Group | State | Evidence |
+|---|---|---|
+| Six Financial Intelligence consumers | **OFF** | `OBLIGATION_RESOLVER_*` unset in `backend/.env` and the shell; code default false |
+| `INTELLIGENCE_AUTO_ACTIVATION` | **OFF** | unset; `intelligence_activation_log` has 0 rows |
+| `TRUST_THREE_STATE_ENFORCEMENT` | **OFF** | unset |
+| `ENABLE_DECISION_SNAPSHOTS` (application recorders) | **OFF on Chiuba-dev** — but **required ON by the production boot gate** (decision needed, section 2.5) | unset; `productionReadinessGate.ts` |
+| `INTELLIGENCE_EVALUATION_LOG` | **OFF** | unset; table exists on Chiuba-dev with 0 rows |
+| Group admission: `ENABLE_GROUP_INVITATIONS`, `ENABLE_PUBLIC_GROUP_JOINING` | **OFF (code constants)** — **as shipped nobody can join a group** (decision needed, section 2.9) | `groupSavingsConfig.ts` |
+| `VFD_MOCK_MODE` | **true** (mock) | `backend/.env` |
+| Scheduler | **ON whenever the backend process runs** | `SCHEDULER_ENABLED` unset = on |
+| Customer notification providers | **mock** on Chiuba-dev (`SMS/EMAIL/PUSH/GEO/OTP_MOCK_MODE=true`) | `backend/.env` |
+| Production Supabase project | **does not exist yet** | `supabase projects list` shows Chiuba-dev only |
+
+## 2. Feature flags and activation switches
+Each entry: **(1)** name and location · **(2)** what it activates · **(3)** current state · **(4)** default · **(5)** mode · **(6)** exact condition · **(7)** prerequisites · **(8)** effects · **(9)** how to verify · **(10)** how to disable/roll back · **(11)** who approves · **(12)** permitted at launch.
+
+### 2.1 The six obligation-intelligence consumers (one entry per switch; shared fields below)
+| Switch (all in `lib/obligationAssessment.ts`, `RESOLVER_SWITCH_ENV`) | (2) What it changes when ON | (8) Effect on customers / funds / decisions |
+|---|---|---|
+| `OBLIGATION_RESOLVER_REMOVAL` | member removal after missed contributions reads dated evidence instead of the legacy counter | **a member can be removed or kept differently**; affects a customer's membership and access to a group's pool |
+| `OBLIGATION_RESOLVER_RANKING` | payout-order ranking reads corrected group-behaviour inputs | **changes who is paid first**; money timing for every member |
+| `OBLIGATION_RESOLVER_GROUP_BEHAVIOR` | Group Behaviour score reads dated evidence | changes a stored behaviour score used downstream |
+| `OBLIGATION_RESOLVER_GROUP_HEALTH` | Group Health reads dated evidence | changes `group_health_score`, which gates early payout (>= 60) |
+| `OBLIGATION_RESOLVER_PROMOTION` | promotion-on-default swap reads dated evidence | **can move a scheduled recipient later in the order** |
+| `OBLIGATION_RESOLVER_EARLY_PAYOUT` | early-payout eligibility reads dated evidence | **grants or blocks an early payout**; customer funds timing |
+- **(3) Current state:** OFF, all six. **(4) Default:** OFF (only the exact string `"true"` turns one on; `"false"` is an explicit kill switch). **(5) Mode:** manual only — *or* automatic if `INTELLIGENCE_AUTO_ACTIVATION=true` (section 2.2).
+- **(6) Condition:** the env value is `"true"`; or the value is unset AND `INTELLIGENCE_AUTO_ACTIVATION=true` AND the latest `intelligence_activation_log` row for that consumer says `activated`. A unset/false value with auto-activation unset → never active; any failure reading → inactive (fail closed).
+- **(7) Prerequisites (all must be true before anyone approves):** reliable dated obligations (>= 3 decided per member, not baseline snapshots); no unexplained counter drift; **an appointed recorder and a different appointed confirmer holding explicit attribution keys** (currently nobody is appointed); the per-consumer readiness report shows ready; a founder decision for that consumer.
+- **(9) Verify:** `env | grep OBLIGATION_RESOLVER`; `GET /admin/intelligence/readiness` (read-only, counts only); SQL `select consumer, decision, decided_at from intelligence_activation_log order by id desc;` (0 rows today).
+- **(10) Disable:** set the switch to `"false"` (explicit kill) or unset it and restart; if it was activated automatically, also unset `INTELLIGENCE_AUTO_ACTIVATION`. Rollback is immediate: each consumer falls back to its legacy logic.
+- **(11) Approver:** the founder, per consumer, individually. **(12) At launch: NO** — none is permitted; each needs real customer evidence first.
+
+### 2.2 `INTELLIGENCE_AUTO_ACTIVATION` (`lib/intelligenceActivation.ts`)
+(2) Lets the readiness mechanism record "activated" decisions in `intelligence_activation_log` and lets a consumer follow that log. (3) **OFF.** (4) OFF. (5) **Automatic** — event-driven (after missed-contribution detection, `onEvidenceEvent`) and on demand (`POST /admin/intelligence/readiness/evaluate`, which only *reports* while this is off). (6) switch `"true"` AND all four readiness conditions hold for that consumer. (7) as 2.1. (8) would let consumers switch themselves on as evidence accumulates — **this is exactly what the founder rule forbids**. (9) `env | grep INTELLIGENCE_AUTO`; `select count(*) from intelligence_activation_log;`. (10) unset and restart; consumers revert to their own switches. (11) Founder. **(12) At launch: NO. Never as an unattended automatic mechanism.** Production boot refuses it unless named in `LAUNCH_ACTIVATIONS_APPROVED`.
+
+### 2.3 `OBLIGATION_RESOLVER_OBSERVE` (`lib/obligationAssessment.ts`)
+(2) Shadow comparison: computes what the resolver *would* decide next to the legacy decision and returns the comparison for logging; it is a pure function (no database write) and **changes no decision**. (3) OFF. (4) OFF. (5) manual. (6) `"true"`. (7) none. (8) extra reads/log lines; no customer effect. (9) `env | grep OBSERVE`. (10) unset. (11) Founder. **(12) Optional; not required at launch; default OFF.**
+
+### 2.4 `TRUST_THREE_STATE_ENFORCEMENT` (`lib/trustThreeState.ts`; read by `rules.ts`, `payoutEngine.ts`, `decisionSnapshots.ts`)
+(2) Withholds a Trust band (T1–T5) when any Trust input is not measured; consumers skip the Trust criterion instead of reading "lowest band". (3) **OFF.** (4) OFF. (5) manual. (6) `"true"`. (7) **Real customer evidence**: on Chiuba-dev 3,029 of 3,033 Trust rows are insufficient, so enabling it now would remove the band from nearly everyone. (8) changes who holds a Trust band, the group-creation check and the payout tie-break. (9) `env | grep TRUST_THREE`; `backend/scripts/stage3b_trust_three_state_readiness.sql`. (10) unset. (11) Founder. **(12) At launch: NO.** (Independent of this: the Trust write path already stores early payout / emergency access / loan limit as *not granted* when evidence is insufficient.)
+
+### 2.5 `ENABLE_DECISION_SNAPSHOTS` (`lib/decisionSnapshots.ts`; required by `productionReadinessGate.ts`)
+(2) Turns on the **application-level recorders** of decision snapshots (payout order, eligibility, leadership). (3) OFF on Chiuba-dev. (4) OFF. (5) manual. (6) `"true"`. (7) migration `20261101100000` and `20261105110000` on the database; retention policy (register D-S2-06) is **undecided** (counsel). (8) writes append-only records about decisions; changes no decision; fails closed (an approval whose snapshot cannot be saved is not granted). (9) `env | grep ENABLE_DECISION_SNAPSHOTS`. (10) unset (but the production gate then refuses to boot — see below). (11) Founder. **(12) Founder decision required now:** an earlier founder rule (D-S2-09 / D-S2-12) makes this switch a **mandatory production release gate**, while retention of the stored records is not yet decided by counsel. *Recommendation:* approve it for launch (it only records, and the records are needed to explain money decisions), and ask counsel to settle retention before the first retention deadline matters; the alternative is to amend the gate. Note the **database trigger** that records Trust band/maturity changes runs regardless of this switch (section 5).
+
+### 2.6 `ENABLE_DECISION_EXPLANATIONS` (`lib/decisionExplanations.ts`)
+(2) Exposes the admin "explain this decision" route (answers 404 as if absent while off). (3) OFF. (4) OFF. (5) manual. (6) `"true"` and a super-admin holding `view_decisions`. (7) explanation-access and retention decisions (D-S2-06/07). (8) staff can read stored decision explanations. (9) `env | grep ENABLE_DECISION_EXPLANATIONS`. (10) unset. (11) Founder. **(12) At launch: NO.**
+
+### 2.7 `INTELLIGENCE_EVALUATION_LOG` (`lib/intelligenceActivation.ts` `recordEvaluation`)
+(2) Records every readiness *evaluation* (counts only, one row per consumer/result/day) in `intelligence_activation_evaluations`. (3) OFF. (4) OFF. (5) manual. (6) `"true"`. (7) migration `20261105100000` (applied to Chiuba-dev). (8) none on customers; fail-soft; cannot activate anything (verified). (9) env; `select count(*) from intelligence_activation_evaluations;`. (10) unset. (11) Founder. **(12) Optional; may be approved for observability; not required.**
+
+### 2.8 AI operational layer: `AI_EXTERNAL_ESCALATION_ENABLED`, `AI_MOCK_MODE` (`lib/ai/*`)
+(2) `AI_EXTERNAL_ESCALATION_ENABLED=true` lets AI findings escalate outside the dashboard; `AI_MOCK_MODE=false` + `ANTHROPIC_API_KEY` selects the real AI provider (otherwise a mock). (3) OFF / mock. (4) OFF / mock. (5) manual. (6) exact strings above. (7) the recorded high-priority gate before a real provider (F9). (8) observer-only layer; escalation could notify staff externally. (9) env. (10) unset. (11) Founder. **(12) At launch: NO.** (The `ai_event_consumer` job still runs, in observer/mock mode.)
+
+### 2.9 Code-level customer feature flags (`config/groupSavingsConfig.ts`; changing one needs a code change and deploy)
+| Flag | Now | What it switches | Condition to enable | Permitted at launch |
+|---|---|---|---|---|
+| `ENABLE_GROUP_INVITATIONS` | **false** | leader-invitation subsystem: invite a person, they accept in the app; also the invitation-link routes | link configuration (store addresses, bundle ids, signing fingerprints — the production gate refuses to boot if this is on and they are missing); real-device tests of the invitation journey (pending) | **Founder decision required — without it no one can be admitted to a group** |
+| `ENABLE_PUBLIC_GROUP_JOINING` | **false** | self-service join by code and join requests | founder policy (launch policy admits only by invitation or approved migration) | NO (policy) |
+| `ENABLE_GROUP_RENEWAL` | **false** | a completed group can run another rotation | migration applied and tested; scoring change approved | NO |
+| `ENABLE_PAID_EARLY_ACCESS` | **false** | charging for early access | fee, destination and refund policy all open | NO |
+Verify: read the file at the deployed commit. Roll back: set to `false` and deploy. Approver: founder.
+
+### 2.10 Provider mock modes (they decide whether real money moves and whether real customers are messaged)
+| Switch | Chiuba-dev now | Production rule in code | Effect when real | Permitted at launch |
+|---|---|---|---|---|
+| `VFD_MOCK_MODE` | `true` | **must be explicitly `"false"`** (`validateEnv`) | real transfers, withdrawals, bills, airtime | only after D-S1-08 (VFD answers + sandbox proof) and a separate go |
+| `SMS_MOCK_MODE`, `EMAIL_MOCK_MODE`, `PUSH_MOCK_MODE`, `WHATSAPP_MOCK_MODE` | `true` | may stay mock unless set `"false"` (then keys are required) | real customer notifications | founder approval of the notification wording (GS-51) and templates |
+| `OTP_MOCK_MODE` | `true` | **refused outside development** | real OTP login | required real at launch |
+| `GEO_MOCK_MODE`, `SANCTIONS_MOCK_MODE` (default mock unless `"false"`) | mock | mock unless set | real geolocation / sanctions screening | compliance decision for sanctions |
+Verify: `env | grep MOCK_MODE`. Disable: set `"true"` (only possible outside production for OTP). Approver: founder (+ provider readiness).
+
+### 2.11 Operational controls that change availability
+| Switch | Default | Effect | Note |
+|---|---|---|---|
+| `SCHEDULER_ENABLED` | on (only `"false"` turns it off) | runs **all** scheduled jobs (section 3) in this process | the only global kill switch for jobs; there is no per-job switch |
+| `RATE_LIMIT_DEV_BYPASS` | off | relaxes rate limits for development | **production refuses to boot if `"true"`** |
+| `DEV_TOOLS_ENABLED` | off | developer simulation tools | allowed only in the isolated developer environment (environmentIsolation) |
+| `CORS_ALLOWED_ORIGINS` | none (production allows ONLY the listed origins; development also allows localhost) | which browser origins may call the API (the native app and webhooks send no Origin and are unaffected) | set to the deployed ops-dashboard URL for launch |
+| Maintenance mode (database `system_state`, admin route) | off | blocks the 8 money-movement routes | operator control; verify with `select * from system_state;` |
+
+## 3. Scheduled jobs (`lib/scheduler.ts`): 50 named jobs and one looped reconciliation group
+All start when the backend starts (unless `SCHEDULER_ENABLED=false`); **none is switchable individually**; each is gated only by the guards of the library it calls. Mode for all: **scheduled**. Disable all: `SCHEDULER_ENABLED=false` and restart. Approver: founder. A job's *customer effect* is what matters at launch; none activates a consumer (see 2.1–2.2).
+| Class | Jobs (schedule) | Customer / funds / notification effect |
+|---|---|---|
+| **Moves money** | `scheduled_payments` (15 min), `group_automatic_payouts` (05:15), `outward_payment_resolution` (2 min), `stranded_transaction_recovery` (30 min), `settlement_batch_processing` (04:05) | executes customers' scheduled payments, **pays group members**, resolves/credits provider outcomes |
+| **Group lifecycle, customer-visible** | `group_missed_contribution_detection` (05:00), `group_free_rider_check` (01:58), `emergency_fund_reliance_check` (01:59), `emergency_fund_debt_reminders` (Sun 08:00), `group_reminders` (08:00), `migration_checkpoint_expiry` (09:00) | flags and **removes members under the legacy rules**, notifies; the consumer switches stay OFF so legacy logic applies |
+| **Records only: intelligence** | `metrics_recompute`, `capacity_recompute`, `group_behavior_recompute`, **`trust_recompute` (01:55)**, `signal_enrichment`, `signal_decay`, `financial_identity_pipeline`, `capital_intelligence_reconciliation`, `capital_retention_rollup`, `recurring_obligation_detection`, `cross_account_intelligence`, `daily_analytics`, `product_analytics`, `experiment_analytics`, `system_intelligence` | write scores and history; the nightly Trust run can emit band-change notifications (existing approved behaviour) |
+| **Integrity / reconciliation** | `ledger_invariants` (6 h), `treasury_snapshot` (hourly), `group_money_outcome_reconciliation` (10 min), `reconciliation_coverage_watchdog`, the looped reconciliation group | read and report; raise alerts |
+| **Customer communications** | `event_processing` (1 min), `notification_dispatch` (1 min), `notification_push_receipts`, `money_notification_health`, `security_setup_reminders`, `dormant_account_reengagement`, `anniversary_tracking`, `birthday_tracking`, `monthly_money_summary`, `usage_prediction`, `kyc_incomplete_reminders`, `statement_generation` (1 min), `statement_cleanup` | **send customer messages** (real only if the provider mock modes are off) and generate statements |
+| **Compliance / AI / support** | `sanctions_rescreening` (04:00), `ai_event_consumer`, `ai_fraud_aml_sweep`, `ai_security_correlation_sweep`, `support_sla_breach_detection`, `support_delivery_health`, `support_staff_attention` | screening, observer-only AI findings, staff alerts |
+Verify: the boot log lists registered jobs; `select job_name, status, started_at from scheduler_runs order by started_at desc limit 20;`. **Permitted at launch:** the money, lifecycle, integrity and communication jobs are core product operations already approved; they depend on the same approvals as the features they serve (live VFD, real providers). Review the communication and AI rows explicitly on launch day.
+
+## 4. Event-driven and background hooks
+| Hook | Location | Trigger | Effect | Can activate a consumer? |
+|---|---|---|---|---|
+| `intelligence_activation.on_evidence_event` | `lib/groupCycles.ts` (via `runInBackground`) | after the missed-contribution run | calls `onEvidenceEvent`, which **does nothing at all unless `INTELLIGENCE_AUTO_ACTIVATION=true`** | only if the auto switch is on |
+| `POST /admin/intelligence/readiness/evaluate` | `routes/admin.ts` (needs `manage_system`) | an operator | evaluates; records transitions only if the auto switch is on, otherwise reports | no (report only) |
+| `rule-execution-log`, `admin-action-log`, `admin-reversal-outcome`, `device-nonce-prune` | `rules.ts`, `requireManageSystem.ts`, `routes/admin.ts`, `deviceBinding.ts` | each request/operation | audit/log writes | no |
+| `emitEvent(...)` → `events` → `event_processing` → `notifications` | `lib/events.ts`, `notificationEventMapping.ts` | business events (payment, contribution, trust band change ...) | customer notifications (mock or real per section 2.10) | no |
+| Registration / login / first use | `routes/auth.ts` | a user enters | creates the user's own records and events; **changes no flag, no switch, no consumer** (traced: no code path from sign-up or login to any switch in section 2) | no |
+
+## 5. Database triggers (29 functions, 72 triggers; read live 2026-11-06)
+| Kind | Triggers | What they do | Creates records? | Activates anything? |
+|---|---|---|---|---|
+| Immutability guards | `evidence_block_mutation` (32 triggers), `decision_snapshot_immutable` (8), `prevent_ledger_mutation`, `prevent_state_history_mutation`, `block_group_member_history_change`, `failure_attribution_guard`, `failure_attribution_correction_guard`, `intelligence_activation_guard` | refuse update/delete/truncate of audit tables; enforce single-successor activation log | no | no |
+| Integrity enforcers | `enforce_leadership_cap`(+on revival), `enforce_membership_limit`(+on revival), `enforce_new_device_outflow_cap`, `enforce_security_alerts_not_fully_disabled`, `set_updated_at` | refuse invalid states (membership/leadership limits, new-device outflow cap) | no | no (they only *refuse*) |
+| **Audit-record writers** | `goe_capture` (3), `goe_ef_capture_debt` (2), `goe_ef_capture_repayment`, `gse_capture_cycle` (3), `gse_capture_member`, **`capture_trust_change_snapshot`**, `record_group_member_status`, `fn_*_history` (6: behavioural metrics/signals, capacity, group behaviour, rule definitions, Trust), `notify_event` | append obligation events, schedule events, status history, metric histories, and a **decision snapshot on any Trust band/maturity change** | **yes (append-only)** | **no** |
+Exact function names behind the abbreviations above (kept literal so a test can verify them): `enforce_leadership_cap_on_group_revival`, `enforce_membership_limit_on_group_revival`; history writers `fn_behavioral_metrics_history`, `fn_behavioral_signals_history`, `fn_capacity_metrics_history`, `fn_group_behavior_metrics_history`, `fn_rule_definitions_history`, `fn_trust_engine_history`.
+
+**The 234 decision snapshots created during the Trust recomputation (2026-11-05)** were written by `capture_trust_change_snapshot` (122 band changes, 112 maturity changes; 224 for fixture users; 0 capture failures). They are *audit records*, not decisions: nothing reads `decision_snapshots` to decide anything (section 6). Verify: `select decision_type, count(*) from decision_snapshots group by 1;`. They cannot be deleted (append-only by design); retention is the open counsel question D-S2-06.
+
+## 6. Audit records versus activation — enforced by a test
+`tests/launch/trigger-register.isolated.test.ts` fails if any decision path reads an audit table. Readers allowed: the explanation/monitor code only. `decision_snapshots*`, `intelligence_activation_evaluations`, `trust_engine_history`, `financial_identity_dual_runs`, `group_obligation_events` (as evidence for the resolver, gated by the consumer switches) and the other history tables **do not switch anything on**. The only table that can influence activation is `intelligence_activation_log`, and only when `INTELLIGENCE_AUTO_ACTIVATION=true`.
+
+## 7. Automatic-activation analysis (the question "can anything turn itself on when users arrive?")
+* A consumer is active only if its switch is `"true"`, or auto-activation is `"true"` and the log says activated. With the auto switch unset, the log is not even read.
+* Registration, login, group joining, contributing and being paid create **evidence** (obligation events, histories, snapshots). They do not set a switch, write the log, or approve anything.
+* Therefore **no automatic activation path exists in the shipped configuration.** The one mechanism capable of it (`INTELLIGENCE_AUTO_ACTIVATION`) is OFF, not permitted at launch, and in production the boot gate refuses to start if it, or any other activation switch, is on without a named approval.
+
+## 8. Production environment (does not exist yet — build procedure, nothing assumed)
+1. Create the production Supabase project (separate from Chiuba-dev; `PRODUCTION_READINESS.md` §7).
+2. Build it from `supabase/baseline` (the **fixed** schema: API roles hold no table privileges) plus later migrations — never replay legacy migration files.
+3. Verify before any customer: `select count(*) from information_schema.role_table_grants where table_schema='public' and grantee in ('anon','authenticated');` returns 0; run `supabase/baseline/schema_fingerprint.sql` and compare with `chiuba_schema_fingerprint_*.json`; RLS on all tables; the money RPCs executable by `service_role` only.
+4. Load curated reference data (founder decides which rows).
+5. Enable backups + PITR and perform a restoration rehearsal (D-S1-01).
+6. Set `LAUNCH_ACTIVATIONS_APPROVED` to exactly the switches the founder has approved in section 10 — and set those switches. Nothing else.
+
+## 9. How approval works in production
+`LAUNCH_ACTIVATIONS_APPROVED` is a comma-separated list of switch names. At boot, `runProductionReadinessGate()` refuses to start if any of these switches is `"true"` and not named: `INTELLIGENCE_AUTO_ACTIVATION`, the six `OBLIGATION_RESOLVER_*`, `OBLIGATION_RESOLVER_OBSERVE`, `TRUST_THREE_STATE_ENFORCEMENT`, `ENABLE_DECISION_SNAPSHOTS`, `ENABLE_DECISION_EXPLANATIONS`, `INTELLIGENCE_EVALUATION_LOG`, `AI_EXTERNAL_ESCALATION_ENABLED`. The list in code is tied to the real switch definitions by a test, so a new switch cannot be added without being added here.
+
+Related boot control: `PRODUCTION_READINESS_ATTESTED` is the comma-separated list of readiness items a named person has attested; the same gate refuses to boot in production if any required item is not attested. Like the approval list it is a deliberate, visible act and is never assumed.
+
+## 10. Launch-day approval table — complete before admitting customers
+| # | Mechanism | Permitted at launch? | Founder approves (initial/date) |
+|---|---|---|---|
+| 1 | six consumer switches (each) | NO | — |
+| 2 | `INTELLIGENCE_AUTO_ACTIVATION` | NO (never unattended) | — |
+| 3 | `OBLIGATION_RESOLVER_OBSERVE` | optional | ☐ |
+| 4 | `TRUST_THREE_STATE_ENFORCEMENT` | NO | — |
+| 5 | `ENABLE_DECISION_SNAPSHOTS` | **required by the gate: decide (recommend approve)** | ☐ |
+| 6 | `ENABLE_DECISION_EXPLANATIONS` | NO | — |
+| 7 | `INTELLIGENCE_EVALUATION_LOG` | optional | ☐ |
+| 8 | AI external escalation / real AI provider | NO | — |
+| 9 | `ENABLE_GROUP_INVITATIONS` | **decide (needed for anyone to join a group)** | ☐ |
+| 10 | `ENABLE_PUBLIC_GROUP_JOINING`, `ENABLE_GROUP_RENEWAL`, `ENABLE_PAID_EARLY_ACCESS` | NO | — |
+| 11 | `VFD_MOCK_MODE=false` (live provider) | only after D-S1-08 | ☐ |
+| 12 | real SMS / e-mail / push / WhatsApp | after GS-51 wording approval | ☐ |
+| 13 | scheduled jobs: review the money, lifecycle and communication classes (section 3) | core operations; confirm | ☐ |
+| 14 | `CORS_ALLOWED_ORIGINS` restricted; `RATE_LIMIT_DEV_BYPASS` unset; `DEV_TOOLS_ENABLED` unset | required | ☐ |

@@ -103,6 +103,23 @@ const REQUIRED_ATTESTATIONS: AttestationItem[] = [
 
 import { isProductionEnvironment } from "./productionEnvironment";
 
+// ── Activation approval (docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md) ─────────────────────────────────────────────────────────────────────────────────────────
+// Founder rule: no feature, intelligence consumer, financial-decision mechanism or optional capability may switch itself on because users started using Chiuba, and "no automatic activation is assumed to be
+// authorised". User activity may create evidence and records; it never grants permission. In production, therefore, ANY of the switches below that is "true" must ALSO be named in
+// LAUNCH_ACTIVATIONS_APPROVED (comma-separated switch names): a deliberate, visible, individually named approval, exactly like PRODUCTION_READINESS_ATTESTED. A switch that is on without that name refuses the boot.
+// Naming a switch here never turns it on: approval and activation are separate acts (the switch itself must still be set). The list is hard-coded to keep this file import-light; a test ties it to the real switch definitions.
+export const ACTIVATION_SWITCHES: readonly string[] = [
+  "INTELLIGENCE_AUTO_ACTIVATION",
+  "OBLIGATION_RESOLVER_REMOVAL", "OBLIGATION_RESOLVER_RANKING", "OBLIGATION_RESOLVER_GROUP_BEHAVIOR", "OBLIGATION_RESOLVER_GROUP_HEALTH", "OBLIGATION_RESOLVER_PROMOTION", "OBLIGATION_RESOLVER_EARLY_PAYOUT",
+  "OBLIGATION_RESOLVER_OBSERVE", "TRUST_THREE_STATE_ENFORCEMENT",
+  "ENABLE_DECISION_SNAPSHOTS", "ENABLE_DECISION_EXPLANATIONS", "INTELLIGENCE_EVALUATION_LOG", "AI_EXTERNAL_ESCALATION_ENABLED",
+];
+/** The activation switches that are ON but not individually approved. Pure. */
+export function unapprovedActivations(env: Record<string, string | undefined> = process.env): string[] {
+  const approved = new Set((env.LAUNCH_ACTIVATIONS_APPROVED ?? "").split(",").map(x => x.trim()).filter(Boolean));
+  return ACTIVATION_SWITCHES.filter(k => env[k] === "true" && !approved.has(k));
+}
+
 function fail(lines: string[]): never {
   console.error("\n[READINESS GATE] ❌ Production boot refused.\n");
   lines.forEach(l => console.error(`  ${l}`));
@@ -139,6 +156,19 @@ export function runProductionReadinessGate(): void {
       "production, but its presence here means this environment's variables",
       "were not cleanly separated from a dev configuration. Remove it before",
       "deploying to production.",
+    ]);
+  }
+
+  // ── Automated check: no activation switch may be on without an individual, named approval (the founder's launch rule) ──
+  const unapproved = unapprovedActivations(process.env);
+  if (unapproved.length > 0) {
+    fail([
+      "These activation switches are \"true\" but not approved by name in LAUNCH_ACTIVATIONS_APPROVED:",
+      ...unapproved.map(k => `  ${k}`),
+      "",
+      "No feature, intelligence consumer or financial-decision mechanism may switch itself on because users arrive. Review each entry in",
+      "docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md, and only after the founder has explicitly approved a permitted activation, name it in",
+      "LAUNCH_ACTIVATIONS_APPROVED. Otherwise remove the switch (default off). Approval is never assumed.",
     ]);
   }
 

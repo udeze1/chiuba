@@ -11,7 +11,7 @@ import { uuid_ossp } from "@electric-sql/pglite/contrib/uuid_ossp";
 // without touching the backend's own access.
 const ROOT = path.join(__dirname, "..", "..", "..", "supabase");
 const BASELINE = fs.readdirSync(path.join(ROOT, "baseline")).filter(f => /^chiuba_schema_baseline_.*\.sql$/.test(f)).sort().pop()!;
-const FIX = path.join(ROOT, "proposed", "20261106100000_revoke_api_role_table_writes.sql");
+const FIX = path.join(ROOT, "migrations", "20261106100000_revoke_api_role_table_writes.sql");   // (was proposed; reviewed and applied to Chiuba-dev)
 const U = "11111111-1111-4111-8111-111111111111";
 
 let db: PGlite;
@@ -87,10 +87,10 @@ describe("AFTER the proposed migration", () => {
 
 describe("source guards", () => {
   const sql = () => fs.readFileSync(FIX, "utf8");
-  it("the migration changes privileges only (no table, policy, function or data statement) and states its status", () => {
+  it("the migration changes privileges only (no table, policy, function or data statement) and states where it is applied", () => {
     const code = sql().split("\n").filter(l => !l.trim().startsWith("--")).join("\n").replace(/DO \$\$[\s\S]*?END \$\$;/g, "");
     expect(/\b(CREATE|DROP|ALTER TABLE|INSERT|UPDATE|DELETE|TRUNCATE TABLE)\b/i.test(code.replace(/ALTER DEFAULT PRIVILEGES/gi, ""))).toBe(false);
-    expect(sql()).toMatch(/PROPOSED, NOT APPLIED/); expect(sql()).toMatch(/B-SEC-01/);
+    expect(sql()).toMatch(/Applied to Chiuba-dev ONLY/); expect(sql()).toMatch(/B-SEC-01/); expect(fs.existsSync(path.join(ROOT, "proposed", "20261106100000_revoke_api_role_table_writes.sql"))).toBe(false);
   });
   it("a rollback exists", () => { expect(fs.existsSync(path.join(ROOT, "proposed", "20261106100000_revoke_api_role_table_writes.down.sql"))).toBe(true); });
 });

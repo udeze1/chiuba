@@ -15,10 +15,9 @@
 --   2. New tables and sequences stop being granted to the API roles by default. service_role is untouched.
 -- Defence in depth that remains: RLS on every table (now doubly closed: the table privilege is checked first).
 -- ROLLBACK: 20261106100000_revoke_api_role_table_writes.down.sql (re-grants the previous Supabase defaults). Not a data change: safe to run either way.
--- STATUS: PROPOSED, NOT APPLIED to any hosted environment. Applying it to the shared Chiuba-dev database was declined by the environment's permission layer on 2026-11-06 and was not retried or worked around;
--- it needs the founder's explicit go. It is tested on a real PostgreSQL engine (see tests/security/api-role-write-privileges.isolated.test.ts) and on a locally built database.
--- PRODUCTION HAS NOT BEEN CHECKED OR CHANGED: it must be audited and given the same change before real customers are onboarded (register: launch blocker B-SEC-01).
--- APPLY (when approved):  supabase db query --linked -f supabase/proposed/20261106100000_revoke_api_role_table_writes.sql   then   supabase migration repair --status applied 20261106100000   (move the file to supabase/migrations/ first).
+-- STATUS: founder decision (launch-readiness instruction, 2026-11-06): proceed with the Chiuba-dev fix after review. Reviewed: exact SQL, every privilege revoked, backend operations (tests/security/backend-operations-after-revoke).
+-- Applied to Chiuba-dev ONLY. There is no production Supabase project yet: production is built from the baseline AFTER it is regenerated from the fixed Chiuba-dev (docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md, launch procedure).
+-- PRODUCTION: none exists yet; the production project must be created from the fixed baseline and its grants verified before any customer (register: B-SEC-01).
 
 BEGIN;
 SET LOCAL lock_timeout = '10s';

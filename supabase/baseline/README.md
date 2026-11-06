@@ -4,10 +4,11 @@
 (4,761 objects: columns, constraints, indexes, functions, triggers, RLS, policies, enums, grants; 0 missing,
 0 extra, 0 different), on two engines (PGlite, and a native PostgreSQL 17.6 built with `scripts/build-fresh-database.sh`).
 
-> **Important:** the baseline equals Chiuba-dev **as it is**, including finding **B-SEC-01** (the API roles `anon` / `authenticated`
-> hold ALL privileges on public tables). A fresh database built from it has the same weakness until
-> `supabase/proposed/20261106100000_revoke_api_role_table_writes.sql` is approved and applied; then regenerate the
-> baseline and fingerprint (`node scripts/generate-schema-baseline.js ...`) so they equal the fixed Chiuba-dev. Proven by `backend/tests/migration/fresh-baseline.isolated.test.ts` on a real
+> **Security (finding B-SEC-01, fixed 2026-11-06):** the baseline was regenerated AFTER migration `20261106100000` was applied to
+> Chiuba-dev, so it carries the fixed privilege model: `anon` and `authenticated` hold NO privilege on any public table, view or
+> sequence, and new tables are granted to `service_role` only. A production project built from this baseline starts secure; the
+> launch procedure verifies it (`docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md`). Regenerate the baseline and fingerprint after
+> every applied migration. Proven by `backend/tests/migration/fresh-baseline.isolated.test.ts` on a real
 PostgreSQL engine, with a fault-injection check.
 
 ## Why a baseline was needed
@@ -36,12 +37,12 @@ So the catalog, not the files, is the truth; the baseline is generated from it.
 ## The process (repeatable)
 1. Start a local PostgreSQL and run `scripts/build-fresh-database.sh <name> [port]`. It refuses non-local
    addresses and non-empty databases, applies prerequisites and the baseline, then any tracked migration whose
-   version is newer than the baseline's last (`20261105110000`).
+   version is newer than the baseline's last (`20261106100000`, the API-role revoke).
 2. Run `schema_fingerprint.sql` on the new database and compare with `chiuba_schema_fingerprint_*.json`
    (the automated test does exactly this with PGlite).
 3. Load reference data (below).
 4. On a fresh **hosted** project, tell the CLI that the baseline's versions are already contained:
-   `supabase migration repair --status applied <each numeric version up to 20261105110000>` (never run `db push`
+   `supabase migration repair --status applied <each numeric version up to 20261106100000>` (never run `db push`
    from an old history: it would try to execute the legacy files again).
 
 ## Rules that keep this safe

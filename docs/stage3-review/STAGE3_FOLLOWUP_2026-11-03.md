@@ -1562,3 +1562,31 @@ GitHub holds code, tests, migration files, the baseline and documentation, **not
 2. **Governance decisions still requiring actual people or counsel:** the four attribution appointments; dual-run retention policy; GS-51 customer wording (compliance); which reference-data rows are production-intended.
 3. **Deferred capabilities (existing decisions or gates):** Trust three-state enforcement (needs real customer evidence: 3,029 of 3,033 rows are insufficient); the six consumer switches; decision-snapshot switch and retention (D-S2-06); early-payout and promotion snapshots (D-S2-02/08); live VFD (founder hold); Class D/E product-policy rows; the evaluation writer switch.
 4. **Genuine Chiuba launch blockers:** **B-SEC-01** (API-role table privileges; fix tested, awaiting your go; production unchecked), D-S1-01 (hosted backup + successful restoration; hosted backups still `[]`, PITR off), D-S1-02 (first-debit protection, scope D-S1-06), D-S1-08 (VFD answers and sandbox proof).
+
+
+---
+
+## Part XVII — Complete Git worktree audit (2026-11-06): file-by-file
+
+**Method:** branch, remote divergence, local branches, stashes, submodules, staged / unstaged / untracked / ignored files and unpushed commits were inspected; every untracked or excluded item was opened and classified; staging used explicit paths only (no blanket `git add`), after a secrets / personal-data scan of all 33 candidate files (clean; the single "phone" match is the obviously fake placeholder `08012345678` already in history). **Result:** branch `expo-sdk-57-upgrade`, 0 stashes, 0 submodules, nothing staged outside the commits below, remote 0 ahead / 0 behind before the final push.
+
+| Finding | Classification | What it is / evidence | Action taken | Commit status |
+|---|---|---|---|---|
+| `backend/duplicate` | **Verified stray** | 10-byte text file ("M1 error-") from 2026-10-30; not referenced anywhere; no project content | left in place untouched (not deleted); not ignored, so it stays visible | **not committed (stray)** |
+| `ops-dashboard/e2e/shots/dev-1…5-*.png` (5 files) | **Legitimate local-only; generated artefact** | output of the dev-edition e2e script (2026-10-09); not referenced by any document or test | added `ops-dashboard/e2e/shots/` to `.gitignore`; files kept | not committed (ignored) |
+| `docs/stage1-review/pending_55_before_state.json` | **Sensitive: must never be committed** | raw state export with 44 distinct test e-mail addresses and 1 phone number; cited as evidence by `FINAL_REMEDIATION_REPORT.md` | kept local; added to `.gitignore`; report note points to the sanitised copy | not committed (ignored) |
+| `docs/stage1-review/pending_55_before_state.sanitised.json` | **Project work** | same structure and record ids; every e-mail and phone replaced by a numbered placeholder; parses as JSON; 0 patterns left | created and committed | committed (`0325dc6`) |
+| Local branch `backup/pre-history-clean-2026-10-27` | **Legitimate local-only; preserved** | 34 commits on no remote branch; 32 have patch-equivalents in the current history; the other 2 (`99ce1bd`, `7f98a42`) have counterparts (`ef9eeef`, `5cdfbec`) whose files all exist on the current branch with later legitimate edits; it holds pre-rewrite history | no action; **never push** (pre-rewrite history) | local only |
+| Local branches `master`, `recovery/migration-cleanup`, `ui-redesign/figma` | **Unrelated work, preserved** | each 0 ahead / 0 behind its upstream | no action | in sync |
+| Ignored: `backend/.env`, `.mcp.json`, `.claude/settings.local.json`, `.claude/scheduled_tasks.lock` | **Sensitive / local configuration** | credentials and personal tool settings | no action; confirmed ignored and untracked | never commit |
+| Ignored: 20 `.tmp_*.log` files, `backend/server.log` | **Disposable** | old local test / server logs | no action (not deleted) | ignored |
+| Ignored: `node_modules/`, `dist/`, `website/dist/`, `.expo/`, `supabase/.temp/`, `Contacts/` (a Windows `desktop.ini` only) | **Disposable / platform artefacts** | build output and folder metadata | no action | ignored |
+| Outside the repository: `~/chiuba-tools/backups/*` | **Sensitive / disposable; never commit** | pre-change copies: 3,033 Trust rows, 54 admin rows (the 3-row backup was never written: that command was refused), the prior function definition | kept as the recovery points | local only |
+| Activation-evaluation migration, tests, privileges fix to the held file | **Project work** | `supabase/migrations/20261105100000…sql` (moved from `proposed/`), `20261104110000…sql` (privileges only), isolated + local-engine tests | committed | `4fb756a` |
+| Statement-period fix | **Project work** | `lib/lagosDate.ts`, `routes/wallet.ts`, `lagos-date.test.ts`, `statements.test.ts`, manifest | committed | `c12f4d5` |
+| Baseline and tooling | **Project work** | `supabase/baseline/*`, `scripts/generate-schema-baseline.js`, `build-fresh-database.sh`, `export-reference-data.js`, `fresh-baseline.isolated.test.ts`, manifest | committed | `92a1c82` |
+| B-SEC-01 proposal and its proof | **Project work** | `supabase/proposed/20261106100000…sql` (+ `.down.sql`), `api-role-write-privileges.isolated.test.ts`, manifest | committed (**proposal, not applied**) | `89bdd51` |
+| Documentation and hygiene | **Project work** | all Stage 3 documents, register, readiness list, `.gitignore`, sanitised evidence | committed | `0325dc6` |
+| Earlier work this window | **Project work** | Trust fix and recomputation tool, snapshot components and confidence, baseline of earlier docs | committed and pushed | `ca6f569`, `bf7477c`, `06d368d`, `a560ab2`, `f2f0342`, `9ad800d`, `6e4a74c`, `de95dfe`, `e345c31` |
+
+**Nothing required is left uncommitted or unpushed without the explanation above.** The deliberately held items are not files in the worktree but decisions: migration `20261104110000` (counsel) and the proposed `20261106100000` (your go).

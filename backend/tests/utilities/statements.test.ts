@@ -76,7 +76,13 @@ const send = (method: string, path: string, body?: object, user = "user-1") =>
 const bill = (extra: object = {}) => send("POST", "/utilities/bill", { billType: "electricity", customerId: "45012345678", amount: 5000, customerName: "Ada", idempotencyKey: "b-1", ...extra });
 const airtime = (extra: object = {}) => send("POST", "/utilities/airtime", { phone: "08012345678", amount: 500, network: "MTN", idempotencyKey: "a-1", ...extra });
 const now = new Date();
-const M = now.getUTCMonth() + 1, Y = now.getUTCFullYear();
+// The statement period is Africa/Lagos CALENDAR time (UTC+1, no daylight saving): that is the rule the server applies to "this month" and to a date range. "Today", the current month and the year are
+// therefore read in Lagos time. Reading them in UTC is wrong for the hour 23:00-24:00 UTC (00:00-01:00 WAT), when UTC is still on the previous day (and, at a month / year end, the previous month / year):
+// the transactions made "now" then fall outside a range that ends on the UTC date. (Defect found 2026-11-06 at 00:19 WAT; fixed here without changing any assertion.)
+const WAT_MS = 3_600_000;
+const lagosNow = new Date(now.getTime() + WAT_MS);
+const M = lagosNow.getUTCMonth() + 1, Y = lagosNow.getUTCFullYear();
+const TODAY = lagosNow.toISOString().slice(0, 10);   // the Lagos calendar date
 const history = async (q = "") => (await send("GET", `/wallet/statement?month=${M}&year=${Y}${q}`)).json();
 const billTx = () => db.transactions.find(t => t.transaction_type === "bill")!;
 const acct = () => db.accounts.find(a => a.id === "acct-user-1")!;
@@ -350,7 +356,7 @@ describe("the fee column", () => {
   it("the CSV's 'Fee Charged' column agrees with the screen, and debits still add up to the ledger", async () => {
     seedUser(); await withdraw();
     const start = new Date(Date.UTC(Y, M - 1, 1)).toISOString().slice(0, 10);
-    const r = await send("POST", "/wallet/statement/download-request", { startDate: start, endDate: now.toISOString().slice(0, 10), format: "csv" });
+    const r = await send("POST", "/wallet/statement/download-request", { startDate: start, endDate: TODAY, format: "csv" });
     const { requestId } = await r.json();
     await runStatementGeneration();
     const csv = await (await send("GET", `/wallet/statement/download-request/${requestId}/file`)).text();
@@ -397,7 +403,7 @@ describe("downloads use Nigerian days and the same balances as the screen", () =
   it("the PDF states the opening and closing balance and keeps the current balance separate, with its time (checked in the builder's inputs and a real PDF)", async () => {
     seedUser(); await bill();
     const start = new Date(Date.UTC(Y, M - 1, 1)).toISOString().slice(0, 10);
-    const r = await send("POST", "/wallet/statement/download-request", { startDate: start, endDate: now.toISOString().slice(0, 10), format: "pdf", includeBalance: true });
+    const r = await send("POST", "/wallet/statement/download-request", { startDate: start, endDate: TODAY, format: "pdf", includeBalance: true });
     const { requestId } = await r.json();
     await runStatementGeneration();
     const file = await send("GET", `/wallet/statement/download-request/${requestId}/file`);
@@ -412,7 +418,7 @@ describe("downloads use Nigerian days and the same balances as the screen", () =
 describe("downloading a statement", () => {
   const pdfOrCsv = async (format: "csv" | "pdf", extra: object = {}) => {
     const start = new Date(Date.UTC(Y, M - 1, 1)).toISOString().slice(0, 10);
-    const end = now.toISOString().slice(0, 10);
+    const end = TODAY;
     return send("POST", "/wallet/statement/download-request", { startDate: start, endDate: end, format, ...extra });
   };
   const requestRow = () => db.statement_requests[0];

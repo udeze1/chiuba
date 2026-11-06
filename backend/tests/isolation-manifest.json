@@ -146,7 +146,8 @@
     "tests/treasury/balance-race.test.ts",
     "tests/utilities/airtime-data-logic.test.ts",
     "tests/utilities/bills-journey.test.ts",
-    "tests/utilities/statements.test.ts"
+    "tests/utilities/statements.test.ts",
+    "tests/utilities/lagos-date.test.ts"
   ],
   "live": [
     "tests/groupSavings/leadership-cap.live.test.ts",

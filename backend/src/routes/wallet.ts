@@ -33,6 +33,7 @@ import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
+import { endDateIsInFuture } from "../lib/lagosDate";
 
 const router = Router();
 router.use(authMiddleware);
@@ -464,7 +465,8 @@ router.post("/statement/download-request", statementLimiter, async (req, res) =>
     res.status(400).json({ error: "Statement range cannot exceed 2 years" });
     return;
   }
-  if (end > new Date()) {
+  // A plain YYYY-MM-DD is a LAGOS calendar day (as everywhere in the statement code): compare it with today's Lagos date, not with UTC midnight (which wrongly refused "today" from 00:00 to 01:00 WAT).
+  if (endDateIsInFuture(endDate)) {
     res.status(400).json({ error: "End date cannot be in the future" });
     return;
   }

@@ -20,7 +20,9 @@ import { typography } from "../../theme/typography";
 
 export function GetStartedScreen({
   navigation,
+  route,
 }: RootStackScreenProps<"GetStarted">) {
+  const isLogin = route.params?.mode === "login";
   const { tokens } = useTheme();
   const [phoneNumber, setPhoneNumber] = useState("");
   const [sending, setSending] = useState(false);
@@ -36,11 +38,8 @@ export function GetStartedScreen({
       navigation.popTo("Login");
       return;
     }
-    Alert.alert(
-      "Welcome back",
-      "Enter the phone number you signed up with and we'll send you a code to sign in on this phone.",
-      [{ text: "OK", onPress: () => phoneInputRef.current?.focus() }],
-    );
+    // Nothing saved on this phone to unlock, so signing in IS phone + code (the same front door, same backend). Show it as Log in, not as sign-up.
+    navigation.replace("GetStarted", { mode: "login" });
   }
   useEffect(() => {
     getSession().then((s) => setHasSavedAccount(!!s)).catch(() => undefined);
@@ -95,11 +94,11 @@ export function GetStartedScreen({
 
         <View className="flex-1 px-6 pt-6">
           <Text style={[typography.display, { color: tokens.textPrimary }]}>
-            Get started{"\n"}with{" "}
+            {isLogin ? <>Welcome{"\n"}back to{" "}</> : <>Get started{"\n"}with{" "}</>}
             <Text style={{ color: tokens.primary }}>Chiuba</Text>
           </Text>
           <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 12 }]}>
-            Enter your phone number{"\n"}to continue
+            {isLogin ? <>Enter the phone number you signed up with{"\n"}and we'll send a code to log in on this phone</> : <>Enter your phone number{"\n"}to continue</>}
           </Text>
 
           <View className="mt-8">
@@ -163,11 +162,11 @@ export function GetStartedScreen({
 
           <View className="flex-row justify-center mt-4">
             <Text style={[typography.body, { color: tokens.textSecondary }]}>
-              Already have an account?{" "}
+              {isLogin ? "New to Chiuba? " : "Already have an account? "}
             </Text>
-            <TouchableOpacity onPress={handleAlreadyHaveAccount}>
+            <TouchableOpacity onPress={isLogin ? () => navigation.replace("GetStarted", { mode: "signup" }) : handleAlreadyHaveAccount}>
               <Text style={[typography.cardTitle, { color: tokens.primary }]}>
-                Login
+                {isLogin ? "Get started" : "Login"}
               </Text>
             </TouchableOpacity>
           </View>

@@ -116,6 +116,12 @@ export function WelcomeScreen({
           </Text>
         </TouchableOpacity>
 
+        <TouchableOpacity onPress={() => navigation.navigate("GetStarted", { mode: "login" })} activeOpacity={0.7} style={{ marginTop: 12, paddingVertical: 4 }}>
+          <Text style={{ fontFamily: nunito.medium, fontSize: 13.5, color: BODY_GRAY }}>
+            Already have an account? <Text style={{ fontFamily: nunito.extraBold, color: CTA_GREEN }}>Log in</Text>
+          </Text>
+        </TouchableOpacity>
+
         <Text
           style={{
             fontFamily: nunito.medium,

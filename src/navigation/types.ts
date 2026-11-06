@@ -22,7 +22,8 @@ export type RootStackParamList = {
   Login: { biometricRequest?: number } | undefined;
   LoginHelp: undefined;
   LegalDocument: { doc: LegalDocKey };
-  GetStarted: undefined;
+  /** mode "login": the same phone-and-code front door, worded for an existing customer on this phone. Same backend flow. */
+  GetStarted: { mode?: "signup" | "login" } | undefined;
   VerifyNumber: { phoneNumber: string };
   VerifyIdentity: { phoneNumber: string };
   LivenessCheck: { phoneNumber: string };

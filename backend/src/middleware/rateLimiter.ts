@@ -1,5 +1,6 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { Request } from "express";
+import { normalizeNigerianMobile } from "../lib/phone";
 
 // ── Layer 18 — Rate Limiting (Spec: Layer D — Application Security) ───────────
 //
@@ -151,7 +152,8 @@ export const adminLimiter = rateLimit({
 // happen — the route handler validates phone/email presence first).
 const otpIdentifierKey = (req: Request): string => {
   const body = req.body as { phone?: string; email?: string } | undefined;
-  return body?.phone || body?.email || ipKeyGenerator(req.ip ?? "") || "anonymous";
+  // The same number typed as 0803..., +234803... or 234803... is ONE identity for the limit (otherwise changing the format would dodge it).
+  return normalizeNigerianMobile(body?.phone) || body?.phone || body?.email || ipKeyGenerator(req.ip ?? "") || "anonymous";
 };
 
 export const otpRequestLimiter = rateLimit({

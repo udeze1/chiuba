@@ -14,6 +14,7 @@ import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } fro
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
+import { normalizeNigerianMobile, toE164 } from "../lib/phone";
 import {
   issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
   getBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
@@ -759,9 +760,10 @@ router.post("/refresh", async (req, res) => {
 // also serves as the resend cooldown) on top of the blanket per-IP
 // authLimiter already applied to all of /auth.
 router.post("/request-otp", otpRequestLimiter, async (req, res) => {
-  const { phone } = req.body as { phone?: string };
+  // The app sends +234..., the database convention is 0...: accept either, validate once, work in the canonical local form.
+  const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
 
-  if (!phone || !PHONE_REGEX.test(phone)) {
+  if (!phone) {
     res.status(400).json({ error: "A valid Nigerian phone number is required" });
     return;
   }
@@ -773,7 +775,7 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
       return;
     }
 
-    const result = await otpProvider.sendPhoneOtp(phone);
+    const result = await otpProvider.sendPhoneOtp(toE164(phone));
     if (!result.success) {
       res.status(500).json({ error: "Failed to send verification code" });
       return;
@@ -791,9 +793,10 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
 // Rate limited per-phone (otpVerifyLimiter) — bounds brute-forcing the
 // 6-digit code independent of the IP it's attempted from.
 router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
-  const { phone, otp } = req.body as { phone?: string; otp?: string };
+  const { otp } = req.body as { otp?: string };
+  const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
 
-  if (!phone || !PHONE_REGEX.test(phone)) {
+  if (!phone) {
     res.status(400).json({ error: "A valid Nigerian phone number is required" });
     return;
   }
@@ -889,7 +892,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       return;
     }
 
-    const result = await otpProvider.verifyPhoneOtp(phone, otp);
+    const result = await otpProvider.verifyPhoneOtp(toE164(phone), otp);
     if (!result.success || !result.userId) {
       // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-21.
       // Same fire-and-forget, response-unchanged, resolved-user-only

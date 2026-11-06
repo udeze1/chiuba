@@ -2,6 +2,7 @@ import "./global.css";
 import { useEffect, useState } from "react";
 import { Alert } from "react-native";
 import { StatusBar } from "expo-status-bar";
+import { SafeAreaProvider } from "react-native-safe-area-context";
 import { IS_DEVELOPER_EDITION } from "./src/lib/appEnvironment";
 import { useFonts } from "expo-font";
 import {
@@ -132,15 +133,19 @@ function NavigationRoot() {
 const DevEditionBanner = IS_DEVELOPER_EDITION ? require("./src/components/DevEditionBanner").default : null;
 
 export default function App() {
+  // One SafeAreaProvider for the whole tree. NavigationContainer adds its own only when none exists above it, so anything rendered outside it
+  // (DevEditionBanner, the splash screen) needs this one; screens inside keep getting the same insets.
   return (
-    <AppearanceProvider>
-      <ThemeProvider>
-        <PrivacyProvider>
-          <AuthProvider>
-            <NavigationRoot />
-          </AuthProvider>
-        </PrivacyProvider>
-      </ThemeProvider>
-    </AppearanceProvider>
+    <SafeAreaProvider>
+      <AppearanceProvider>
+        <ThemeProvider>
+          <PrivacyProvider>
+            <AuthProvider>
+              <NavigationRoot />
+            </AuthProvider>
+          </PrivacyProvider>
+        </ThemeProvider>
+      </AppearanceProvider>
+    </SafeAreaProvider>
   );
 }

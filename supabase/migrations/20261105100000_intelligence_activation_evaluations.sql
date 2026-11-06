@@ -1,6 +1,7 @@
 -- Stage 3B Task 6: append-only record of every READINESS EVALUATION of the six obligation-intelligence consumers, including evaluations that led to no transition.
--- PROPOSED, NOT APPLIED to Chiuba-dev (new migration: needs its own approval of this exact file and its rollback). Verified only on the disposable in-process engine (PGlite) by
--- tests/intelligence/stage3b-activation-evaluations.isolated.test.ts. Depends on: public.evidence_block_mutation() (20261030160000) and public.intelligence_activation_log (20261104130000).
+-- APPLIED to Chiuba-dev on 2026-11-06 (founder delegated the decision after an independent review of this exact file: dependencies, privileges, RLS, rollback, no activation). NOT applied to production.
+-- Verified on a disposable in-process engine (PGlite) and on a real local PostgreSQL with truly parallel sessions: tests/intelligence/stage3b-activation-evaluations.isolated.test.ts and
+-- localdb/stage3b-activation-evaluations.localdb.test.ts. NOTE: its version (…100000) sorts before 20261105110000, which was applied earlier the same day: harmless (independent objects), recorded for the history. Depends on: public.evidence_block_mutation() (20261030160000) and public.intelligence_activation_log (20261104130000).
 --
 -- WHY: intelligence_activation_log records only TRANSITIONS (activated / deactivated). Between transitions nothing is stored, so the founder cannot see that the system looked, what it found, and
 -- why it did not act. This table closes that gap without widening the audited transition log, and without touching it.
@@ -41,9 +42,11 @@ CREATE TABLE IF NOT EXISTS public.intelligence_activation_evaluations (
 CREATE INDEX IF NOT EXISTS idx_iae_consumer_time ON public.intelligence_activation_evaluations (consumer, evaluated_at DESC);
 
 ALTER TABLE public.intelligence_activation_evaluations ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.intelligence_activation_evaluations FROM PUBLIC, anon, authenticated;
+-- Exact least privilege. Supabase's default privileges give service_role ALL (UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER ...) on every new table, and a later GRANT does not remove them (found on the
+-- existing activation log, 2026-11-06). The immutability triggers would refuse changes anyway, but the privilege itself should not exist: revoke everything, then grant only what is used.
+REVOKE ALL ON TABLE public.intelligence_activation_evaluations FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON TABLE public.intelligence_activation_evaluations TO service_role;
-REVOKE ALL ON SEQUENCE public.intelligence_activation_evaluations_id_seq FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON SEQUENCE public.intelligence_activation_evaluations_id_seq FROM PUBLIC, anon, authenticated, service_role;
 GRANT USAGE ON SEQUENCE public.intelligence_activation_evaluations_id_seq TO service_role;
 
 DROP TRIGGER IF EXISTS trg_iae_immutable_row ON public.intelligence_activation_evaluations;

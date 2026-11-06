@@ -42,9 +42,10 @@ CREATE INDEX IF NOT EXISTS idx_fidr_user ON public.financial_identity_dual_runs 
 CREATE INDEX IF NOT EXISTS idx_fidr_inputs ON public.financial_identity_dual_runs (user_id, inputs_hash);
 
 ALTER TABLE public.financial_identity_dual_runs ENABLE ROW LEVEL SECURITY;
-REVOKE ALL ON TABLE public.financial_identity_dual_runs FROM PUBLIC, anon, authenticated;
+-- Exact least privilege (corrected 2026-11-06, before any application): Supabase's default privileges give service_role ALL on new tables and a later GRANT does not remove them, so revoke from it as well first.
+REVOKE ALL ON TABLE public.financial_identity_dual_runs FROM PUBLIC, anon, authenticated, service_role;
 GRANT SELECT, INSERT ON TABLE public.financial_identity_dual_runs TO service_role;
-REVOKE ALL ON SEQUENCE public.financial_identity_dual_runs_id_seq FROM PUBLIC, anon, authenticated;
+REVOKE ALL ON SEQUENCE public.financial_identity_dual_runs_id_seq FROM PUBLIC, anon, authenticated, service_role;
 GRANT USAGE ON SEQUENCE public.financial_identity_dual_runs_id_seq TO service_role;
 
 DROP TRIGGER IF EXISTS trg_fidr_immutable_row ON public.financial_identity_dual_runs;

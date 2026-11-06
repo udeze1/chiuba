@@ -7,7 +7,7 @@ import { bootBase, upSql } from "../evidence/harness";
 // Stage 3B Task 6: recording readiness EVALUATIONS (not only transitions). The migration is PROPOSED, NOT APPLIED: it is tested here on a real PostgreSQL engine (PGlite) after the tracked prerequisites
 // (the evidence immutability function and the activation log), and the writer is tested against a scripted database. Nothing here touches Chiuba-dev or enables a switch.
 const ROOT = path.join(__dirname, "..", "..", "..", "supabase");
-const PROPOSED = path.join(ROOT, "proposed", "20261105100000_intelligence_activation_evaluations.sql");
+const PROPOSED = path.join(ROOT, "migrations", "20261105100000_intelligence_activation_evaluations.sql");   // (was proposed; promoted and applied to Chiuba-dev 2026-11-06)
 const DOWN = path.join(ROOT, "proposed", "20261105100000_intelligence_activation_evaluations.down.sql");
 const LOG_MIG = path.join(ROOT, "migrations", "20261104130000_intelligence_activation_log.sql");
 
@@ -122,8 +122,9 @@ describe("the PROPOSED migration on a real PostgreSQL engine (PGlite) - not appl
     expect((await db.query<any>("select to_regclass('public.intelligence_activation_evaluations') r")).rows[0].r).toBeNull();
     expect((await db.query<any>("select to_regclass('public.intelligence_activation_log') r")).rows[0].r).not.toBeNull();
   });
-  it("the file is a PROPOSAL: it lives in supabase/proposed, not supabase/migrations, so nothing applies it by accident", () => {
-    expect(fs.existsSync(PROPOSED)).toBe(true); expect(fs.existsSync(path.join(ROOT, "migrations", "20261105100000_intelligence_activation_evaluations.sql"))).toBe(false);
-    expect(fs.readFileSync(PROPOSED, "utf8")).toMatch(/PROPOSED, NOT APPLIED/);
+  it("the file is a tracked migration with its rollback in supabase/proposed, and its header states exactly where it is applied", () => {
+    expect(fs.existsSync(PROPOSED)).toBe(true); expect(fs.existsSync(DOWN)).toBe(true); expect(fs.existsSync(path.join(ROOT, "proposed", "20261105100000_intelligence_activation_evaluations.sql"))).toBe(false);
+    const sql = fs.readFileSync(PROPOSED, "utf8"); expect(sql).toMatch(/APPLIED to Chiuba-dev on 2026-11-06/); expect(sql).toMatch(/NOT applied to production/);
+    expect(sql).toMatch(/REVOKE ALL ON TABLE public\.intelligence_activation_evaluations FROM PUBLIC, anon, authenticated, service_role;/);   // exact least privilege
   });
 });

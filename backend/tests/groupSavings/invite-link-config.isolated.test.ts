@@ -72,7 +72,7 @@ describe("the production boot gate", () => {
       NODE_ENV: "production", APP_ENV: "production",
       SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "placeholder-not-a-key",
       VFD_MOCK_MODE: "false", SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64,
-      RATE_LIMIT_DEV_BYPASS: undefined, PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), ENABLE_DECISION_SNAPSHOTS: "true",   // the production gate now requires Decision Snapshots on and attested
+      RATE_LIMIT_DEV_BYPASS: undefined, PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), ENABLE_DECISION_SNAPSHOTS: "true", LAUNCH_ACTIVATIONS_APPROVED: "ENABLE_DECISION_SNAPSHOTS",   // the production gate requires Decision Snapshots on, attested, and approved by name (activation approval backstop)
       ...Object.fromEntries(LINK_KEYS.map(k => [k, undefined])),
       ...over,
     };

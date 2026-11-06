@@ -104,6 +104,17 @@ Never add a production ref.
    (requires an Expo login and, for iPhone, an Apple Developer account to register the device).
 5. Browser check of the dashboard journey: `DEV_ADMIN_PASSWORD=... node ops-dashboard/e2e/dev-edition.cjs`.
 
+## Founder access to Chiuba-dev (verified 2026-11-06)
+
+Everything below is the existing supported workflow; nothing was added or bypassed. All commands run from the repo root `C:\Users\DELL\chiuba` in PowerShell or Git Bash.
+
+1. **Backend (Chiuba-dev):** `npm run dev:edition`. Needs `backend/.env` filled with the developer project values (it already exists on this machine; names only: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `SUPABASE_ANON_KEY`, `NODE_ENV=development`, `APP_ENV=development`, `OTP_MOCK_MODE=true`, `VFD_MOCK_MODE=true`, `SMS_MOCK_MODE=true`). The service-role key lives only in the backend, never in the app. Verified: it boots against the developer project, refuses a mismatched environment (`environmentIsolation.ts`), and the unconfigured SMS hook answers 500.
+2. **Confirm it is Chiuba-dev, not production:** `curl http://localhost:3000/health` must show `"env":"development"`, `"edition":"development"`, `"paymentMode":"mock"`, `db.status "ok"`. Production does not exist yet. In the app, the "Developer Edition" banner is visible (variant `development`, app name "CHiUBA Dev").
+3. **App:** in a second terminal `npm run dev:app` (Expo with the Developer Edition variant). Scan the QR code with Expo Go on the iPhone; phone and computer must be on the same Wi-Fi (this machine's LAN address was 192.168.0.130; the app derives `http://<that address>:3000` from Metro automatically). Off the home network only: set `EXPO_PUBLIC_API_BASE_URL` to a reachable backend URL.
+4. **Prerequisites:** Node and the repo's `node_modules` installed, Windows firewall allowing Node on port 3000 and 8081 for the phone, the phone on the same network, free RAM (this machine has 3.9 GB: close other apps).
+5. **Legitimate login, two supported routes:** (a) *Register a real dev account in the app:* enter a Nigerian phone number; in development the mock OTP `000000` is accepted (a development-only convenience that the boot gate refuses in production), then complete onboarding with test BVN/NIN values (mock KYC provider). (b) *Simulated users with email and password:* start the dashboard (`cd ops-dashboard && npx vite --host 127.0.0.1`), create the dev admin with `cd backend && npx ts-node --transpile-only scripts/dev_edition_admin.ts` (it creates or resets `dev-admin@chiuba.dev`, refuses to run outside the developer database, prints a fresh random password), open **Developer Edition**, create a test user (funded with labelled test money) and sign in on the phone with the email/password shown. I did **not** run either of these on your behalf, so no account or privilege was created.
+6. **Not yet done / needs you:** a founder account does not exist until you register one (route a) or create one (route b); no real SMS arrives in development (OTP is the mock code; `SMS_MOCK_MODE=true`); full onboarding on a real phone is the deferred device-testing stage.
+
 ## Reconciliation findings (fixed 2026-10-09, authorized)
 
 Running reconciliation over simulated data exposed three real defects in `reconciliation.ts`, now fixed:

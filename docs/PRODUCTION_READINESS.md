@@ -163,6 +163,8 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 
 **UPDATE 2026-11-06 (Termii, interim sender ID):** the delivery half is built — `POST /hooks/supabase/send-sms` (Supabase Auth "Send SMS" hook, Standard-Webhooks signature verified, fail-closed) sends the code through Termii; Supabase keeps generating/expiring/rate-limiting/verifying it, so no auth control changes. Not yet wired in any hosted project; no real SMS has been sent (no controlled test number supplied; Termii account has no sender ID registered). Details and the post-launch sender-ID migration: `docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md` section 2.x.
 
+**Status 2026-11-06 (later):** Termii account has no sender ID and the Chiuba-dev hook is not configured (no public HTTPS URL, no hook secret, hosted OTP expiry unread); default channel corrected from `generic` to `dnd` per Termii's docs; real delivery untested. Full live onboarding is deferred to device testing. See register sections 2.x and 2.y.
+
 **Needed:** enable a real SMS provider inside Supabase Auth's own settings (Twilio is already scaffolded, or any other Supabase-supported provider) with real credentials and cost approval — without this, `signInWithOtp({ phone })` in production has no real SMS channel to send through.
 
 ---

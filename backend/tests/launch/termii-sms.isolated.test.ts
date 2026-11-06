@@ -70,7 +70,7 @@ describe("Termii provider (fetch stubbed)", () => {
     const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "secret-key", TERMII_SENDER_ID: "TESTSENDER" });
     const r = await m.notificationProviders.sendSMS({ phoneNumber: "08012345678", message: "hello" });
     expect(r).toMatchObject({ success: true, status: "sent", providerReference: "M-9" }); expect(f).toHaveBeenCalledTimes(1);
-    const sent = JSON.parse((f.mock.calls[0] as unknown as [string, { body: string }])[1].body); expect(sent).toMatchObject({ to: "2348012345678", from: "TESTSENDER", sms: "hello", channel: "generic" });
+    const sent = JSON.parse((f.mock.calls[0] as unknown as [string, { body: string }])[1].body); expect(sent).toMatchObject({ to: "2348012345678", from: "TESTSENDER", sms: "hello", channel: "dnd" });
   });
   it("a provider refusal, an HTTP error and a network error are all reported as failures", async () => {
     const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "k", TERMII_SENDER_ID: "S" });

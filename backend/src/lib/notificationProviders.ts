@@ -203,10 +203,10 @@ export const notificationProviders = {
           from: senderId,
           sms: payload.message,
           type: "plain",
-          // "generic" is Termii's recommended channel for transactional SMS
-          // (bypasses Nigerian DND filtering once the Sender ID is approved
-          // for transactional use) — overridable, not hardcoded as a secret.
-          channel: process.env.TERMII_SMS_CHANNEL || "generic",
+          // Termii's official docs (developer.termii.com/messaging-api, checked 2026-11-06): "generic" is for promotional messages and numbers NOT on DND,
+          // does not deliver to DND numbers, and MTN delivers nothing on it 8PM-8AM WAT. OTPs and account notices are transactional and must reach everyone at
+          // any hour, so the default is "dnd" (Termii must activate the DND route on the account). Overridable via TERMII_SMS_CHANNEL.
+          channel: process.env.TERMII_SMS_CHANNEL || "dnd",
         }),
       });
 

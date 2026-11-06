@@ -148,7 +148,8 @@
     "tests/utilities/bills-journey.test.ts",
     "tests/utilities/statements.test.ts",
     "tests/utilities/lagos-date.test.ts",
-    "tests/migration/fresh-baseline.isolated.test.ts"
+    "tests/migration/fresh-baseline.isolated.test.ts",
+    "tests/security/api-role-write-privileges.isolated.test.ts"
   ],
   "live": [
     "tests/groupSavings/leadership-cap.live.test.ts",

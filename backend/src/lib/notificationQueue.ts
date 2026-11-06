@@ -322,7 +322,8 @@ export async function sendViaChannel(
       }
       case "sms": {
         const result = await notificationProviders.sendSMS({ phoneNumber: target, message });
-        return { success: result.success, failedReason: result.failedReason };
+        // providerReference = Termii message_id: proof of provider ACCEPTANCE (not delivery); lets a delivery report be matched later.
+        return { success: result.success, failedReason: result.failedReason, providerReference: result.providerReference };
       }
       case "whatsapp": {
         const result = await notificationProviders.sendWhatsApp({ phoneNumber: target, message });

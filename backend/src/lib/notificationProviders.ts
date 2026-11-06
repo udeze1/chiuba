@@ -58,11 +58,14 @@ export type EmailSendPayload = {
 // Nigerian local format (0XXXXXXXXXX, the shape validated everywhere else in
 // this codebase — see auth.ts's PHONE_REGEX) -> international without a
 // leading '+' (234XXXXXXXXXX), the shape Termii's API documents.
-function toTermiiPhoneFormat(phone: string): string {
+export function toTermiiPhoneFormat(phone: string): string {
   if (phone.startsWith("0") && phone.length === 11) return `234${phone.slice(1)}`;
   if (phone.startsWith("+")) return phone.slice(1);
   return phone;
 }
+
+/** Termii's own account of a message, by the message_id sendSMS returned. "accepted" is ALL a send result proves; only a delivery report proves "delivered". */
+export type SMSDeliveryStatus = "delivered" | "failed" | "pending" | "unknown";
 
 // Matches the `vfd` alias convention used elsewhere in the codebase.
 export const notificationProviders = {
@@ -222,6 +225,21 @@ export const notificationProviders = {
     } catch (err) {
       return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
     }
+  },
+
+  // SMS delivery status — Termii's report (GET /api/sms/inbox?message_id=). Never throws; "unknown" when Termii has no report (or in mock mode), which must NOT be read as delivered.
+  async getSMSDeliveryStatus(messageId: string): Promise<{ status: SMSDeliveryStatus; raw: string | null }> {
+    const apiKey = process.env.TERMII_API_KEY;
+    if (SMS_MOCK_MODE || !apiKey || !messageId) return { status: "unknown", raw: null };
+    try {
+      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const response = await fetch(`${baseUrl}/api/sms/inbox?api_key=${encodeURIComponent(apiKey)}&message_id=${encodeURIComponent(messageId)}`);
+      const data = await response.json().catch(() => null) as unknown;
+      const row = (Array.isArray(data) ? data[0] : (data as { data?: unknown[] } | null)?.data?.[0]) as { status?: string } | undefined;
+      const raw = row?.status ?? null; if (!raw) return { status: "unknown", raw: null };
+      const v = raw.toLowerCase();
+      return { status: /deliver/.test(v) && !/undeliver|not/.test(v) ? "delivered" : /fail|reject|undeliver|expired|dnd/.test(v) ? "failed" : /pend|sent|queue|process/.test(v) ? "pending" : "unknown", raw };
+    } catch { return { status: "unknown", raw: null }; }
   },
 
   // WhatsApp — no provider decision made yet (Step 2 of the notification

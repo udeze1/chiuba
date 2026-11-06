@@ -50,6 +50,7 @@ import supportRoutes from "./routes/support";
 import notificationRoutes, { pushTokenReleaseRouter } from "./routes/notifications";
 import referralRoutes from "./routes/referrals";
 import webhookRoutes from "./routes/webhooks";
+import supabaseHookRoutes from "./routes/supabaseHooks";
 import { paymentProvider } from "./lib/payments";
 import { processPendingEvents, getPendingEventCount } from "./lib/eventProcessor";
 import {
@@ -1446,6 +1447,8 @@ app.use("/referrals", referralRoutes);
 // Provider webhooks — authenticated by request signature (see webhooks.ts),
 // never by user JWT. The caller is the payment provider, not a CHiUBA user.
 app.use("/webhooks", webhookRoutes);
+// Supabase Auth "Send SMS" hook (OTP delivery through Termii) — authenticated by Standard Webhooks signature, never by user JWT.
+app.use("/hooks", supabaseHookRoutes);
 
 // ── Layer 19: Global error handler (must be last middleware registered) ────────
 app.use(globalErrorHandler);

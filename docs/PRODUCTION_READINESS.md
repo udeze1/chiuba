@@ -161,6 +161,8 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 
 **What's actually missing:** Supabase's own SMS provider is present in config but disabled — `supabase/config.toml` shows Twilio scaffolded with `enabled = false`. This is a Supabase-dashboard-level setting, not a repo code change.
 
+**UPDATE 2026-11-06 (Termii, interim sender ID):** the delivery half is built — `POST /hooks/supabase/send-sms` (Supabase Auth "Send SMS" hook, Standard-Webhooks signature verified, fail-closed) sends the code through Termii; Supabase keeps generating/expiring/rate-limiting/verifying it, so no auth control changes. Not yet wired in any hosted project; no real SMS has been sent (no controlled test number supplied; Termii account has no sender ID registered). Details and the post-launch sender-ID migration: `docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md` section 2.x.
+
 **Needed:** enable a real SMS provider inside Supabase Auth's own settings (Twilio is already scaffolded, or any other Supabase-supported provider) with real credentials and cost approval — without this, `signInWithOtp({ phone })` in production has no real SMS channel to send through.
 
 ---

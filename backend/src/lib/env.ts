@@ -48,6 +48,21 @@ const REQUIRED_IN_PRODUCTION: string[] = [
   "SUPPORT_CONTENT_ENCRYPTION_KEY",   // support ticket text is encrypted at rest; sealSupportText() refuses to store plaintext in production
 ];
 
+/**
+ * Real SMS (SMS_MOCK_MODE=false) is also how OTP codes reach customers (Supabase "Send SMS" hook -> Termii), so it needs the whole chain, not only the Termii key:
+ * the sender ID, the hook's signing secret, and the OTP expiry the SMS text states (it must equal the Supabase setting). Pure, so it can be tested.
+ */
+export function missingForRealSms(env: NodeJS.ProcessEnv): string[] {
+  if (env.SMS_MOCK_MODE !== "false") return [];
+  const out: string[] = [];
+  if (!env.TERMII_API_KEY) out.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");
+  if (!env.TERMII_SENDER_ID) out.push("TERMII_SENDER_ID (required because SMS_MOCK_MODE=false; request and get it approved in Termii first)");
+  if (!env.SUPABASE_SEND_SMS_HOOK_SECRET) out.push("SUPABASE_SEND_SMS_HOOK_SECRET (required because SMS_MOCK_MODE=false: OTP codes are delivered through the Send SMS hook)");
+  const exp = Number(env.SMS_OTP_EXPIRY_MINUTES);
+  if (!Number.isFinite(exp) || exp <= 0) out.push("SMS_OTP_EXPIRY_MINUTES (required because SMS_MOCK_MODE=false: must equal the Supabase OTP expiry, in minutes)");
+  return out;
+}
+
 export function validateEnv(): void {
   const missing: string[] = [];
 
@@ -112,10 +127,7 @@ export function validateEnv(): void {
   // still "true" indefinitely. So: only demand real credentials for a
   // channel the moment someone actually flips that channel's own
   // *_MOCK_MODE to "false" — never just because NODE_ENV=production.
-  if (process.env.SMS_MOCK_MODE === "false") {
-    if (!process.env.TERMII_API_KEY)   missing.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");
-    if (!process.env.TERMII_SENDER_ID) missing.push("TERMII_SENDER_ID (required because SMS_MOCK_MODE=false)");
-  }
+  missing.push(...missingForRealSms(process.env));
   if (process.env.EMAIL_MOCK_MODE === "false") {
     if (!process.env.TERMII_API_KEY)                  missing.push("TERMII_API_KEY (required because EMAIL_MOCK_MODE=false)");
     if (!process.env.TERMII_EMAIL_CONFIGURATION_ID)    missing.push("TERMII_EMAIL_CONFIGURATION_ID (required because EMAIL_MOCK_MODE=false)");

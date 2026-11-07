@@ -9,7 +9,7 @@ import type { AddressInfo } from "net";
 process.env.OTP_MOCK_MODE = "true"; process.env.APP_ENV = "development"; process.env.NODE_ENV = "test";
 
 const st = vi.hoisted(() => ({
-  passwords: new Map<string, string>(), pinSet: true, deviceRefusal: false, updates: [] as string[],
+  passwords: new Map<string, string>(), dbUpdates: [] as { table: string; v: unknown }[], authPhoneUpdates: [] as string[], pinSet: true, deviceRefusal: false, updates: [] as string[],
   users: new Map<string, { id: string; email: string }>(),
 }));
 vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: { headers: Record<string, string>; userId?: string }, _res: unknown, next: () => void) => { req.userId = req.headers["x-user"] ?? "u1"; next(); } }));
@@ -17,7 +17,8 @@ vi.mock("../../src/lib/supabase", () => {
   const builder = (table: string) => {
     let filter: { col?: string; val?: unknown } = {};
     const b: Record<string, unknown> = {};
-    for (const m of ["select", "insert", "update", "upsert", "delete", "neq", "gt", "gte", "lt", "lte", "is", "or", "order", "limit", "range", "ilike", "match", "not", "contains"]) b[m] = () => b;
+    b.update = (v: unknown) => { st.dbUpdates.push({ table, v }); return b; };
+    for (const m of ["select", "insert", "upsert", "delete", "neq", "gt", "gte", "lt", "lte", "is", "or", "order", "limit", "range", "ilike", "match", "not", "contains"]) b[m] = () => b;
     b.eq = (c: string, v: unknown) => { filter = { col: c, val: v }; return b; };
     b.in = (_c: string, vals: unknown[]) => { filter = { col: "phone_number", val: vals }; return b; };
     const result = () => {
@@ -37,7 +38,7 @@ vi.mock("../../src/lib/supabase", () => {
     from: (t: string) => builder(t), rpc: async () => ({ data: null, error: null }),
     auth: { admin: {
       getUserById: async (id: string) => ({ data: { user: { id, email: "a@chiuba.local" } }, error: null }),
-      updateUserById: async (_id: string, a: { password?: string }) => { if (a.password) { st.passwords.set("a@chiuba.local", a.password); st.updates.push(a.password); } return { error: null }; },
+      updateUserById: async (_id: string, a: { password?: string; phone?: string }) => { if (a.phone) st.authPhoneUpdates.push(a.phone); if (a.password) { st.passwords.set("a@chiuba.local", a.password); st.updates.push(a.password); } return { error: null }; },
       signOut: async () => ({}), createUser: async () => ({ data: { user: { id: "u1" } }, error: null }), listUsers: async () => ({ data: { users: [] }, error: null }) } },
   };
   return { supabase, createAuthClient: () => client };
@@ -54,7 +55,7 @@ import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
 let server: Server; let base = "";
 beforeAll(async () => { const app = express(); app.use(express.json()); app.use("/auth", authRouter); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
 afterAll(() => new Promise<void>(r => server.close(() => r())));
-beforeEach(() => { __resetAttemptGuardMemory(); st.passwords.clear(); st.passwords.set("a@chiuba.local", "chiuba-2348031230001-1234"); st.pinSet = true; st.deviceRefusal = false; st.updates = []; st.users.clear(); st.users.set("u1", { id: "u1", email: "a@chiuba.local" }); });
+beforeEach(() => { __resetAttemptGuardMemory(); st.passwords.clear(); st.passwords.set("a@chiuba.local", "chiuba-2348031230001-1234"); st.pinSet = true; st.deviceRefusal = false; st.updates = []; st.dbUpdates = []; st.authPhoneUpdates = []; st.users.clear(); st.users.set("u1", { id: "u1", email: "a@chiuba.local" }); });
 const post = async (path: string, body: unknown, ip = "1.1.1.1") => { const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json", "x-forwarded-for": ip }, body: JSON.stringify(body) }); return { status: r.status, retry: r.headers.get("retry-after"), body: await r.json().catch(() => ({})) as Record<string, unknown> }; };
 const login = (pw: string, phone = "+2348031230001") => post("/auth/login", { phone, password: pw });
 const RIGHT = "chiuba-2348031230001-1234";
@@ -126,5 +127,20 @@ describe("F5: setting and changing the PIN", () => {
     for (let i = 0; i < 5; i++) await post("/auth/change-pin", { newPassword: "n", currentPassword: "w" + i });
     expect((await post("/auth/change-pin", { newPassword: "chiuba-2348031230001-7777", currentPassword: RIGHT })).status).toBe(429);
     expect((await post("/auth/set-pin", { password: RIGHT })).status).toBe(429);
+  });
+});
+
+describe("phone change (journey 12)", () => {
+  it("a free number in any spelling is stored canonically in our tables and as bare digits in Supabase", async () => {
+    const r = await post("/auth/change-phone", { newPhone: "08031230002", newPassword: "chiuba-2348031230002-1234" });
+    expect(r.status).toBe(200); expect(r.body.phone).toBe("+2348031230002");
+    expect(st.authPhoneUpdates).toEqual(["2348031230002"]);
+    expect(st.dbUpdates.filter(u => u.table === "users" || u.table === "profiles").every(u => (u.v as { phone_number: string }).phone_number === "+2348031230002")).toBe(true);
+  });
+  it("a number already used by another customer, in ANY stored spelling, is refused (no silent duplicate)", async () => {
+    const r = await post("/auth/change-phone", { newPhone: "+2348031230001", newPassword: "x" }); expect(r.status).toBe(409); expect(st.authPhoneUpdates).toEqual([]);
+  });
+  it("a number that is not a Nigerian mobile is refused", async () => {
+    expect((await post("/auth/change-phone", { newPhone: "+14155550123", newPassword: "x" })).status).toBe(400);
   });
 });

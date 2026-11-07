@@ -154,6 +154,7 @@
     "tests/security/first-debit-guard.isolated.test.ts",
     "tests/launch/trigger-register.isolated.test.ts",
     "tests/launch/termii-sms.isolated.test.ts",
+    "tests/launch/real-sms-env.isolated.test.ts",
     "tests/auth/phone-normalization.isolated.test.ts",
     "tests/auth/onboarding-routes.isolated.test.ts",
     "tests/auth/rate-limits.isolated.test.ts",

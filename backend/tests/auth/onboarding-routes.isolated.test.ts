@@ -132,6 +132,16 @@ describe("F1: the device proof the app signs verifies against what the route rec
   });
 });
 
+describe("journey: incorrect code", () => {
+  it("a wrong code is refused with the generic message and issues no session", async () => {
+    const a = forms(tail()); const r = await post("/auth/verify-otp", { phone: a.plus, otp: "123456" });
+    expect(r.status).toBe(400); expect(r.body.error).toBe("Invalid or expired code"); expect(r.body.token).toBeUndefined();
+  });
+  it("a malformed code is refused before any check", async () => {
+    const a = forms(tail()); for (const otp of ["12345", "abcdef", "1234567", ""]) expect((await post("/auth/verify-otp", { phone: a.plus, otp })).status, otp).toBe(400);
+  });
+});
+
 describe("F3: login resolves every spelling to one customer, and never guesses", () => {
   it("looks the number up under its canonical, bare and local shapes", async () => {
     db.loginMatches = [{ email: "a@chiuba.local" }]; const a = forms(tail());

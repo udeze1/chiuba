@@ -46,7 +46,8 @@ async function call(method: string, p: string, body: unknown, headers: Record<st
 // What VerifyNumberScreen does: the OTP step carries this phone's signed proof, pinned to the phone number.
 async function otpSignIn(phone: string, key: string | null, otp: string = MOCK_OTP_CODE) {
   const { challenge } = issueDeviceChallenge();
-  const device = key ? signDeviceProof(key, challenge, `otp:${phone}`, { deviceType: "android", osVersion: "14" }) : undefined;
+  const canonical = `+234${phone.replace(/^0/, "")}`;   // the app signs the canonical E.164 spelling (contract: lib/phone.ts)
+  const device = key ? signDeviceProof(key, challenge, `otp:${canonical}`, { deviceType: "android", osVersion: "14" }) : undefined;
   return call("POST", "/auth/verify-otp", { phone, otp, ...(device ? { device } : {}) });
 }
 

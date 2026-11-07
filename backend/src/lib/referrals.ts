@@ -1,3 +1,4 @@
+import { normalizeNigerianMobile, legacyPhoneForms } from "./phone";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
@@ -29,6 +30,11 @@ export async function sendReferralInvitation(referrerUserId: string, phone: stri
     .eq("user_id", referrerUserId)
     .maybeSingle();
   if (!referrer?.referral_code) return { success: false, error: "Referral code not found for this account" };
+
+  // The invited number is stored in the canonical form so it can be matched when that person signs up, however it was typed.
+  const canonicalPhone = normalizeNigerianMobile(phone);
+  if (!canonicalPhone) return { success: false, error: "Enter a valid Nigerian mobile number" };
+  phone = canonicalPhone;
 
   const inviterName = referrer.full_name?.split(" ")[0] ?? "A friend";
   const message = `${inviterName} invited you to Chiuba. Use code ${referrer.referral_code} when you sign up.`;
@@ -73,7 +79,7 @@ export async function linkReferralOnSignup(newUserId: string, newUserPhone: stri
     .from("referrals")
     .select("id")
     .eq("referrer_user_id", referrer.user_id)
-    .eq("referred_phone", newUserPhone)
+    .in("referred_phone", legacyPhoneForms(newUserPhone))      // invitations stored before the canonical form may be 0801.../234801...
     .eq("status", "invited")
     .maybeSingle();
 

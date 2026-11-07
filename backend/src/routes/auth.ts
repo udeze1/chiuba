@@ -14,35 +14,19 @@ import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } fro
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
-import { normalizeNigerianMobile, toE164 } from "../lib/phone";
+import { normalizeNigerianMobile, toBareInternational, legacyPhoneForms } from "../lib/phone";
 import {
   issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
   getBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
 } from "../lib/deviceBinding";
 
-const PHONE_REGEX = /^0[7-9]\d{9}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OTP_CODE_REGEX = /^\d{6}$/;
 
 const router = Router();
 
-// Onboarding Remediation Phase 1 — the schema's own convention
-// (profiles.phone_number, PHONE_REGEX above) is local format (0801234567);
-// Supabase Auth's `phone` field wants E.164 digits with no leading '+'
-// (2348012345678), since that's what it would actually dial for a real SMS
-// OTP. These are the single place that conversion happens, so every call
-// site (mock OTP identity resolution, phone-derivation in /verify-identity)
-// agrees on the same mapping. Deliberately NOT used by /auth/request-otp —
-// that route's own phone-format handling is a separate, already-flagged,
-// not-yet-fixed issue (the frontend currently sends "+234..." against a
-// local-format regex) — out of scope for this pass.
-function toE164NoPlus(localOrE164Phone: string): string {
-  const digits = localOrE164Phone.replace(/\D/g, "");
-  return digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`;
-}
-function toLocalFormat(e164NoPlusPhone: string): string {
-  return `0${e164NoPlusPhone.replace(/\D/g, "").replace(/^234/, "")}`;
-}
+// Phone numbers: ONE canonical form everywhere in Chiuba's own tables, E.164 with the plus (+2348012345678); see lib/phone.ts. Supabase Auth keeps its own
+// copy as digits without the plus (2348012345678), produced by toBareInternational(). Local input (0801...) is accepted by the routes and converted on the way in.
 
 // In mock/dev mode: auto-confirm phone/email so login works without real SMS
 // OTP or an email verification link. In production: require both.
@@ -139,117 +123,11 @@ async function provisionChiubaAccount(input: {
   return { success: true, userId, accountNumber, referralCode };
 }
 
-// Used only by /auth/register below — the old, unverified path, confirmed
-// (again, this pass) to still not be wired into any onboarding screen.
-// Creates a fresh auth user first, then provisions the CHiUBA account under
-// it, deleting the auth user on any failure — preserved byte-for-byte in
-// behavior from the original createUserAccount(), since this route's users
-// are ephemeral/fresh each call, unlike /verify-identity's new OTP-first
-// flow where the auth identity must survive a failure to stay resumable.
-async function createUserAccount(input: {
-  phone: string;
-  email?: string | null;
-  password: string;
-  fullName?: string | null;
-  verifiedIdentity?: { type: "BVN" | "NIN"; providerReference: string } | null;
-}): Promise<CreateAccountResult> {
-  const { phone, email, password, fullName, verifiedIdentity } = input;
 
-  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
-    phone,
-    email: email ?? undefined,
-    password,
-    phone_confirm: isMockOtpEnabled(),
-    email_confirm: isMockOtpEnabled() && !!email,
-  });
-
-  if (authError || !authData.user) {
-    return { success: false, statusCode: 400, error: authError?.message ?? "Failed to create auth user" };
-  }
-
-  const result = await provisionChiubaAccount({ userId: authData.user.id, phone, email, fullName, verifiedIdentity });
-  if (!result.success) {
-    await supabase.auth.admin.deleteUser(authData.user.id);
-  }
-  return result;
-}
-
-// POST /auth/register
-// Creates auth user + all application records atomically, returns session token
-router.post("/register", async (req, res) => {
-  const { phone, email, password, fullName, consents, referredByCode } = req.body;
-
-  if (!phone || !password) {
-    res.status(400).json({ error: "Phone and password are required" });
-    return;
-  }
-
-  try {
-    const result = await createUserAccount({ phone, email, password, fullName });
-    if (!result.success) {
-      res.status(result.statusCode).json({ error: result.error });
-      return;
-    }
-    const { userId, accountNumber, referralCode } = result;
-
-    // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
-    // fails registration; an invalid/unknown code is silently ignored.
-    linkReferralOnSignup(userId, phone, referredByCode).catch(err =>
-      console.error("[REFERRALS] linkReferralOnSignup failed:", (err as Error).message)
-    );
-
-    // Sign in immediately to return a session token
-    // Phone+password may require explicit Supabase config, so we use email+password (reliable in all configs)
-    // If no email provided in dev mode, token is null — user must call /auth/login separately
-    let token: string | null = null;
-    if (isMockOtpEnabled() && email) {
-      const { data: signInData } = await createAuthClient().auth.signInWithPassword({
-        email,
-        password,
-      });
-      token = signInData?.session?.access_token ?? null;
-    }
-
-    // Record consents — fire-and-forget (never block registration on consent write)
-    recordConsents({
-      userId,
-      policyVersion:           consents?.policyVersion ?? "1.0.0",
-      ipAddress:               req.ip ?? undefined,
-      deviceId:                consents?.deviceId ?? undefined,
-      marketingCommunications: consents?.marketingCommunications ?? false,
-    }).catch(err => console.error("[COMPLIANCE] Consent recording failed:", (err as Error).message));
-
-    // Emit audit event — only after confirmed full success
-    await emitEvent({
-      eventType: "account_created",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { userId, accountNumber, phone, referralCode },
-      initiatedBy: userId,
-      source: "onboarding",
-    });
-
-    await writeAuditLog({
-      action:     "user_registered",
-      userId,
-      entityId:   userId,
-      entityType: "user",
-      metadata:   { phone, accountNumber, ip: req.ip ?? null },
-    });
-
-    res.status(201).json({
-      success: true,
-      userId,
-      accountNumber,
-      referralCode,
-      token,
-      message: "Account created successfully",
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Registration failed";
-    res.status(500).json({ error: message });
-  }
-});
+// POST /auth/register — RETIRED (Onboarding Stage, F2). It created a customer record (profiles, users, wallet account) for any phone number WITHOUT proof the caller
+// held it: a squatting / pre-hijack risk and a second way to create the same person under a different phone format. The app never called it and no script, test, dashboard
+// or website does. The only routes that create a customer are now the OTP-first ones: /auth/request-otp -> /auth/verify-otp -> /auth/verify-identity.
+// It is removed outright (not stubbed), so it answers like any unknown path; tests/auth/onboarding-routes.isolated.test.ts pins that.
 
 // POST /auth/verify-identity
 // Verifies BVN/NIN through the KYC provider abstraction (backend/src/lib/kyc) and,
@@ -303,8 +181,12 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       res.status(401).json({ error: "Could not resolve your authenticated phone number. Please verify your number again." });
       return;
     }
-    const phoneNumber = toLocalFormat(authUserData.user.phone);
-    const email = authUserData.user.email ?? `${authUserData.user.phone}@chiuba.local`;
+    const phoneNumber = normalizeNigerianMobile(`+${authUserData.user.phone.replace(/^\+/, "")}`);
+    if (!phoneNumber) {
+      res.status(422).json({ error: "The phone number on this sign-in is not a valid Nigerian mobile number. Please verify your number again." });
+      return;
+    }
+    const email = authUserData.user.email ?? `${toBareInternational(phoneNumber)}@chiuba.local`;
 
     const provider = getKYCProvider();
     const result = type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value);
@@ -590,23 +472,32 @@ router.post("/login", async (req, res) => {
     return;
   }
 
+  // Any accepted spelling of a number is the same customer. A phone that is not a valid Nigerian mobile cannot match anyone.
+  const loginPhone = phone ? normalizeNigerianMobile(phone) : null;
+  if (phone && !email && !loginPhone) {
+    res.status(401).json({ error: "No account found with this phone number" });
+    return;
+  }
+
   try {
     let loginEmail = email;
 
-    // If phone login: resolve to email via our users table
-    if (!loginEmail && phone) {
-      const { data: userData, error: lookupError } = await supabase
+    // If phone login: resolve to email via our users table. Rows written before the canonical form was enforced may still be stored as 0801.../234801...,
+    // so look up every shape of this ONE number; if that ever yields more than one customer the login is refused, never guessed.
+    if (!loginEmail && loginPhone) {
+      const { data: matches, error: lookupError } = await supabase
         .from("users")
         .select("email")
-        .eq("phone_number", phone)
-        .single();
+        .in("phone_number", legacyPhoneForms(loginPhone))
+        .limit(2);
 
-      if (lookupError || !userData?.email) {
+      if (lookupError || !matches || matches.length !== 1 || !matches[0].email) {
+        if (matches && matches.length > 1) console.error("[AUTH] ambiguous phone identity at login: more than one record for one number; refused for manual review");
         res.status(401).json({ error: "No account found with this phone number" });
         return;
       }
 
-      loginEmail = userData.email;
+      loginEmail = matches[0].email;
     }
 
     const { data, error } = await createAuthClient().auth.signInWithPassword({
@@ -666,7 +557,7 @@ router.post("/login", async (req, res) => {
       const loginBinding = await bindDeviceOnSessionIssue({
         userId: data.user.id,
         rawProof: loginProofRaw,
-        context: `login:${phone ?? email}`,
+        context: `login:${loginPhone ?? email}`,
         allowReplacement: false,
         accessToken: data.session.access_token,
         ip: req.ip ?? null,
@@ -760,7 +651,7 @@ router.post("/refresh", async (req, res) => {
 // also serves as the resend cooldown) on top of the blanket per-IP
 // authLimiter already applied to all of /auth.
 router.post("/request-otp", otpRequestLimiter, async (req, res) => {
-  // The app sends +234..., the database convention is 0...: accept either, validate once, work in the canonical local form.
+  // Accept 0801..., +234801... or 234801..., validate once, and work in the canonical form (+234801...) from here on.
   const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
 
   if (!phone) {
@@ -775,7 +666,7 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
       return;
     }
 
-    const result = await otpProvider.sendPhoneOtp(toE164(phone));
+    const result = await otpProvider.sendPhoneOtp(phone);
     if (!result.success) {
       res.status(500).json({ error: "Failed to send verification code" });
       return;
@@ -818,7 +709,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       // "mark phone as verified" write this replaced is likewise deferred —
       // that table's row doesn't exist yet either pre-BVN/NIN, and
       // create_user_onboarding will insert it fresh at that step.
-      const e164Phone = toE164NoPlus(phone);
+      const e164Phone = toBareInternational(phone);
       const syntheticEmail = `${e164Phone}@chiuba.local`;
       const placeholderPassword = crypto.randomBytes(24).toString("hex");
       let userId: string;
@@ -892,7 +783,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       return;
     }
 
-    const result = await otpProvider.verifyPhoneOtp(toE164(phone), otp);
+    const result = await otpProvider.verifyPhoneOtp(phone, otp);
     if (!result.success || !result.userId) {
       // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-21.
       // Same fire-and-forget, response-unchanged, resolved-user-only
@@ -1534,8 +1425,9 @@ router.post("/change-email", authMiddleware, async (req, res) => {
 // leaves the device, same rule as everywhere else this derivation is used)
 // and sends both together so they change atomically.
 router.post("/change-phone", authMiddleware, async (req, res) => {
-  const { newPhone, newPassword } = req.body as { newPhone?: string; newPassword?: string };
-  if (!newPhone || !/^0[7-9]\d{9}$/.test(newPhone)) {
+  const { newPassword } = req.body as { newPassword?: string };
+  const newPhone = normalizeNigerianMobile((req.body as { newPhone?: unknown }).newPhone);
+  if (!newPhone) {
     res.status(400).json({ error: "A valid Nigerian phone number is required" });
     return;
   }
@@ -1546,14 +1438,14 @@ router.post("/change-phone", authMiddleware, async (req, res) => {
 
   try {
     const { data: existing } = await supabase
-      .from("users").select("id").eq("phone_number", newPhone).neq("id", req.userId).maybeSingle();
+      .from("users").select("id").in("phone_number", legacyPhoneForms(newPhone)).neq("id", req.userId).limit(1).maybeSingle();
     if (existing) {
       res.status(409).json({ error: "This phone number is already in use" });
       return;
     }
 
     const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
-      phone: newPhone,
+      phone: toBareInternational(newPhone),
       phone_confirm: true,
       password: newPassword,
     });

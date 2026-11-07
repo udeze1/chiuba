@@ -16,7 +16,7 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-import { saveSession } from "../../lib/session";
+import { saveSession, canonicalPhone } from "../../lib/session";
 import { buildDeviceProof } from "../../lib/deviceKey";
 
 const OTP_LENGTH = 6;
@@ -82,10 +82,11 @@ export function VerifyNumberScreen({
       // CBN device binding: the code just entered is the new-device
       // verification, so this request also carries this phone's device proof
       // (signed over a server challenge, pinned to this phone number).
-      const device = await buildDeviceProof(`otp:${phoneNumber}`);
+      const canonical = canonicalPhone(phoneNumber);
+      const device = await buildDeviceProof(`otp:${canonical}`);
       const data = await apiRequest<{ userId: string; token: string; refreshToken: string; newDeviceRestrictedUntil?: string }>(
         "/auth/verify-otp",
-        { method: "POST", auth: false, body: { phone: phoneNumber, otp: otp.join(""), device } },
+        { method: "POST", auth: false, body: { phone: canonical, otp: otp.join(""), device } },
       );
       await saveSession({
         accessToken: data.token,

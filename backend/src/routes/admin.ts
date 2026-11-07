@@ -1,3 +1,4 @@
+import { normalizeNigerianMobile } from "../lib/phone";
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
@@ -1625,9 +1626,10 @@ router.post("/groups/migrate/checkpoint/:checkpointId/members", async (req, res)
     res.status(403).json({ error: "Missing permission: migrate_group" });
     return;
   }
-  const { phone, displayName, assignedPayoutPosition, claimedContributionsMade, claimedContributionsMissed, claimedPayoutReceived, claimedPayoutCycle, claimedPayoutAmount } = req.body;
+  const { displayName, assignedPayoutPosition, claimedContributionsMade, claimedContributionsMissed, claimedPayoutReceived, claimedPayoutCycle, claimedPayoutAmount } = req.body;
+  const phone = normalizeNigerianMobile(req.body.phone);       // one canonical form, so (checkpoint, phone) uniqueness cannot be dodged by spelling
   if (!phone || !assignedPayoutPosition) {
-    res.status(400).json({ error: "phone and assignedPayoutPosition are required" });
+    res.status(400).json({ error: "a valid Nigerian mobile phone and assignedPayoutPosition are required" });
     return;
   }
   const result = await addMemberClaim({

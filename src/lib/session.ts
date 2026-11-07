@@ -208,8 +208,18 @@ export async function setBiometricLoginEnabled(enabled: boolean): Promise<void> 
 // PIN always re-derives the same password for login — a dev/mock-mode shim
 // until real phone+OTP passwordless auth is turned on (NODE_ENV=production
 // switches backend/src/routes/auth.ts's verify-otp to that path already).
+/** The canonical E.164 spelling (+2348012345678) of whatever Nigerian spelling a screen holds. The server signs/verifies device proofs over THIS string (contract: lib/phone.ts on the backend). */
+export function canonicalPhone(phone: string): string {
+  const digits = phone.replace(/D/g, "");
+  return `+${digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`}`;
+}
+
 export function derivePassword(phone: string, pin: string): string {
-  return `chiuba-${phone.replace(/\D/g, "")}-${pin}`;
+  // Always derive from the international digits (234801...), whichever spelling the screen holds (+234..., 234..., 0801...): the same customer must always
+  // get the same password. Accounts created through the app already used these digits, so nothing about them changes.
+  const digits = phone.replace(/\D/g, "");
+  const international = digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`;
+  return `chiuba-${international}-${pin}`;
 }
 
 // Supabase requires an email for reliable password-based sign-in in mock

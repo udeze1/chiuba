@@ -650,7 +650,7 @@ router.post("/refresh", async (req, res) => {
 // later doesn't touch this handler. Rate limited per-phone (otpRequestLimiter,
 // also serves as the resend cooldown) on top of the blanket per-IP
 // authLimiter already applied to all of /auth.
-router.post("/request-otp", otpRequestLimiter, async (req, res) => {
+router.post("/request-otp", ...otpRequestLimiter, async (req, res) => {
   // Accept 0801..., +234801... or 234801..., validate once, and work in the canonical form (+234801...) from here on.
   const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
 
@@ -683,7 +683,7 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
 // Verifies a phone code and returns a session token (mock: accepts "000000").
 // Rate limited per-phone (otpVerifyLimiter) — bounds brute-forcing the
 // 6-digit code independent of the IP it's attempted from.
-router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
+router.post("/verify-otp", ...otpVerifyLimiter, async (req, res) => {
   const { otp } = req.body as { otp?: string };
   const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
 
@@ -862,7 +862,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
 // identifier. shouldCreateUser is forced off inside otpProvider — this is a
 // verification step for an existing flow (e.g. confirming a new email before
 // /auth/change-email commits it), never an implicit signup path.
-router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
+router.post("/request-email-otp", ...otpRequestLimiter, async (req, res) => {
   const { email } = req.body as { email?: string };
 
   if (!email || !EMAIL_REGEX.test(email)) {
@@ -896,7 +896,7 @@ router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
 // phone, not email). The caller decides what a verified email is used for;
 // nothing currently calls this from change-email — see the summary for why
 // that's a flagged gap, not a silent fix made here.
-router.post("/verify-email-otp", otpVerifyLimiter, async (req, res) => {
+router.post("/verify-email-otp", ...otpVerifyLimiter, async (req, res) => {
   const { email, otp } = req.body as { email?: string; otp?: string };
 
   if (!email || !EMAIL_REGEX.test(email)) {

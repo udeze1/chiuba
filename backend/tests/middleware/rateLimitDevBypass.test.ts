@@ -24,7 +24,7 @@ import { otpRequestLimiter } from "../../src/middleware/rateLimiter";
 function buildApp() {
   const app = express();
   app.use(express.json());
-  app.post("/test-otp-request", otpRequestLimiter, (req, res) => {
+  app.post("/test-otp-request", ...otpRequestLimiter, (req, res) => {
     res.status(200).json({ success: true, message: "OTP sent (mock mode)" });
   });
   return app;
@@ -79,8 +79,6 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
     }
     const fourth = await requestOtp(phone);
     expect(fourth.status).toBe(429);
-
-    otpRequestLimiter.resetKey(phone);
   });
 
   it("bypasses the limit in development when RATE_LIMIT_DEV_BYPASS is exactly \"true\"", async () => {
@@ -93,8 +91,6 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
       const { status } = await requestOtp(phone);
       expect(status, `attempt ${attempt} should bypass the limit`).toBe(200);
     }
-
-    otpRequestLimiter.resetKey(phone);
   });
 
   it("does NOT bypass when NODE_ENV=production, even with RATE_LIMIT_DEV_BYPASS=\"true\" — the one test that actually matters", async () => {
@@ -108,8 +104,6 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
     }
     const fourth = await requestOtp(phone);
     expect(fourth.status, "the 4th request must still be blocked — production is never bypassable").toBe(429);
-
-    otpRequestLimiter.resetKey(phone);
   });
 
   it("treats any value other than the exact string \"true\" as bypass-inactive", async () => {
@@ -123,7 +117,5 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
     }
     const fourth = await requestOtp(phone);
     expect(fourth.status).toBe(429);
-
-    otpRequestLimiter.resetKey(phone);
   });
 });

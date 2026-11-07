@@ -52,7 +52,7 @@ const REQUIRED_IN_PRODUCTION: string[] = [
  * Real SMS (SMS_MOCK_MODE=false) is also how OTP codes reach customers (Supabase "Send SMS" hook -> Termii), so it needs the whole chain, not only the Termii key:
  * the sender ID, the hook's signing secret, and the OTP expiry the SMS text states (it must equal the Supabase setting). Pure, so it can be tested.
  */
-export function missingForRealSms(env: NodeJS.ProcessEnv): string[] {
+export function missingForRealSms(env: Record<string, string | undefined>): string[] {
   if (env.SMS_MOCK_MODE !== "false") return [];
   const out: string[] = [];
   if (!env.TERMII_API_KEY) out.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");

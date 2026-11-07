@@ -34,13 +34,13 @@ export class PostgresRateLimitStore implements Store {
   }
 
   async decrement(key: string): Promise<void> {
-    this.fallback.decrement(key);
+    await this.fallback.decrement(key);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (supabase as any).rpc("rate_limit_release", { p_bucket: this.bucket(key) }).then(() => undefined, () => undefined);
   }
 
   async resetKey(key: string): Promise<void> {
-    this.fallback.resetKey(key);
+    await this.fallback.resetKey(key);
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     await (supabase as any).rpc("rate_limit_reset", { p_bucket: this.bucket(key) }).then(() => undefined, () => undefined);
   }

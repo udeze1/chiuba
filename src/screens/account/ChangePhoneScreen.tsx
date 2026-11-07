@@ -18,6 +18,7 @@ import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { useProfile } from "../../hooks/useProfile";
 import { verifyPin, derivePassword, updateStoredPhone } from "../../lib/session";
+import { parsePhone, phoneProblem, toCanonicalPhone } from "../../lib/phoneCanonical";
 
 const PIN_LENGTH = 4;
 
@@ -34,11 +35,16 @@ export function ChangePhoneScreen({
   const [submitting, setSubmitting] = useState(false);
 
   const currentPhone = profile?.phone ?? null;
-  const isValid = newPhone.length === 11 && /^0[7-9]\d{9}$/.test(newPhone) && newPhone !== currentPhone;
+  // One shared contract for every phone field (lib/phoneCanonical): 0803..., 803..., 234803... and +234803... are the same number; nothing is cut short.
+  const parsed = parsePhone(newPhone);
+  const canonicalNew = parsed.ok ? parsed.e164 : null;
+  const isSameAsCurrent = !!canonicalNew && !!currentPhone && canonicalNew === toCanonicalPhone(currentPhone);
+  const isValid = !!canonicalNew && !isSameAsCurrent;
+  const typedDigits = newPhone.replace(/\D/g, "").length;
+  const problem = !parsed.ok && (parsed.reason !== "wrong_length" || typedDigits >= 10) ? phoneProblem(parsed) : null;
 
   function formatPhone(text: string) {
-    const digits = text.replace(/\D/g, "").slice(0, 11);
-    setNewPhone(digits);
+    setNewPhone(text.replace(/[^0-9+\s\-.()]/g, ""));
   }
 
   const handlePinKey = useCallback(
@@ -51,7 +57,7 @@ export function ChangePhoneScreen({
         setTimeout(() => submitChange(next), 100);
       }
     },
-    [pin, submitting, newPhone]
+    [pin, submitting, newPhone, canonicalNew]
   );
 
   const handlePinDelete = useCallback(() => {
@@ -73,9 +79,10 @@ export function ChangePhoneScreen({
         return;
       }
 
-      const newPassword = derivePassword(newPhone, enteredPin);
-      await apiRequest("/auth/change-phone", { method: "POST", body: { newPhone, newPassword } });
-      await updateStoredPhone(newPhone);
+      if (!canonicalNew) throw new Error("Enter a valid Nigerian phone number.");
+      const newPassword = derivePassword(canonicalNew, enteredPin);
+      await apiRequest("/auth/change-phone", { method: "POST", body: { newPhone: canonicalNew, newPassword } });
+      await updateStoredPhone(canonicalNew);
 
       Alert.alert("Phone Number Updated", "Your phone number has been changed successfully.", [
         { text: "OK", onPress: () => navigation.goBack() },
@@ -110,7 +117,7 @@ export function ChangePhoneScreen({
               Enter your PIN to confirm
             </Text>
             <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 32, textAlign: "center" }]}>
-              This confirms it's really you before changing your phone number to +234 {newPhone}.
+              This confirms it's really you before changing your phone number to {canonicalNew ?? newPhone}.
             </Text>
 
             <View style={{ flexDirection: "row", alignItems: "center", marginBottom: 24, transform: [{ translateX: shake ? 6 : 0 }] }}>
@@ -315,15 +322,16 @@ export function ChangePhoneScreen({
                 keyboardType="phone-pad"
                 value={newPhone}
                 onChangeText={formatPhone}
-                maxLength={11}
+                maxLength={22}
+                autoCorrect={false}
               />
             </View>
-            {newPhone.length > 0 && !isValid && newPhone !== currentPhone && (
+            {problem && (
               <Text style={[typography.caption, { color: tokens.error, marginTop: 6 }]}>
-                Enter a valid Nigerian phone number (e.g. 0801 234 5678)
+                {problem}
               </Text>
             )}
-            {currentPhone && newPhone === currentPhone && (
+            {isSameAsCurrent && (
               <Text style={[typography.caption, { color: tokens.warning, marginTop: 6 }]}>
                 This is already your current number
               </Text>

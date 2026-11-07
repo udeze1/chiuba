@@ -16,7 +16,8 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-import { saveSession, canonicalPhone } from "../../lib/session";
+import { saveSession } from "../../lib/session";
+import { canonicalPhone } from "../../lib/phoneCanonical";
 import { buildDeviceProof } from "../../lib/deviceKey";
 
 const OTP_LENGTH = 6;

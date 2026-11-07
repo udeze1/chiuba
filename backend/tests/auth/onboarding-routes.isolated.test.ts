@@ -76,7 +76,7 @@ describe("F2: any accepted spelling reaches the same canonical identity", () => 
   it("request-otp accepts 0803..., +234803... and 234803..., and rejects what is not a Nigerian mobile", async () => {
     const f = forms(tail());
     for (const phone of [f.local, f.plus, f.bare]) { counter++; const t = forms(String(2000000 + counter)); const v = phone === f.local ? t.local : phone === f.plus ? t.plus : t.bare; expect((await post("/auth/request-otp", { phone: v })).status, v).toBe(200); }
-    for (const bad of ["", "08012", "+14155550123", "0601234567", "0803-123-4567", "abc", null]) expect((await post("/auth/request-otp", { phone: bad })).status, String(bad)).toBe(400);
+    for (const bad of ["", "08012", "+14155550123", "0601234567", "+234234803123456", "0803x1234567", "abc", null]) expect((await post("/auth/request-otp", { phone: bad })).status, String(bad)).toBe(400);
   });
   it("the three spellings of one number are one identity for the OTP limiter (3 requests per 10 minutes in total, not per spelling)", async () => {
     const f = forms(tail());
@@ -155,5 +155,45 @@ describe("F3: login resolves every spelling to one customer, and never guesses",
   });
   it("a number that is not a Nigerian mobile cannot match anyone", async () => {
     expect((await post("/auth/login", { phone: "+14155550123", password: "pw" })).status).toBe(401); expect(db.loginInArgs.length).toBe(0);
+  });
+});
+
+// ── The actual customer journey, app side to backend, for every way a customer can type their number ───────────────────────────────────────────────────────────────────────
+// The app functions are the REAL ones (src/lib/phoneCanonical.ts, the real device-proof signer); the steps are exactly what GetStartedScreen -> VerifyNumberScreen do:
+//   typed text -> toCanonicalPhone -> POST /auth/request-otp {canonical} -> navigate with the canonical number -> canonicalPhone(param) -> device proof over otp:<canonical>
+//   -> POST /auth/verify-otp {canonical, 000000 (development mock), device}.
+import { toCanonicalPhone, canonicalPhone } from "../../../src/lib/phoneCanonical";
+describe("app-to-backend OTP journey for each supported way of typing the same kind of number", () => {
+  const typings: [string, (n10: string) => string][] = [
+    ["08031234567 (local, with 0)", n => `0${n}`], ["8031234567 (national, no 0)", n => n], ["2348031234567 (country code, no plus)", n => `234${n}`], ["+2348031234567 (full international)", n => `+234${n}`],
+    ["0803 123 4567 (spaced)", n => `0${n}`.replace(/^(\d{4})(\d{3})(\d+)$/, "$1 $2 $3")], ["+234 803 123 4567 (spaced international)", n => `+234 ${n.slice(0, 3)} ${n.slice(3, 6)} ${n.slice(6)}`],
+  ];
+  for (const [label, type] of typings) {
+    it(`new customer, typed as ${label}: same canonical number in every request, one Supabase identity, no proof asked`, async () => {
+      db.usersRowExists = false; const n10 = `803${tail()}`; const canonical = `+234${n10}`;
+      const resolved = toCanonicalPhone(type(n10)); expect(resolved).toBe(canonical);
+      expect((await post("/auth/request-otp", { phone: resolved })).status).toBe(200);
+      const onVerifyScreen = canonicalPhone(resolved!);                                    // what VerifyNumberScreen derives from its route param
+      expect(onVerifyScreen).toBe(canonical);
+      const r = await post("/auth/verify-otp", { phone: onVerifyScreen, otp: "000000" });
+      expect(r.status).toBe(200); expect(db.createdUserPhone).toEqual([canonical.slice(1)]);
+    });
+    it(`existing customer, typed as ${label}: the device proof the app signs over the canonical number verifies`, async () => {
+      db.usersRowExists = true; const n10 = `803${tail()}`; const canonical = `+234${n10}`;
+      const resolved = toCanonicalPhone(type(n10))!; expect(resolved).toBe(canonical);
+      expect((await post("/auth/request-otp", { phone: resolved })).status).toBe(200);
+      const onVerifyScreen = canonicalPhone(resolved);
+      const r = await post("/auth/verify-otp", { phone: onVerifyScreen, otp: "000000", device: proofFor(`otp:${onVerifyScreen}`) });
+      expect(r.status).toBe(200);
+    });
+  }
+  it("a number the app refuses never reaches the backend as a different number: the same inputs are also refused by the backend", async () => {
+    for (const bad of ["+234234803123456", "080312345", "+14155550123", "0803x1234567"]) { expect(toCanonicalPhone(bad), bad).toBeNull(); expect((await post("/auth/request-otp", { phone: bad })).status, bad).toBe(400); }
+  });
+  it("the backend names the reason in plain language", async () => {
+    const r = await post("/auth/request-otp", { phone: "+234234803123456" }); expect(r.body.code).toBe("PHONE_INVALID"); expect(String(r.body.error)).toMatch(/10 digits/);
+  });
+  it("numbers the numbering data does not recognise are refused with a clear message, not a generic failure", async () => {
+    const r = await post("/auth/request-otp", { phone: "09171234567" }); expect(r.status).toBe(400); expect(r.body.reason).toBe("not_assigned_range");
   });
 });

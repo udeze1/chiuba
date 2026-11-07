@@ -15,6 +15,7 @@ import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { getSession } from "../../lib/session";
+import { parsePhone, phoneProblem } from "../../lib/phoneCanonical";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 
@@ -50,16 +51,21 @@ export function GetStartedScreen({
     else navigation.reset({ index: 0, routes: [{ name: "Welcome" }] });
   }
 
-  const isValid = phoneNumber.replace(/\s/g, "").length >= 10;
+  // The "+234" next to the box is a label. Whatever is typed or pasted (0803..., 803..., 234803..., +234803...) is read by the ONE shared contract (lib/phoneCanonical);
+  // nothing is cut short or silently corrected. Real numbering validity is decided by the server.
+  const parsed = parsePhone(phoneNumber);
+  const isValid = parsed.ok;
+  const typedDigits = phoneNumber.replace(/\D/g, "").length;
+  const problem = !parsed.ok && (parsed.reason !== "wrong_length" || typedDigits >= 10) ? phoneProblem(parsed) : null;   // no nagging while still typing
 
-  function formatPhone(text: string) {
-    const digits = text.replace(/\D/g, "").slice(0, 11);
-    setPhoneNumber(digits);
+  function handleChange(text: string) {
+    // keep only characters a phone number can contain (letters/symbols are ignored as typed); digits are never dropped
+    setPhoneNumber(text.replace(/[^0-9+\s\-.()]/g, ""));
   }
 
   async function handleSendCode() {
-    if (!isValid || sending) return;
-    const e164Phone = `+234${phoneNumber.replace(/^0+/, "")}`;
+    if (!parsed.ok || sending) return;
+    const e164Phone = parsed.e164;
 
     setSending(true);
     try {
@@ -112,19 +118,20 @@ export function GetStartedScreen({
                 ref={phoneInputRef}
                 className="flex-1"
                 style={[typography.cardTitle, { color: tokens.textPrimary }]}
-                placeholder="Enter phone number"
+                placeholder="803 123 4567"
                 placeholderTextColor={tokens.textSecondary}
                 keyboardType="phone-pad"
                 value={phoneNumber}
-                onChangeText={formatPhone}
-                maxLength={11}
+                onChangeText={handleChange}
+                maxLength={22}
+                autoCorrect={false}
               />
             </View>
 
             <View className="flex-row items-center mt-4">
-              <Ionicons name="checkmark-circle" size={18} color={tokens.primary} />
-              <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginLeft: 8 }]}>
-                We'll send you a verification code
+              <Ionicons name={problem ? "alert-circle" : "checkmark-circle"} size={18} color={problem ? "#B45309" : tokens.primary} />
+              <Text style={[typography.secondaryBody, { color: problem ? "#B45309" : tokens.textSecondary, marginLeft: 8, flex: 1 }]}>
+                {problem ?? (parsed.ok ? `We'll send a code to +234 ${parsed.national.slice(0, 3)} ${parsed.national.slice(3, 6)} ${parsed.national.slice(6)}` : "We'll send you a verification code")}
               </Text>
             </View>
           </View>

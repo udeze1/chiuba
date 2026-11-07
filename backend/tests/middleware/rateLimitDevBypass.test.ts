@@ -67,11 +67,15 @@ async function requestOtp(phone: string) {
   return { status: res.status, body: await res.json() };
 }
 
+// The limiter only protects real numbers (malformed requests never use a customer's allowance), so test numbers must be valid assigned mobile numbers.
+// (The old generator "080" + 8 random digits produced unassigned ranges such as 0800... about one run in ten: a flaky test, not a limiter fault.)
+const validPhone = () => `0803${randomUUID().replace(/\D/g, "").padEnd(7, "1").slice(0, 7)}`;
+
 describe("rate limiter — Phase 10 development-only bypass", () => {
   it("still enforces the real limit in development when the bypass flag is unset (safe default)", async () => {
     process.env.NODE_ENV = "development";
     delete process.env.RATE_LIMIT_DEV_BYPASS;
-    const phone = `080${randomUUID().replace(/\D/g, "").slice(0, 8)}`;
+    const phone = validPhone();
 
     for (let attempt = 1; attempt <= 3; attempt++) {
       const { status } = await requestOtp(phone);
@@ -84,7 +88,7 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
   it("bypasses the limit in development when RATE_LIMIT_DEV_BYPASS is exactly \"true\"", async () => {
     process.env.NODE_ENV = "development";
     process.env.RATE_LIMIT_DEV_BYPASS = "true";
-    const phone = `080${randomUUID().replace(/\D/g, "").slice(0, 8)}`;
+    const phone = validPhone();
 
     // Well past the real max of 3 — every one of these must still succeed.
     for (let attempt = 1; attempt <= 8; attempt++) {
@@ -96,7 +100,7 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
   it("does NOT bypass when NODE_ENV=production, even with RATE_LIMIT_DEV_BYPASS=\"true\" — the one test that actually matters", async () => {
     process.env.NODE_ENV = "production";
     process.env.RATE_LIMIT_DEV_BYPASS = "true"; // deliberately misconfigured, exactly what must be refused
-    const phone = `080${randomUUID().replace(/\D/g, "").slice(0, 8)}`;
+    const phone = validPhone();
 
     for (let attempt = 1; attempt <= 3; attempt++) {
       const { status } = await requestOtp(phone);
@@ -109,7 +113,7 @@ describe("rate limiter — Phase 10 development-only bypass", () => {
   it("treats any value other than the exact string \"true\" as bypass-inactive", async () => {
     process.env.NODE_ENV = "development";
     process.env.RATE_LIMIT_DEV_BYPASS = "1"; // truthy-looking, but not the exact required string
-    const phone = `080${randomUUID().replace(/\D/g, "").slice(0, 8)}`;
+    const phone = validPhone();
 
     for (let attempt = 1; attempt <= 3; attempt++) {
       const { status } = await requestOtp(phone);

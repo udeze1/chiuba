@@ -14,7 +14,7 @@ import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } fro
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
-import { normalizeNigerianMobile, toBareInternational, legacyPhoneForms } from "../lib/phone";
+import { normalizeNigerianMobile, parseNigerianMobile, phoneRejectionMessage, toBareInternational, legacyPhoneForms } from "../lib/phone";
 import { checkLock, recordFailure, recordSuccess, lockedMessage } from "../lib/attemptGuard";
 import {
   issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
@@ -685,13 +685,13 @@ router.post("/refresh", async (req, res) => {
 // also serves as the resend cooldown) on top of the blanket per-IP
 // authLimiter already applied to all of /auth.
 router.post("/request-otp", ...otpRequestLimiter, async (req, res) => {
-  // Accept 0801..., +234801... or 234801..., validate once, and work in the canonical form (+234801...) from here on.
-  const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
-
-  if (!phone) {
-    res.status(400).json({ error: "A valid Nigerian phone number is required" });
+  // Accept 0803..., 803..., 234803... or +234803... (see lib/phone.ts), validate once, and work in the canonical form (+234803...) from here on.
+  const parsed = parseNigerianMobile((req.body as { phone?: unknown }).phone);
+  if (!parsed.ok) {
+    res.status(400).json({ error: phoneRejectionMessage(parsed.reason), code: "PHONE_INVALID", reason: parsed.reason });
     return;
   }
+  const phone = parsed.e164;
 
   try {
     if (isMockOtpEnabled()) {
@@ -719,12 +719,12 @@ router.post("/request-otp", ...otpRequestLimiter, async (req, res) => {
 // 6-digit code independent of the IP it's attempted from.
 router.post("/verify-otp", ...otpVerifyLimiter, async (req, res) => {
   const { otp } = req.body as { otp?: string };
-  const phone = normalizeNigerianMobile((req.body as { phone?: unknown }).phone);
-
-  if (!phone) {
-    res.status(400).json({ error: "A valid Nigerian phone number is required" });
+  const parsed = parseNigerianMobile((req.body as { phone?: unknown }).phone);
+  if (!parsed.ok) {
+    res.status(400).json({ error: phoneRejectionMessage(parsed.reason), code: "PHONE_INVALID", reason: parsed.reason });
     return;
   }
+  const phone = parsed.e164;
   if (!otp || !OTP_CODE_REGEX.test(otp)) {
     res.status(400).json({ error: "A valid 6-digit code is required" });
     return;

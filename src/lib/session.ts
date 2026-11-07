@@ -1,6 +1,7 @@
 import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import { createDeviceOnlyItems } from "./secureItems";
+import { internationalDigits } from "./phoneCanonical";
 
 const ACCESS_TOKEN_KEY = "chiuba_access_token";
 const REFRESH_TOKEN_KEY = "chiuba_refresh_token";
@@ -208,18 +209,13 @@ export async function setBiometricLoginEnabled(enabled: boolean): Promise<void> 
 // PIN always re-derives the same password for login — a dev/mock-mode shim
 // until real phone+OTP passwordless auth is turned on (NODE_ENV=production
 // switches backend/src/routes/auth.ts's verify-otp to that path already).
-/** The canonical E.164 spelling (+2348012345678) of whatever Nigerian spelling a screen holds. The server signs/verifies device proofs over THIS string (contract: lib/phone.ts on the backend). */
-export function canonicalPhone(phone: string): string {
-  const digits = phone.replace(/D/g, "");
-  return `+${digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`}`;
-}
+// The phone-number contract lives in ./phoneCanonical (one place). Re-exported here only so older imports keep working.
+export { canonicalPhone } from "./phoneCanonical";
 
 export function derivePassword(phone: string, pin: string): string {
-  // Always derive from the international digits (234801...), whichever spelling the screen holds (+234..., 234..., 0801...): the same customer must always
-  // get the same password. Accounts created through the app already used these digits, so nothing about them changes.
-  const digits = phone.replace(/\D/g, "");
-  const international = digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`;
-  return `chiuba-${international}-${pin}`;
+  // Always derive from the international digits (234801...), whichever spelling the screen holds: the same customer must always get the same password.
+  // Accounts created through the app already used these digits, so nothing about them changes.
+  return `chiuba-${internationalDigits(phone)}-${pin}`;
 }
 
 // Supabase requires an email for reliable password-based sign-in in mock

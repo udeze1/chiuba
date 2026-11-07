@@ -38,7 +38,9 @@ export function ChangePinScreen({
       if (!session) throw new Error("Your session has expired. Please log in again.");
 
       const newPassword = derivePassword(session.phone, pin);
-      await apiRequest("/auth/change-pin", { method: "POST", body: { newPassword } });
+      // the server also wants the CURRENT PIN (already verified on this phone), so a stolen session alone cannot change it
+      const currentPassword = derivePassword(session.phone, currentPinEntry);
+      await apiRequest("/auth/change-pin", { method: "POST", body: { newPassword, currentPassword } });
       await savePinHash(pin);
 
       Alert.alert("PIN Updated", "Your PIN has been changed successfully.", [

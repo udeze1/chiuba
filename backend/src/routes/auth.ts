@@ -15,6 +15,7 @@ import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/ref
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
 import { normalizeNigerianMobile, toBareInternational, legacyPhoneForms } from "../lib/phone";
+import { checkLock, recordFailure, recordSuccess, lockedMessage } from "../lib/attemptGuard";
 import {
   issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
   getBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
@@ -436,6 +437,18 @@ router.post("/verify-liveness", authMiddleware, livenessLimiter, async (req, res
 // one the user can actually log into with their real PIN. Body carries the
 // PIN-derived password (derivePassword() client-side) — the raw PIN itself
 // still never leaves the device.
+// Does this password match the account's current one? Used so a PIN can only be set or changed by someone who already knows the current PIN. Counts toward the same
+// per-account lockout as /login; the throw-away session this check creates is ended at once.
+async function passwordMatches(userId: string, password: string): Promise<boolean> {
+  const { data: u } = await supabase.auth.admin.getUserById(userId);
+  const email = u?.user?.email;
+  if (!email) return false;
+  const { data, error } = await createAuthClient().auth.signInWithPassword({ email, password });
+  if (error || !data.session) return false;
+  await supabase.auth.admin.signOut(data.session.access_token, "local").catch(() => undefined);
+  return true;
+}
+
 router.post("/set-pin", authMiddleware, async (req, res) => {
   const { password } = req.body as { password?: string };
 
@@ -445,6 +458,18 @@ router.post("/set-pin", authMiddleware, async (req, res) => {
   }
 
   try {
+    // The first PIN is set once. After that a session alone must not be able to overwrite it (that would let anyone holding a stolen session choose the PIN):
+    // a repeat of the SAME PIN is accepted as a harmless retry (a lost response), anything else must go through /change-pin with the current PIN.
+    const { data: prof } = await supabase.from("profiles").select("pin_set").eq("user_id", req.userId).maybeSingle();
+    if (prof?.pin_set) {
+      const key = `pwd:${req.userId}`;
+      const lock = await checkLock(key);
+      if (lock.locked) { res.setHeader("Retry-After", String(lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(lock), retryAfterSeconds: lock.retryAfterSeconds }); return; }
+      if (await passwordMatches(req.userId, password)) { await recordSuccess(key); res.json({ success: true, message: "PIN already set" }); return; }
+      await recordFailure(key);
+      res.status(409).json({ error: "A PIN is already set for this account. Use Change PIN with your current PIN.", code: "PIN_ALREADY_SET" });
+      return;
+    }
     const { error } = await supabase.auth.admin.updateUserById(req.userId, { password });
     if (error) {
       res.status(500).json({ error: `Failed to set PIN: ${error.message}` });
@@ -479,6 +504,11 @@ router.post("/login", async (req, res) => {
     return;
   }
 
+  // Per-ACCOUNT lockout (Onboarding Stage F5): the password is derived from a 4-digit PIN, so wrong tries are counted whatever IP they come from.
+  const guardKey = `login:${loginPhone ?? String(email).trim().toLowerCase()}`;
+  const lock = await checkLock(guardKey);
+  if (lock.locked) { res.setHeader("Retry-After", String(lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(lock), retryAfterSeconds: lock.retryAfterSeconds }); return; }
+
   try {
     let loginEmail = email;
 
@@ -493,6 +523,7 @@ router.post("/login", async (req, res) => {
 
       if (lookupError || !matches || matches.length !== 1 || !matches[0].email) {
         if (matches && matches.length > 1) console.error("[AUTH] ambiguous phone identity at login: more than one record for one number; refused for manual review");
+        await recordFailure(guardKey);
         res.status(401).json({ error: "No account found with this phone number" });
         return;
       }
@@ -531,6 +562,7 @@ router.post("/login", async (req, res) => {
           .catch((err: Error) => console.error("[EVENTS] failed_login_attempt user lookup failed:", err.message));
       }
 
+      await recordFailure(guardKey);
       res.status(401).json({ error: "Invalid credentials" });
       return;
     }
@@ -566,10 +598,12 @@ router.post("/login", async (req, res) => {
       });
       if (!loginBinding.ok) {
         await supabase.auth.admin.signOut(data.session.access_token, "local").catch(() => undefined);
+        await recordFailure(guardKey);          // right password, wrong device: still tells a guesser the PIN was right, so it counts
         res.status(loginBinding.status).json({ error: loginBinding.error, code: loginBinding.code });
         return;
       }
     }
+    await recordSuccess(guardKey);
 
     // Record login timestamp + audit log
     await Promise.all([
@@ -1482,13 +1516,23 @@ router.post("/change-phone", authMiddleware, async (req, res) => {
 // (against its own SecureStore-held hash) before ever calling this —
 // this endpoint only updates the password to match the new one.
 router.post("/change-pin", authMiddleware, async (req, res) => {
-  const { newPassword } = req.body as { newPassword?: string };
-  if (!newPassword) {
-    res.status(400).json({ error: "newPassword is required" });
+  const { newPassword, currentPassword } = req.body as { newPassword?: string; currentPassword?: string };
+  if (!newPassword || !currentPassword) {
+    res.status(400).json({ error: "newPassword and currentPassword are required" });
     return;
   }
 
   try {
+    // Changing the PIN needs the CURRENT PIN as well as a session, and shares the per-account lockout with /login.
+    const key = `pwd:${req.userId}`;
+    const lock = await checkLock(key);
+    if (lock.locked) { res.setHeader("Retry-After", String(lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(lock), retryAfterSeconds: lock.retryAfterSeconds }); return; }
+    if (!(await passwordMatches(req.userId!, currentPassword))) {
+      await recordFailure(key);
+      res.status(401).json({ error: "Your current PIN is not correct", code: "CURRENT_PIN_INCORRECT" });
+      return;
+    }
+    await recordSuccess(key);
     const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, { password: newPassword });
     if (authErr) throw authErr;
 

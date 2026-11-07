@@ -156,7 +156,8 @@
     "tests/launch/termii-sms.isolated.test.ts",
     "tests/auth/phone-normalization.isolated.test.ts",
     "tests/auth/onboarding-routes.isolated.test.ts",
-    "tests/auth/rate-limits.isolated.test.ts"
+    "tests/auth/rate-limits.isolated.test.ts",
+    "tests/auth/pin-protection.isolated.test.ts"
   ],
   "live": [
     "tests/groupSavings/leadership-cap.live.test.ts",

@@ -1,0 +1,23 @@
+# Onboarding Stage Completion Ledger
+
+Branch `expo-sdk-57-upgrade`. Chiuba-dev only; production does not exist and was not touched. Statuses: Not started / Investigating / In progress / Implemented / Tested / Verified / Blocked / Deferred. **Nothing is marked complete because code exists**: "Verified" means a named test or a live check on Chiuba-dev, listed beside it. Last updated 2026-11-07.
+
+| Item | Status | Evidence | Open |
+|---|---|---|---|
+| F1 Device-proof contract | **Tested** (isolated, route level) | `tests/auth/onboarding-routes.isolated.test.ts` runs the real auth router with the real client signer; mutation check (route context changed to local form) made 2 tests fail | not run on a real phone; live suite `otp-device-e2e` updated to sign the canonical form but cannot run on Chiuba-dev (guard) |
+| F2 Canonical E.164 identity | **Verified on Chiuba-dev** (data + constraints), Tested (routes) | migration `20261107100000` applied: 60 legacy values converted (30 users + 30 profiles, each logged in `phone_canonicalization_log`), 0 collisions, CHECK + existing UNIQUE rejected local/bare/duplicate spellings in a rolled-back probe; `/auth/register` removed (route test: 404, nothing created) | BVN/NIN uniqueness untouched (separate decision); airtime recipient normaliser (`lib/phoneNumber.ts`, local form by design) deliberately left alone |
+| F3 Lookup consistency | **Tested** | login, change-phone, verify-identity, referrals, admin migration claims, OTP limiter key use `lib/phone.ts`; login refuses an ambiguous match | `change-phone` still sets the new number as confirmed **without an OTP to that number** (see decisions) |
+| F4 Shared rate limits | **Verified on Chiuba-dev** | migrations `20261107110000` (+ `20261107120000` peek) applied; 24 parallel PostgreSQL sessions counted exactly once (`localdb/rate-limit-atomic`); live: 2 requests, backend restarted, 3rd allowed, 4th blocked; floating-promise guard clean | multi-instance proven at SQL level, not with two real backend processes; documented lockout trade-off |
+| F5 PIN / password protection | **Tested** (partial by design) | per-account escalating lockout on `/auth/login` (5/15 min, 15/24 h), `/set-pin` cannot overwrite, `/change-pin` needs the current PIN; 14 route tests + mutation check | **derived-password weakness NOT fixed: needs a founder decision** (below) |
+| F6 Real-mode OTP | **Blocked** | see "F6" below | public HTTPS URL, sender ID, DND route, test number |
+| Part 3 journeys | In progress | see journey table (filled at the end of the stage) | real-device journeys |
+| Part 4 integrity audits | Not started | | |
+
+## Decisions that need the founder (not taken by engineering)
+1. **PIN-derived password (F5).** The server-side password is `chiuba-<phone digits>-<PIN>`, so a leaked password hash database exposes every 4-digit PIN to an offline guess in seconds, whatever lockouts exist. The app never uses that password to sign in (it unlocks with the PIN on the phone), so the clean fix is to stop deriving it: set a random server-generated password and keep the PIN only on the phone. Backward-compatible plan: (1) ship the backend so `/auth/set-pin` and `/auth/change-pin` store a random password and ignore the derived one; (2) re-randomise existing accounts in a controlled migration (support/recovery flow uses the phone OTP, which does not depend on the password); (3) retire `/auth/login`'s password path or restrict it to ops tooling. Alternative: a server-side secret ("pepper") mixed into the stored password, which keeps `/auth/login` working but adds secret management. Needs approval before either is built.
+2. **Changing a phone number must prove ownership of the new number** (an OTP to the new number) instead of marking it confirmed on request (`/auth/change-phone`). Not implemented: it is a new flow.
+3. **Same BVN/NIN on two accounts** is currently possible (`bvn_hash`/`nin_hash` have no unique index). Product rule needed first (shared or re-verified identities).
+4. **Lockout trade-off**: someone who knows a number can delay that account's password sign-in (15 min, then up to 24 h after sustained abuse) and, with many distinct IPs, can exhaust the per-number OTP ceiling for up to an hour. Cannot be removed without authenticating the requester; bounded and visible in the logs.
+
+## Environment facts at this point
+Migrations applied to Chiuba-dev in this stage: `20261107100000_canonical_phone_numbers`, `20261107110000_shared_rate_limits`, `20261107120000_rate_limit_peek` (each with a rollback in `supabase/proposed/`). Mock modes unchanged: `VFD_MOCK_MODE=true`, `SMS_MOCK_MODE=true`, `OTP_MOCK_MODE=true` (development only). `ENABLE_DECISION_SNAPSHOTS` and every downstream consumer switch remain OFF.

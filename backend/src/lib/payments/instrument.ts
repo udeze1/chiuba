@@ -1,4 +1,5 @@
 import type { PaymentProvider } from "./PaymentProvider";
+import { buildInteraction, type ProviderInteraction } from "../providerEvidence";
 
 // Provider telemetry. Wraps a PaymentProvider so every outbound call is timed
 // and its outcome recorded, without changing what the call returns or throws.
@@ -45,21 +46,24 @@ export function classifyResult(result: unknown): ProviderCallOutcome {
 
 export const AUDIT_ACTION_PROVIDER_CALL = "provider_call";
 
+async function defaultInteractionRecorder(i: ProviderInteraction): Promise<void> {
+  const { recordProviderInteraction } = await import("../providerEvidence");
+  await recordProviderInteraction(i);
+}
+
 async function defaultRecorder(rec: ProviderCallRecord): Promise<void> {
   // Imported lazily so this module can be unit-tested without a database.
-  const { supabase } = await import("../supabase");
-  const { error } = await supabase.from("audit_logs").insert({
-    action: AUDIT_ACTION_PROVIDER_CALL,
-    entity_type: "payment_provider",
-    metadata: rec,
-    created_at: new Date().toISOString(),
-  });
-  if (error) console.warn("[PROVIDER-TELEMETRY] could not record call:", error.message);
+  // Written through the audit library so the record carries the request / correlation id of the payment that caused the call (a trace can then show the provider call beside the ledger entries),
+  // is attributed to the provider as actor, and gets an honest outcome. The record still holds no payload, account number, phone number or amount.
+  const { recordAudit } = await import("../audit");
+  const outcome = rec.outcome === "success" ? "succeeded" : rec.outcome === "failed" ? "failed" : rec.outcome === "pending" ? "pending" : "unknown";
+  await recordAudit({ action: AUDIT_ACTION_PROVIDER_CALL, actorType: "provider", actorId: null, outcome, entityType: "payment_provider", source: "provider", metadata: rec as unknown as Record<string, unknown> });
 }
 
 export function instrumentProvider(
   provider: PaymentProvider,
   record: (rec: ProviderCallRecord) => Promise<void> = defaultRecorder,
+  recordInteractionFn: ((i: ProviderInteraction) => Promise<void>) | null = defaultInteractionRecorder,
 ): PaymentProvider {
   const ops = new Set<string>(INSTRUMENTED_OPERATIONS);
   const emit = (rec: ProviderCallRecord) => {
@@ -76,11 +80,17 @@ export function instrumentProvider(
       return async (...args: unknown[]) => {
         const started = Date.now();
         const mode = target.isMockMode() ? "mock" : "live";
+        const evidence = (extra: { result?: unknown; error?: unknown }) => {            // provider evidence: references, timings, status, timeout / retry facts, redacted request and response
+          if (!recordInteractionFn) return;
+          try { void recordInteractionFn(buildInteraction({ provider: target.name, operation: prop, mode, args, startedAt: started, endedAt: Date.now(), ...extra })).catch(() => undefined); } catch { /* evidence must never break a provider call */ }
+        };
         try {
           const result = await value.apply(target, args);
+          evidence({ result });
           emit({ provider: target.name, operation: prop, mode, outcome: classifyResult(result), latencyMs: Date.now() - started, error: null });
           return result;
         } catch (err) {
+          evidence({ error: err });
           emit({ provider: target.name, operation: prop, mode, outcome: "error", latencyMs: Date.now() - started, error: String((err as Error)?.message ?? err).slice(0, 200) });
           throw err;
         }

@@ -176,7 +176,9 @@
     "tests/security/admin-recovery-review.isolated.test.ts",
     "tests/security/transaction-auth-policy.isolated.test.ts",
     "tests/auth/two-pin-units.isolated.test.ts",
-    "tests/security/device-replacement-biometric.isolated.test.ts"
+    "tests/security/device-replacement-biometric.isolated.test.ts",
+    "tests/audit/audit-unit.isolated.test.ts",
+    "tests/audit/system-provider-evidence.isolated.test.ts"
   ],
   "live": [
     "tests/groupSavings/leadership-cap.live.test.ts",
@@ -252,6 +254,8 @@
     "tests/security/transaction-auth.live.test.ts",
     "tests/notification/transaction-pin-events.live.test.ts",
     "tests/security/transaction-auth-real-handlers.live.test.ts",
-    "tests/notification/transaction-pin-delivery.live.test.ts"
+    "tests/notification/transaction-pin-delivery.live.test.ts",
+    "tests/audit/audit-evidence.live.test.ts",
+    "tests/audit/admin-routes-http.live.test.ts"
   ]
 }

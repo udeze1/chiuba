@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { auditSystemMovement } from "./systemAudit";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
@@ -205,17 +206,22 @@ async function executeOne(payment: {
 
   let ledgerResult;
   try {
-    ledgerResult = await executeUtilityPayment({
-      userId: payment.user_id,
-      accountId: account.id,
-      transactionId,
-      reference,
-      amount: payment.amount,
-      description,
-      operationType: "airtime",
-      billerLabel: "airtime",
-      providerCall: () => paymentProvider.buyAirtime(payment.phone, payment.amount, payment.network, reference),
-      pendingMetadata: { scheduled_payment_id: payment.id },
+    ledgerResult = await auditSystemMovement({
+      kind: "scheduled_airtime", trigger: { type: "schedule", ref: payment.id }, subjectUserId: payment.user_id, entityType: "scheduled_payment", entityId: payment.id,
+      transactionId, amount: payment.amount, idempotencyKey,
+      run: () => executeUtilityPayment({
+        userId: payment.user_id,
+        accountId: account.id,
+        transactionId,
+        reference,
+        amount: payment.amount,
+        description,
+        operationType: "airtime",
+        billerLabel: "airtime",
+        providerCall: () => paymentProvider.buyAirtime(payment.phone, payment.amount, payment.network, reference),
+        pendingMetadata: { scheduled_payment_id: payment.id },
+      }),
+      outcomeOf: r => (r.pending ? { outcome: "unknown", reason: "provider_outcome_unknown", transactionId } : { outcome: "succeeded", reason: "completed", transactionId }),
     });
   } catch (err) {
     // executeUtilityPayment already reverses the debit and emits

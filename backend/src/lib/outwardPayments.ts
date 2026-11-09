@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
+import { recordAudit } from "./audit";
 import { supabase } from "./supabase";
 import { creditAccount, chargePlatformFee } from "./ledger";
 import { getChiubaOperatingAccount } from "./platformAccounts";
@@ -191,7 +192,24 @@ const ledgerEntryExists = async (transactionId: string): Promise<boolean> => {
   return !!data;
 };
 
-export async function resolveOutwardPayment(p: {
+export async function resolveOutwardPayment(p: ResolveParams): Promise<ResolveResult> {
+  const res = await resolveOutwardPaymentInner(p);
+  if (res.result === "completed" || res.result === "reversed") {
+    // the retry that settled an unknown outcome: who settled it (scheduler, staff, webhook), from what verdict, and what the money did
+    await recordAudit({ action: "outward_payment_resolved", outcome: res.result === "completed" ? "succeeded" : "reversed", reason: `${p.source}:${p.verdict}`, subjectUserId: null, transactionId: p.transactionId, entityType: "transaction", entityId: p.transactionId, actorId: p.actorId ?? undefined, metadata: { source: p.source, verdict: p.verdict, retry: true, confirmed: true } }).catch(() => false);
+  }
+  return res;
+}
+
+type ResolveParams = {
+  transactionId: string;
+  verdict: "success" | "failed";
+  source: ResolveSource;
+  providerReference?: string | null;
+  actorId?: string | null;
+};
+
+async function resolveOutwardPaymentInner(p: {
   transactionId: string;
   verdict: "success" | "failed";
   source: ResolveSource;

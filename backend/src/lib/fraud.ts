@@ -3,6 +3,7 @@ import { generateStr } from "./compliance";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { emitEvent } from "./events";
 import { getNetworkContextForUser } from "./crossAccountIntelligence";
+import { checkRepeatedAuthorisationFailures, checkRepeatedFailuresOrReversals, checkOutflowAfterAccountChange } from "./fraudSignalRules";
 
 // Fraud detection's own severity scale is numeric (1=low..4=critical, see
 // FraudEvidence below) — Layer 20's system_events_aggregated uses the
@@ -67,6 +68,16 @@ type NetworkContext = {
   crossAccountLinks:   string[] | null; // future: linked account analysis
 };
 
+/**
+ * Evaluate ONLY the three investigation-lead rules for a customer (fire-and-forget). Used after a money request ends. Unlike triggerFraudCheck it never runs the scored rules, never touches the risk
+ * profile or AML, so calling it more often cannot change any customer's limits or hold a payment.
+ */
+export function triggerLeadChecks(userId: string): void {
+  Promise.all([checkRepeatedAuthorisationFailures(userId), checkRepeatedFailuresOrReversals(userId), checkOutflowAfterAccountChange(userId)])
+    .then(found => Promise.all(found.filter((f): f is FraudEvidence => f !== null).map(l => recordLead(userId, l))))
+    .catch(err => console.error("[FRAUD] Lead check failed:", { userId, error: (err as Error).message }));
+}
+
 // ── Entry point (fire-and-forget) ─────────────────────────────────────────────
 // Passive observer. Never blocks. Never rejects. Only observes → records → escalates.
 export async function triggerFraudCheck(userId: string): Promise<void> {
@@ -77,12 +88,20 @@ export async function triggerFraudCheck(userId: string): Promise<void> {
 
 async function runFraudCheck(userId: string): Promise<void> {
   // All detection checks run in parallel — each is independent
-  const [velocity, structuring, roundTrip, spike] = await Promise.all([
+  const [velocity, structuring, roundTrip, spike, authFailures, failures, afterChange] = await Promise.all([
     checkVelocity(userId),
     checkStructuring(userId),
     checkRoundTrip(userId),
     checkAbnormalSpike(userId),
+    checkRepeatedAuthorisationFailures(userId),
+    checkRepeatedFailuresOrReversals(userId),
+    checkOutflowAfterAccountChange(userId),
   ]);
+
+  // INVESTIGATION LEADS (fraudSignalRules.ts): recorded as open fraud_flags for staff to review and NOTHING more. They do not enter risk_signals, the risk profile, AML escalation or STR drafts, so
+  // they can never change a customer's limits or hold a payment on their own: only the four original, already-approved rules feed those controls.
+  const leads = [authFailures, failures, afterChange].filter((f): f is FraudEvidence => f !== null);
+  await Promise.all(leads.map(l => recordLead(userId, l)));
 
   const detections = [velocity, structuring, roundTrip, spike].filter(
     (f): f is FraudEvidence => f !== null
@@ -120,7 +139,7 @@ async function checkVelocity(userId: string): Promise<FraudEvidence | null> {
     .select("id, transaction_type, created_at")
     .eq("initiated_by", userId)
     .eq("status", "success")
-    .in("transaction_type", ["transfer", "withdraw", "contribution", "airtime", "bill", "data"])
+    .in("transaction_type", ["transfer", "withdrawal", "contribution", "airtime", "bill", "data"])
     .gte("created_at", since);
 
   const count = (data ?? []).length;
@@ -139,7 +158,7 @@ async function checkVelocity(userId: string): Promise<FraudEvidence | null> {
       `Threshold: ${FRAUD_CONFIG.velocity.tx_limit} per hour`,
       `Excess: ${count - FRAUD_CONFIG.velocity.tx_limit} transactions above limit`,
     ],
-    metadata: { transactions_in_window: count, threshold: FRAUD_CONFIG.velocity.tx_limit, window_mins: windowMins },
+    metadata: { transactions_in_window: count, threshold: FRAUD_CONFIG.velocity.tx_limit, window_mins: windowMins, evidence_refs: { transaction_ids: (data ?? []).map(t => t.id) } },
   };
 }
 
@@ -152,7 +171,7 @@ async function checkStructuring(userId: string): Promise<FraudEvidence | null> {
     .select("id, total_amount, created_at")
     .eq("initiated_by", userId)
     .eq("status", "success")
-    .in("transaction_type", ["transfer", "withdraw"])
+    .in("transaction_type", ["transfer", "withdrawal"])
     .gte("total_amount", min)
     .lte("total_amount", max)
     .gte("created_at", since);
@@ -173,7 +192,7 @@ async function checkStructuring(userId: string): Promise<FraudEvidence | null> {
       `Amounts: ${amounts.map(a => `₦${(a ?? 0).toLocaleString()}`).join(", ")}`,
       `Pattern consistent with transaction structuring to avoid reporting`,
     ],
-    metadata: { transactions_near_threshold: count, amounts, window: "24h", cbn_threshold: 50_000 },
+    metadata: { transactions_near_threshold: count, amounts, window: "24h", cbn_threshold: 50_000, evidence_refs: { transaction_ids: (data ?? []).map(t => t.id) } },
   };
 }
 
@@ -182,7 +201,7 @@ async function checkRoundTrip(userId: string): Promise<FraudEvidence | null> {
 
   const { data: sent } = await supabase
     .from("transactions")
-    .select("metadata, total_amount")
+    .select("id, metadata, total_amount")
     .eq("initiated_by", userId)
     .eq("status", "success")
     .eq("transaction_type", "transfer")
@@ -199,7 +218,7 @@ async function checkRoundTrip(userId: string): Promise<FraudEvidence | null> {
 
   const { data: received } = await supabase
     .from("transactions")
-    .select("initiated_by, total_amount")
+    .select("id, initiated_by, total_amount")
     .eq("status", "success")
     .eq("transaction_type", "transfer")
     .gte("created_at", since);
@@ -218,7 +237,7 @@ async function checkRoundTrip(userId: string): Promise<FraudEvidence | null> {
       `${roundTrips.length} reverse transfer(s) detected in same window`,
       `Pattern consistent with layering or round-tripping`,
     ],
-    metadata: { round_trip_count: roundTrips.length, unique_counterparties: sentToIds.size, window_hours: windowHours },
+    metadata: { round_trip_count: roundTrips.length, unique_counterparties: sentToIds.size, window_hours: windowHours, evidence_refs: { transaction_ids: [...sent.map(t => t.id), ...roundTrips.map(t => t.id)] } },
   };
 }
 
@@ -232,7 +251,7 @@ async function checkAbnormalSpike(userId: string): Promise<FraudEvidence | null>
     .select("total_amount")
     .eq("initiated_by", userId)
     .eq("status", "success")
-    .in("transaction_type", ["transfer", "withdraw"])
+    .in("transaction_type", ["transfer", "withdrawal"])
     .gte("created_at", since30d)
     .lt("created_at", since1h);
 
@@ -243,10 +262,10 @@ async function checkAbnormalSpike(userId: string): Promise<FraudEvidence | null>
 
   const { data: recent } = await supabase
     .from("transactions")
-    .select("total_amount, transaction_type")
+    .select("id, total_amount, transaction_type")
     .eq("initiated_by", userId)
     .eq("status", "success")
-    .in("transaction_type", ["transfer", "withdraw"])
+    .in("transaction_type", ["transfer", "withdrawal"])
     .gte("created_at", since1h)
     .order("created_at", { ascending: false })
     .limit(1)
@@ -274,6 +293,7 @@ async function checkAbnormalSpike(userId: string): Promise<FraudEvidence | null>
       user_average:       Math.round(avg),
       spike_ratio:        Math.round(ratio * 10) / 10,
       history_count:      history.length,
+      evidence_refs:      { transaction_ids: [recent.id] },
     },
   };
 }
@@ -310,6 +330,9 @@ async function recordDetection(userId: string, det: FraudEvidence, networkCtx: N
   // above or below this function, only stored for a human investigator.
   const networkEvidence = networkCtx ? { networkContext: networkCtx } : {};
 
+  const { data: alreadyOpen } = await supabase.from("fraud_flags").select("id").eq("user_id", userId).eq("flag_type", det.pattern).eq("status", "open").gte("created_at", new Date(Date.now() - 24 * 3600_000).toISOString()).limit(1);
+  if (alreadyOpen && alreadyOpen.length > 0) return;                       // this lead is already open for investigation: no duplicate flag, no double-counted risk
+
   const [ffResult, rsResult] = await Promise.all([
     supabase.from("fraud_flags").insert({
       user_id:           userId,
@@ -344,6 +367,15 @@ async function recordDetection(userId: string, det: FraudEvidence, networkCtx: N
       metadata:     { pattern: det.pattern, confidence: det.confidence },
     }).catch(err => console.error("[SYSTEM_INTELLIGENCE] fraud_flag_created failed:", (err as Error).message));
   }
+}
+
+// A lead is one open flag per pattern per day, flagged lead_only so staff and reports can tell it from a scored detection.
+async function recordLead(userId: string, det: FraudEvidence): Promise<void> {
+  const { data: alreadyOpen } = await supabase.from("fraud_flags").select("id").eq("user_id", userId).eq("flag_type", det.pattern).eq("status", "open").gte("created_at", new Date(Date.now() - 24 * 3600_000).toISOString()).limit(1);
+  if (alreadyOpen && alreadyOpen.length > 0) return;
+  const { error } = await supabase.from("fraud_flags").insert({ user_id: userId, flag_type: det.pattern, severity: det.severity, status: "open", linked_risk_score: null, metadata: { evidence: det.evidence, ...det.metadata, lead_only: true } });
+  if (error) { console.error("[FRAUD] lead flag failed:", error.message); return; }
+  console.warn(`[FRAUD] Lead: user=${userId} pattern=${det.pattern} (investigation only; no scoring, no AML escalation, no action)`);
 }
 
 // ── AML evaluation ────────────────────────────────────────────────────────────

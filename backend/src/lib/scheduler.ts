@@ -1,4 +1,6 @@
 import cron from "node-cron";
+import { runAuditOutcomeCheck } from "./auditOperations";
+import { runAsSystem } from "./requestContext";
 import os from "os";
 import { supabase } from "./supabase";
 import { runDailyAnalytics, checkLedgerInvariants } from "./analytics";
@@ -530,6 +532,14 @@ const JOBS: JobDef[] = [
     run:         () => runScheduledPayments(),
   },
   {
+    name:        "audit_outcome_check",
+    schedule:    "*/5 * * * *",      // every 5 minutes: finds payment attempts with no outcome (past the grace period) and unresolved unknown provider outcomes; one finding and one alert per unresolved attempt
+    timezone:    "Africa/Lagos",
+    description: "Audit foundation: detect_audit_discrepancies() — attempts without an outcome record and unknown outcomes still unsettled; records findings for operators (/admin/audit-ops), never treats a missing outcome as a failure",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runAuditOutcomeCheck(),
+  },
+  {
     name:        "stranded_transaction_recovery",
     schedule:    "*/30 * * * *",     // every 30 minutes — a rare, narrow edge case (debit succeeded, provider failed, the automatic reversal ALSO failed); no urgency benefit to a tighter cadence, and running later gives a transient DB error room to have resolved
     timezone:    "Africa/Lagos",
@@ -757,7 +767,7 @@ async function executeJobUntracked(job: JobDef): Promise<ExecOutcome> {
 
   let result: JobResult = { success: false, errors: [] };
   try {
-    result = await withTimeout(job.run, job.timeoutMs, job.name);
+    result = await withTimeout(() => runAsSystem(job.name, job.run), job.timeoutMs, job.name);        // everything a job writes (audit, events, provider calls) names the scheduler and shares one correlation id
     const durationMs = Date.now() - startMs;
     console.log(`[SCHEDULER] ${job.name} — ${result.skipped ? "SKIPPED" : result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
     if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — ${result.skipped ? "skipped:" : "partial errors:"}`, result.errors);

@@ -31,6 +31,7 @@ import compression from "compression";
 import { authMiddleware, requireAdmin } from "./middleware/auth";
 import { generalLimiter, authLimiter, adminLimiter } from "./middleware/rateLimiter";
 import { requestId, requestLogger } from "./middleware/requestLogger";
+import { requestContextMiddleware } from "./lib/requestContext";
 import { globalErrorHandler } from "./middleware/errorHandler";
 import { logger, installProductionConsoleCapture } from "./lib/logger";
 installProductionConsoleCapture(); // production only: stray console.* calls become redacted, structured JSON lines
@@ -43,6 +44,11 @@ import authRoutes from "./routes/auth";
 import authPinRoutes from "./routes/authPin";
 import phoneChangeRoutes from "./routes/phoneChange";
 import adminRecoveryRoutes from "./routes/adminRecovery";
+import adminTraceRoutes from "./routes/adminTrace";
+import adminRetentionRoutes from "./routes/adminRetention";
+import adminAuditOpsRoutes from "./routes/adminAuditOps";
+import adminStaffRoutes from "./routes/adminStaff";
+import staffActivationRoutes from "./routes/staffActivation";
 import lostNumberRoutes from "./routes/lostNumber";
 import transactionPinRoutes from "./routes/transactionPin";
 import transactionAuthRoutes from "./routes/transactionAuth";
@@ -188,6 +194,7 @@ else if (process.env.NODE_ENV === "production") {
 
 // ── Layer 19: Infrastructure middleware (innermost — runs first) ───────────────
 app.use(requestId);       // stamp every request with a traceable UUID
+app.use(requestContextMiddleware);   // carry request id + actor to the audit trail, events and provider telemetry
 app.use(requestLogger);   // log method + path + status + duration
 app.use(compression());   // gzip — critical for mobile on Nigerian networks
 
@@ -1452,6 +1459,11 @@ if (developerToolsAllowed()) {
 }
 app.use("/admin-mfa", authLimiter, adminMfaRoutes);
 app.use("/admin/ops", adminOpsRoutes);
+app.use("/admin/staff", adminStaffRoutes);            // staff administration: invitations, roles, revocation (manage_admins; atomic and audited)
+app.use("/staff-activation", authLimiter, staffActivationRoutes);   // an invitee redeems a one-time invitation while signed in as themselves (NOT public registration)
+app.use("/admin/audit-ops", adminAuditOpsRoutes);   // audit health + payment attempts without outcomes (narrow permissions; every change audited)
+app.use("/admin/retention", adminRetentionRoutes);    // retention policies, legal holds, two-person erasure (narrow permissions; every step audited; ledger/evidence never erased)
+app.use("/admin/trace", adminTraceRoutes);           // read-only financial evidence for investigators (narrow permission view_financial_trace; every read is audited)
 app.use("/admin/review", adminRecoveryRoutes);        // account-recovery and BVN/NIN conflict review (narrow permissions; see routes/adminRecovery.ts)
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline

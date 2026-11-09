@@ -3533,6 +3533,9 @@ router.post("/grant", async (req, res) => {
   }
 
   try {
+    // Staff identity stays separate from customer identity (same rule as invitation acceptance): an account with a wallet or a customer profile cannot be made staff.
+    const [{ data: wallet }, { data: profile }] = await Promise.all([supabase.from("accounts").select("id").eq("owner_id", userId).eq("owner_type", "user").limit(1), supabase.from("profiles").select("user_id").eq("user_id", userId).limit(1)]);
+    if ((wallet ?? []).length > 0 || (profile ?? []).length > 0) { res.status(403).json({ error: "That account is a customer account. Staff need their own separate account (use an invitation).", code: "customer_identity" }); return; }
     const { data, error } = await supabase
       .from("admin_users")
       .upsert({ user_id: userId, role_id: roleId, org_id: ORG_ID, is_active: true }, { onConflict: "user_id" })

@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { recordAudit } from "./audit";
 
 // ── Consent types ─────────────────────────────────────────────────────────────
 // Required = must be true to register. Optional = user may decline.
@@ -99,19 +100,13 @@ type AuditLogInput = {
   metadata?:   Record<string, unknown>;
 };
 
+/**
+ * Best-effort audit record (every existing call site). Delegates to recordAudit (lib/audit.ts), so each row now also carries the actor, the request / correlation id and a redacted body, and
+ * a failure is logged loudly and kept in evidence_capture_failures instead of vanishing. `userId` is the customer the action is ABOUT. For a payment, use recordAudit({ required: true })
+ * through the money-route middleware, which refuses the payment when its audit record cannot be written.
+ */
 export async function writeAuditLog(input: AuditLogInput): Promise<void> {
-  const { error } = await supabase.from("audit_logs").insert({
-    action:      input.action,
-    user_id:     input.userId ?? null,
-    entity_id:   input.entityId ?? null,
-    entity_type: input.entityType ?? null,
-    metadata:    input.metadata ?? null,
-    created_at:  new Date().toISOString(),
-  });
-
-  if (error) {
-    console.error("[COMPLIANCE] audit_logs write failed:", { action: input.action, error: error.message });
-  }
+  await recordAudit({ action: input.action, subjectUserId: input.userId ?? null, entityId: input.entityId ?? null, entityType: input.entityType ?? null, metadata: input.metadata ?? null });
 }
 
 // ── STR generation ────────────────────────────────────────────────────────────

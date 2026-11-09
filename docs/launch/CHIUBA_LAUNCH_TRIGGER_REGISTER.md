@@ -195,3 +195,19 @@ Implementation, local verification and Chiuba-dev verification are recorded in `
 | 7 | Real-phone notification delivery of SR-25 to SR-28; real SMS / push providers | DEFERRED; mock providers only | Two-PIN ledger section 3.6; real-device doc 7D rows 150, 162-165 |
 | 8 | Stage 1 launch blockers D-S1-01 (hosted backup and restore), D-S1-02 / D-S1-08 (provider-backed protection, VFD): unchanged and OPEN | OPEN, untouched by this phase | `docs/FOUNDER_DECISION_REGISTER.md` section A |
 | 9 | Retirement of the legacy 4-digit Login PIN format | needs its own approved plan | Two-PIN ledger section 8 |
+
+## 12. Audit and evidence foundation: production dependencies (refreshed 2026-11-09)
+Decisions D-AUD-01..07 are **approved**; the work is implemented and tested locally and applied to **Chiuba-dev only**. Record: `docs/launch/AUDIT_AND_EVIDENCE_FOUNDATION.md`; operator procedure: `docs/launch/AUDIT_OUTAGE_RUNBOOK.md`. **No production system exists and none was touched.**
+| # | Item | State |
+|---|---|---|
+| 1 | Migrations `20261110100000` to `20261110130000` (audit columns, append-only triggers, `events` protection, trace, detector, provider evidence, staff administration, retention / erasure): production only after **R-045** reconciliation and the Stage 1 blockers | applied to local and Chiuba-dev (history recorded, function hashes identical, counts unchanged); **NOT applied to production** |
+| 2 | Founder decisions D-AUD-01..07 | APPROVED and implemented (D-AUD-05 = no second hash chain) |
+| 3 | Role assignment: which people hold `view_financial_trace`, `view_sensitive_identity`, `approve_erasure`, `manage_legal_holds` | role templates exist (no accounts); assigning real people is open |
+| 4 | Founder seating: Founder 1 redeems an invitation with their own account; Founder 2 stays an unassigned seat until a real person is invited and verified | open (real people, real email) |
+| 5 | Legal / CBN confirmation of retention periods (5 years provisional) and the BVN / NIN hash retention decision | OPEN: every period is `provisional`, `legal_review_status = unconfirmed` |
+| 6 | Live VFD request / response capture (redaction, timeouts, real webhook shapes) | DEFERRED: structure built and tested with the mock provider only; every row says `mode='mock'` |
+| 7 | Monitoring of the audit-health report and `[AUDIT FAILURE]` lines: who watches, how alerts reach a person | report, detector job `audit_outcome_check` (every 5 min; observes and records findings, **moves no money**, can be stopped with the scheduler switch) and runbook built; real alert delivery depends on hosting / on-call |
+| 8 | Hosted backup and a tested restore, including re-applying erasures after a restore (D-S1-01) | OPEN, untouched (procedure documented, local restore tested) |
+| 9 | Restricted production database access (a database owner can disable triggers) and an optional external digest of `audit_logs` | production operations item; not built |
+| 10 | Real-HTTP tests of the staff, retention, trace and audit-ops routes | DONE against the local disposable stack (18 / 18); real invitation delivery and real Supabase Auth login still NOT tested |
+| 11 | Stage 1 blockers D-S1-01, D-S1-02 (provider half), D-S1-08 | OPEN, re-checked 2026-11-09 (register section A) |

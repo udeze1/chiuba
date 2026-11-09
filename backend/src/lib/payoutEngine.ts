@@ -1,4 +1,5 @@
 import { rankingBandsForSet, isTrustThreeStateEnforced } from "./trustThreeState";
+import { auditSystemMovement } from "./systemAudit";
 import { assessMemberObligations, consumerActive, decideFromResolved, effectiveCountersFor, isResolverObserving, memberKey, observe } from "./obligationAssessment";
 import { v4 as uuidv4 } from "uuid";
 import { runChecked, reportBookkeepingFailure } from "./bookkeeping";
@@ -855,6 +856,15 @@ type EarlyPayoutCandidate = {
 // later than `currentCycle` — i.e. candidates who could be promoted into a
 // defaulting recipient's slot. Eligibility itself is the Trust Engine's
 // single early_payout rule (rules.ts), not re-derived here.
+/** An AUTOMATIC payout (the scheduler is the actor): the attempt is recorded before the money step (required) and the outcome after, with the group cycle as the trigger. */
+async function auditedGroupPayout(params: ExecuteGroupPayoutParams, trigger: { type: string; ref: string }): Promise<ExecuteGroupPayoutResult> {
+  return auditSystemMovement({
+    kind: "group_payout", trigger, subjectUserId: params.recipientUserId, entityType: "group", entityId: params.groupId, idempotencyKey: params.idempotencyKey,
+    run: () => executeGroupPayout(params),
+    outcomeOf: r => r.ok ? { outcome: "succeeded", reason: r.idempotentReplay ? "already_paid" : "completed", transactionId: r.transactionId } : { outcome: "rejected", reason: r.error.slice(0, 120) },
+  });
+}
+
 export async function rankEarlyPayoutCandidates(
   groupId: string,
   currentCycle: number
@@ -1257,7 +1267,7 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
         // nothing unless this cycle's payout transaction actually exists, so it can never pay anyone again).
         const stuckKey = `group-payout-${group.id}-cycle-${currentCycle}`;
         if (await findIdempotentReplay(stuckKey)) {
-          const finished = await executeGroupPayout({ groupId: group.id, recipientUserId: cycleRow.payout_recipient_user_id, idempotencyKey: stuckKey, initiatedBy: null });
+          const finished = await auditedGroupPayout({ groupId: group.id, recipientUserId: cycleRow.payout_recipient_user_id, idempotencyKey: stuckKey, initiatedBy: null }, { type: "payout_resume", ref: `${group.id}:cycle-${currentCycle}` });
           if (finished.ok) executed++;
           else console.warn(`[PAYOUT_ENGINE] group ${group.id} cycle ${currentCycle}: unfinished payout not resumed yet: ${finished.error}`);
         }
@@ -1328,7 +1338,7 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
       // identifies "this payout" regardless of who the effective recipient
       // ends up being (early-access/default promotion can change the
       // recipient without changing which payout this is).
-      const result = await executeGroupPayout({
+      const result = await auditedGroupPayout({
         groupId: group.id,
         recipientUserId: effectiveRecipientUserId,
         idempotencyKey: `group-payout-${group.id}-cycle-${currentCycle}`,
@@ -1336,7 +1346,7 @@ export async function runAutomaticGroupPayouts(opts: { groupIds?: string[] } = {
         promotionContext: promotionReason
           ? { originalScheduledUserId, reason: promotionReason }
           : undefined,
-      });
+      }, { type: "group_cycle", ref: `${group.id}:cycle-${currentCycle}` });
 
       if (result.ok) {
         executed++;

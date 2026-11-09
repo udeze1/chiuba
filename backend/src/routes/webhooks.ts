@@ -1,4 +1,5 @@
 import { Router, type Response } from "express";
+import { webhookContextMiddleware } from "../lib/requestContext";
 import { supabase } from "../lib/supabase";
 
 declare global {
@@ -107,6 +108,8 @@ function respondInProgress(res: Response): void {
   res.set("Retry-After", "60");
   res.status(409).json({ received: true, matched: true, inProgress: true });
 }
+
+router.use(webhookContextMiddleware);          // everything a provider callback causes is attributed to the webhook, under its own correlation id
 
 router.post("/:provider", async (req, res) => {
   const provider = getProviderByName(req.params.provider);

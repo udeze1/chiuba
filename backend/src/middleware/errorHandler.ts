@@ -11,6 +11,9 @@
 
 import { Request, Response, NextFunction } from "express";
 import { logger } from "../lib/logger";
+import { recordAudit } from "../lib/audit";
+import { redactText } from "../lib/redact";
+import { loggablePath } from "./requestLogger";
 
 const IS_PROD = process.env.NODE_ENV === "production";
 
@@ -45,6 +48,9 @@ export function globalErrorHandler(
     message,
     stack,
   });
+
+  // Keep a durable, searchable record (no stack, no body, redacted message) so an operator can find the failure from the requestId the customer or support quotes. Best effort: never blocks the answer.
+  void recordAudit({ action: "unhandled_error", outcome: "failed", actorType: "system", subjectUserId: req.userId ?? null, entityType: "http_request", reason: redactText(message).slice(0, 300), metadata: { method: req.method, path: loggablePath(req.path) } }).catch(() => undefined);
 
   // Don't re-respond if headers already sent (streaming / partial write)
   if (res.headersSent) return;

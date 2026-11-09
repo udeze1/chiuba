@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { currentContext } from "./requestContext";
 import { supabase } from "./supabase";
 import { reportBookkeepingFailure } from "./bookkeeping";
 
@@ -195,7 +196,7 @@ export async function emitEvent(params: EmitEventParams) {
       transaction_id: params.transactionId,
       destination_id: params.destinationId,
       initiated_by:   params.initiatedBy,
-      correlation_id: params.correlationId,
+      correlation_id: params.correlationId ?? currentContext().correlationId ?? null,     // everything one request caused shares one correlation id (lib/requestContext.ts)
       source:         params.source ?? "backend",
       hash,
       previous_hash:  previousHash,

@@ -155,14 +155,15 @@ d("real wallet and utilities handlers with transaction authorisation ON", () => 
   });
 
   it("FAILURE: a provider failure after a valid authorisation reverses the debit; the authorisation is spent and the customer must approve a fresh attempt", async () => {
+    const fresh = await customer("provfail");                                                  // a customer with no earlier outflows: the velocity rule (which now also counts withdrawals) would otherwise hold this one for review
     vi.spyOn(paymentProvider, "buyAirtime").mockResolvedValue({ success: false, reference: "x", providerReference: "", status: "failed", message: "provider down" } as never);
-    const b = paymentBody("airtime"); const before = balance(ada.accountId);
-    const authId = await approve(ada, "airtime", b);
-    const r = await pay(ada, "airtime", b, authId); expect(r.status).toBeGreaterThanOrEqual(400);
-    expect(balance(ada.accountId)).toBe(before);                                                                              // refunded
+    const b = paymentBody("airtime"); const before = balance(fresh.accountId);
+    const authId = await approve(fresh, "airtime", b);
+    const r = await pay(fresh, "airtime", b, authId); expect(r.status).toBeGreaterThanOrEqual(400);
+    expect(balance(fresh.accountId)).toBe(before);                                                                              // refunded
     expect(sql(`select status from transactions where idempotency_key like '%${b.idempotencyKey}%'`)).toMatch(/failed|reversed/);
     expect(sql(`select status from transaction_authorisations where id='${authId}'`)).toBe("consumed");
-    const again = await pay(ada, "airtime", { ...b, idempotencyKey: `handler-key-${randomUUID()}` }, authId); expect(again.status).toBe(403);   // the spent approval cannot buy again
+    const again = await pay(fresh, "airtime", { ...b, idempotencyKey: `handler-key-${randomUUID()}` }, authId); expect(again.status).toBe(403);   // the spent approval cannot buy again
   });
 
   it("FAILURE: insufficient funds is refused by the real handler with nothing debited", async () => {

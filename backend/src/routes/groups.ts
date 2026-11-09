@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { auditMoneyMovement } from "../middleware/auditMoneyMovement";
 import { trustStateFromStored, isTrustThreeStateEnforced } from "../lib/trustThreeState";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
@@ -305,7 +306,7 @@ router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
 
 // ─── POST /groups/contribute ──────────────────────────────────────────────────
 // Member contributes to their group's pool. Amount must exactly match contribution_amount.
-router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
+router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
   const { groupId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
@@ -3038,7 +3039,7 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
 // they're excluded from payout ranking. Voluntary repayment via this route
 // is the only recovery path left open to them, so it must keep working
 // after removal — do not add a membership gate here.
-router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
+router.post("/:groupId/emergency-fund/repay", auditMoneyMovement("emergency_fund_repayment"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
   const { debtId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!debtId || !amount || typeof amount !== "number" || amount <= 0) {

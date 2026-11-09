@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
@@ -20,16 +21,36 @@ import { executeUtilityPayment } from "../routes/utilities";
 // and paymentProvider.buyAirtime() — the exact same primitives
 // POST /utilities/airtime already calls — never a parallel payment path.
 
+// ── Authorisation of a recurring/future instruction (founder decision 4) ─────────────────────────────────────────────────────────────────────────────
+// The customer approves the INSTRUCTION once, when it is created (Transaction PIN / biometric, via requireTransactionAuthorisation("airtime_schedule"), bound to phone, network, amount and date).
+// The scheduler later runs it with nobody present and must NOT ask again, but it must be able to show that exactly this instruction was approved. So creation writes an audit_logs record
+// ("scheduled_airtime_authorised") holding the approval id, how it was proved and a fingerprint of the schedule's essential fields; execution runs only if that record exists AND the stored
+// schedule still matches the fingerprint. A schedule whose recipient, amount, network or date was altered after approval (or one that was never approved) is failed, never run.
+// There is deliberately no "edit" operation: changing a schedule means cancelling it and creating a new one, which needs a fresh approval.
+export const SCHEDULE_AUTHORISED_ACTION = "scheduled_airtime_authorised";
+
+export type ScheduleAuthorisation = { authId: string; method: "pin" | "biometric" | null; idempotencyKey: string; replay: boolean };
+
+type ScheduleFields = { id: string; user_id: string; phone: string; network: string; amount: number | string; scheduled_for: string };
+export function scheduleFingerprint(p: ScheduleFields): string {
+  return crypto.createHash("sha256").update(JSON.stringify({ v: 1, id: p.id, user: p.user_id, phone: String(p.phone), network: String(p.network).toUpperCase(), amount: Number(p.amount).toFixed(2), at: new Date(p.scheduled_for).toISOString() })).digest("hex");
+}
+
 export type CreateScheduledAirtimeParams = {
   userId: string;
   phone: string;
   amount: number;
   network: string;
   scheduledFor: string; // ISO timestamp, must be in the future
+  /** The approval that allowed this creation. Required unless TRANSACTION_AUTH_ENFORCED=false (development only). */
+  authorisation?: ScheduleAuthorisation;
 };
 
+const authEnforced = (): boolean => process.env.TRANSACTION_AUTH_ENFORCED !== "false";
+
 export async function createScheduledPayment(params: CreateScheduledAirtimeParams) {
-  const { userId, phone, amount, network, scheduledFor } = params;
+  const { userId, phone, amount, network, scheduledFor, authorisation } = params;
+  if (authEnforced() && !authorisation) throw new Error("A scheduled payment needs the customer's approval");
 
   if (new Date(scheduledFor).getTime() <= Date.now()) {
     throw new Error("scheduledFor must be in the future");
@@ -40,6 +61,15 @@ export async function createScheduledPayment(params: CreateScheduledAirtimeParam
   const normalizedNetwork = network.toUpperCase();
   if (!["MTN", "AIRTEL", "GLO", "9MOBILE"].includes(normalizedNetwork)) {
     throw new Error("network must be MTN, AIRTEL, GLO, or 9MOBILE");
+  }
+
+  // A network retry of the SAME approved request (the approval is let through once more) must return the schedule it already created, not create a second one.
+  if (authorisation?.replay) {
+    const { data: prior } = await supabase.from("audit_logs").select("entity_id").eq("action", SCHEDULE_AUTHORISED_ACTION).eq("user_id", userId).eq("metadata->>authorisation_id", authorisation.authId).limit(1).maybeSingle();
+    if (prior?.entity_id) {
+      const { data: existing } = await supabase.from("scheduled_payments").select("id, payment_type, phone, network, amount, scheduled_for, status, created_at").eq("id", prior.entity_id).eq("user_id", userId).maybeSingle();
+      if (existing) return existing;
+    }
   }
 
   const { data, error } = await supabase
@@ -56,7 +86,28 @@ export async function createScheduledPayment(params: CreateScheduledAirtimeParam
     .single();
 
   if (error) throw new Error(error.message);
+
+  if (authorisation) {
+    const { error: evidenceError } = await supabase.from("audit_logs").insert({
+      action: SCHEDULE_AUTHORISED_ACTION, user_id: userId, entity_id: data.id, entity_type: "scheduled_payment",
+      metadata: { authorisation_id: authorisation.authId, method: authorisation.method, fingerprint: scheduleFingerprint({ id: data.id, user_id: userId, phone, network: normalizedNetwork, amount, scheduled_for: data.scheduled_for }), amount, network: normalizedNetwork, scheduled_for: data.scheduled_for, phone_last4: String(phone).slice(-4) },
+      created_at: new Date().toISOString(),
+    });
+    if (evidenceError) {
+      // No evidence of the approval = a schedule that must never run. Close it (never delete) and tell the customer it was not created.
+      await supabase.from("scheduled_payments").update({ status: "cancelled", failure_reason: "Approval could not be recorded" }).eq("id", data.id).eq("status", "pending");
+      throw new Error("We couldn't save your approval for this schedule. Please try again.");
+    }
+  }
   return data;
+}
+
+/** True only if this schedule was approved by its owner and is still exactly what was approved. */
+async function hasValidScheduleApproval(payment: ScheduleFields): Promise<boolean> {
+  if (!authEnforced()) return true;
+  const { data } = await supabase.from("audit_logs").select("metadata").eq("action", SCHEDULE_AUTHORISED_ACTION).eq("entity_id", payment.id).eq("user_id", payment.user_id).limit(1).maybeSingle();
+  const fp = (data?.metadata as { fingerprint?: string } | null)?.fingerprint;
+  return !!fp && fp === scheduleFingerprint(payment);
 }
 
 export async function cancelScheduledPayment(userId: string, id: string): Promise<{ success: boolean; error?: string }> {
@@ -80,7 +131,7 @@ export async function cancelScheduledPayment(userId: string, id: string): Promis
 // (a scheduled job can't interactively hand a user a 202-pending response —
 // treated as a clean failure instead; the user can always retry manually).
 async function executeOne(payment: {
-  id: string; user_id: string; phone: string; network: string; amount: number;
+  id: string; user_id: string; phone: string; network: string; amount: number; scheduled_for: string;
 }): Promise<void> {
   const idempotencyKey = `scheduled-payment-${payment.id}`;
 
@@ -108,6 +159,9 @@ async function executeOne(payment: {
     }).eq("id", payment.id);
     return;
   }
+
+  // The customer approved this instruction when they created it; it runs automatically, with no new prompt, but only if it is still exactly what they approved.
+  if (!(await hasValidScheduleApproval(payment))) return failScheduled("This schedule has no valid approval on record (or was changed after it). Please create it again.");
 
   const account = await getUserAccount(payment.user_id);
   if (!account) return failScheduled("Active wallet not found");
@@ -208,7 +262,7 @@ export async function runScheduledPayments(): Promise<{ success: boolean; errors
   const errors: string[] = [];
   const { data: due } = await supabase
     .from("scheduled_payments")
-    .select("id, user_id, phone, network, amount")
+    .select("id, user_id, phone, network, amount, scheduled_for")
     .eq("status", "pending")
     .lte("scheduled_for", new Date().toISOString());
 

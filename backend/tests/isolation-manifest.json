@@ -157,9 +157,26 @@
     "tests/launch/real-sms-env.isolated.test.ts",
     "tests/auth/phone-normalization.isolated.test.ts",
     "tests/auth/phone-contract.isolated.test.ts",
+    "tests/auth/image-prep.isolated.test.ts",
+    "tests/auth/liveness-upload.isolated.test.ts",
+    "tests/auth/resume-onboarding.isolated.test.ts",
+    "tests/auth/onboarding-state.isolated.test.ts",
+    "tests/auth/pin-storage.isolated.test.ts",
     "tests/auth/onboarding-routes.isolated.test.ts",
     "tests/auth/rate-limits.isolated.test.ts",
-    "tests/auth/pin-protection.isolated.test.ts"
+    "tests/auth/pin-protection.isolated.test.ts",
+    "tests/auth/pin-verifier.isolated.test.ts",
+    "tests/auth/pin-routes.isolated.test.ts",
+    "tests/auth/phone-change.isolated.test.ts",
+    "tests/auth/pin-flow-app.isolated.test.ts",
+    "tests/auth/lost-number.isolated.test.ts",
+    "tests/auth/recovery-notifications.isolated.test.ts",
+    "tests/auth/liveness-attempt.isolated.test.ts",
+    "tests/security/new-device-transfer-restriction.isolated.test.ts",
+    "tests/security/admin-recovery-review.isolated.test.ts",
+    "tests/security/transaction-auth-policy.isolated.test.ts",
+    "tests/auth/two-pin-units.isolated.test.ts",
+    "tests/security/device-replacement-biometric.isolated.test.ts"
   ],
   "live": [
     "tests/groupSavings/leadership-cap.live.test.ts",
@@ -231,6 +248,10 @@
     "tests/systemIntegration/ledger-remediation-e2e.test.ts",
     "tests/systemIntegration/nonnegative-balance-constraint.test.ts",
     "tests/treasury/float-account-types.test.ts",
-    "tests/utilities/airtime-data-journey.test.ts"
+    "tests/utilities/airtime-data-journey.test.ts",
+    "tests/security/transaction-auth.live.test.ts",
+    "tests/notification/transaction-pin-events.live.test.ts",
+    "tests/security/transaction-auth-real-handlers.live.test.ts",
+    "tests/notification/transaction-pin-delivery.live.test.ts"
   ]
 }

@@ -15,6 +15,8 @@ import type { LedgerResult } from "../lib/ledger";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requirePinVerified } from "../middleware/requirePinVerified";
+import { requireTransactionAuthorisation } from "../middleware/requireTransactionAuthorisation";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
@@ -346,7 +348,7 @@ router.get("/recent-numbers", async (req, res) => {
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
-router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime"), async (req, res) => {
   const { phone: rawPhone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!rawPhone || !amount || !network) {
@@ -491,7 +493,9 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
 // 6/9) ───────────────────────────────────────────────────────────────────────
 // Real execution happens in scheduledPayments.ts's runScheduledPayments()
 // (scheduler.ts job) — these are just the create/list/cancel endpoints.
-router.post("/airtime/schedule", async (req, res) => {
+// Creating a schedule authorises a FUTURE debit that the system job later runs without the customer present, so it needs the same proof as paying now: bound device, server-verified
+// PIN for this session, device signature. (It used to need only a signed-in session: a stolen session could queue airtime, timed after the new-device window, with no PIN.)
+router.post("/airtime/schedule", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime_schedule"), async (req, res) => {
   const { phone, amount, network, scheduledFor } = req.body as { phone?: string; amount?: number; network?: string; scheduledFor?: string };
   if (!phone || !amount || !network || !scheduledFor) {
     res.status(400).json({ error: "phone, amount, network, and scheduledFor are required" });
@@ -499,7 +503,7 @@ router.post("/airtime/schedule", async (req, res) => {
   }
 
   try {
-    const payment = await createScheduledPayment({ userId: req.userId!, phone, amount, network, scheduledFor });
+    const payment = await createScheduledPayment({ userId: req.userId!, phone, amount, network, scheduledFor, authorisation: res.locals.transactionAuthorisation });
     res.status(201).json({ success: true, scheduledPayment: payment });
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : "Failed to schedule payment" });
@@ -535,7 +539,7 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
 
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
-router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/data", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("data"), async (req, res) => {
   const { phone: rawPhone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!rawPhone || !planCode || !amount || !network) {
@@ -681,7 +685,7 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
 // ─── POST /utilities/bill ─────────────────────────────────────────────────────
 // Body: { billType, customerId, amount, customerName? }
 // billType: "electricity" | "cable_tv" | "internet" | "betting"
-router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/bill", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("bill"), async (req, res) => {
   const { billType, customerId, amount, customerName, idempotencyKey: clientIdempotencyKey } = req.body;
 
   const validBillTypes = ["electricity", "cable_tv", "internet", "betting"];

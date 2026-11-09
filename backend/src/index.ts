@@ -24,6 +24,7 @@ import { runProductionReadinessGate } from "./lib/productionReadinessGate";
 runProductionReadinessGate(); // ── Phase 9: refuse a production boot with unresolved go-live blockers
 
 import express from "express";
+import { installGlobalJsonParser } from "./lib/bodyParsers";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
@@ -39,6 +40,12 @@ import { configureServerTimeouts } from "./lib/serverTimeouts";
 import { supabase } from "./lib/supabase";
 
 import authRoutes from "./routes/auth";
+import authPinRoutes from "./routes/authPin";
+import phoneChangeRoutes from "./routes/phoneChange";
+import adminRecoveryRoutes from "./routes/adminRecovery";
+import lostNumberRoutes from "./routes/lostNumber";
+import transactionPinRoutes from "./routes/transactionPin";
+import transactionAuthRoutes from "./routes/transactionAuth";
 import walletRoutes from "./routes/wallet";
 import groupRoutes from "./routes/groups";
 import invitePublicRoutes from "./routes/invitePublic";
@@ -207,16 +214,18 @@ app.use(cors({
 // /webhooks/:provider to check a provider's signature against what it
 // actually signed, since the parsed-then-reserialized body can differ
 // byte-for-byte from the original (key order, whitespace, number formatting).
-app.use(express.json({
-  limit: "1mb",   // body size cap — blast radius control
-  verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => { req.rawBody = Buffer.from(buf); },
-}));
+// 1 MB JSON cap everywhere (blast-radius control); the liveness selfie upload alone parses its own, larger body inside its route after authentication
+// (lib/bodyParsers.ts).
+installGlobalJsonParser(app);
 
 // Global rate limiter: 200 req/min per IP
 app.use(generalLimiter);
 
 // Strict rate limit on auth endpoints (brute-force + OTP enumeration protection)
-app.use("/auth", authLimiter);
+// The authenticated PIN / phone-change routes and the onboarding-status read are NOT counted here: they require a valid session and are protected by per-ACCOUNT limits
+// (PIN lockout, phone-change allowances), whereas a per-IP budget would let one shared network (a market Wi-Fi) block customers from their own PIN check.
+const PER_ACCOUNT_LIMITED = (p: string) => p.startsWith("/pin/") || p.startsWith("/tx-pin/") || p.startsWith("/tx-auth/") || p.startsWith("/phone-change/") || p === "/onboarding-status";
+app.use("/auth", (req, res, next) => (PER_ACCOUNT_LIMITED(req.path) ? next() : authLimiter(req, res, next)));
 
 // Admin guard chain (JWT + active admin + second factor + rate limit, and the
 // manage_system permission for mutating job/analytics/reconciliation/treasury
@@ -1421,6 +1430,13 @@ app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, ad
 });
 
 // Routes
+// PIN and phone-change routes are authenticated and have their own per-account lockout / allowances; they are mounted ahead of /auth, but note the blanket per-IP
+// authLimiter (app.use("/auth", authLimiter)) is registered earlier and still applies to them unless exempted there.
+app.use("/auth/pin", authPinRoutes);
+app.use("/auth/phone-change", phoneChangeRoutes);
+app.use("/auth/tx-pin", transactionPinRoutes);          // Transaction PIN (separate from the Login PIN)
+app.use("/auth/tx-auth", transactionAuthRoutes);        // authorising one payment
+app.use("/auth/lost-number", lostNumberRoutes);      // unauthenticated by design (the customer cannot sign in); stays under the blanket per-IP authLimiter and has its own allowances
 app.use("/auth", authRoutes);
 app.use("/wallet", walletRoutes);
 app.use("/groups", groupRoutes);
@@ -1436,6 +1452,7 @@ if (developerToolsAllowed()) {
 }
 app.use("/admin-mfa", authLimiter, adminMfaRoutes);
 app.use("/admin/ops", adminOpsRoutes);
+app.use("/admin/review", adminRecoveryRoutes);        // account-recovery and BVN/NIN conflict review (narrow permissions; see routes/adminRecovery.ts)
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);

@@ -12,7 +12,7 @@ const sleep = (ms = LATENCY_MS) => (limits.noLatency ? Promise.resolve() : new P
 
 export const db = {
   accounts: [] as Row[], transactions: [] as Row[], payment_references: [] as Row[], ledger_entries: [] as Row[],
-  transaction_attempts: [] as Row[], scheduled_payments: [] as Row[], operational_outcomes: [] as Row[],
+  transaction_attempts: [] as Row[], scheduled_payments: [] as Row[], audit_logs: [] as Row[], operational_outcomes: [] as Row[],
 };
 export type Table = keyof typeof db;
 /** Failure injection: ledger operations that throw once, and a table update that fails (returns an error) on its Nth call. */

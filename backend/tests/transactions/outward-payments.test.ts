@@ -42,6 +42,8 @@ vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: any, _res: a
 vi.mock("../../src/middleware/maintenanceGate", () => ({ blockDuringMaintenance: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireBoundDevice", () => ({ requireBoundDevice: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireDeviceSignature", () => ({ requireDeviceSignature: (_q: any, _s: any, n: any) => n() }));
+vi.mock("../../src/middleware/requirePinVerified", () => ({ requirePinVerified: (_q: any, _s: any, n: any) => n() }));   // the account-PIN gate has its own tests (tests/auth/pin-routes); these tests are about the money rules
+vi.mock("../../src/middleware/requireTransactionAuthorisation", () => ({ requireTransactionAuthorisation: () => (_q: any, _s: any, n: any) => n() }));   // payment authorisation has its own tests; these tests are about the money rules
 vi.mock("../../src/middleware/rateLimiter", () => ({ transferLimiter: (_q: any, _s: any, n: any) => n(), statementLimiter: (_q: any, _s: any, n: any) => n() }));
 
 import walletRoutes from "../../src/routes/wallet";
@@ -377,10 +379,30 @@ describe("airtime / data / bills share the same rules", () => {
     expect(eventsOfType("utility_reversed")).toHaveLength(1);
   });
 
+  it("a scheduled payment with NO approval on record, or one changed after it was approved, is failed and never bought", async () => {
+    seedUser();
+    const { runScheduledPayments, scheduleFingerprint, SCHEDULE_AUTHORISED_ACTION } = await import("../../src/lib/scheduledPayments");
+    const base = { user_id: "user-1", phone: "08012345678", network: "MTN", amount: 300, status: "pending", scheduled_for: new Date(Date.now() - 1000).toISOString() };
+    db.scheduled_payments.push({ id: "never-approved", ...base });
+    const approved = { id: "tampered", ...base };
+    db.scheduled_payments.push(approved);
+    db.audit_logs.push({ action: SCHEDULE_AUTHORISED_ACTION, user_id: "user-1", entity_id: "tampered", metadata: { authorisation_id: "auth-2", method: "pin", fingerprint: scheduleFingerprint(approved as never) } });
+    db.scheduled_payments[1].amount = 30_000;                         // someone edits the approved schedule's amount afterwards
+    db.audit_logs.push({ action: SCHEDULE_AUTHORISED_ACTION, user_id: "other-user", entity_id: "never-approved", metadata: { fingerprint: scheduleFingerprint({ id: "never-approved", ...base } as never) } });   // evidence of a DIFFERENT customer does not count
+    await runScheduledPayments();
+    expect(sends()).toHaveLength(0);
+    expect(db.scheduled_payments.map(p => p.status)).toEqual(["failed", "failed"]);
+    expect(String(db.scheduled_payments[1].failure_reason)).toMatch(/no valid approval/i);
+    expect(balanceOf("acct-user-1")).toBe(100_000);
+  });
+
   it("a scheduled purchase that comes back unknown is marked done (it can never run twice) and follows the provider's answer", async () => {
     seedUser(); provider.behavior = "timeout";
-    db.scheduled_payments.push({ id: "sched-1", user_id: "user-1", phone: "08012345678", network: "MTN", amount: 300, status: "pending", scheduled_for: new Date(Date.now() - 1000).toISOString() });
-    const { runScheduledPayments } = await import("../../src/lib/scheduledPayments");
+    const { runScheduledPayments, scheduleFingerprint, SCHEDULE_AUTHORISED_ACTION } = await import("../../src/lib/scheduledPayments");
+    const row = { id: "sched-1", user_id: "user-1", phone: "08012345678", network: "MTN", amount: 300, status: "pending", scheduled_for: new Date(Date.now() - 1000).toISOString() };
+    db.scheduled_payments.push(row);
+    // the customer approved this exact instruction when they created it (the evidence createScheduledPayment records); the scheduler then runs it with NO new prompt
+    db.audit_logs.push({ action: SCHEDULE_AUTHORISED_ACTION, user_id: "user-1", entity_id: "sched-1", metadata: { authorisation_id: "auth-1", method: "pin", fingerprint: scheduleFingerprint(row as never) } });
     await runScheduledPayments();
     expect(sends()).toHaveLength(1);
     expect(db.scheduled_payments[0].status).toBe("executed");

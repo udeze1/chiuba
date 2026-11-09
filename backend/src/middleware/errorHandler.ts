@@ -21,6 +21,19 @@ export function globalErrorHandler(
   res: Response,
   _next: NextFunction,
 ): void {
+  // Client mistakes raised by the body parser are not server faults: answer them as such, in plain language, without logging a stack or the body.
+  const parserType = (err as { type?: string } | null)?.type;
+  if (parserType === "entity.too.large") {
+    logger.warn("Request body too large", { requestId: req.requestId, method: req.method, path: req.path, userId: req.userId ?? null });
+    if (!res.headersSent) res.status(413).json({ error: "That upload is too large. Please try again.", code: "PAYLOAD_TOO_LARGE", requestId: req.requestId ?? null });
+    return;
+  }
+  if (parserType === "entity.parse.failed" || parserType === "encoding.unsupported" || parserType === "charset.unsupported") {
+    logger.warn("Request body could not be read", { requestId: req.requestId, method: req.method, path: req.path, userId: req.userId ?? null, type: parserType });
+    if (!res.headersSent) res.status(400).json({ error: "We couldn't read that request.", code: "BAD_REQUEST_BODY", requestId: req.requestId ?? null });
+    return;
+  }
+
   const message  = err instanceof Error ? err.message : "An unexpected error occurred";
   const stack    = err instanceof Error ? err.stack   : undefined;
 

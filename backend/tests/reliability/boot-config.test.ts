@@ -23,7 +23,7 @@ function productionEnv(over: Record<string, string | undefined> = {}) {
     NODE_ENV: "production", APP_ENV: "production",
     SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "placeholder-not-a-key",
     VFD_MOCK_MODE: "false", VFD_BASE_URL: "https://vfd.example.test", VFD_CLIENT_ID: "placeholder", VFD_CLIENT_SECRET: "placeholder", VFD_WEBHOOK_SECRET: "placeholder",
-    SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64,
+    SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64, PIN_PEPPER_V1: HEX64, PIN_PEPPER_CURRENT: "1",
     OTP_MOCK_MODE: undefined, SMS_MOCK_MODE: undefined, EMAIL_MOCK_MODE: undefined, AI_MOCK_MODE: undefined, TRUST_PROXY: undefined, RATE_LIMIT_DEV_BYPASS: undefined,
     PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), DEV_TOOLS_ENABLED: undefined, ENABLE_DECISION_SNAPSHOTS: "true",
     // the founder rule: an activation switch that is on must ALSO be approved by name. Only the snapshot recorder is on (a standing release requirement) and it is approved; every other switch is unset.
@@ -82,6 +82,20 @@ describe("production readiness gate", () => {
     expect(r?.out).not.toContain("too-short");
   });
 
+  it("production refuses to boot without a usable account-PIN pepper (every money route would otherwise answer 'unavailable'), and never prints the secret", () => {
+    productionEnv({ PIN_PEPPER_V1: undefined });
+    expect(refusal(runProductionReadinessGate)?.out).toMatch(/account PIN pepper is not usable: no PIN_PEPPER_V<n> secret is set/);
+    printed = [];
+    productionEnv({ PIN_PEPPER_V1: "short", PIN_PEPPER_CURRENT: "1" });
+    const out = refusal(runProductionReadinessGate)?.out ?? "";
+    expect(out).toMatch(/at least 32/); expect(out).not.toContain("short");
+    printed = [];
+    productionEnv({ PIN_PEPPER_CURRENT: undefined });
+    expect(refusal(runProductionReadinessGate)?.out).toMatch(/PIN_PEPPER_CURRENT/);
+    printed = [];
+    productionEnv();
+    expect(refusal(runProductionReadinessGate)).toBeNull();
+  });
   it("a malformed STATEMENT_ENCRYPTION_KEY is refused; a missing one only warns; a correct one is silent", () => {
     productionEnv({ STATEMENT_ENCRYPTION_KEY: "z".repeat(64) });
     expect(refusal(runProductionReadinessGate)?.out).toMatch(/STATEMENT_ENCRYPTION_KEY/);
@@ -141,6 +155,17 @@ describe("production readiness gate", () => {
     expect(refusal(runProductionReadinessGate)?.code).toBe(1);
   });
 
+  it("TRANSACTION AUTHORISATION: a production boot is refused when TRANSACTION_AUTH_ENFORCED=false (payments would need no Transaction PIN / biometric); unset or 'true' boots", () => {
+    productionEnv({ TRANSACTION_AUTH_ENFORCED: "false" });
+    const r = refusal(runProductionReadinessGate);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(/TRANSACTION_AUTH_ENFORCED/);
+    productionEnv({ TRANSACTION_AUTH_ENFORCED: "true" }); expect(refusal(runProductionReadinessGate)).toBeNull();
+    productionEnv({ TRANSACTION_AUTH_ENFORCED: undefined }); expect(refusal(runProductionReadinessGate)).toBeNull();
+  });
+  it("TRANSACTION AUTHORISATION: development may turn it off (the switch exists only there)", () => {
+    productionEnv({ NODE_ENV: "development", APP_ENV: "development", TRANSACTION_AUTH_ENFORCED: "false" });
+    expect(refusal(runProductionReadinessGate)).toBeNull();
+  });
   it("still refuses the shared development database (existing protection, unchanged)", () => {
     productionEnv({ SUPABASE_URL: "https://pjvspgmciblnmmulkena.supabase.co" });
     expect(refusal(runProductionReadinessGate)?.out).toMatch(/known development project/);

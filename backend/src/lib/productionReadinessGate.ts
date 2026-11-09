@@ -52,6 +52,8 @@
 import { ENABLE_GROUP_INVITATIONS } from "../config/groupSavingsConfig";
 import { linkConfigReadiness, loadLinkPlatformConfig } from "./inviteRouting";
 
+import { pepperProblem } from "./pinVerifier";
+
 const KNOWN_DEV_SUPABASE_URL = "https://pjvspgmciblnmmulkena.supabase.co";
 
 type AttestationItem = { id: string; description: string };
@@ -169,6 +171,23 @@ export function runProductionReadinessGate(): void {
       "No feature, intelligence consumer or financial-decision mechanism may switch itself on because users arrive. Review each entry in",
       "docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md, and only after the founder has explicitly approved a permitted activation, name it in",
       "LAUNCH_ACTIVATIONS_APPROVED. Otherwise remove the switch (default off). Approval is never assumed.",
+    ]);
+  }
+
+  // ── Automated check: transaction authorisation must be enforced in production ──
+  if (process.env.TRANSACTION_AUTH_ENFORCED === "false") {
+    fail([
+      "TRANSACTION_AUTH_ENFORCED is \"false\" in a production environment.",
+      "That switch exists only for development: with it off, payments would not require the Transaction PIN or biometric authorisation. Remove it.",
+    ]);
+  }
+
+  // ── Automated check: the account-PIN pepper must exist (otherwise every money route would answer "unavailable") ──
+  const pepperIssue = pepperProblem(process.env);
+  if (pepperIssue) {
+    fail([
+      `The account PIN pepper is not usable: ${pepperIssue}.`,
+      "Set PIN_PEPPER_V1 (32+ random bytes) and PIN_PEPPER_CURRENT=1 in the production secret manager, never in the database or the app.",
     ]);
   }
 

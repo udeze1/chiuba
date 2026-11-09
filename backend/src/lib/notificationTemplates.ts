@@ -126,6 +126,12 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "SR-16": { copy: "There’s a new sign-in to your account from {location} — all good if that was you, reach us anytime if it wasn’t.", variables: ["location"] },
   "SR-17": { copy: "For your safety, please sign in again to continue.", variables: [] },
   "SR-18": { copy: "We’ve put a pause on your account while we double-check something. This isn’t permanent — reach us and we’ll walk you through it.", variables: [] },
+  "SR-23": { copy: "Your phone number on Chiuba was just changed. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-25": { copy: "Your Transaction PIN is set. You’ll use it to approve payments. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-26": { copy: "Your Transaction PIN was just changed. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-27": { copy: "Your Transaction PIN was just reset. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-28": { copy: "The wrong Transaction PIN was entered several times, so we’ve paused payment approvals for a little while. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-24": { copy: "The wrong PIN was entered several times, so we’ve paused PIN attempts for a little while. If this wasn’t you, reach us immediately.", variables: [] },
   "SR-19": { copy: "We need one more quick check to keep your account secure. It only takes a minute, and nothing is wrong.", variables: [] },
 
   // ── E · Support & Care (SC) ───────────────────────────────────────────────
@@ -189,9 +195,9 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
 // all 4 Internal, added no template here; AI-01/AI-03, Internal, added no
 // template here; AI-02, non-Internal, added one template here).
 const TEMPLATE_COUNT = Object.keys(NOTIFICATION_TEMPLATES).length;
-if (TEMPLATE_COUNT !== 129) {
+if (TEMPLATE_COUNT !== 135) {
   throw new Error(
-    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 129 (149 events − 20 Internal). ` +
+    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 135 (154 events − 19 Internal; SR-23 became customer-facing, SR-24 and SR-25..28 were added, each with a template). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

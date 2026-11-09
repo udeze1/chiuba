@@ -19,7 +19,7 @@ import { countActiveMemberships, countGroupsLed } from "./groupLimits";
 import { drawKey, payoutDrawSeed } from "./payoutDraw";
 import { getRotationInfo } from "./groupRotation";
 import { runInBackground } from "./backgroundTask";
-import { getNewDeviceRestriction, getExternalOutflowSince, NEW_DEVICE_OUTFLOW_CAP, NEW_DEVICE_WINDOW_HOURS } from "./deviceBinding";
+import { getNewDeviceRestriction, getRestrictedOutflowSince, NEW_DEVICE_OUTFLOW_CAP, NEW_DEVICE_WINDOW_HOURS } from "./deviceBinding";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -356,24 +356,25 @@ export async function enforceRules(
     // ── Rule 1.1: CBN new-device cap — ₦20,000 cumulative EXTERNAL outflow for
     // the first 24 hours after a replacement device activation (CBN instant-
     // payment guidelines, device binding). Only actions that leave CHiUBA
-    // count: withdraw (external bank transfer), airtime, data, bill. Internal
-    // CHiUBA-to-CHiUBA "transfer", group "contribution"/payouts and deposits
-    // are deliberately not covered — same internal-ledger reasoning as Rule 1
-    // above. Restriction state lives on the bound device (deviceBinding.ts);
+    // count: withdraw (external bank transfer), airtime, data, bill — and, by the
+    // founder's 2026-11-08 policy, Chiuba-to-Chiuba "transfer" (so a taken-over
+    // account cannot park the money in a mule account). Group "contribution",
+    // payouts and deposits are deliberately NOT covered: a customer who changed
+    // phone must still meet their group commitments. Restriction state lives on the bound device (deviceBinding.ts);
     // a first binding or a re-recognised same device never restricts. Throws
     // on a lookup error, so the catch below fails safe (blocks) — never open.
-    if (["withdraw", "airtime", "data", "bill"].includes(action) && amount > 0) {
+    if (["withdraw", "airtime", "data", "bill", "transfer"].includes(action) && amount > 0) {
       const restriction = await getNewDeviceRestriction(userId);
       if (restriction) {
-        const used = await getExternalOutflowSince(userId, restriction.windowStartedAt);
+        const used = await getRestrictedOutflowSince(userId, restriction.windowStartedAt);
         if (used + amount > NEW_DEVICE_OUTFLOW_CAP) {
           const remaining = Math.max(0, NEW_DEVICE_OUTFLOW_CAP - used);
           logBlock(userId, action, ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP, "high", eventId, groupId,
-            `New-device cap. External outflow since activation: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
+            `New-device cap. Restricted outflow since activation: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
           return {
             allowed: false,
             decision: "block",
-            reason: `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total to outside Chiuba during its first ${NEW_DEVICE_WINDOW_HOURS} hours. You have ₦${remaining.toLocaleString()} left until ${new Date(restriction.windowEndsAt).toUTCString()}. Moves between Chiuba accounts and group savings aren't affected.`,
+            reason: `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total out of your wallet (to bank accounts, other Chiuba accounts, airtime, data and bills) during its first ${NEW_DEVICE_WINDOW_HOURS} hours. You have ₦${remaining.toLocaleString()} left until ${new Date(restriction.windowEndsAt).toUTCString()}. Group savings contributions aren't affected.`,
             ruleId: ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP,
             riskSeverity: "high",
           };

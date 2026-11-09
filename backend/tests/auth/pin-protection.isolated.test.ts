@@ -3,9 +3,8 @@ import express from "express";
 import type { Server } from "http";
 import type { AddressInfo } from "net";
 
-// Onboarding Stage F5, route level. The real auth router, a recording auth/database stub. Proves: per-account lockout on /login that survives rotating sources, only
-// failures count, a success clears the count, a right-password-wrong-device refusal counts (it is a PIN oracle), unknown and real accounts answer identically,
-// /set-pin cannot overwrite an existing PIN, /change-pin needs the current PIN and shares the lockout, and no password reaches the logs.
+// Onboarding Stage F5, route level. The real auth router, a recording auth/database stub. Proves: per-account lockout on /login (legacy password sign-in) that survives rotating sources, only
+// failures count, a success clears the count, a right-password-wrong-device refusal counts, unknown and real accounts answer identically, and no password reaches the logs.
 process.env.OTP_MOCK_MODE = "true"; process.env.APP_ENV = "development"; process.env.NODE_ENV = "test";
 
 const st = vi.hoisted(() => ({
@@ -99,48 +98,6 @@ describe("F5: per-account lockout on /auth/login", () => {
   });
 });
 
-describe("F5: setting and changing the PIN", () => {
-  it("/set-pin cannot overwrite an existing PIN (a stolen session cannot choose a new one)", async () => {
-    const r = await post("/auth/set-pin", { password: "chiuba-2348031230001-6666" });
-    expect(r.status).toBe(409); expect(r.body.code).toBe("PIN_ALREADY_SET"); expect(st.updates).toEqual([]);
-    expect(st.passwords.get("a@chiuba.local")).toBe(RIGHT);
-  });
-  it("/set-pin repeating the SAME PIN is a harmless retry", async () => {
-    const r = await post("/auth/set-pin", { password: RIGHT }); expect(r.status).toBe(200); expect(st.updates).toEqual([]);
-  });
-  it("/set-pin works for the first PIN", async () => {
-    st.pinSet = false; const r = await post("/auth/set-pin", { password: "chiuba-2348031230001-4321" });
-    expect(r.status).toBe(200); expect(st.updates).toEqual(["chiuba-2348031230001-4321"]);
-  });
-  it("/change-pin without the current PIN is refused and changes nothing", async () => {
-    expect((await post("/auth/change-pin", { newPassword: "chiuba-2348031230001-7777" })).status).toBe(400); expect(st.updates).toEqual([]);
-  });
-  it("/change-pin with a wrong current PIN is refused (401) and changes nothing", async () => {
-    const r = await post("/auth/change-pin", { newPassword: "chiuba-2348031230001-7777", currentPassword: "chiuba-2348031230001-0000" });
-    expect(r.status).toBe(401); expect(r.body.code).toBe("CURRENT_PIN_INCORRECT"); expect(st.updates).toEqual([]);
-  });
-  it("/change-pin with the right current PIN changes it", async () => {
-    const r = await post("/auth/change-pin", { newPassword: "chiuba-2348031230001-7777", currentPassword: RIGHT });
-    expect(r.status).toBe(200); expect(st.passwords.get("a@chiuba.local")).toBe("chiuba-2348031230001-7777");
-  });
-  it("repeated wrong current PINs lock /change-pin (and /set-pin) for that account", async () => {
-    for (let i = 0; i < 5; i++) await post("/auth/change-pin", { newPassword: "n", currentPassword: "w" + i });
-    expect((await post("/auth/change-pin", { newPassword: "chiuba-2348031230001-7777", currentPassword: RIGHT })).status).toBe(429);
-    expect((await post("/auth/set-pin", { password: RIGHT })).status).toBe(429);
-  });
-});
+// Setting and changing the PIN no longer involves a server-side PIN-derived password (see onboarding-state.isolated.test.ts for those routes now).
 
-describe("phone change (journey 12)", () => {
-  it("a free number in any spelling is stored canonically in our tables and as bare digits in Supabase", async () => {
-    const r = await post("/auth/change-phone", { newPhone: "08031230002", newPassword: "chiuba-2348031230002-1234" });
-    expect(r.status).toBe(200); expect(r.body.phone).toBe("+2348031230002");
-    expect(st.authPhoneUpdates).toEqual(["2348031230002"]);
-    expect(st.dbUpdates.filter(u => u.table === "users" || u.table === "profiles").every(u => (u.v as { phone_number: string }).phone_number === "+2348031230002")).toBe(true);
-  });
-  it("a number already used by another customer, in ANY stored spelling, is refused (no silent duplicate)", async () => {
-    const r = await post("/auth/change-phone", { newPhone: "+2348031230001", newPassword: "x" }); expect(r.status).toBe(409); expect(st.authPhoneUpdates).toEqual([]);
-  });
-  it("a number that is not a Nigerian mobile is refused", async () => {
-    expect((await post("/auth/change-phone", { newPhone: "+14155550123", newPassword: "x" })).status).toBe(400);
-  });
-});
+// The old POST /auth/change-phone (which marked a new number confirmed without any code) was removed. The replacement is tested in phone-change.isolated.test.ts.

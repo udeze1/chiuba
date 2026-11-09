@@ -661,6 +661,22 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "pin_changed":
       return { userId: event.aggregate_id, canonicalEventId: "SR-13", templateVariables: {} };
 
+    // SR-23 — phone number changed (customer-facing from 2026-11-08, verified phone change). SR-24 — PIN locked after wrong attempts.
+    case "phone_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-23", templateVariables: {} };
+    case "pin_locked":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-24", templateVariables: {} };
+
+    // SR-25..28 — Transaction PIN created / changed / reset / locked (founder decision 2026-11-09). No variables: nothing about the PIN or the approval ever reaches a notification.
+    case "transaction_pin_created":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-25", templateVariables: {} };
+    case "transaction_pin_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-26", templateVariables: {} };
+    case "transaction_pin_reset":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-27", templateVariables: {} };
+    case "transaction_pin_locked":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-28", templateVariables: {} };
+
     // SR-15 — biometric setting changed (Notification Roadmap Phase 1.3).
     case "biometric_setting_changed":
       return { userId: event.aggregate_id, canonicalEventId: "SR-15", templateVariables: { status: String(payload.status ?? "updated") } };

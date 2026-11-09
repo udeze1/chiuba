@@ -21,6 +21,7 @@ import { generateCycleSchedule, openCycle, openCycleOrThrow, rollbackFailedActiv
 import { classifyContributionTiming } from "../lib/groupCalendar";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requirePinVerified } from "../middleware/requirePinVerified";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { blockIfInvitationsDisabled } from "../middleware/groupInvitationGate";
 import { blockIfPublicJoiningDisabled } from "../middleware/publicJoiningGate";
@@ -304,7 +305,7 @@ router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
 
 // ─── POST /groups/contribute ──────────────────────────────────────────────────
 // Member contributes to their group's pool. Amount must exactly match contribution_amount.
-router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/contribute", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
   const { groupId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
@@ -3037,7 +3038,7 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
 // they're excluded from payout ranking. Voluntary repayment via this route
 // is the only recovery path left open to them, so it must keep working
 // after removal — do not add a membership gate here.
-router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/:groupId/emergency-fund/repay", blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
   const { debtId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!debtId || !amount || typeof amount !== "number" || amount <= 0) {

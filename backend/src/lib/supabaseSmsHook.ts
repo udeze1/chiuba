@@ -39,9 +39,11 @@ export async function handleSendSmsHook(rawBody: Buffer | undefined, headers: Re
   const secret = env.SUPABASE_SEND_SMS_HOOK_SECRET;
   if (!secret) return { status: 500, body: { error: { http_code: 500, message: "SMS hook is not configured" } } };            // fail closed: never send without being able to verify the caller
   if (!rawBody || !verifyStandardWebhook(rawBody, headers, secret, deps.now)) return { status: 401, body: { error: { http_code: 401, message: "Invalid hook signature" } } };
-  let payload: { user?: { phone?: string }; sms?: { otp?: string } };
+  let payload: { user?: { phone?: string; new_phone?: string }; sms?: { otp?: string } };
   try { payload = JSON.parse(rawBody.toString("utf8")); } catch { return { status: 400, body: { error: { http_code: 400, message: "Malformed hook payload" } } }; }
-  const phone = payload.user?.phone, otp = payload.sms?.otp;
+  // A phone-NUMBER CHANGE code must go to the NEW number (user.new_phone), never the old one. UNVERIFIED against a real Supabase project: whether the hook payload carries new_phone
+  // for the phone_change flow must be confirmed on a disposable project before PHONE_CHANGE_NATIVE_VERIFIED is switched on.
+  const phone = payload.user?.new_phone || payload.user?.phone, otp = payload.sms?.otp;
   if (!phone || !/^\+?234\d{10}$/.test(phone) || !otp || !/^\d{4,8}$/.test(otp)) return { status: 400, body: { error: { http_code: 400, message: "Invalid phone or code" } } };
   const expiry = Number(env.SMS_OTP_EXPIRY_MINUTES);
   if (!Number.isFinite(expiry) || expiry <= 0) return { status: 500, body: { error: { http_code: 500, message: "SMS_OTP_EXPIRY_MINUTES must match the Supabase OTP expiry" } } };   // never state an expiry we have not been told

@@ -4,6 +4,7 @@ import { emitEvent } from "./events";
 import { runInBackground } from "./backgroundTask";
 import { geoLocationProvider } from "./geoLocation";
 import { decodeSupabaseSessionId } from "./deviceTracking";
+import { revokeBiometricKeys, invalidateTransactionAuthorisations } from "./transactionAuth";
 
 // ── CBN device binding ────────────────────────────────────────────────────────
 // One bound mobile device per user at a time; a ₦20,000 cumulative external-
@@ -28,6 +29,11 @@ export const NEW_DEVICE_OUTFLOW_CAP = 20_000;
 // transfers ("transfer"), group contributions, payouts and deposits are
 // deliberately absent — they never consume or hit the cap.
 export const EXTERNAL_OUTFLOW_TRANSACTION_TYPES = ["withdrawal", "airtime", "data", "bill"] as const;
+// Founder-approved policy (2026-11-08): while a REPLACEMENT device is new, money may also not be moved freely to ANOTHER Chiuba account (a "mule"), so Chiuba-to-Chiuba transfers
+// count against the same cumulative cap as external payments. Group contributions, payouts, deposits and Emergency Fund repayments are deliberately NOT here: a customer who
+// changed phone must still be able to meet their group commitments. The database trigger (20261108120000_new_device_cap_internal_transfers.sql) mirrors this exact list.
+export const INTERNAL_TRANSFER_TRANSACTION_TYPES = ["transfer"] as const;
+export const NEW_DEVICE_CAPPED_TRANSACTION_TYPES = [...EXTERNAL_OUTFLOW_TRANSACTION_TYPES, ...INTERNAL_TRANSFER_TRANSACTION_TYPES] as const;
 
 const CHALLENGE_TTL_MS = 120_000;
 const PUBLIC_KEY_REGEX = /^04[0-9a-f]{128}$/i;      // uncompressed P-256 point
@@ -197,6 +203,9 @@ export async function activateDevice(params: {
   };
 
   if (result.outcome === "replaced") {
+    // The previous phone may no longer authorise payments: its biometric key is revoked and anything already authorised is voided (the Transaction PIN itself is unchanged).
+    await revokeBiometricKeys(userId, { exceptDeviceId: result.device_id ?? null, reason: "device_replaced" });
+    await invalidateTransactionAuthorisations(userId);
     // One device at a time: end the user's other Supabase auth sessions so old
     // refresh tokens stop working. Best-effort — the sessions-row revocation done
     // inside the RPC plus requireBoundDevice already stop money movement, and
@@ -249,6 +258,20 @@ export async function getExternalOutflowSince(userId: string, sinceIso: string):
     .in("status", ["pending", "success"])
     .gte("created_at", sinceIso);
   if (error) throw new Error(`external outflow lookup failed: ${error.message}`);
+  return (data ?? []).reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0);
+}
+
+// Everything counted against the new-device cap since the window opened: external payments AND Chiuba-to-Chiuba transfers (never group contributions). Same rules as above:
+// pending counts, failed/reversed do not; throws on a query error so the rule engine fails safe.
+export async function getRestrictedOutflowSince(userId: string, sinceIso: string): Promise<number> {
+  const { data, error } = await supabase
+    .from("transactions")
+    .select("total_amount")
+    .eq("initiated_by", userId)
+    .in("transaction_type", [...NEW_DEVICE_CAPPED_TRANSACTION_TYPES])
+    .in("status", ["pending", "success"])
+    .gte("created_at", sinceIso);
+  if (error) throw new Error(`restricted outflow lookup failed: ${error.message}`);
   return (data ?? []).reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0);
 }
 
@@ -323,7 +346,7 @@ export const NEW_DEVICE_CAP_DB_MESSAGE = "NEW_DEVICE_CAP_EXCEEDED";
 export class NewDeviceCapExceededError extends Error {
   constructor() {
     super(
-      `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total to outside Chiuba during its first ${NEW_DEVICE_WINDOW_HOURS} hours, and this payment would go over that limit. Moves between Chiuba accounts and group savings aren't affected.`,
+      `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total out of your wallet (to bank accounts, other Chiuba accounts, airtime, data and bills) during its first ${NEW_DEVICE_WINDOW_HOURS} hours, and this payment would go over that limit. Group savings contributions aren't affected.`,
     );
     this.name = "NewDeviceCapExceededError";
   }

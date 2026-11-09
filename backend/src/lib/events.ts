@@ -67,7 +67,8 @@ type EventType =
   | "invitation_sent" | "referral_reward_earned" | "referral_milestone_achieved" | "reward_earned"
   | "account_reengagement_nudge" | "membership_milestone_reached"
   | "account_frozen"  | "account_unfrozen" | "fraud_flag_resolved"
-  | "pin_changed" | "biometric_setting_changed" | "security_setup_incomplete"
+  | "transaction_pin_created" | "transaction_pin_changed" | "transaction_pin_reset" | "transaction_pin_locked"
+  | "pin_changed" | "pin_locked" | "biometric_setting_changed" | "security_setup_incomplete"
   // AI Operational Layer V1, Phase 1 — Security Instrumentation. All 4
   // Internal (never user-facing — see eventRegistry.ts's entries for these);
   // emitted only when the attempt/change resolves to a real, existing user —

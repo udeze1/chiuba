@@ -23,11 +23,19 @@ export type RootStackParamList = {
   LoginHelp: undefined;
   LegalDocument: { doc: LegalDocKey };
   /** mode "login": the same phone-and-code front door, worded for an existing customer on this phone. Same backend flow. */
-  GetStarted: { mode?: "signup" | "login" } | undefined;
-  VerifyNumber: { phoneNumber: string };
+  /** purpose "pin_reset": the customer tapped "Reset my PIN"; it lives only in navigation state (never saved), so it cannot outlive the screen or an app restart. */
+  GetStarted: { mode?: "signup" | "login"; purpose?: "pin_reset" } | undefined;
+  VerifyNumber: { phoneNumber: string; purpose?: "pin_reset" };
   VerifyIdentity: { phoneNumber: string };
   LivenessCheck: { phoneNumber: string };
-  CreatePin: { phoneNumber: string };
+  /** reset: a forgotten-PIN reset that follows a successful phone code in the same sitting; the server is told via change-pin so the owner is alerted. */
+  CreatePin: { phoneNumber: string; reset?: boolean };
+  /** Prove the existing account PIN to the server (new phone, new sign-in session, or after the PIN was changed on another phone). */
+  EnterPin: { phoneNumber?: string } | undefined;
+  /** For a customer who can no longer receive a code on their old number: ask for the number to be changed (mode "request"), or check / finish a request already sent (mode "check"). */
+  LostNumber: { mode?: "request" | "check" } | undefined;
+  /** Offered after a sign-in with a legacy 4-digit Login PIN: choose a 6-digit one (skippable). */
+  UpgradePin: undefined;
   MainTabs: NavigatorScreenParams<TabParamList>;
   OtherBankTransfer: { selectedRecipient?: { name: string; bank: string; accountNumber: string } };
   ChiubaTransfer: { selectedRecipient?: { name?: string; accountNumber: string } };
@@ -91,6 +99,7 @@ export type RootStackParamList = {
     createdAt: string;
   };
   Airtime: undefined;
+  ScheduleAirtime: undefined;
   Data: undefined;
   Tv: undefined;
   Bills: undefined;

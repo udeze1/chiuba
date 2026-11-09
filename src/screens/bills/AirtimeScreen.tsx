@@ -21,6 +21,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { spacing, radius } from "../../theme/spacing";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { isAuthorisationCancelled } from "../../lib/transactionAuth";
 import { normalizeNigerianMobile } from "../../lib/phoneNumber";
 import { describePurchaseOutcome, type PurchaseResponse } from "../../lib/purchaseOutcome";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
@@ -119,6 +120,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
     try {
       const result = await apiRequest<AirtimePaymentResult>("/utilities/airtime", {
         method: "POST",
+        authorise: { purpose: "airtime", title: "You are buying airtime", amountLabel: "₦" + Number(amount).toLocaleString("en-NG"), subtitle: `${selectedNetwork.name} for ${phoneNumber}` },
         body: { phone: phoneNumber, amount, network: selectedNetwork.name.toUpperCase(), idempotencyKey: idempotencyKey.current },
       });
       // A 2xx is not always a success: a held or replayed purchase must never
@@ -148,6 +150,7 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         reference: result.reference,
       });
     } catch (err) {
+      if (isAuthorisationCancelled(err)) return;                  // the customer backed out of the approval: nothing was sent, nothing to report
       const { tone, message } = describePaymentError(err);
       // The server answered, so this attempt is settled (refused, or reversed):
       // the next try is a new purchase and needs a new key. With no answer at
@@ -191,6 +194,9 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         >
           <View className="px-5 pt-5">
             {errorMessage && <InlineBanner tone={errorTone} message={errorMessage} />}
+            <TouchableOpacity onPress={() => navigation.navigate("ScheduleAirtime")} accessibilityRole="button" accessibilityLabel="Schedule airtime for later" style={{ alignSelf: "flex-end" }}>
+              <Text style={[typography.button, { color: tokens.primary }]}>Schedule for later</Text>
+            </TouchableOpacity>
           </View>
 
           <RecipientCard

@@ -18,6 +18,7 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest } from "../../lib/apiClient";
+import { isAuthorisationCancelled } from "../../lib/transactionAuth";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
 import { useWalletBalance } from "../../hooks/useWalletBalance";
@@ -78,6 +79,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
     try {
       const result = await apiRequest<BillPaymentResult>("/utilities/bill", {
         method: "POST",
+        authorise: { purpose: "bill", title: "You are paying", amountLabel: "₦" + Number(amount).toLocaleString("en-NG"), subtitle: selectedProvider.name },
         body: {
           billType: "cable_tv",
           customerId: iucNumber,
@@ -97,6 +99,7 @@ export function TvScreen({ navigation }: RootStackScreenProps<"Tv">) {
         reference: result.reference,
       });
     } catch (err) {
+      if (isAuthorisationCancelled(err)) return;                  // the customer backed out of the approval: nothing was sent, nothing to report
       const { tone, message } = describePaymentError(err);
       setErrorTone(tone);
       setErrorMessage(message);

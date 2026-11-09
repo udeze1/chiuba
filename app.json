@@ -39,6 +39,7 @@
     "plugins": [
       "expo-font",
       "expo-secure-store",
+      ["expo-secure-enclave", { "faceIdUsageDescription": "CHiUBA uses Face ID to approve your payments securely." }],
       "@react-native-community/datetimepicker",
       "expo-sharing",
       "expo-status-bar",

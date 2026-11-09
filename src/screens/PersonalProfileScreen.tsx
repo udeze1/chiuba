@@ -15,6 +15,7 @@ import { usePrivacy } from "../theme/PrivacyProvider";
 import type { ThemeTokens } from "../theme/tokens";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
+import { usePinLength } from "../lib/pinPolicy";
 import { verifyPin } from "../lib/session";
 import { useProfile } from "../hooks/useProfile";
 import { useAvatarActions } from "../hooks/useAvatarActions";
@@ -378,7 +379,6 @@ function IdentityRow({
 }
 
 // ─── PIN numpad modal ─────────────────────────────────────────────────────────
-const PIN_LENGTH = 4;
 const NUMPAD = [
   ["1", "2", "3"],
   ["4", "5", "6"],
@@ -397,6 +397,7 @@ function PinModal({
   onSuccess: () => void;
   tokens: ThemeTokens;
 }) {
+  const PIN_LENGTH = usePinLength();
   const [pin, setPin] = useState("");
   const [shake, setShake] = useState(false);
 

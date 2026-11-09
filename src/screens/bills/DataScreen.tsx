@@ -20,6 +20,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { spacing, radius } from "../../theme/spacing";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { isAuthorisationCancelled } from "../../lib/transactionAuth";
 import { normalizeNigerianMobile } from "../../lib/phoneNumber";
 import { describePurchaseOutcome, type PurchaseResponse } from "../../lib/purchaseOutcome";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
@@ -100,6 +101,7 @@ export function DataScreen({ navigation }: RootStackScreenProps<"Data">) {
     try {
       const result = await apiRequest<DataPaymentResult>("/utilities/data", {
         method: "POST",
+        authorise: { purpose: "data", title: "You are buying data", amountLabel: "₦" + Number(selectedBundle.price).toLocaleString("en-NG"), subtitle: `${selectedNetwork.name} ${selectedBundle.size} for ${phoneNumber}` },
         body: {
           phone: phoneNumber,
           planCode: selectedBundle.id,
@@ -136,6 +138,7 @@ export function DataScreen({ navigation }: RootStackScreenProps<"Data">) {
         reference: result.reference,
       });
     } catch (err) {
+      if (isAuthorisationCancelled(err)) return;                  // the customer backed out of the approval: nothing was sent, nothing to report
       const { tone, message } = describePaymentError(err);
       // Server answered => this attempt is settled, next try needs a new key.
       // No answer (network drop) => outcome unknown, keep the SAME key so a

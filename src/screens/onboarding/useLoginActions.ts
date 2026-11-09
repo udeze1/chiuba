@@ -8,9 +8,9 @@ type Nav = NavigationProp<RootStackParamList>;
 // The two recovery actions both the Login screen and the logged-out Help screen
 // offer, defined once so they behave identically from either place.
 export function useLoginActions(navigation: Nav) {
-  // Forgot PIN: there is no separate reset endpoint — the real, existing path
-  // is the same phone-code sign-in used for a new phone, which ends at "create
-  // your PIN" and replaces the old one (POST /auth/set-pin).
+  // Forgot PIN: there is no separate reset endpoint. The customer proves the phone again with a code; ONLY after that code is accepted (VerifyNumberScreen) does the app open
+  // "create your PIN" in reset mode. The intent is carried in navigation state and never saved, so closing the app at any point cancels it and the old PIN keeps working;
+  // the old PIN is replaced only when a new one is saved.
   function startPinReset() {
     Alert.alert(
       "Reset your PIN?",
@@ -19,7 +19,7 @@ export function useLoginActions(navigation: Nav) {
         { text: "Cancel", style: "cancel" },
         // reset (not navigate): navigate() always pushes, which would stack a second
         // Get Started on top of one already in history. Back returns to Login.
-        { text: "Continue", onPress: () => navigation.reset({ index: 1, routes: [{ name: "Login" }, { name: "GetStarted" }] }) },
+        { text: "Continue", onPress: () => navigation.reset({ index: 1, routes: [{ name: "Login" }, { name: "GetStarted", params: { mode: "login", purpose: "pin_reset" } }] }) },
       ],
     );
   }

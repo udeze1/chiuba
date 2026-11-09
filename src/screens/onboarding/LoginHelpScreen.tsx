@@ -72,7 +72,7 @@ export function LoginHelpScreen({ navigation }: RootStackScreenProps<"LoginHelp"
       icon: "help-circle-outline",
       title: "I can't remember my login number",
       body: "Your login number is the phone number you verified when you joined CHiUBA. If you're not sure which one it was, or you no longer have that SIM, our team can help you confirm it.",
-      action: { label: "Call support", onPress: callSupport },
+      action: { label: "I no longer have my number", onPress: () => navigation.navigate("LostNumber") },
     },
     {
       key: "newPhone",

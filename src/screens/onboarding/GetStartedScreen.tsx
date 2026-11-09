@@ -74,7 +74,7 @@ export function GetStartedScreen({
         body: { phone: e164Phone },
         auth: false,
       });
-      navigation.navigate("VerifyNumber", { phoneNumber: e164Phone });
+      navigation.navigate("VerifyNumber", { phoneNumber: e164Phone, purpose: route.params?.purpose });
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't reach Chiuba. Check your connection and try again.";
       Alert.alert("Couldn't send code", message);

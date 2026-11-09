@@ -31,6 +31,8 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
     label: "Risk & People",
     items: [
       { to: "/risk/kyc", label: "Risk, Compliance & KYC", icon: "🛡️" },
+      { to: "/risk/recovery", label: "Account recovery", icon: "🔑" },
+      { to: "/risk/identity", label: "Identity conflicts", icon: "🪪" },
       { to: "/people", label: "People", icon: "🧑" },
     ],
   },

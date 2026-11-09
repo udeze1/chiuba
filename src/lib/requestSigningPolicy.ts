@@ -8,8 +8,14 @@
 const SIGNED_ROUTES: RegExp[] = [
   /^\/wallet\/(deposit|transfer|withdraw)(\?|$)/,
   /^\/utilities\/(airtime|data|bill)(\?|$)/,
+  /^\/utilities\/airtime\/schedule(\?|$)/,
   /^\/groups\/contribute(\?|$)/,
   /^\/groups\/[^/?]+\/emergency-fund\/repay(\?|$)/,
+  // PIN and phone-number changes are also signed by the bound device (backend: routes/authPin.ts, routes/phoneChange.ts).
+  /^\/auth\/pin\/(enroll|change|upgrade)(\?|$)/,
+  /^\/auth\/tx-pin\/(create|change|reset|biometric\/enable|biometric\/disable)(\?|$)/,
+  /^\/auth\/tx-auth\/(begin|confirm)(\?|$)/,
+  /^\/auth\/phone-change\/(request|verify)(\?|$)/,
 ];
 
 export function requiresDeviceSignature(method: string, path: string): boolean {

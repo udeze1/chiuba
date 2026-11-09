@@ -3,6 +3,7 @@ import { View, Text, TouchableOpacity, Alert, ActivityIndicator } from "react-na
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { usePinLength } from "../../lib/pinPolicy";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
@@ -17,6 +18,7 @@ const CONSEQUENCES = [
 
 export function DeleteAccountScreen({ navigation }: RootStackScreenProps<"DeleteAccount">) {
   const { tokens } = useTheme();
+  const PIN_LENGTH = usePinLength();                  // 6 for a 6-digit Login PIN, 4 for a PIN made before the change
   const [step, setStep] = useState<"warning" | "pin">("warning");
   const [pin, setPin] = useState("");
   const [error, setError] = useState("");
@@ -25,15 +27,15 @@ export function DeleteAccountScreen({ navigation }: RootStackScreenProps<"Delete
 
   const handlePress = useCallback(
     (digit: string) => {
-      if (submitting || pin.length >= 4) return;
+      if (submitting || pin.length >= PIN_LENGTH) return;
       setError("");
       const next = pin + digit;
       setPin(next);
-      if (next.length === 4) {
+      if (next.length === PIN_LENGTH) {
         setTimeout(() => handleVerify(next), 100);
       }
     },
-    [pin, submitting]
+    [pin, submitting, PIN_LENGTH]
   );
 
   const handleDelete = useCallback(() => {
@@ -137,7 +139,7 @@ export function DeleteAccountScreen({ navigation }: RootStackScreenProps<"Delete
             </Text>
 
             <View className="flex-row items-center mb-6" style={{ transform: [{ translateX: shake ? 6 : 0 }] }}>
-              {[0, 1, 2, 3].map((i) => (
+              {Array.from({ length: PIN_LENGTH }, (_, i) => i).map((i) => (
                 <View
                   key={i}
                   className="mx-3 h-5 w-5 rounded-full"

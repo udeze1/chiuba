@@ -3,10 +3,12 @@ import { View, Text, TouchableOpacity, Alert, ActivityIndicator } from "react-na
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
+import { usePinLength, LOGIN_PIN_LENGTH, weakPinMessage } from "../../lib/pinPolicy";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
-import { apiRequest, ApiError } from "../../lib/apiClient";
-import { verifyPin, savePinHash, derivePassword, getSession } from "../../lib/session";
+import { ApiError } from "../../lib/apiClient";
+import { changeAccountPin } from "../../lib/pinApi";
+import { verifyPin, savePinHash, getSession } from "../../lib/session";
 
 type Step = "current" | "new" | "confirm";
 
@@ -14,6 +16,7 @@ export function ChangePinScreen({
   navigation,
 }: RootStackScreenProps<"ChangePin">) {
   const { tokens } = useTheme();
+  const currentLength = usePinLength();                  // the Login PIN being replaced may still be a legacy 4-digit one; the NEW PIN is always 6 digits
   const [step, setStep] = useState<Step>("current");
   const [currentPinEntry, setCurrentPinEntry] = useState("");
   const [pin, setPin] = useState("");
@@ -21,6 +24,7 @@ export function ChangePinScreen({
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
 
+  const required = step === "current" ? currentLength : LOGIN_PIN_LENGTH;
   const currentEntry = step === "current" ? currentPinEntry : step === "new" ? pin : confirmPin;
 
   function reset() {
@@ -37,10 +41,10 @@ export function ChangePinScreen({
       const session = await getSession();
       if (!session) throw new Error("Your session has expired. Please log in again.");
 
-      const newPassword = derivePassword(session.phone, pin);
-      // the server also wants the CURRENT PIN (already verified on this phone), so a stolen session alone cannot change it
-      const currentPassword = derivePassword(session.phone, currentPinEntry);
-      await apiRequest("/auth/change-pin", { method: "POST", body: { newPassword, currentPassword } });
+      // The server checks the CURRENT PIN itself (the same lockout as everywhere), replaces the account PIN for every phone, and cuts every other sign-in session off until it
+      // enters the new PIN. This phone keeps its own copy only after the server accepted the change.
+      const changed = await changeAccountPin(currentPinEntry, pin);
+      if (!changed.ok) throw new Error(changed.message);
       await savePinHash(pin);
 
       Alert.alert("PIN Updated", "Your PIN has been changed successfully.", [
@@ -57,13 +61,13 @@ export function ChangePinScreen({
 
   const handlePress = useCallback(
     (digit: string) => {
-      if (saving || currentEntry.length >= 4) return;
+      if (saving || currentEntry.length >= required) return;
       setError("");
       const next = currentEntry + digit;
 
       if (step === "current") {
         setCurrentPinEntry(next);
-        if (next.length === 4) {
+        if (next.length === required) {
           verifyPin(next).then((correct) => {
             if (correct) {
               setTimeout(() => setStep("new"), 150);
@@ -78,7 +82,9 @@ export function ChangePinScreen({
 
       if (step === "new") {
         setPin(next);
-        if (next.length === 4) {
+        if (next.length === required) {
+          const weak = weakPinMessage(next);
+          if (weak) { setError(weak); setTimeout(() => setPin(""), 400); return; }
           setTimeout(() => setStep("confirm"), 150);
         }
         return;
@@ -86,7 +92,7 @@ export function ChangePinScreen({
 
       // step === "confirm"
       setConfirmPin(next);
-      if (next.length === 4) {
+      if (next.length === required) {
         if (next === pin) {
           handleSaveNewPin();
         } else {
@@ -99,7 +105,7 @@ export function ChangePinScreen({
         }
       }
     },
-    [currentEntry, step, pin, saving]
+    [currentEntry, step, pin, saving, currentPinEntry, required]
   );
 
   const handleDelete = useCallback(() => {
@@ -110,7 +116,7 @@ export function ChangePinScreen({
   }, [step, saving]);
 
   const title =
-    step === "current" ? "Enter your current PIN" : step === "new" ? "Enter new 4-digit PIN" : "Confirm your 4-digit PIN";
+    step === "current" ? "Enter your current PIN" : step === "new" ? "Enter new 6-digit PIN" : "Confirm your 6-digit PIN";
 
   return (
     <SafeAreaView className="flex-1" style={{ backgroundColor: tokens.background }}>
@@ -148,7 +154,7 @@ export function ChangePinScreen({
 
           {/* PIN Dots */}
           <View className="flex-row items-center mb-6">
-            {[0, 1, 2, 3].map((i) => (
+            {Array.from({ length: required }, (_, i) => i).map((i) => (
               <View
                 key={i}
                 className="mx-3 h-5 w-5 rounded-full"

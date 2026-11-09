@@ -14,6 +14,8 @@ import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { isBiometricLoginEnabled, setBiometricLoginEnabled } from "../../lib/session";
 import { useProfile } from "../../hooks/useProfile";
+import { changeTransactionPin, resetTransactionPin, enableBiometricApproval, disableBiometricApproval } from "../../lib/transactionAuth";
+import { biometricApprovalSupported } from "../../lib/biometricSigner";
 
 type SecurityItemProps = {
   icon?: keyof typeof Ionicons.glyphMap;
@@ -87,10 +89,17 @@ export function SecurityScreen({
   const { tokens } = useTheme();
   const { profile } = useProfile();
   const [biometric, setBiometric] = useState(true);
+  const [approvalSupported, setApprovalSupported] = useState(false);          // Face ID / fingerprint approval of payments: shown only on a build that has a verified signing key module
+  const [approvalOn, setApprovalOn] = useState(false);
+  useEffect(() => { biometricApprovalSupported().then(setApprovalSupported); }, []);
 
   useEffect(() => {
     isBiometricLoginEnabled().then(setBiometric);
   }, []);
+
+  async function handleApprovalToggle(value: boolean) {
+    if (value) { const ok = await enableBiometricApproval(); setApprovalOn(ok); } else { await disableBiometricApproval(); setApprovalOn(false); }
+  }
 
   async function handleBiometricToggle(value: boolean) {
     setBiometric(value);
@@ -121,12 +130,36 @@ export function SecurityScreen({
       >
         <View className="px-5">
           <SecurityItem
-            title="Change PIN"
-            subtitle="4-digit PIN for transactions and login"
+            title="Change Login PIN"
+            subtitle="The 6-digit PIN that opens your account"
             type="navigate"
             onPress={() => navigation.navigate("ChangePin")}
             tokens={tokens}
           />
+          <SecurityItem
+            title="Change Transaction PIN"
+            subtitle="The 4-digit PIN that approves payments"
+            type="navigate"
+            onPress={() => { void changeTransactionPin(); }}
+            tokens={tokens}
+          />
+          <SecurityItem
+            title="Forgot Transaction PIN"
+            subtitle="Set a new one after confirming your Login PIN"
+            type="navigate"
+            onPress={() => { void resetTransactionPin(); }}
+            tokens={tokens}
+          />
+          {approvalSupported && (
+            <SecurityItem
+              title="Approve payments with Face ID / fingerprint"
+              subtitle="Your Transaction PIN is always the fallback"
+              type="toggle"
+              value={approvalOn}
+              onToggle={handleApprovalToggle}
+              tokens={tokens}
+            />
+          )}
           <SecurityItem
             title="Biometric Login"
             subtitle="Use fingerprint/Face ID instead of your PIN"

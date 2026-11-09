@@ -22,19 +22,24 @@ import { PrivacyProvider } from "./src/theme/PrivacyProvider";
 import { AuthProvider, useAuth } from "./src/context/AuthProvider";
 import { DismissKeyboardView } from "./src/components/DismissKeyboardView";
 import { SplashScreen } from "./src/screens/SplashScreen";
-import { onSessionEnded } from "./src/lib/authEvents";
+import { onSessionEnded, onPinRequired } from "./src/lib/authEvents";
+import { TransactionAuthHost } from "./src/components/TransactionAuthHost";
+import { registerSecureEnclaveSigner } from "./src/lib/secureEnclaveSigner";
 import { initPushNavigation, flushPendingPushTarget } from "./src/lib/pushNavigation";
 import { flushPendingInvite, setInviteFlusher } from "./src/lib/pendingInvite";
 import { recoverInstallReferrer } from "./src/lib/installReferrer";
 import { releasePushTokenIfSignedOut } from "./src/lib/pushRegistration";
 import type { RootStackParamList } from "./src/navigation/types";
 
+// Hardware-backed, biometric-gated signing key for payment approval (development build only; in Expo Go it reports "not available" and the Transaction PIN is used).
+registerSecureEnclaveSigner();
+
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function NavigationRoot() {
   const { resolvedAppearance } = useAppearance();
   const { tokens } = useTheme();
-  const { isLoading, isAuthenticated, pendingLivenessPhone, pendingPinPhone } = useAuth();
+  const { isLoading, isAuthenticated, pendingIdentityPhone, pendingLivenessPhone, pendingPinPhone, pendingEnterPin } = useAuth();
   const [fontsLoaded] = useFonts({
     Nunito_400Regular,
     Nunito_500Medium,
@@ -54,6 +59,17 @@ function NavigationRoot() {
         if (!navigationRef.isReady()) return;
         navigationRef.reset({ index: 0, routes: [{ name: "GetStarted" }] });
         Alert.alert("Signed out", "Your session has ended. Verify your phone number to sign in again.");
+      }),
+    [],
+  );
+
+  // The server refused a money request because the account PIN has not been proven in this session: open the PIN screen rather than leave a failed payment.
+  useEffect(
+    () =>
+      onPinRequired(() => {
+        if (!navigationRef.isReady()) return;
+        if (navigationRef.getCurrentRoute()?.name === "EnterPin") return;
+        navigationRef.navigate("EnterPin" as never);
       }),
     [],
   );
@@ -104,10 +120,12 @@ function NavigationRoot() {
   // unlock with PIN / Face ID — never straight into the app.
   const initialRouteName = isAuthenticated
     ? "Login"
+    : pendingIdentityPhone
+    ? "VerifyIdentity"
     : pendingLivenessPhone
     ? "LivenessCheck"
     : pendingPinPhone
-    ? "CreatePin"
+    ? (pendingEnterPin ? "EnterPin" : "CreatePin")
     : "Welcome";
 
   return (
@@ -120,8 +138,9 @@ function NavigationRoot() {
         onReady={() => { void flushPendingPushTarget(navigationRef); void flushPendingInvite(navigationRef); }}
         onStateChange={() => { void flushPendingPushTarget(navigationRef); void flushPendingInvite(navigationRef); }}
       >
-        <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingLivenessPhone ?? pendingPinPhone ?? undefined} />
+        <AppNavigator initialRouteName={initialRouteName} initialPhoneNumber={pendingIdentityPhone ?? pendingLivenessPhone ?? pendingPinPhone ?? undefined} />
         <StatusBar style={resolvedAppearance === "dark" ? "light" : "dark"} />
+        <TransactionAuthHost />
       </NavigationContainer>
     </DismissKeyboardView>
   );

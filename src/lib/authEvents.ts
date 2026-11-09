@@ -16,3 +16,18 @@ export function onSessionEnded(listener: Listener): () => void {
 export function emitSessionEnded(): void {
   sessionEndedListeners.forEach((listener) => listener());
 }
+
+// The server refused a money request because the account PIN has not been proven in this session (or has not been set up on the server yet). The navigation root reacts by
+// opening the PIN screen instead of leaving the customer on a failed payment.
+const pinRequiredListeners = new Set<Listener>();
+
+export function onPinRequired(listener: Listener): () => void {
+  pinRequiredListeners.add(listener);
+  return () => {
+    pinRequiredListeners.delete(listener);
+  };
+}
+
+export function emitPinRequired(): void {
+  pinRequiredListeners.forEach((listener) => listener());
+}

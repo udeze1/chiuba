@@ -3,13 +3,11 @@ import {
   Text,
   TouchableOpacity,
   ActivityIndicator,
-  Modal,
   Alert,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useState, useRef } from "react";
-import * as LocalAuthentication from "expo-local-authentication";
 import type { RootStackScreenProps } from "../navigation/types";
 import { useTheme } from "../theme/ThemeProvider";
 import type { ThemeTokens } from "../theme/tokens";
@@ -17,6 +15,7 @@ import { typography } from "../theme/typography";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { generateIdempotencyKey } from "../lib/idempotency";
 import { describeTransferOutcome, type TransferResponse } from "../lib/transferOutcome";
+import { authoriseTransaction, isAuthorisationCancelled } from "../lib/transactionAuth";
 
 const cardShadow = {
   shadowColor: "#000",
@@ -26,15 +25,6 @@ const cardShadow = {
   elevation: 3,
 };
 
-const PIN_LENGTH = 4;
-const CORRECT_PIN = "1234";
-const PIN_PAD: (string | null)[] = [
-  "1", "2", "3",
-  "4", "5", "6",
-  "7", "8", "9",
-  null, "0", "del",
-];
-
 export function TransferReviewScreen({
   navigation,
   route,
@@ -42,9 +32,6 @@ export function TransferReviewScreen({
   const { tokens } = useTheme();
   const { type, bankName, bankCode, accountNumber, accountName, amount, narration } = route.params;
   const [processing, setProcessing] = useState(false);
-  const [pinModalVisible, setPinModalVisible] = useState(false);
-  const [modalPin, setModalPin] = useState<string[]>([]);
-  const [pinError, setPinError] = useState("");
   // One key for the lifetime of this screen — reused across retries so a
   // double-tap or a retry after a network error replays instead of double-moving money.
   const idempotencyKey = useRef(generateIdempotencyKey()).current;
@@ -54,28 +41,22 @@ export function TransferReviewScreen({
   const fee = type === "chiuba" ? "Free" : "₦10.00";
 
   async function handleConfirm() {
+    if (processing) return;
+    // The payment is exactly this request body. The customer approves it first (Transaction PIN, or Face ID / fingerprint once set up); the server binds the approval to these exact details and
+    // refuses the payment if the amount, recipient or key differ. Nothing is sent until the approval is complete, so creating the Transaction PIN here can never send the payment twice.
+    const body = type === "chiuba"
+      ? { recipientAccountNumber: accountNumber, amount: parseFloat(amount), description: narration, idempotencyKey }
+      : { bankCode, bankAccountNumber: accountNumber, amount: parseFloat(amount), description: narration, idempotencyKey };
+    let headers: Record<string, string>;
+    try {
+      ({ headers } = await authoriseTransaction({ purpose: type === "chiuba" ? "transfer" : "withdraw", body, title: "You are sending", amountLabel: formattedAmount, subtitle: accountName }));
+    } catch (err) {
+      if (!isAuthorisationCancelled(err)) Alert.alert("Transfer Not Started", err instanceof Error ? err.message : "We couldn't confirm the payment. Please try again.");
+      return;
+    }
     setProcessing(true);
     try {
-      const result = type === "chiuba"
-        ? await apiRequest<TransferResponse>("/wallet/transfer", {
-            method: "POST",
-            body: {
-              recipientAccountNumber: accountNumber,
-              amount: parseFloat(amount),
-              description: narration,
-              idempotencyKey,
-            },
-          })
-        : await apiRequest<TransferResponse>("/wallet/withdraw", {
-            method: "POST",
-            body: {
-              bankCode,
-              bankAccountNumber: accountNumber,
-              amount: parseFloat(amount),
-              description: narration,
-              idempotencyKey,
-            },
-          });
+      const result = await apiRequest<TransferResponse>(type === "chiuba" ? "/wallet/transfer" : "/wallet/withdraw", { method: "POST", body, headers });
 
       // Only a real success reaches the success screen. A transfer that is still processing, held for review,
       // failed or reversed (including a replay of an earlier attempt) must say so, and a processing transfer must
@@ -100,52 +81,6 @@ export function TransferReviewScreen({
       Alert.alert("Transfer Failed", message);
     } finally {
       setProcessing(false);
-    }
-  }
-
-  async function handleAuth() {
-    try {
-      const compatible = await LocalAuthentication.hasHardwareAsync();
-      const enrolled = await LocalAuthentication.isEnrolledAsync();
-      if (compatible && enrolled) {
-        const result = await LocalAuthentication.authenticateAsync({
-          promptMessage: `Confirm ${formattedAmount} transfer`,
-          fallbackLabel: "Use PIN",
-          cancelLabel: "Cancel",
-          disableDeviceFallback: false,
-        });
-        if (result.success) {
-          handleConfirm();
-          return;
-        }
-      }
-    } catch {}
-    // Biometric unavailable / failed / cancelled — fall back to PIN
-    setModalPin([]);
-    setPinError("");
-    setPinModalVisible(true);
-  }
-
-  function handleModalKey(key: string) {
-    setPinError("");
-    if (key === "del") {
-      setModalPin((p) => p.slice(0, -1));
-      return;
-    }
-    if (modalPin.length >= PIN_LENGTH) return;
-    const next = [...modalPin, key];
-    setModalPin(next);
-    if (next.length === PIN_LENGTH) {
-      setTimeout(() => {
-        if (next.join("") === CORRECT_PIN) {
-          setPinModalVisible(false);
-          setModalPin([]);
-          handleConfirm();
-        } else {
-          setPinError("Wrong PIN. Try again.");
-          setTimeout(() => setModalPin([]), 600);
-        }
-      }, 100);
     }
   }
 
@@ -214,7 +149,7 @@ export function TransferReviewScreen({
       <View className="px-5 pb-8 pt-4" style={{ backgroundColor: tokens.surface, borderTopWidth: 1, borderTopColor: tokens.border }}>
         <TouchableOpacity
           className="rounded-full py-5 flex-row items-center justify-center"
-          onPress={handleAuth}
+          onPress={handleConfirm}
           disabled={processing}
           activeOpacity={0.8}
           style={{ backgroundColor: tokens.primary, shadowColor: tokens.primary, shadowOpacity: 0.4, shadowRadius: 10, shadowOffset: { width: 0, height: 4 }, elevation: 6 }}
@@ -231,181 +166,6 @@ export function TransferReviewScreen({
       </View>
 
       {/* PIN Entry Modal */}
-      <Modal
-        visible={pinModalVisible}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setPinModalVisible(false)}
-      >
-        <View
-          style={{
-            flex: 1,
-            backgroundColor: "rgba(0,0,0,0.5)",
-            justifyContent: "flex-end",
-          }}
-        >
-          <View
-            style={{
-              backgroundColor: tokens.surface,
-              borderTopLeftRadius: 28,
-              borderTopRightRadius: 28,
-              paddingHorizontal: 28,
-              paddingTop: 20,
-              paddingBottom: 44,
-            }}
-          >
-            {/* Handle */}
-            <View
-              style={{
-                width: 40,
-                height: 4,
-                backgroundColor: tokens.border,
-                borderRadius: 2,
-                alignSelf: "center",
-                marginBottom: 24,
-              }}
-            />
-
-            {/* Modal Header */}
-            <View
-              style={{
-                flexDirection: "row",
-                justifyContent: "space-between",
-                alignItems: "center",
-                marginBottom: 8,
-              }}
-            >
-              <View>
-                <Text style={[typography.screenTitle, { fontSize: 19, color: tokens.primaryDark }]}>
-                  Confirm with PIN
-                </Text>
-                <Text style={[typography.secondaryBody, { marginTop: 3, color: tokens.textSecondary }]}>
-                  Enter your 4-digit transaction PIN
-                </Text>
-              </View>
-              <TouchableOpacity
-                onPress={() => setPinModalVisible(false)}
-                style={{
-                  height: 36,
-                  width: 36,
-                  borderRadius: 18,
-                  backgroundColor: tokens.background,
-                  alignItems: "center",
-                  justifyContent: "center",
-                }}
-              >
-                <Ionicons name="close" size={20} color={tokens.textSecondary} />
-              </TouchableOpacity>
-            </View>
-
-            {/* Amount reminder */}
-            <View
-              style={{
-                backgroundColor: tokens.card,
-                borderRadius: 14,
-                paddingVertical: 12,
-                paddingHorizontal: 16,
-                marginTop: 16,
-                marginBottom: 24,
-                flexDirection: "row",
-                alignItems: "center",
-              }}
-            >
-              <Ionicons name="shield-checkmark-outline" size={18} color={tokens.primary} />
-              <Text
-                style={[typography.secondaryBody, { fontSize: 14, fontWeight: "600", color: tokens.primaryDark, marginLeft: 10 }]}
-              >
-                Sending {formattedAmount} to {accountName}
-              </Text>
-            </View>
-
-            {/* PIN dots */}
-            <View style={{ alignItems: "center", marginBottom: 28 }}>
-              <View style={{ flexDirection: "row", gap: 14 }}>
-                {Array.from({ length: PIN_LENGTH }).map((_, i) => (
-                  <View
-                    key={i}
-                    style={{
-                      width: 14,
-                      height: 14,
-                      borderRadius: 7,
-                      backgroundColor: i < modalPin.length ? tokens.primary : tokens.disabled,
-                      transform: [{ scale: i < modalPin.length ? 1.2 : 1 }],
-                    }}
-                  />
-                ))}
-              </View>
-              {pinError ? (
-                <Text
-                  style={[typography.secondaryBody, { color: tokens.error, fontWeight: "600", marginTop: 10 }]}
-                >
-                  {pinError}
-                </Text>
-              ) : null}
-            </View>
-
-            {/* Numpad */}
-            <View>
-              {[0, 1, 2, 3].map((row) => (
-                <View
-                  key={row}
-                  style={{
-                    flexDirection: "row",
-                    justifyContent: "space-between",
-                    marginBottom: 10,
-                  }}
-                >
-                  {PIN_PAD.slice(row * 3, row * 3 + 3).map((key, col) => {
-                    if (key === null) {
-                      return <View key={`empty-${col}`} style={{ width: 72 }} />;
-                    }
-                    if (key === "del") {
-                      return (
-                        <TouchableOpacity
-                          key="del"
-                          activeOpacity={0.6}
-                          onPress={() => handleModalKey("del")}
-                          onLongPress={() => setModalPin([])}
-                          style={{
-                            width: 72,
-                            height: 72,
-                            borderRadius: 36,
-                            alignItems: "center",
-                            justifyContent: "center",
-                          }}
-                        >
-                          <Ionicons name="backspace-outline" size={24} color={tokens.textPrimary} />
-                        </TouchableOpacity>
-                      );
-                    }
-                    return (
-                      <TouchableOpacity
-                        key={key}
-                        activeOpacity={0.7}
-                        onPress={() => handleModalKey(key)}
-                        style={{
-                          width: 72,
-                          height: 72,
-                          borderRadius: 36,
-                          backgroundColor: tokens.background,
-                          alignItems: "center",
-                          justifyContent: "center",
-                        }}
-                      >
-                        <Text
-                          style={[typography.screenTitle, { fontSize: 24, color: tokens.textPrimary }]}
-                        >
-                          {key}
-                        </Text>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              ))}
-            </View>
-          </View>
-        </View>
-      </Modal>
     </SafeAreaView>
   );
 }

@@ -18,6 +18,7 @@ import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { saveSession } from "../../lib/session";
 import { canonicalPhone } from "../../lib/phoneCanonical";
+import { nextScreenAfter, openScreen } from "../../lib/nextStep";
 import { buildDeviceProof } from "../../lib/deviceKey";
 
 const OTP_LENGTH = 6;
@@ -36,7 +37,7 @@ export function VerifyNumberScreen({
   route,
 }: RootStackScreenProps<"VerifyNumber">) {
   const { tokens } = useTheme();
-  const { phoneNumber } = route.params;
+  const { phoneNumber, purpose } = route.params;
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(""));
   const [timer, setTimer] = useState(45);
   const [submitting, setSubmitting] = useState(false);
@@ -98,10 +99,11 @@ export function VerifyNumberScreen({
       if (data.newDeviceRestrictedUntil) {
         Alert.alert(
           "New device activated",
-          "For your security, this phone can send up to ₦20,000 in total to outside Chiuba during its first 24 hours. Moves between Chiuba accounts and group savings are not affected. Your other phone has been signed out.",
+          "For your security, this phone can send up to ₦20,000 in total out of your wallet (to banks, other Chiuba accounts, airtime, data and bills) during its first 24 hours. Group savings contributions are not affected. Your other phone has been signed out.",
         );
       }
-      navigation.replace("VerifyIdentity", { phoneNumber }); // the code is single-use — Back must not return to it
+      // the code is single-use — Back must not return to it. Open whatever the server says is still outstanding (a returning customer skips what they already finished).
+      openScreen(navigation, await nextScreenAfter(canonicalPhone(phoneNumber), { pinReset: purpose === "pin_reset" }));
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't verify your code. Check your connection and try again.";
       setError(message);

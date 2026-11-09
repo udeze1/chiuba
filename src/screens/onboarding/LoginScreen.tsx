@@ -27,15 +27,18 @@ import {
 } from "../../lib/session";
 import { ensureDeviceBound } from "../../lib/deviceKey";
 import { apiRequest } from "../../lib/apiClient";
+import { proveAccountPin } from "../../lib/pinApi";
+import { pinChangedElsewhereMessage } from "../../lib/pinFlow";
+import { fetchOnboardingStatus } from "../../lib/onboardingStatus";
 import { getBiometricStatus, biometricLabel, type BiometricStatus } from "../../lib/biometric";
 import { UserAvatar } from "../../components/UserAvatar";
 import { ChiubaLogoMark } from "../../components/branding/ChiubaLogoMark";
 import { useLoginActions } from "./useLoginActions";
+import { usePinLength } from "../../lib/pinPolicy";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { radius, glowShadow } from "../../theme/spacing";
 
-const PIN_LENGTH = 4;
 
 // "+2348031234567" → "0803 **** 567". Accepts +234… or 0… forms; anything that
 // isn't a recognisable Nigerian number is shown only as its last 3 digits.
@@ -55,6 +58,7 @@ function formatCountdown(ms: number): string {
 
 export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">) {
   const { tokens } = useTheme();
+  const PIN_LENGTH = usePinLength();                  // 6 for a 6-digit Login PIN, 4 for a PIN made before the change
   const { startPinReset, switchAccount } = useLoginActions(navigation);
 
   const [pin, setPin] = useState("");
@@ -132,7 +136,9 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
   // If the account is bound to a different phone, the stored session is stale —
   // sign out and send the user through the OTP sign-in, which is the only way
   // to move an account to a new device.
-  const proceedToApp = useCallback(async () => {
+  // typedPin: the PIN the customer just typed (already accepted by this phone's own copy). It is proven to the server too, so money can move in this session. With biometrics there is no
+  // typed PIN: if this sign-in session has not yet proven the PIN to the server, the PIN screen opens instead.
+  const proceedToApp = useCallback(async (typedPin?: string) => {
     const bound = await ensureDeviceBound();
     if (bound === "verification_required") {
       await clearSession();
@@ -142,6 +148,17 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
         [{ text: "OK", onPress: () => navigation.reset({ index: 0, routes: [{ name: "GetStarted" }] }) }],
       );
       return;
+    }
+    if (typedPin) {
+      const out = await proveAccountPin(typedPin, true);
+      if (out.kind === "wrong") { setError(pinChangedElsewhereMessage); navigation.replace("EnterPin"); return; }          // changed on another phone: this phone's copy is out of date
+      if (out.kind === "locked") { setError(out.message); return; }
+      if (out.kind === "needs_reset") { navigation.replace("EnterPin"); return; }
+      if (out.kind === "verified" && out.upgradeRequired) { await resetPinFailures(); navigation.replace("UpgradePin"); return; }      // legacy 4-digit Login PIN: offer the 6-digit upgrade (skippable)
+      // "error" (server unreachable): let the customer in; the server still refuses every money request until the PIN is proven, and the app then opens the PIN screen.
+    } else {
+      const { status } = await fetchOnboardingStatus();
+      if (status && status.stage === "complete" && !(status.pinEnrolled && status.pinVerifiedThisSession)) { navigation.replace("EnterPin"); return; }
     }
     await resetPinFailures();
     navigation.replace("MainTabs", { screen: "Home" });
@@ -237,7 +254,7 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
       }
 
       if (await verifyStoredPin(pin)) {
-        await proceedToApp();
+        await proceedToApp(pin);
         return;
       }
 
@@ -379,7 +396,7 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
               activeOpacity={1}
               disabled={locked}
               onPress={() => inputRef.current?.focus()}
-              accessibilityLabel="Enter your 4-digit PIN"
+              accessibilityLabel={`Enter your ${PIN_LENGTH}-digit PIN`}
               style={{
                 backgroundColor: locked ? tokens.surface : tokens.card,
                 borderWidth: 1.5,
@@ -392,7 +409,7 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
             >
               {pin.length === 0 && !locked ? (
                 <Text style={[typography.cardTitle, { color: tokens.textSecondary, fontWeight: "500" }]}>
-                  Enter 4-digit PIN
+                  Enter {PIN_LENGTH}-digit PIN
                 </Text>
               ) : (
                 <View style={{ flexDirection: "row", gap: 18, height: 21, alignItems: "center" }}>

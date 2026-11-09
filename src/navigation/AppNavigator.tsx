@@ -21,6 +21,9 @@ import { VerifyNumberScreen } from "../screens/onboarding/VerifyNumberScreen";
 import { VerifyIdentityScreen } from "../screens/onboarding/VerifyIdentityScreen";
 import { LivenessCheckScreen } from "../screens/onboarding/LivenessCheckScreen";
 import { CreatePinScreen } from "../screens/onboarding/CreatePinScreen";
+import { EnterPinScreen } from "../screens/onboarding/EnterPinScreen";
+import { LostNumberScreen } from "../screens/onboarding/LostNumberScreen";
+import { UpgradePinScreen } from "../screens/onboarding/UpgradePinScreen";
 import { SavingPurposeScreen } from "../screens/groupsavings/SavingPurposeScreen";
 import { CreateGroupScreen } from "../screens/groupsavings/CreateGroupScreen";
 import { HowItWorksScreen } from "../screens/groupsavings/HowItWorksScreen";
@@ -38,6 +41,7 @@ import { ReceiptScreen } from "../screens/ReceiptScreen";
 import { TransactionDetailsScreen } from "../screens/TransactionDetailsScreen";
 import { DownloadStatementScreen } from "../screens/DownloadStatementScreen";
 import { AirtimeScreen } from "../screens/bills/AirtimeScreen";
+import { ScheduleAirtimeScreen } from "../screens/bills/ScheduleAirtimeScreen";
 import { DataScreen } from "../screens/bills/DataScreen";
 import { TvScreen } from "../screens/bills/TvScreen";
 import { BillsScreen } from "../screens/bills/BillsScreen";
@@ -203,11 +207,13 @@ export function AppNavigator({
         name="VerifyIdentity"
         component={VerifyIdentityScreen}
         options={{ animation: "slide_from_right" }}
+        initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
       <Stack.Screen
         name="LivenessCheck"
         component={LivenessCheckScreen}
         options={{ animation: "slide_from_right" }}
+        initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
       <Stack.Screen
         name="CreatePin"
@@ -215,6 +221,9 @@ export function AppNavigator({
         options={{ animation: "slide_from_right" }}
         initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
+      <Stack.Screen name="EnterPin" component={EnterPinScreen} options={{ animation: "slide_from_right" }} />
+      <Stack.Screen name="LostNumber" component={LostNumberScreen} options={{ animation: "slide_from_right" }} />
+      <Stack.Screen name="UpgradePin" component={UpgradePinScreen} options={{ animation: "slide_from_right" }} />
       <Stack.Screen name="MainTabs" component={MainTabs} />
       <Stack.Screen
         name="OtherBankTransfer"
@@ -324,6 +333,11 @@ export function AppNavigator({
       <Stack.Screen
         name="Airtime"
         component={AirtimeScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ScheduleAirtime"
+        component={ScheduleAirtimeScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

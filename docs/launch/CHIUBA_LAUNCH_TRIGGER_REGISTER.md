@@ -181,3 +181,17 @@ Related boot control: `PRODUCTION_READINESS_ATTESTED` is the comma-separated lis
 | 12 | real SMS / e-mail / push / WhatsApp | after GS-51 wording approval | ☐ |
 | 13 | scheduled jobs: review the money, lifecycle and communication classes (section 3) | core operations; confirm | ☐ |
 | 14 | `CORS_ALLOWED_ORIGINS` restricted; `RATE_LIMIT_DEV_BYPASS` unset; `DEV_TOOLS_ENABLED` unset | required | ☐ |
+
+## 11. Two-PIN security (Login PIN 6 digits, Transaction PIN, per-payment authorisation): production dependencies, all DEFERRED (recorded 2026-11-09)
+Implementation, local verification and Chiuba-dev verification are recorded in `docs/launch/TWO_PIN_TRANSACTION_AUTH_LEDGER.md`. **None of the following has been done; the founder decided on 2026-11-09 not to build, not to test on devices and not to touch production in this phase.**
+| # | Item | State | Where recorded |
+|---|---|---|---|
+| 1 | **Production reconciliation R-045** must precede deploying any Two-PIN migration to production | NOT STARTED | `docs/RECOMMENDATIONS.md` R-045 |
+| 2 | Production application of migrations `20261109100000`, `110000`, `120000`, `130000`, `140000` (and the earlier PIN/recovery migrations `20261108*` they build on) | NOT APPLIED to production (applied to Chiuba-dev only) | Two-PIN ledger section 4 |
+| 3 | `TRANSACTION_AUTH_ENFORCED` must stay **unset** in production (a production boot refuses `false`) | enforced by `productionReadinessGate.ts`; test in `boot-config.test.ts` | Two-PIN ledger section 3.3 |
+| 4 | `RATE_LIMIT_DEV_BYPASS` must be unset in production (row 14 above); the Two-PIN real-handler tests set it for most cases and ONE test runs the real transfer limiter with it off | open | Two-PIN ledger section 3.3 |
+| 5 | `PIN_PEPPER_V<n>` / `PIN_PEPPER_CURRENT` set in the production secret manager (also protects the per-session Login PIN portion fingerprints; must never be in the database) | production environment does not exist | `backend/.env.example`; Two-PIN ledger section 11 item 6 |
+| 6 | Native build (Android and iOS) containing `expo-secure-enclave` 0.2.0, then device verification | **DEFERRED by founder decision; NOT TESTED** | `docs/CHiUBA_REAL_DEVICE_TESTING.md` section 7D |
+| 7 | Real-phone notification delivery of SR-25 to SR-28; real SMS / push providers | DEFERRED; mock providers only | Two-PIN ledger section 3.6; real-device doc 7D rows 150, 162-165 |
+| 8 | Stage 1 launch blockers D-S1-01 (hosted backup and restore), D-S1-02 / D-S1-08 (provider-backed protection, VFD): unchanged and OPEN | OPEN, untouched by this phase | `docs/FOUNDER_DECISION_REGISTER.md` section A |
+| 9 | Retirement of the legacy 4-digit Login PIN format | needs its own approved plan | Two-PIN ledger section 8 |

@@ -587,6 +587,67 @@ What CHiUBA can now know: "accepted by Expo" → later **receipt ok** (Expo hand
 | 140 | **Membership limit.** An account already in the maximum number of groups opens the link and tries to accept. | Refused with a clear reason; the invitation stays pending; nothing is changed. | Recording; the account's groups unchanged. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
 | 141 | **Preview privacy.** Read everything the invitation shows. | Only the group's terms, the leader's name and picture, and places left: no phone numbers, member list, balances or account details. | Screenshots of every invitation view. | NOT TESTED — PENDING SIGNED BUILD / DEVICE |
 
+## 7D. Two-PIN security: native build and device verification (DEFERRED: needs a native development build and phones)
+
+**Status: every row in this section is NOT TESTED / DEFERRED. These checks are deferred BY FOUNDER DECISION (2026-11-09: no Android or iOS build, no EAS build, no physical-device testing in the Two-PIN phase); they have neither passed nor failed. Nothing here has been compiled into a native build or run on a physical iPhone or Android phone.** Deferred together: Android and iOS native compilation; physical Android and iPhone verification; biometric enrolment, signing, invalidation and fallback; first-time Transaction PIN creation and payment resumption; Transaction PIN change and reset; the Login PIN upgrade screen; the scheduled-airtime screen and its execution; real-phone notification delivery; anything else that needs a device or a native binary. The backend, database and integration evidence lives in `docs/launch/TWO_PIN_TRANSACTION_AUTH_LEDGER.md` (real PostgreSQL tests, Chiuba-dev catalog verification); that ledger deliberately does **not** claim any device result. This section holds everything only a person with phones can verify. Mark a row passed only with the evidence it lists; record the exact device, OS version and build number beside each result.
+
+**What the customer experiences (final founder decisions):** a 6-digit Login PIN (existing 4-digit PINs keep working and are offered a skippable upgrade); a separate 4-digit Transaction PIN created ONCE at the first eligible payment with **no extra Login PIN prompt**; every transfer, withdrawal, airtime, data and bill payment and every new scheduled airtime asks for the Transaction PIN, or Face ID / fingerprint once that is switched on (PIN is always the fallback); changing the Transaction PIN and resetting a forgotten one DO ask for the Login PIN; automated group contributions, Emergency Fund repayments, deposits and scheduled-airtime runs never prompt.
+
+### Prerequisites for the whole section (track them here)
+- [ ] **Native module compiles on Expo SDK 58.** The project is on SDK 58 on purpose (commit `efde0d6`; the branch name `expo-sdk-57-upgrade` is historical). `expo-secure-enclave` 0.2.0 (exact pin) has never been compiled here: this computer has no JDK, Android SDK or Xcode, and an EAS cloud build uploads the source and uses the founder's Expo account, so it was **not started** without approval. Source review against the installed `expo-modules-core` 58.0.30 found the APIs it uses (`CodedException(code, message, cause)`, `Coroutine`, `appContext.currentActivity`, Swift `Exception` overrides) present.
+- [ ] **Android development build** (approve first; it uploads the source): `npx eas-cli login`, then `npx eas-cli build --profile development-device --platform android` (the profile sets `APP_VARIANT=development` so the package is `app.chiuba.dev`; the plain `development` profile has no package name and cannot build). Record the build id, result and any compile error.
+- [ ] **iOS development build** (needs an Apple Developer account and the iPhone registered): `npx eas-cli device:create`, then `npx eas-cli build --profile development-device --platform ios`; enable Developer Mode on iOS 16+. Record the build id and any compile error. The Simulator has no Secure Enclave: `isAvailable()` is false there, so the biometric offer is correctly hidden; test on a real iPhone.
+- [ ] **Backend for the test:** a backend pointed at a test database that has migrations `20261109100000` … `20261109140000` (applied to Chiuba-dev; `OTP_MOCK_MODE` and `VFD_MOCK_MODE` stay `true`; no real money). `TRANSACTION_AUTH_ENFORCED` must be **unset**.
+- [ ] **Devices:** one iPhone with Face ID (and ideally one with Touch ID), one Android phone with a fingerprint sensor and one with face unlock only if available. Record model, OS version, build version.
+- [ ] **Test accounts:** a customer with a 4-digit Login PIN (legacy) and one with a 6-digit Login PIN; a second account to receive transfers.
+
+### 7D.1 Login PIN and Transaction PIN (iPhone and Android, each)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 142 | Sign in as the **legacy 4-digit** customer. | Signs in with the 4 digits; the "Make your login PIN stronger" screen appears; **Remind me later** goes straight to the home screen. | Recording. | NOT TESTED |
+| 143 | Run the upgrade: current PIN, new 6-digit PIN twice. Try a weak one (123456, 111111). | Weak PINs are refused with a clear message; the real one is saved; the old 4 digits stop working; the new 6 digits sign in. | Recording; sign-in with old and new PIN. | NOT TESTED |
+| 144 | As a 6-digit customer with **no Transaction PIN**, start a transfer to the second account and press Send. | The payment pauses. A screen explains a separate Transaction PIN is needed. **No Login PIN is asked.** | Recording of the whole flow. | NOT TESTED |
+| 145 | Enter a weak Transaction PIN (1111, 1234), the Login PIN's first four, last four and **middle four** digits, then two different PINs for "enter it again". | Each is refused with a clear message (weak / must differ from your Login PIN / the two don't match); nothing is created. | Recording; the account has no Transaction PIN yet. | NOT TESTED |
+| 146 | Create a good Transaction PIN (twice). | If the phone supports it, the Face ID / fingerprint offer appears. After it (accepted or not) the **original transfer** continues to the normal approval, is sent once, and the balances and history show **one** transfer. | Recording; history shows exactly one transfer; the account's Transaction PIN exists. | NOT TESTED |
+| 147 | Repeat 144–146 starting from **airtime** (a fresh account), then data, an electricity bill and a bank (external) transfer. | Same behaviour on every route: setup once, original payment resumes once. | One recording per route. | NOT TESTED |
+| 148 | Kill the app in the middle of setup (after the first PIN entry), reopen, and try the payment again. | No Transaction PIN exists yet; setup starts again; no payment was sent. | Recording; no transaction in history. | NOT TESTED |
+| 149 | Make a payment as a customer who already has a Transaction PIN. | No setup screen; the approval screen asks for the Transaction PIN (or biometric). | Recording. | NOT TESTED |
+| 150 | Enter the wrong Transaction PIN five times. | The fifth locks it with a clear message and wait time; the **correct** PIN is refused during the lock; the Login PIN still works; a "Transaction PIN locked" notification arrives. | Recording; notification screenshot. | NOT TESTED |
+
+### 7D.2 Face ID / fingerprint approval (iPhone and Android, each)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 151 | Accept the biometric offer at first setup (or switch it on in **Security**). | The OS biometric prompt appears for setup; on success the preference shows as on. | Recording. | NOT TESTED |
+| 152 | Make a payment. | The Chiuba approval sheet shows the amount and recipient **and** the OS Face ID / fingerprint prompt works over it (no frozen or hidden sheet, no double prompt). On success the payment is sent once. | Recording of the whole payment; history shows one payment. | NOT TESTED |
+| 153 | Cancel the biometric prompt. | Falls back to the 4-digit Transaction PIN; nothing is sent until it is entered; Cancel on the PIN screen sends nothing. | Recording. | NOT TESTED |
+| 154 | Fail the biometric on purpose (wrong finger / covered face) until the OS gives up. | Falls back to the Transaction PIN; the payment can still be completed with the PIN. | Recording. | NOT TESTED |
+| 155 | Change the payment amount or recipient on the review screen after the sheet closed, then confirm again. | A **new** approval is required (the old one cannot cover changed details). | Recording. | NOT TESTED |
+| 156 | **Add a new fingerprint (or re-enrol Face ID)** in the phone's settings, then pay. | The old key no longer works (iOS and Android invalidate it): the app falls back to the Transaction PIN; the biometric option can be set up again afterwards. | Recording and the settings change. | NOT TESTED |
+| 157 | Turn the preference **off** in Security, then pay. | Only the Transaction PIN is asked. | Recording. | NOT TESTED |
+| 158 | Remove all fingerprints/Face ID from the phone (leave a device passcode), then pay. | Transaction PIN only. The **phone passcode is never accepted** instead of the Transaction PIN. | Recording. | NOT TESTED |
+| 159 | Install on a **second phone** and sign in as the same customer (replacement device). | The first phone's biometric approval stops working (PIN only there); the second phone can set biometrics up again. | Recording of both phones. | NOT TESTED |
+| 160 | Tap Send twice quickly / lose connection right after approving. | One payment only; no duplicate; the result is reported honestly. | Recording; history. | NOT TESTED |
+| 161 | Use Expo Go (not the dev build) on a phone. | No biometric option is shown; payments use the Transaction PIN. | Screenshot. | NOT TESTED |
+
+### 7D.3 Change, reset, settings (iPhone and Android, each)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 162 | **Security → Change Transaction PIN**: enter the current PIN, a new PIN twice, then the **Login PIN**. | The Login PIN IS asked here. Wrong current PIN / wrong Login PIN / weak / contained-in-Login-PIN are refused clearly. On success the new PIN works, the old one does not, a "changed" notification arrives, and any open approval is void. | Recording; notification. | NOT TESTED |
+| 163 | **Security → Forgot Transaction PIN** on the customer's own (older) phone, after a fresh phone code. | Asks for the Login PIN and a new PIN twice; success replaces the PIN; biometrics must be set up again; a "reset" notification arrives. | Recording; notification. | NOT TESTED |
+| 164 | Do 163 on a phone that was set up with this same phone code (new phone). | Not granted on the spot: "we're checking it's you" (recovery review); the old PIN keeps working; after a reviewer approves, one reset works, once. | Recording; ops dashboard case. | NOT TESTED |
+| 165 | Create the first Transaction PIN. | A "Transaction PIN created" notification arrives with the fixed wording and no digits. | Screenshot (lock screen and inbox). | NOT TESTED |
+| 166 | Open **Security**. | Change PIN, Change Transaction PIN, Forgot Transaction PIN and (on a supported phone) the Face ID / fingerprint approval switch are present and work; the biometric switch is absent in Expo Go / on a phone with no biometric. | Screenshots. | NOT TESTED |
+
+### 7D.4 Scheduled airtime and what must NOT prompt (iPhone and Android, each)
+| # | Steps | Expected result | Evidence to mark passed | Actual result |
+|---|---|---|---|---|
+| 167 | Airtime → **Schedule for later**: pick network, number, amount, a time a few minutes ahead; Schedule. | The Transaction PIN / biometric is asked once; the schedule appears under "Your schedules" as Scheduled. | Recording. | NOT TESTED |
+| 168 | Wait for the time (backend scheduler running). | The airtime is bought **without any PIN or biometric prompt**; the schedule shows Done; a normal airtime receipt appears in history. | Recording; history. | NOT TESTED |
+| 169 | Cancel a pending schedule; then create a changed one. | Cancel works without a prompt (it only stops a payment); the new schedule asks for a fresh approval. | Recording. | NOT TESTED |
+| 170 | Tap **Schedule** twice quickly / retry after a dropped connection. | One schedule, not two. | Recording; the list. | NOT TESTED |
+| 171 | Make a **group contribution**, repay an Emergency Fund debt, and add money (deposit). | **None** of these asks for the Transaction PIN or biometric. | Recording of each. | NOT TESTED |
+
+
 ## 8. Release gate
 
 Production release is blocked until:
@@ -594,6 +655,7 @@ Production release is blocked until:
 - [ ] Section 7A (Notifications — full product verification) is completed on Android **and** iPhone
 
 - [ ] Section 7B (Airtime, Data, history, receipts and statements) is completed on Android **and** iPhone
+- [ ] Section 7D (Two-PIN security: native build and device verification) is completed on Android **and** iPhone (rows 142–171), each row marked passed only with the evidence it lists, and the native build compiled on SDK 58; the backend/database half is in docs/launch/TWO_PIN_TRANSACTION_AUTH_LEDGER.md
 - [ ] Section 7C (Group invitation link) is completed on Android **and** iPhone (rows 114–141), each row marked passed only with the evidence it lists; the prerequisites at the top of 7C (association files and routing verified by `scripts/verify-invite-routing.js`, signed builds, store listings, production identifiers) are in place; and the agreed iPhone behaviour (tap the original link again after installing; no automatic recovery) is accepted or replaced by a decision
 - [ ] Section 7.2 (support & push, REAL DEVICE / HUMAN VERIFICATION) is completed in full
 - [ ] Section 7.3 (LAUNCH OPERATIONS VERIFICATION) is completed in full

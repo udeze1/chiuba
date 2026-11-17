@@ -1,0 +1,83 @@
+Output format is unaligned.
+=== C1. migration functions: owner | SECURITY DEFINER | search_path | EFFECTIVE execute (PostgreSQL has_function_privilege) for PUBLIC,anon,authenticated,service_role
+approve_operating_funding(uuid,text,text) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=true | service_role=false
+assert_discretionary_spend_allowed(uuid,uuid,numeric) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+cancel_operating_funding(uuid) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=true | service_role=false
+guard_operating_funding_request() | owner=postgres | definer=false | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+guard_operating_governance() | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+guard_operating_policy() | owner=postgres | definer=false | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+guard_protected_funding_grants() | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+is_discretionary_expense_type(text) | owner=postgres | definer=false | search_path=pg_catalog | PUBLIC=false | anon=false | authenticated=false | service_role=false
+list_operating_funding_requests(integer) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+operating_active_key_holders(text) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_actor() | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_funding_audit(text,uuid,uuid,text,text,jsonb) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_funds_holds_key(uuid,text) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_governance_mode() | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_governance_mode_locked() | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_is_sole_founder(uuid) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=false
+operating_spend_context(uuid,uuid) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+post_operating_funding(uuid,text) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=true | service_role=false
+process_ledger_credit(uuid,uuid,numeric,text,uuid,text,jsonb) | owner=postgres | definer=true | search_path=pg_catalog, public, extensions, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+process_ledger_debit(uuid,uuid,numeric,text,uuid,text,jsonb) | owner=postgres | definer=true | search_path=pg_catalog, public, extensions, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+process_platform_expense(uuid,uuid,uuid,numeric,text) | owner=postgres | definer=true | search_path=pg_catalog, public, extensions, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+process_platform_fee_charge(uuid,uuid,uuid,numeric,text) | owner=postgres | definer=true | search_path=pg_catalog, public, extensions, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+process_platform_fee_reversal(uuid,uuid,uuid,numeric,text) | owner=postgres | definer=true | search_path=pg_catalog, public, extensions, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+process_wallet_transfer(uuid,uuid,uuid,numeric,text) | owner=postgres | definer=true | search_path=pg_catalog, public, extensions, pg_temp | PUBLIC=false | anon=false | authenticated=false | service_role=true
+propose_operating_funding(bigint,text,text,text) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=true | service_role=false
+reject_operating_funding(uuid,text) | owner=postgres | definer=true | search_path=public, pg_temp | PUBLIC=false | anon=false | authenticated=true | service_role=false
+=== C2. EVERY public function executable by authenticated, per PostgreSQL (drift guard: expected exactly the five funding actions)
+approve_operating_funding(uuid,text,text)
+audit_block_mutation()
+cancel_operating_funding(uuid)
+events_protect()
+guard_profile_test_origin()
+guard_test_origin_policy()
+guard_transaction_test_origin()
+post_operating_funding(uuid,text)
+propose_operating_funding(bigint,text,text,text)
+reject_operating_funding(uuid,text)
+rls_auto_enable()
+=== C3. EVERY public function executable by anon
+audit_block_mutation()
+events_protect()
+guard_profile_test_origin()
+guard_test_origin_policy()
+guard_transaction_test_origin()
+rls_auto_enable()
+=== C4. PUBLIC pseudo-role EXECUTE on any operating/governance/guard function (expected none)
+guard_profile_test_origin()
+guard_test_origin_policy()
+guard_transaction_test_origin()
+=== C5. governance / policy / funding tables: owner | RLS | table privileges per API role (all four columns must be false)
+operating_funding_requests | owner=postgres | rls=true force=false | anon=false | authenticated=false | service_role=false | any-single: none
+operating_governance | owner=postgres | rls=true force=false | anon=false | authenticated=false | service_role=false | any-single: none
+operating_policy | owner=postgres | rls=true force=false | anon=false | authenticated=false | service_role=false | any-single: none
+=== C6. triggers on the operating tables and the grant guard: owner of function | enabled (O = enabled)
+trg_guard_funding_grants_roles on admin_roles | fn=guard_protected_funding_grants | fn_owner=postgres | enabled=O
+trg_guard_funding_grants_users on admin_users | fn=guard_protected_funding_grants | fn_owner=postgres | enabled=O
+trg_operating_funding_no_delete on operating_funding_requests | fn=guard_operating_funding_request | fn_owner=postgres | enabled=O
+trg_operating_funding_no_truncate on operating_funding_requests | fn=guard_operating_funding_request | fn_owner=postgres | enabled=O
+trg_operating_funding_update on operating_funding_requests | fn=guard_operating_funding_request | fn_owner=postgres | enabled=O
+trg_operating_governance_no_delete on operating_governance | fn=guard_operating_governance | fn_owner=postgres | enabled=O
+trg_operating_governance_no_truncate on operating_governance | fn=guard_operating_governance | fn_owner=postgres | enabled=O
+trg_operating_governance_update on operating_governance | fn=guard_operating_governance | fn_owner=postgres | enabled=O
+trg_operating_policy_no_delete on operating_policy | fn=guard_operating_policy | fn_owner=postgres | enabled=O
+trg_operating_policy_no_truncate on operating_policy | fn=guard_operating_policy | fn_owner=postgres | enabled=O
+trg_operating_policy_update on operating_policy | fn=guard_operating_policy | fn_owner=postgres | enabled=O
+=== C7. ledger_entries immutability triggers present and enabled, and API role write privileges on ledger_entries / accounts / transactions (expected all false)
+trg_enforce_ledger_entry_integrity | enabled=O
+trg_enforce_ledger_fund_segregation | enabled=O
+trg_prevent_ledger_mutation | enabled=O
+accounts | anon write-any=false
+accounts | authenticated write-any=false
+accounts | service_role write-any=true
+audit_logs | anon write-any=false
+audit_logs | authenticated write-any=false
+audit_logs | service_role write-any=true
+ledger_entries | anon write-any=false
+ledger_entries | authenticated write-any=false
+ledger_entries | service_role write-any=true
+=== C8. governance row and mode
+mode=sole_founder | note=sole founder: one founder and one owner; dual approval is enabled by a database administrator once a second officer is formally appointed
+operating_governance_mode()=sole_founder

@@ -1,0 +1,5 @@
+select jsonb_build_object(
+  'tables_referencing_the_three', (select coalesce(jsonb_agg(jsonb_build_object('referencing', c.conrelid::regclass::text, 'constraint', c.conname, 'referenced', c.confrelid::regclass::text, 'on_delete', c.confdeltype::text) order by c.confrelid::regclass::text, c.conrelid::regclass::text), '[]'::jsonb) from pg_constraint c where c.contype = 'f' and c.confrelid in ('public.accounts'::regclass, 'public.ledger_entries'::regclass, 'public.audit_logs'::regclass)),
+  'statement_level_truncate_triggers', (select coalesce(jsonb_agg(c.relname || '.' || t.tgname), '[]'::jsonb) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace and (t.tgtype & 32) <> 0 and not t.tgisinternal and c.relname in ('accounts','ledger_entries','audit_logs','transactions','operating_funding_requests')),
+  'accounts_row_counts_by_type', (select coalesce(jsonb_object_agg(account_type::text, n), '{}'::jsonb) from (select account_type, count(*) n from public.accounts group by account_type) s)
+) as inspection;

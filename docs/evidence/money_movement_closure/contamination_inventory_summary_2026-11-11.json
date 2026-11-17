@@ -1,0 +1,20 @@
+{
+ "generatedAt": "2026-11-11T19:19:48.131Z",
+ "target": "Chiuba-dev (read-only)",
+ "totalRecords": 6415,
+ "byClassification": {
+  "balance_differs_from_ledger | HISTORICAL_CORRECTION": 10,
+  "balance_differs_from_ledger | TEST_FIXTURE": 13,
+  "ef_debt_unproven | TEST_FIXTURE": 1542,
+  "pending_with_ledger | LEGACY_UNFINISHED_INTERNAL_PAYOUT": 36,
+  "pending_with_ledger | UNRESOLVED": 16,
+  "pending_with_ledger | LEGACY_UNFINISHED_INTERNAL_TRANSFER": 1,
+  "reversed_not_compensated_link | LEGACY_TRACEABILITY_GAP": 12,
+  "success_without_ledger | TEST_FIXTURE": 4737,
+  "success_without_ledger | HISTORICAL_DOCUMENTED_ORPHAN": 1,
+  "success_without_ledger | PROBABLE_TEST_FIXTURE": 21,
+  "suspense_credit_held | MOCK_DEPOSIT_HELD": 26
+ },
+ "cleanupExecuted": "NONE",
+ "reason": "Every record is either inert or part of immutable financial history; no deletion or edit was proven safe, and the integrity reports must keep showing them."
+}

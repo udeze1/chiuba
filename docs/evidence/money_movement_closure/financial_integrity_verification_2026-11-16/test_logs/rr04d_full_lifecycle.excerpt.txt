@@ -1,0 +1,67 @@
+EXCERPT of rr04d_full_lifecycle.log (the original is 1,957,986 bytes / 10382 lines of repeated warning output and is NOT committed).
+Original sha256 (unredacted file kept locally): 17f098c730b5e0169567ce8d93507c6424b8190fb3603a4a0106cb25f9f07210
+Local home path redacted. Lines below are verbatim from the original: first 12 lines, the 5 most repeated lines with their counts, and the last 40 lines.
+Result: this run FAILED 1/1 on opfund_verify_u: 'A reconciliation run is already in progress' (a leftover running reconciliation lock from an earlier killed run; OW-33). The same test passed 1/1 on opfund_verify_v (rr13).
+
+----- first 12 lines -----
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[test target database] opfund_verify_u (from the environment; local PostgreSQL 127.0.0.1)
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[PAYOUT_ENGINE] group 026f10e7-0116-4ee6-a61e-b79fd8101deb cycle 1 not yet payable: Group pool account not found
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[PAYOUT_ENGINE] group 030ed41a-3715-4c1d-bd08-ee8c899905b5 cycle 1 not yet payable: Group pool account not found
+
+
+----- 5 most repeated lines (count, text) -----
+  3431  stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergen
+   940  [RULES] Failed to write execution log: insert or update on table "rule_execution_log" violates foreign key constraint "rule_execution_log_rule_id_fkey"
+    20  stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergen
+    10  [PAYOUT_ENGINE] group 026f10e7-0116-4ee6-a61e-b79fd8101deb cycle 1 not yet payable: Group pool account not found
+    10  [PAYOUT_ENGINE] group 030ed41a-3715-4c1d-bd08-ee8c899905b5 cycle 1 not yet payable: Group pool account not found
+
+----- last 40 lines -----
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leade
+[EVENT_PROCESSOR] Processed 12 events
+
+ ❯ tests/groupSavings/full-lifecycle-simulation.test.ts (1 test | 1 failed) 588326ms
+     × runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verif
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leaders
+Error: A reconciliation run is already in progress. Try again once it completes.
+ ❯ runReconciliationInner src/lib/reconciliation.ts:229:13
+    227|   if (lockError) {
+    228|     if (lockError.code === "23505") {
+    229|       throw new Error("A reconciliation run is already in progress. Tr…
+       |             ^
+    230|     }
+    231|     throw new Error(`Failed to start reconciliation run: ${lockError.m…
+ ❯ runReconciliation src/lib/reconciliation.ts:199:12
+ ❯ tests/groupSavings/full-lifecycle-simulation.test.ts:353:35
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  17:01:09
+   Duration  592.94s (transform 2.34s, setup 143ms, import 3.65s, tests 588.33s, environment 0ms)
+
+

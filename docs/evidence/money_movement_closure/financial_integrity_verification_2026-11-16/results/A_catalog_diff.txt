@@ -1,0 +1,76 @@
+9c9
+< approve_operating_funding(uuid,uuid,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> approve_operating_funding(uuid,text,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,authenticated=X/postgres} | md5
+12c12
+< assert_discretionary_spend_allowed(uuid,uuid,numeric) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> assert_discretionary_spend_allowed(uuid,uuid,numeric) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+21c21
+< cancel_operating_funding(uuid,uuid) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> cancel_operating_funding(uuid) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,authenticated=X/postgres} | md5
+95,96c95,97
+< guard_operating_funding_request() | postgres | def=false | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} | md5
+< guard_operating_policy() | postgres | def=false | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} | md5
+---
+> guard_operating_funding_request() | postgres | def=false | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> guard_operating_governance() | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> guard_operating_policy() | postgres | def=false | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+97a99
+> guard_protected_funding_grants() | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+111c113
+< is_discretionary_expense_type(text) | postgres | def=false | vol=i | sql | cfg=search_path=pg_catalog | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> is_discretionary_expense_type(text) | postgres | def=false | vol=i | sql | cfg=search_path=pg_catalog | acl={postgres=X/postgres} | md5
+123,124c125,131
+< operating_funding_audit(text,uuid,uuid,text,text,jsonb) | postgres | def=true | vol=v | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+< operating_funds_holds_key(uuid,text) | postgres | def=true | vol=s | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> operating_active_key_holders(text) | postgres | def=true | vol=s | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> operating_actor() | postgres | def=true | vol=s | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> operating_funding_audit(text,uuid,uuid,text,text,jsonb) | postgres | def=true | vol=v | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> operating_funds_holds_key(uuid,text) | postgres | def=true | vol=s | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> operating_governance_mode() | postgres | def=true | vol=s | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> operating_governance_mode_locked() | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+> operating_is_sole_founder(uuid) | postgres | def=true | vol=s | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres} | md5
+159c166
+< post_operating_funding(uuid) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> post_operating_funding(uuid,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,authenticated=X/postgres} | md5
+172c179
+< propose_operating_funding(uuid,bigint,text,text,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> propose_operating_funding(bigint,text,text,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,authenticated=X/postgres} | md5
+187c194
+< reject_operating_funding(uuid,uuid,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> reject_operating_funding(uuid,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,authenticated=X/postgres} | md5
+337,338c344,346
+< operating_funding_requests | postgres | rls=true | force=false | acl=NULL
+< operating_policy | postgres | rls=true | force=false | acl=NULL
+---
+> operating_funding_requests | postgres | rls=true | force=false | acl={postgres=arwdDxtm/postgres}
+> operating_governance | postgres | rls=true | force=false | acl={postgres=arwdDxtm/postgres}
+> operating_policy | postgres | rls=true | force=false | acl={postgres=arwdDxtm/postgres}
+2136a2145,2149
+> operating_funding_requests.governance_mode text null=NO def=-
+> operating_governance.id boolean null=NO def=true
+> operating_governance.mode text null=NO def='sole_founder'::text
+> operating_governance.note text null=YES def=-
+> operating_governance.changed_at timestamp with time zone null=NO def=now()
+3520a3534
+> operating_funding_requests | operating_funding_governance_mode_check | CHECK ((governance_mode = ANY (ARRAY['sole_founder'::text, 'dual_approval'::text])))
+3527a3542,3544
+> operating_governance | operating_governance_id_check | CHECK (id)
+> operating_governance | operating_governance_mode_check | CHECK ((mode = ANY (ARRAY['sole_founder'::text, 'dual_approval'::text])))
+> operating_governance | operating_governance_pkey | PRIMARY KEY (id)
+4226a4244
+> CREATE UNIQUE INDEX operating_governance_pkey ON public.operating_governance USING btree (id)
+4421a4440,4441
+> CREATE TRIGGER trg_guard_funding_grants_roles BEFORE INSERT OR UPDATE ON public.admin_roles FOR EACH ROW EXECUTE FUNCTION guard_protected_funding_grants() | enabled=O
+> CREATE TRIGGER trg_guard_funding_grants_users BEFORE INSERT OR UPDATE ON public.admin_users FOR EACH ROW EXECUTE FUNCTION guard_protected_funding_grants() | enabled=O
+4430a4451,4453
+> CREATE TRIGGER trg_operating_governance_no_delete BEFORE DELETE ON public.operating_governance FOR EACH ROW EXECUTE FUNCTION guard_operating_governance() | enabled=O
+> CREATE TRIGGER trg_operating_governance_no_truncate BEFORE TRUNCATE ON public.operating_governance FOR EACH STATEMENT EXECUTE FUNCTION guard_operating_governance() | enabled=O
+> CREATE TRIGGER trg_operating_governance_update BEFORE UPDATE ON public.operating_governance FOR EACH ROW EXECUTE FUNCTION guard_operating_governance() | enabled=O

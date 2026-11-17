@@ -1,0 +1,36 @@
+Output format is unaligned.
+DO
+===== BEFORE (no transaction open)
+Output format is unaligned.
+database=evid_matrix
+functions(public)=76 acl_md5=bf36c58f9f5cedb71d5286e7c3d6aedd
+default_acl=postgres:-:f:{=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} ; postgres:public:f:{=X/postgres,anon=X/postgres,authenticated=X/postgres}
+tables_acl_md5=cb35b927db2fc9bd0ae0eddf4dc299ce tables=163
+ops_function_acl_snapshot exists=true
+triggers_md5=afedd3a1dd785580f4474d3ee390c2b3
+===== INSIDE ONE TRANSACTION: R-053 up script (its own BEGIN/COMMIT lines removed; everything else byte-identical)
+BEGIN
+SET
+CREATE TABLE
+ALTER TABLE
+REVOKE
+GRANT
+DO
+ALTER DEFAULT PRIVILEGES
+ALTER DEFAULT PRIVILEGES
+ALTER DEFAULT PRIVILEGES
+----- state INSIDE the transaction after R-053
+public functions executable by anon: 1
+public functions executable by authenticated: 1
+public functions executable by service_role: 62 of 76
+ops_function_acl_snapshot rows (the exact-rollback record R-053 writes): 2187
+default ACL entries now: postgres:f:{postgres=X/postgres,service_role=X/postgres}
+ROLLBACK
+===== AFTER ROLLBACK (no transaction open)
+Output format is unaligned.
+database=evid_matrix
+functions(public)=76 acl_md5=bf36c58f9f5cedb71d5286e7c3d6aedd
+default_acl=postgres:-:f:{=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} ; postgres:public:f:{=X/postgres,anon=X/postgres,authenticated=X/postgres}
+tables_acl_md5=cb35b927db2fc9bd0ae0eddf4dc299ce tables=163
+ops_function_acl_snapshot exists=true
+triggers_md5=afedd3a1dd785580f4474d3ee390c2b3

@@ -1,0 +1,17 @@
+tables_public|189
+rowcounts_md5|bf15773caeffd9ba3fbb2527b68bf55b
+rows_total|1104255
+functions|197|a52a0d7f6ba84e7643f7cb6723e197cf
+triggers|94|8aee7d4c5df90c9c4e4bbfe99669471d
+indexes|609|1fa37976281d5579ef5bdbeff75ac615
+constraints|679|ad195ad3204b4ea7532ef2db53dab403
+rls_tables|188|0
+policies|363|6fb2deb046f1ecdbc8702dd5ec67929d
+grants|1313|e674b74a10978ed2875e669263930151
+func_exec_grants|197|d49a06d72993967e7452afc0c66b8753
+accounts|22607|474642988|2bfd4ce3bb900b2a7a9fce8940a431ed
+ledger_entries|37247|4f2d697693b5f84829035e6cf41d3986
+transactions|31396|93efd1d310ccf4d1dd8e0bba9189d931
+audit_logs|58788|9b0c7dd70b9feb74d441c205e348693b
+integrity_report|attention|15|["balance_differs_from_ledger", "balance_differs_from_last_entry", "entry_arithmetic_broken", "hash_chain_broken", "duplicate_ledger_postings", "success_without_ledger", "reversed_without_full_compensation", "overdue_pending_with_ledger_entries", "overdue_pending_transactions", "unknown_provider_outcomes", "duplicate_provider_references", "ef_debt_without_proven_disbursement", "ef_repaid_amount_differs_from_repayments", "suspense_balance_held", "open_reconciliation_findings"]
+audit_detector|{"closed_late": 0, "new_unknown_outcomes": ["195daddb-a3b7-448e-be77-6a79dbf9d106", "c61459cc-7acb-4332-bfb1-2ccea9f0072d", "c8ebe7c5-a4e4-4742-aa7e-560a6dff5616", "694b0eac-d964-46c0-9d0b-3bc2509fa868", "0c847bfa-fe74-49d5-964f-a9664e3199a1"], "in_flight_not_recorded": 0, "new_attempts_without_outcome": []}

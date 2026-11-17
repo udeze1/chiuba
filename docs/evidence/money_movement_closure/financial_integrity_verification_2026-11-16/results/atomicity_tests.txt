@@ -1,0 +1,29 @@
+target: opfund_verify_r | service_role accounts acl before: {postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}
+migration lines: 78
+
+### A1 failure injected right after the TRUNCATE guards (before the balance check and privileges), executed as a FILE (psql -f)
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/inject_a1.
+  -> state vs pre-migration:
+    sections compared: all | differences: 0
+
+### A2 failure injected after the privilege section but before COMMIT, executed as ONE multi-statement query string (psql -c), the way a single query call carries a file
+ERROR:  division by zero
+  -> state vs pre-migration:
+    sections compared: all | differences: 0
+
+### A3 failure injected in the MIDDLE of the grants (after accounts, before ledger_entries)
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/inject_a3.
+  -> state vs pre-migration:
+    sections compared: all | differences: 0
+
+### A4 LIVE-TRAFFIC SAFETY: another session holds an ACCESS EXCLUSIVE lock on accounts for 14 s; the migration must give up after its 5 s lock_timeout and change nothing
+psql:C:/Users/DELL/chiuba/supabase/migrations/20261116120000_financial_integrity_privilege_boundary.sql:31: ERROR:  canceling statement due 
+  migration gave up after 5 s (lock_timeout is 5 s)
+  -> state vs pre-migration:
+    sections compared: all | differences: 0
+
+### A5 control: the unmodified migration then succeeds on the same database (so the refusals above were caused by the injected failures / lock, not by the migration)
+COMMIT
+    applied state equals the earlier applied state: sections compared: all | differences: 0
+
+DONE

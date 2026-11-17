@@ -1,0 +1,7 @@
+Test logs for the financial-integrity verification of 2026-11-16 (disposable PostgreSQL databases only).
+
+These logs are verbatim command output, with two exceptions: (1) the local home-directory path in the 'RUN' line was replaced by <HOME> (the only personal detail found by an automated scan of all 61 logs for tokens, keys, passwords, connection strings, e-mail addresses, phone numbers, 10 and 11 digit identifiers and hosted project references: none found); (2) rr04d_full_lifecycle.log (1.9 MB of repeated warnings) is represented by rr04d_full_lifecycle.excerpt.txt.
+api_01_money_flows_V.log was an identical duplicate of V_api_01_money_flows.log and is not included.
+
+Naming: V_api_* = API-level journeys on opfund_verify_v (closure report section 1); V_driver_summary.txt = the sequential driver's summary; regU_* = regression files on opfund_verify_u; rr* = reruns. rr04c, rr04d, rr11 and rr12 are FAILED runs of the full-lifecycle test, kept on purpose: rr04c = the test worker crashed after 1,495 s; rr04d = a leftover reconciliation lock from a killed run; rr11 = test-origin accounts not allowed on that database until its policy was opened; rr12 = a reconciliation run ended failed (expected completed). rr13 is the passing rerun on opfund_verify_v (1/1). Only what each log itself shows is stated here; opfund_* = Operating Funds suites; fib_live_G = boundary live test.
+Logs showing 'skipped' (V_api_03, V_api_04, regU_11/12/14/15/16, ...) are runs whose tests were gated off for that database; they are NOT passes.

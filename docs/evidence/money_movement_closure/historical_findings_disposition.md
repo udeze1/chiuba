@@ -1,0 +1,30 @@
+# Historical findings: disposition as of 2026-11-11 (nothing closed or reconstructed in this document)
+
+Source of truth for the per-finding detail: `docs/evidence/money_historical_findings_disposition_2026-11-10.csv/json` (all 121), `money_historical_findings_closure_2026-11-10.json` (87 closures), `money_historical_findings_closure_review_2026-11-11.json`, `money_mirror_findings_review_2026-11-11.json`, `money_external_partner_findings_review_2026-11-11.json`. Counts below were re-read from Chiuba-dev on 2026-11-11 (`chiuba_dev_verification_2026-11-11.json`): **34 reconciliation findings unresolved**, **13 open money-integrity measures**.
+
+## The 34 unresolved reconciliation findings
+| Group | Count | Classification | Why it cannot be closed |
+|---|---|---|---|
+| Bank-mirror / liquidity | 12 | External-partner evidence required | Needs a verified provider opening balance and a real provider balance (D-MF-04). The review reproduced 11 of 12 stated figures exactly and explained every difference (83 debits worth ₦645,900 the mirror could not post, one skipped credit, two events with no transaction reference, ₦2 of direct test credits). Explained is not resolved. |
+| External-partner comparison | 22 | External-partner evidence required | All are the same mock-provider comparison; a mock has no statement to compare with. |
+
+## The 13 open money-integrity measures on Chiuba-dev (from `money_integrity_report`)
+`balance_differs_from_ledger, balance_differs_from_last_entry, entry_arithmetic_broken, hash_chain_broken, duplicate_ledger_postings, success_without_ledger, reversed_without_full_compensation, overdue_pending_with_ledger_entries, overdue_pending_transactions, ef_debt_without_proven_disbursement, suspense_balance_held, reconciliation_not_run_in_36h, open_reconciliation_findings`.
+
+| Measure(s) | Classification | Basis | Status of the review |
+|---|---|---|---|
+| balance_differs_from_ledger, balance_differs_from_last_entry, entry_arithmetic_broken, hash_chain_broken, duplicate_ledger_postings, success_without_ledger, ef_debt_without_proven_disbursement | Historical test/fixture exceptions; new occurrences are prevented by guards that exist on Chiuba-dev (ledger guard, unique movement index, success-requires-ledger trigger, EF disbursement guard) | Earlier phases (gap register sections 13-17) traced these to direct-written test fixtures, a 2026-07-16 correction batch and the Emergency Fund fixture leak | **Not re-traced row by row in THIS phase** (only `reversed_without_full_compensation` was, below). They stay open and visible; the closure claim for them is "contained", not "resolved". |
+| reversed_without_full_compensation | **Legacy traceability gap, money WAS compensated (row-level review done 2026-11-11, read-only on Chiuba-dev).** 12 withdrawals of ₦600 (₦7,200), created 2026-08-12 to 2026-10-05, each on a separate user account that now holds exactly ₦1,000. Each account has three ledger entries: a ₦1,000 deposit credit, the ₦600 withdrawal debit (transaction marked reversed) and a ₦600 credit under a separate `reversal`-type transaction created in the SAME MINUTE (reference type `reversal`, status success). So the customer was made whole. The measure fires because those reversal transactions have EMPTY metadata and the ledger credit does not point back to the original, so the report cannot see the compensation. The original rows have no `initiated_by` and empty metadata, i.e. they predate the originalTransactionId linkage now written by every reversal path. | Classified: historical test/legacy exception, financially compensated, traceability gap. NOT edited (the ledger is immutable; linking would need a reviewed compensating annotation, not an update). Stays listed and owned by engineering until a founder-approved linkage record exists. Evidence: queries in this session against Chiuba-dev (rows listed by id prefix in the closure pack). |
+| overdue_pending_with_ledger_entries, overdue_pending_transactions | Historical test backlog; alert-only by decision. Group payouts older than the 14-day group-reconciliation window are counted as backlog, not retried; the withdrawals in it carry no provider-outcome marker, so the withdrawal resolver (which has no age ceiling) never selected them (corrected 2026-11-12) | Customer was debited on some; no automated recovery applies to unmarked rows | Visible via the Command Center; not resolved. |
+| suspense_balance_held | Historical mock deposits held in Suspense | Held-deposit rules forbid automatic release | Needs staff decision per item. |
+| reconciliation_not_run_in_36h, open_reconciliation_findings | Operational (the dev scheduler is not running continuously) and the 34 above | — | Not defects of money movement. |
+
+## Items that need external records or cannot be reconstructed
+* 74 repayment-log findings (closed with limitations): the deleted debt rows cannot be reconstructed; the 29 debt ids appear nowhere in the financial records. No reconstruction is claimed.
+* Enugu Market Ajo: reconciles; its leader's unrefunded ₦5,000 is the documented 2026-08-16 test-data cleanup artifact.
+
+## Honest limitation of this phase
+The directive asks for every finding to be reviewed individually. The 34 external/mirror findings were reviewed individually in the previous round and are unchanged. The 13 integrity measures were **not** re-reviewed row by row in this phase; `reversed_without_full_compensation` was reviewed row by row (12 rows, ₦7,200, all compensated; unlinked). The other measures remain "contained, not re-traced".
+
+## Addendum 2026-11-12
+A fresh read-only count on Chiuba-dev (`chiuba_dev_verification_2026-11-11_final.json`) still shows **34 unresolved reconciliation findings (12 high, 22 low)**, unchanged and individually explained in the earlier mirror and external-partner reviews. Nothing was closed, reconstructed or edited. OW-22 (12 legacy withdrawals, ₦7,200) stays a documented historical exception: no independent evidence beyond the immutable ledger exists to relink the compensation, and none was fabricated.

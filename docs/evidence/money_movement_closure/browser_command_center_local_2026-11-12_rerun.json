@@ -1,0 +1,185 @@
+{
+ "at": "2026-11-12T15:44:10.764Z",
+ "results": [
+  {
+   "label": "browser is Microsoft Edge",
+   "ok": true
+  },
+  {
+   "label": "unauthenticated /: no Command Center / payments / controls content",
+   "ok": true
+  },
+  {
+   "label": "unauthenticated /money/payments-awaiting: no Command Center / payments / controls content",
+   "ok": true
+  },
+  {
+   "label": "unauthenticated /money/controls: no Command Center / payments / controls content",
+   "ok": true
+  },
+  {
+   "label": "overview API answered 200",
+   "ok": true
+  },
+  {
+   "label": "all 31 controls the API returns are visible with their labels",
+   "ok": true
+  },
+  {
+   "label": "all 14 money controls present in the API answer and on the page",
+   "ok": true
+  },
+  {
+   "label": "uncertain-outcomes is not green and says DORMANT",
+   "ok": true
+  },
+  {
+   "label": "backup readiness is UNKNOWN, not green",
+   "ok": true
+  },
+  {
+   "label": "money integrity is not green while the local ledger has measures needing attention",
+   "ok": true
+  },
+  {
+   "label": "no control is green while its own text says it could not be measured",
+   "ok": true
+  },
+  {
+   "label": "no error text on the Command Center",
+   "ok": true
+  },
+  {
+   "label": "maker (reverse_transactions + view_money_integrity): every failed request is a 403 for a panel outside the role; no 5xx, no other failure",
+   "ok": true
+  },
+  {
+   "label": "support attention endpoint answers 200 with the real open-ticket population",
+   "ok": true
+  },
+  {
+   "label": "the page lists unresolved payments, including DORMANT ones older than 30 days",
+   "ok": true
+  },
+  {
+   "label": "search by reference finds the payment",
+   "ok": true
+  },
+  {
+   "label": "search by part of the reference finds the payment",
+   "ok": true
+  },
+  {
+   "label": "search by provider reference finds the payment",
+   "ok": true
+  },
+  {
+   "label": "search by customer (user id) finds the payment",
+   "ok": true
+  },
+  {
+   "label": "search by account number finds the payment",
+   "ok": true
+  },
+  {
+   "label": "search by a reference that does not exist shows nothing",
+   "ok": true
+  },
+  {
+   "label": "status filter 'Dormant' keeps the dormant payment",
+   "ok": true
+  },
+  {
+   "label": "detail shows provider reference, waiting time, automated-check state and the DORMANT explanation",
+   "ok": true
+  },
+  {
+   "label": "attaching evidence says it has NOT resolved the payment",
+   "ok": true
+  },
+  {
+   "label": "attaching evidence changed nothing in the ledger (still pending, no refund, no fee)",
+   "ok": true
+  },
+  {
+   "label": "evidence lists who attached it, when, the reference and the note",
+   "ok": true
+  },
+  {
+   "label": "the person who attached it sees NO approve button, only the same-person explanation",
+   "ok": true
+  },
+  {
+   "label": "decision history shows the evidence-attached audit record with the actor",
+   "ok": true
+  },
+  {
+   "label": "the server refuses the same person approving (409), nothing changed",
+   "ok": true
+  },
+  {
+   "label": "a DIFFERENT person sees the evidence and the approve action",
+   "ok": true
+  },
+  {
+   "label": "approving is disabled until a reason is written",
+   "ok": true
+  },
+  {
+   "label": "approval reports completion from the attached evidence",
+   "ok": true
+  },
+  {
+   "label": "ledger: the payment is now success, fee charged exactly once, NO refund",
+   "ok": true
+  },
+  {
+   "label": "audit trail has the attach (by A) and the resolution (by B) with their actors",
+   "ok": true
+  },
+  {
+   "label": "the resolved payment has left the waiting list",
+   "ok": true
+  },
+  {
+   "label": "a repeated approval is 'already resolved' and changes nothing (no second fee, no refund)",
+   "ok": true
+  },
+  {
+   "label": "contradictory evidence is REFUSED in the page with the provider's answer explained",
+   "ok": true
+  },
+  {
+   "label": "ledger unchanged after the refusal: still pending, no refund, no fee",
+   "ok": true
+  },
+  {
+   "label": "the refusal is in the decision history",
+   "ok": true
+  },
+  {
+   "label": "limited staff: the page says their role cannot act, shows no payments and no action forms",
+   "ok": true
+  },
+  {
+   "label": "limited staff: evidence attach is refused by the server (403)",
+   "ok": true
+  },
+  {
+   "label": "limited staff: the history route is refused (403)",
+   "ok": true
+  },
+  {
+   "label": "all-permission staff: NO console errors and NO failed request on the Command Center (support-attention fixed)",
+   "ok": true
+  },
+  {
+   "label": "all-permission staff can open the page and see payments",
+   "ok": true
+  },
+  {
+   "label": "uncertain-outcomes drill-down shows waiting days and DORMANT rows (all-permission)",
+   "ok": true
+  }
+ ]
+}

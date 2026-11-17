@@ -1,0 +1,122 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+ ❯ tests/security/operating-account-controls.live.test.ts (17 tests | 6 failed | 5 skipped) 11455ms
+       × happy path: propose -> founder -> a DIFFERENT controller -> post: one transaction, one ledger credit, evidence audited; a retry changes nothing 1344ms
+       × self-approval and same-person protections: the proposer cannot be the controller; one person cannot give both approvals; a wrong or wildcard permission is refused 65ms
+       × one bank reference can fund only once; a reused idempotency key with different facts is refused; rejection and cancellation end a request for good 39ms
+       × concurrent posting of one approved request credits exactly once 62ms
+     × REFERRAL FLOW: blocked while unconfigured (no claim row, referral stays 'joined'); a previously failed claim is reopened and paid exactly once when funding, floor and budget allow 36ms
+     × the operating report explains the state in operator words: unconfigured floor, budget 0, blocked reason; negative stays visible 34ms
+
+⎯⎯⎯⎯⎯⎯ Failed Suites 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database
+Error: Command failed: <HOME>\chiuba-tools\pgsql\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d opfund_verify_u -At -v ON_ERROR_STOP=1 -c update public.operating_policy set operating_floor_naira = null, monthly_discretionary_budget_naira = 0, note = 'unconfigured: no floor, budget 0 (discretionary spending fails closed)' where id;
+ ❯ localPsql tests/helpers/operatingPolicyLocal.ts:31:10
+
+ ❯ setPolicyLocal tests/helpers/operatingPolicyLocal.ts:100:3
+ ❯ tests/security/operating-account-controls.live.test.ts:70:20
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/8]⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-funds ADMIN ROUTES (explicit permissions, header-driven identity, real database; dual-approval mode)
+Error: Command failed: <HOME>\chiuba-tools\pgsql\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d opfund_verify_u -At -v ON_ERROR_STOP=1 -c do $$ declare org uuid; fr uuid; cr uuid; pr uuid; begin
+    select org_id into org from public.admin_roles limit 1; if org is null then org := gen_random_uuid(); end if;
+    select id into fr from public.admin_roles where name = 'ZZ_TEST Funding Founder'; if fr is null then insert into public.admin_roles (org_id, name, permissions) values (org, 'ZZ_TEST Funding Founder', '{"operating_funds_founder": true, "manage_operating_funds": true}') returning id into fr; end if;
+    select id into cr from public.admin_roles where name = 'ZZ_TEST Funding Controller'; if cr is null then insert into public.admin_roles (org_id, name, permissions) values (org, 'ZZ_TEST Funding Controller', '{"operating_funds_controller": true, "manage_operating_funds": true}') returning id into cr; end if;
+    select id into pr from public.admin_roles where name = 'ZZ_TEST Funding Proposer'; if pr is null then insert into public.admin_roles (org_id, name, permissions) values (org, 'ZZ_TEST Funding Proposer', '{"manage_operating_funds": true}') returning id into pr; end if;
+    insert into public.admin_users (org_id, user_id, role_id, is_active) select org, '00000000-0000-4000-8000-0000000f0001', fr, true where not exists (select 1 from public.admin_users where user_id = '00000000-0000-4000-8000-0000000f0001');
+    insert into public.admin_users (org_id, user_id, role_id, is_active) select org, '00000000-0000-4000-8000-0000000f0002', cr, true where not exists (select 1 from public.admin_users where user_id = '00000000-0000-4000-8000-0000000f0002');
+    insert into public.admin_users (org_id, user_id, role_id, is_active) select org, '00000000-0000-4000-8000-0000000f0003', pr, true where not exists (select 1 from public.admin_users where user_id = '00000000-0000-4000-8000-0000000f0003');
+  end $$;
+ ❯ localPsql tests/helpers/operatingPolicyLocal.ts:31:10
+
+ ❯ ensureFundingStaffLocal tests/helpers/operatingPolicyLocal.ts:88:3
+ ❯ tests/security/operating-account-controls.live.test.ts:317:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/8]⎯
+
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database > company funding: two different explicit approvers, idempotent atomic posting (dual-approval mode) > happy path: propose -> founder -> a DIFFERENT controller -> post: one transaction, one ledger credit, evidence audited; a retry changes nothing
+Error: Command failed: <HOME>\chiuba-tools\pgsql\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d opfund_verify_u -At -v ON_ERROR_STOP=1 -c select status from public.operating_funding_requests where id='c8c073b0-45f1-4737-8c93-61aed4a3e999';
+ ❯ localPsql tests/helpers/operatingPolicyLocal.ts:31:10
+
+ ❯ status tests/security/operating-account-controls.live.test.ts:176:36
+ ❯ tests/security/operating-account-controls.live.test.ts:189:14
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/8]⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database > company funding: two different explicit approvers, idempotent atomic posting (dual-approval mode) > self-approval and same-person protections: the proposer cannot be the controller; one person cannot give both approvals; a wrong or wildcard permission is refused
+AssertionError: expected '' to match /proposed the funding cannot be the co…/
+
+- Expected:
+/proposed the funding cannot be the controller/
+
++ Received:
+""
+
+ ❯ tests/security/operating-account-controls.live.test.ts:207:60
+    205|       const u = uniq();
+    206|       const id = propose(1000, `BANK-${u}`, `k-${u}`, CONTROLLER_ID).o…
+    207|       expect(approve(id, CONTROLLER_ID, "controller").err).toMatch(/pr…
+       |                                                            ^
+    208|       expect(approve(id, PROPOSER_ID, "controller").err).toMatch(/does…
+    209|       expect(approve(id, CONTROLLER_ID, "founder").err).toMatch(/does …
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/8]⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database > company funding: two different explicit approvers, idempotent atomic posting (dual-approval mode) > one bank reference can fund only once; a reused idempotency key with different facts is refused; rejection and cancellation end a request for good
+AssertionError: expected '' to match /^[0-9a-f-]{36}$/
+
+- Expected:
+/^[0-9a-f-]{36}$/
+
++ Received:
+""
+
+ ❯ tests/security/operating-account-controls.live.test.ts:226:17
+    224|       const u = uniq();
+    225|       const a = propose(500, `BANK-${u}`, `ka-${u}`).out;
+    226|       expect(a).toMatch(/^[0-9a-f-]{36}$/);
+       |                 ^
+    227|       expect(propose(500, `BANK-${u}`, `kb-${u}`).err).toMatch(/bank_r…
+    228|       expect(propose(501, `BANK-${u}`, `ka-${u}`).err).toMatch(/alread…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/8]⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database > company funding: two different explicit approvers, idempotent atomic posting (dual-approval mode) > concurrent posting of one approved request credits exactly once
+Error: Command failed: <HOME>\chiuba-tools\pgsql\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d opfund_verify_u -At -v ON_ERROR_STOP=1 -c select balance from public.accounts where account_type = 'chiuba_operating' and account_status = 'active';
+ ❯ localPsql tests/helpers/operatingPolicyLocal.ts:31:10
+
+ ❯ operatingBalanceLocal tests/helpers/operatingPolicyLocal.ts:103:65
+ ❯ tests/security/operating-account-controls.live.test.ts:243:40
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database > REFERRAL FLOW: blocked while unconfigured (no claim row, referral stays 'joined'); a previously failed claim is reopened and paid exactly once when funding, floor and budget allow
+Error: Command failed: <HOME>\chiuba-tools\pgsql\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d opfund_verify_u -At -v ON_ERROR_STOP=1 -c update public.operating_policy set operating_floor_naira = null, monthly_discretionary_budget_naira = 0, note = 'unconfigured: no floor, budget 0 (discretionary spending fails closed)' where id;
+ ❯ localPsql tests/helpers/operatingPolicyLocal.ts:31:10
+
+ ❯ setPolicyLocal tests/helpers/operatingPolicyLocal.ts:100:3
+ ❯ tests/security/operating-account-controls.live.test.ts:254:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯
+
+ FAIL  tests/security/operating-account-controls.live.test.ts > operating-account controls (D-MF-29), local disposable database > the operating report explains the state in operator words: unconfigured floor, budget 0, blocked reason; negative stays visible
+Error: Command failed: <HOME>\chiuba-tools\pgsql\bin\psql.exe -h 127.0.0.1 -p 5432 -U postgres -d opfund_verify_u -At -v ON_ERROR_STOP=1 -c update public.operating_policy set operating_floor_naira = null, monthly_discretionary_budget_naira = 0, note = 'unconfigured: no floor, budget 0 (discretionary spending fails closed)' where id;
+ ❯ localPsql tests/helpers/operatingPolicyLocal.ts:31:10
+
+ ❯ setPolicyLocal tests/helpers/operatingPolicyLocal.ts:100:3
+ ❯ tests/security/operating-account-controls.live.test.ts:290:5
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  6 failed | 6 passed | 5 skipped (17)
+   Start at  13:35:03
+   Duration  14.29s (transform 913ms, setup 151ms, import 2.13s, tests 11.46s, environment 0ms)
+

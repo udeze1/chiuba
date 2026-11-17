@@ -1,0 +1,646 @@
+{
+ "generatedAt": "2026-11-12T20:17:26.662Z",
+ "note": "Latest result per live-manifest file after the third mandate's full regression with the test-origin marker enabled on the twopin stack (S1 and matrix files run on databases WITHOUT the marker migration). Counts are vitest's own summary line; the logs are outside the repository (~/chiuba-tools/runs/closure8 and closure9).",
+ "totals": {
+  "files": 90,
+  "filesPassed": 87,
+  "filesFailed": 2,
+  "filesAllSkipped": 0,
+  "filesNoResult": 1,
+  "testsPassed": 889,
+  "testsFailed": 2,
+  "testsSkipped": 1
+ },
+ "rows": [
+  {
+   "file": "groupSavings/leadership-cap.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_leadership-cap.live.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T18:28Z"
+  },
+  {
+   "file": "groupSavings/admin-dissolve-refund.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_admin-dissolve-refund.live.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:29Z"
+  },
+  {
+   "file": "security/function-permission-matrix.live.test.ts",
+   "stack": "R-053 matrix (evid_matrix, no marker migration)",
+   "log": "c12m_function-permission-matrix.live.log",
+   "tests": "11 passed (11)",
+   "when": "2026-11-12T19:55Z"
+  },
+  {
+   "file": "security/transaction-status-guard.live.test.ts",
+   "stack": "R-053 matrix (evid_matrix, no marker migration)",
+   "log": "c12m_transaction-status-guard.live.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T19:55Z"
+  },
+  {
+   "file": "security/test-origin-marker.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_test-origin-marker.live.log",
+   "tests": "11 passed (11)",
+   "when": "2026-11-12T18:29Z"
+  },
+  {
+   "file": "decisionSnapshots/decision-snapshots.live.test.ts",
+   "stack": "R-053 matrix (evid_matrix, no marker migration)",
+   "log": "c12m_decision-snapshots.live.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T19:55Z"
+  },
+  {
+   "file": "decisionSnapshots/decision-paths.live.test.ts",
+   "stack": "S1 (evid_test, no marker migration)",
+   "log": "c12s_decision-paths.live.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T19:56Z"
+  },
+  {
+   "file": "security/ledger-movement-key.live.test.ts",
+   "stack": "R-053 matrix (evid_matrix, no marker migration)",
+   "log": "c12m_ledger-movement-key.live.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T19:56Z"
+  },
+  {
+   "file": "groupSavings/money-outcome.live.test.ts",
+   "stack": "S1 (evid_test, no marker migration)",
+   "log": "c12s_money-outcome.live.log",
+   "tests": "26 passed (26)",
+   "when": "2026-11-12T19:58Z"
+  },
+  {
+   "file": "reconciliation/monitoring.live.test.ts",
+   "stack": "S1 (evid_test, no marker migration)",
+   "log": "c12s_monitoring.live.log",
+   "tests": "10 passed (10)",
+   "when": "2026-11-12T19:59Z"
+  },
+  {
+   "file": "groupSavings/rotation-renewal.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_rotation-renewal.live.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T18:30Z"
+  },
+  {
+   "file": "auth/mock-otp-gating.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_mock-otp-gating.log",
+   "tests": "52 passed (52)",
+   "when": "2026-11-12T18:30Z"
+  },
+  {
+   "file": "auth/session-revocation.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_session-revocation.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:30Z"
+  },
+  {
+   "file": "capitalIntelligence/end-to-end-transaction-types.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_end-to-end-transaction-types.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:30Z"
+  },
+  {
+   "file": "capitalIntelligence/ingestion-rpc.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_ingestion-rpc.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T18:30Z"
+  },
+  {
+   "file": "capitalIntelligence/retention-and-backstop.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_retention-and-backstop.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:30Z"
+  },
+  {
+   "file": "capitalIntelligence/wrapper-and-capacity-hook.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_wrapper-and-capacity-hook.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T18:31Z"
+  },
+  {
+   "file": "crossAccountIntelligence/cross-account-signals.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_cross-account-signals.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T18:31Z"
+  },
+  {
+   "file": "dashboard/admin-approvals.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_admin-approvals.log",
+   "tests": "12 passed (12)",
+   "when": "2026-11-12T18:31Z"
+  },
+  {
+   "file": "dashboard/admin-security.e2e.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_admin-security.e2e.log",
+   "tests": "1 failed | 14 passed (15)",
+   "when": "2026-11-12T18:31Z"
+  },
+  {
+   "file": "dashboard/business-intelligence.e2e.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c13_business-intelligence.e2e.log",
+   "tests": "24 passed (24)",
+   "when": "2026-11-12T20:11Z"
+  },
+  {
+   "file": "dashboard/ops-api.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_ops-api.log",
+   "tests": "12 passed (12)",
+   "when": "2026-11-12T18:33Z"
+  },
+  {
+   "file": "dashboard/tpv-parity.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_tpv-parity.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:33Z"
+  },
+  {
+   "file": "devEdition/dev-tools.e2e.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_dev-tools.e2e.log",
+   "tests": "1 failed | 11 passed (12)",
+   "when": "2026-11-12T18:34Z"
+  },
+  {
+   "file": "financialIdentity/evidence-history-reconstruction.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_evidence-history-reconstruction.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T18:34Z"
+  },
+  {
+   "file": "financialIdentity/evidence-reference.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_evidence-reference.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T18:34Z"
+  },
+  {
+   "file": "financialIdentity/reputation-strength-snapshot.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_reputation-strength-snapshot.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T18:34Z"
+  },
+  {
+   "file": "groupSavings/emergency-fund-debt.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_emergency-fund-debt.log",
+   "tests": "16 passed (16)",
+   "when": "2026-11-12T18:35Z"
+  },
+  {
+   "file": "groupSavings/full-lifecycle-simulation.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_full-lifecycle-simulation.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T19:53Z"
+  },
+  {
+   "file": "groupSavings/leader-succession.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_leader-succession.log",
+   "tests": "10 passed (10)",
+   "when": "2026-11-12T18:35Z"
+  },
+  {
+   "file": "groupSavings/ownership-attribution.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_ownership-attribution.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:36Z"
+  },
+  {
+   "file": "migration/checkpoint-expiry.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_checkpoint-expiry.log",
+   "tests": "9 passed (9)",
+   "when": "2026-11-12T18:36Z"
+  },
+  {
+   "file": "migration/checkpoint-lifecycle.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_checkpoint-lifecycle.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T18:36Z"
+  },
+  {
+   "file": "migration/hardening.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_hardening.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:36Z"
+  },
+  {
+   "file": "migration/notifications.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c13_notifications.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T20:11Z"
+  },
+  {
+   "file": "notification/analytics-recording.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_analytics-recording.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:38Z"
+  },
+  {
+   "file": "notification/dedup-and-replay.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_dedup-and-replay.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T18:38Z"
+  },
+  {
+   "file": "notification/email-channel.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_email-channel.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T18:39Z"
+  },
+  {
+   "file": "notification/event-mapping.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_event-mapping.log",
+   "tests": "27 passed (27)",
+   "when": "2026-11-12T18:39Z"
+  },
+  {
+   "file": "notification/expiry.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_expiry.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T18:39Z"
+  },
+  {
+   "file": "notification/lock-screen-privacy.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_lock-screen-privacy.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T18:39Z"
+  },
+  {
+   "file": "notification/phase2-needs-wiring.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_phase2-needs-wiring.log",
+   "tests": "18 passed (18)",
+   "when": "2026-11-12T18:39Z"
+  },
+  {
+   "file": "notification/preferences.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_preferences.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:39Z"
+  },
+  {
+   "file": "notification/push-receipts-and-money-health.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_push-receipts-and-money-health.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T18:40Z"
+  },
+  {
+   "file": "notification/push-tap-and-delivery-hardening.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_push-tap-and-delivery-hardening.log",
+   "tests": "11 passed (11)",
+   "when": "2026-11-12T18:40Z"
+  },
+  {
+   "file": "notification/push-token-release.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_push-token-release.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T18:40Z"
+  },
+  {
+   "file": "notification/quiet-hours.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_quiet-hours.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:40Z"
+  },
+  {
+   "file": "notification/retry-and-escalation.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_retry-and-escalation.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:40Z"
+  },
+  {
+   "file": "notification/roadmap-phase1.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_roadmap-phase1.log",
+   "tests": "31 passed (31)",
+   "when": "2026-11-12T18:43Z"
+  },
+  {
+   "file": "notification/roadmap-remaining-features.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_roadmap-remaining-features.log",
+   "tests": "36 passed (36)",
+   "when": "2026-11-12T18:44Z"
+  },
+  {
+   "file": "notification/suppressions.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_suppressions.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T18:44Z"
+  },
+  {
+   "file": "notification/worker-crash-recovery.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_worker-crash-recovery.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T18:46Z"
+  },
+  {
+   "file": "obligations/recurring-obligation-detection.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_recurring-obligation-detection.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:46Z"
+  },
+  {
+   "file": "reconciliation/emergency-fund-debt-check.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c13_emergency-fund-debt-check.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T20:13Z"
+  },
+  {
+   "file": "reconciliation/external-partner-balance.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_external-partner-balance.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:47Z"
+  },
+  {
+   "file": "reconciliation/unbalanced-transactions-check.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_unbalanced-transactions-check.log",
+   "tests": "11 passed | 1 skipped (12)",
+   "when": "2026-11-12T18:47Z"
+  },
+  {
+   "file": "rules/daily-limit-withdrawal.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_daily-limit-withdrawal.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:47Z"
+  },
+  {
+   "file": "security/device-binding.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_device-binding.log",
+   "tests": "29 passed (29)",
+   "when": "2026-11-12T18:48Z"
+  },
+  {
+   "file": "security/new-device-cap-atomic.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_new-device-cap-atomic.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T18:48Z"
+  },
+  {
+   "file": "security/otp-device-e2e.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_otp-device-e2e.log",
+   "tests": "9 passed (9)",
+   "when": "2026-11-12T18:48Z"
+  },
+  {
+   "file": "security/reinstall-behavior.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_reinstall-behavior.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:49Z"
+  },
+  {
+   "file": "security/request-signing.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_request-signing.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T18:49Z"
+  },
+  {
+   "file": "security/session-restore.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_session-restore.log",
+   "tests": "18 passed (18)",
+   "when": "2026-11-12T18:50Z"
+  },
+  {
+   "file": "support/sla-batching.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_sla-batching.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T18:50Z"
+  },
+  {
+   "file": "support/staff-attention.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_staff-attention.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:50Z"
+  },
+  {
+   "file": "support/attention-large-population.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_attention-large-population.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T18:50Z"
+  },
+  {
+   "file": "support/ticket-idempotency.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_ticket-idempotency.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T18:50Z"
+  },
+  {
+   "file": "systemIntegration/full-chain-trace.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_full-chain-trace.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T18:51Z"
+  },
+  {
+   "file": "systemIntegration/ledger-remediation-e2e.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_ledger-remediation-e2e.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T18:51Z"
+  },
+  {
+   "file": "systemIntegration/nonnegative-balance-constraint.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_nonnegative-balance-constraint.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T18:51Z"
+  },
+  {
+   "file": "treasury/float-account-types.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_float-account-types.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T18:51Z"
+  },
+  {
+   "file": "utilities/airtime-data-journey.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_airtime-data-journey.log",
+   "tests": "15 passed (15)",
+   "when": "2026-11-12T18:52Z"
+  },
+  {
+   "file": "utilities/bills-live-journey.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_bills-live-journey.log",
+   "tests": "15 passed (15)",
+   "when": "2026-11-12T18:52Z"
+  },
+  {
+   "file": "security/transaction-auth.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_transaction-auth.live.log",
+   "tests": "46 passed (46)",
+   "when": "2026-11-12T18:53Z"
+  },
+  {
+   "file": "notification/transaction-pin-events.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_transaction-pin-events.live.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T18:54Z"
+  },
+  {
+   "file": "security/transaction-auth-real-handlers.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_transaction-auth-real-handlers.live.log",
+   "tests": "16 passed (16)",
+   "when": "2026-11-12T18:54Z"
+  },
+  {
+   "file": "notification/transaction-pin-delivery.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c13_pin_again2.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T20:15Z"
+  },
+  {
+   "file": "audit/audit-evidence.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_audit-evidence.live.log",
+   "tests": "23 passed (23)",
+   "when": "2026-11-12T18:57Z"
+  },
+  {
+   "file": "audit/admin-routes-http.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_admin-routes-http.live.log",
+   "tests": "26 passed (26)",
+   "when": "2026-11-12T18:59Z"
+  },
+  {
+   "file": "transactions/money-flows-http.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_money-flows-http.live.log",
+   "tests": "33 passed (33)",
+   "when": "2026-11-12T19:06Z"
+  },
+  {
+   "file": "transactions/scheduled-airtime-crash.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_scheduled-airtime-crash.live.log",
+   "tests": "9 passed (9)",
+   "when": "2026-11-12T19:06Z"
+  },
+  {
+   "file": "transactions/admin-mismatch-release.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_admin-mismatch-release.live.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T19:07Z"
+  },
+  {
+   "file": "transactions/mirror-controls.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_mirror-controls.live.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T19:07Z"
+  },
+  {
+   "file": "transactions/pending-escalation.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_pending-escalation.live.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T19:07Z"
+  },
+  {
+   "file": "transactions/ops-money-checks.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_ops-money-checks.live.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T19:08Z"
+  },
+  {
+   "file": "notification/money-health-volume.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_money-health-volume.live.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T19:08Z"
+  },
+  {
+   "file": "transactions/withdrawal-crash.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_withdrawal-crash.live.log",
+   "tests": "10 passed (10)",
+   "when": "2026-11-12T19:09Z"
+  },
+  {
+   "file": "transactions/withdrawal-controls.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_withdrawal-controls.live.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T19:09Z"
+  },
+  {
+   "file": "transactions/old-pending-withdrawal.live.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "c12_old-pending-withdrawal.live.log",
+   "tests": "14 passed (14)",
+   "when": "2026-11-12T19:10Z"
+  },
+  {
+   "file": "transactions/vfd-sandbox-e2e.sandbox.test.ts",
+   "stack": "twopin (marker enabled)",
+   "log": "-",
+   "tests": "NO RESULT",
+   "when": "-"
+  }
+ ]
+}

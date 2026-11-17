@@ -1,0 +1,13 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+ERROR:  decision_snapshot_immutable: UPDATE of public.decision_snapshots is not permitted
+CONTEXT:  PL/pgSQL function decision_snapshot_immutable() line 3 at RAISE
+ERROR:  decision_snapshot_immutable: DELETE of public.decision_snapshots is not permitted
+CONTEXT:  PL/pgSQL function decision_snapshot_immutable() line 3 at RAISE
+
+ Test Files  1 passed (1)
+      Tests  8 passed (8)
+   Start at  17:17:58
+   Duration  22.00s (transform 2.59s, setup 138ms, import 4.21s, tests 17.11s, environment 0ms)
+

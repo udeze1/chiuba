@@ -1,0 +1,118 @@
+{
+ "findings": [
+  {
+   "id": "4914d78a-53c3-4ae9-a790-27c0f55be1cb",
+   "issue_type": "success_without_ledger",
+   "other_columns": {
+    "created_at": "2026-07-16T21:02:20.104534+00:00",
+    "run_id": "f78d98eb-e557-4492-ae69-8f4ea3407b34",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  },
+  {
+   "id": "eb014cf6-892a-485c-8af2-868ec9cdd5a2",
+   "issue_type": "unbalanced_transaction",
+   "other_columns": {
+    "created_at": "2026-07-16T21:04:27.106398+00:00",
+    "run_id": "af80bc73-5740-47fc-879a-208852353d2c",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  },
+  {
+   "id": "ea447686-5764-4abe-bbc8-112594e539d8",
+   "issue_type": "unbalanced_transaction",
+   "other_columns": {
+    "created_at": "2026-07-16T21:04:30.660998+00:00",
+    "run_id": "f78d98eb-e557-4492-ae69-8f4ea3407b34",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  },
+  {
+   "id": "93128a85-9f20-4560-90a4-1c360b65ab44",
+   "issue_type": "unbalanced_transaction",
+   "other_columns": {
+    "created_at": "2026-07-16T21:11:00.530971+00:00",
+    "run_id": "220c2948-a25a-4f38-8fd2-72d232b18d9d",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  },
+  {
+   "id": "12fd791e-8b88-4c94-a5b7-6a7adb0ba837",
+   "issue_type": "unbalanced_transaction",
+   "other_columns": {
+    "created_at": "2026-07-16T21:12:24.968326+00:00",
+    "run_id": "98e4bf90-dc5c-4e52-8a16-5238297e9ecd",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  },
+  {
+   "id": "12ac9b23-1506-4c60-b6d3-486fe8d87df9",
+   "issue_type": "success_without_ledger",
+   "other_columns": {
+    "created_at": "2026-07-19T08:08:46.407022+00:00",
+    "run_id": "1e25a221-2945-4b4e-b62d-91a844b81bce",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  },
+  {
+   "id": "289ff67f-abd5-4695-8b4c-30e349fa8ccd",
+   "issue_type": "unbalanced_transaction",
+   "other_columns": {
+    "created_at": "2026-07-19T08:10:25.896953+00:00",
+    "run_id": "1e25a221-2945-4b4e-b62d-91a844b81bce",
+    "severity": "critical"
+   },
+   "resolved": true,
+   "transaction_id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97"
+  }
+ ],
+ "ledger_vs_balance_today": {
+  "accounts_with_entries_whose_balance_differs_from_latest_balance_after": 13,
+  "accounts_with_nonzero_balance_and_no_ledger_entry": 0,
+  "sum_abs_difference_naira": 10101
+ },
+ "open_findings_of_these_two_types_now": 0,
+ "orphan_like_today": {
+  "ledger_entries_pointing_at_a_missing_account": 0,
+  "of_which_non_test_origin": 38,
+  "of_which_test_origin": 0,
+  "success_deposits_without_ledger": 38,
+  "transactions_pointing_at_a_missing_account": 1
+ },
+ "transaction": {
+  "amount": 5000,
+  "attempts": 0,
+  "created": "2026-07-12T19:50:00.253911+00:00",
+  "id": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+  "initiated_by": "753f31e8-de1d-4cc4-9aeb-e1ee59ffa9c7",
+  "initiator_user_exists": 0,
+  "is_test_origin": false,
+  "ledger_entries": 0,
+  "metadata": {
+   "account_id": "b65b2c6e-bfc9-495d-b73a-4ddcffecb0b7",
+   "data_integrity_note": "orphaned from its ledger entry � the owning account and user were hard-deleted from the database (pre-dates 2026-07-16 immutability trigger; account/user no longer exist, so no compensating action is possible or necessary). Confirmed the delete_user_account RPC itself is NOT the cause (it correctly soft-deletes/anonymizes and never touches ledger_entries or hard-deletes accounts) � this was manual/ad-hoc dev cleanup predating this review.",
+   "source": "api"
+  },
+  "owning_account_exists": 0,
+  "payment_references": [
+   {
+    "provider_reference": "VFD-DEP-MOCK-1783885803866"
+   }
+  ],
+  "reference": "DEP-1783885801933-GSAD1X",
+  "status": "success",
+  "type": "deposit"
+ }
+}

@@ -1,0 +1,69 @@
+{
+ "accounts_row_counts_by_type": {
+  "chiuba_operating": 1,
+  "group_emergency_fund": 901,
+  "group_pool": 903,
+  "mfb_mirror": 1,
+  "suspense": 1,
+  "user_main": 9693
+ },
+ "statement_level_truncate_triggers": [
+  "audit_logs.trg_audit_logs_no_truncate"
+ ],
+ "tables_referencing_the_three": [
+  {
+   "constraint": "capital_deployments_account_id_fkey",
+   "on_delete": "a",
+   "referenced": "accounts",
+   "referencing": "capital_deployments"
+  },
+  {
+   "constraint": "capital_intelligence_cursor_account_id_fkey",
+   "on_delete": "a",
+   "referenced": "accounts",
+   "referencing": "capital_intelligence_cursor"
+  },
+  {
+   "constraint": "capital_lots_account_id_fkey",
+   "on_delete": "a",
+   "referenced": "accounts",
+   "referencing": "capital_lots"
+  },
+  {
+   "constraint": "ledger_entries_account_id_fkey",
+   "on_delete": "a",
+   "referenced": "accounts",
+   "referencing": "ledger_entries"
+  },
+  {
+   "constraint": "statement_requests_account_id_fkey",
+   "on_delete": "c",
+   "referenced": "accounts",
+   "referencing": "statement_requests"
+  },
+  {
+   "constraint": "capital_deployments_debit_ledger_entry_id_fkey",
+   "on_delete": "a",
+   "referenced": "ledger_entries",
+   "referencing": "capital_deployments"
+  },
+  {
+   "constraint": "capital_intelligence_cursor_last_processed_entry_id_fkey",
+   "on_delete": "a",
+   "referenced": "ledger_entries",
+   "referencing": "capital_intelligence_cursor"
+  },
+  {
+   "constraint": "capital_lots_ledger_entry_id_fkey",
+   "on_delete": "a",
+   "referenced": "ledger_entries",
+   "referencing": "capital_lots"
+  },
+  {
+   "constraint": "reconciliation_items_ledger_entry_id_fkey",
+   "on_delete": "a",
+   "referenced": "ledger_entries",
+   "referencing": "reconciliation_items"
+  }
+ ]
+}

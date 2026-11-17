@@ -1,0 +1,5 @@
+Output format is unaligned.
+accounts: 4 rows | balances+status md5=68caa06159fe92528ae907d97015f6b5 | sum(balance)=170000
+ledger_entries: 2 rows | md5=ed45f811fc9dad3a14b2091de27fb4f9
+transactions: 2 rows | md5=623862338c7fd67978dd78c94a228fb0
+audit_logs: 0 rows

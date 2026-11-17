@@ -1,0 +1,19 @@
+{
+  "generatedAt": "2026-11-11T10:57:22.180Z",
+  "target": "Chiuba-dev (hosted dev project; read-only SELECTs only; no production)",
+  "migrationHistoryEndsAt": "20261111170000",
+  "results": {
+    "trigger_guard_success_requires_ledger": "1",
+    "fn_guarded_first_debit": "1",
+    "fn_money_integrity_report": "1",
+    "idx_notifications_high_created_id": "1",
+    "tbl_provider_webhook_events": "1",
+    "ledger_immutability_trigger": "3",
+    "needs_attention": "[\"balance_differs_from_ledger\", \"balance_differs_from_last_entry\", \"entry_arithmetic_broken\", \"hash_chain_broken\", \"duplicate_ledger_postings\", \"success_without_ledger\", \"reversed_without_full_compensation\", \"overdue_pending_with_ledger_entries\", \"overdue_pending_transactions\", \"ef_debt_without_proven_disbursement\", \"suspense_balance_held\", \"reconciliation_not_run_in_36h\", \"open_reconciliation_findings\"]",
+    "withdrawals_success_14d": "0",
+    "withdrawals_success_14d_with_fee_facts": "0",
+    "outward_success_14d_without_liquidity_event": "0",
+    "open_reconciliation_findings": "34",
+    "ledger_entries_total": "19044"
+  }
+}

@@ -1,0 +1,64 @@
+{
+ "at": "2026-11-12T15:52:37.883Z",
+ "target": "Chiuba-dev (read-only RPC calls)",
+ "rows": [
+  {
+   "concurrency": 1,
+   "ok": 1,
+   "failed": 0,
+   "minMs": 3166,
+   "medianMs": 3166,
+   "maxMs": 3166,
+   "failures": []
+  },
+  {
+   "concurrency": 4,
+   "ok": 4,
+   "failed": 0,
+   "minMs": 1331,
+   "medianMs": 1992,
+   "maxMs": 2030,
+   "failures": []
+  },
+  {
+   "concurrency": 8,
+   "ok": 8,
+   "failed": 0,
+   "minMs": 2497,
+   "medianMs": 3045,
+   "maxMs": 3084,
+   "failures": []
+  },
+  {
+   "concurrency": 12,
+   "ok": 0,
+   "failed": 12,
+   "minMs": 20109,
+   "medianMs": 20644,
+   "maxMs": 22843,
+   "failures": [
+    {
+     "ms": 22247,
+     "status": 500,
+     "ok": false,
+     "code": "57014",
+     "msg": "canceling statement due to statement timeout"
+    },
+    {
+     "ms": 20718,
+     "status": 500,
+     "ok": false,
+     "code": "57014",
+     "msg": "canceling statement due to statement timeout"
+    },
+    {
+     "ms": 20659,
+     "status": 500,
+     "ok": false,
+     "code": "57014",
+     "msg": "canceling statement due to statement timeout"
+    }
+   ]
+  }
+ ]
+}

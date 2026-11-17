@@ -1,0 +1,9 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+
+ Test Files  1 passed (1)
+      Tests  17 passed (17)
+   Start at  11:37:09
+   Duration  25.30s (transform 940ms, setup 139ms, import 2.41s, tests 22.22s, environment 0ms)
+

@@ -19,6 +19,7 @@ afterAll(async () => { await db?.close(); });
 
 async function build(): Promise<PGlite> {
   const d = new PGlite({ extensions: { pgcrypto, uuid_ossp } });
+  await d.exec("SET TIME ZONE 'UTC'");   // index predicates with timestamptz literals render in the session zone; the committed fingerprint comes from a UTC session
   await d.exec(read("fresh_database_prerequisites.sql"));
   await d.exec(read(BASELINE));
   return d;

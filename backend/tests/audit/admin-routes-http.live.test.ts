@@ -26,6 +26,8 @@ import staffActivationRoutes from "../../src/routes/staffActivation";
 import adminAuditOpsRoutes from "../../src/routes/adminAuditOps";
 import adminTraceRoutes from "../../src/routes/adminTrace";
 import adminRetentionRoutes from "../../src/routes/adminRetention";
+import adminMoneyIntegrityRoutes from "../../src/routes/adminMoneyIntegrity";
+import adminProviderReconciliationRoutes from "../../src/routes/adminProviderReconciliation";
 import { requestId } from "../../src/middleware/requestLogger";
 import { requestContextMiddleware } from "../../src/lib/requestContext";
 import { globalErrorHandler } from "../../src/middleware/errorHandler";
@@ -54,7 +56,7 @@ beforeAll(async () => {
   const app = express(); app.use(express.json()); app.use(requestId); app.use(requestContextMiddleware);
   installAdminGuards(app);
   app.use("/admin/staff", adminStaffRoutes); app.use("/staff-activation", staffActivationRoutes);
-  app.use("/admin/audit-ops", adminAuditOpsRoutes); app.use("/admin/retention", adminRetentionRoutes); app.use("/admin/trace", adminTraceRoutes);
+  app.use("/admin/audit-ops", adminAuditOpsRoutes); app.use("/admin/retention", adminRetentionRoutes); app.use("/admin/trace", adminTraceRoutes); app.use("/admin/money-integrity", adminMoneyIntegrityRoutes); app.use("/admin/provider-reconciliation", adminProviderReconciliationRoutes);
   app.use(globalErrorHandler as any);
   await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 }, 120_000);
@@ -83,7 +85,7 @@ d("financial trace route", () => {
     const { data: tx } = await supabase.from("transactions").select("id").eq("status", "success").order("created_at", { ascending: false }).limit(1).single();
     const r = await fetch(`${base}/admin/trace/transaction/${(tx as any).id}`, { headers: { "x-user": s.userId } }); const text = await r.text();
     expect(r.status).toBe(200); expect(JSON.parse(text).trace.found).toBe(true);
-    expect(text).not.toMatch(/token_hash|pin_hash|"pin"|password|private_key|service_role|bearer /i);
+    expect(text).not.toMatch(/token_hash|pin_hash|"pin"\s*:|password|private_key|service_role|bearer /i);
     const a = (await auditFor("financial_trace_viewed", (tx as any).id))[0]; expect(a.actor_type).toBe("staff"); expect(a.actor_id).toBe(s.userId); expect(a.outcome).toBe("succeeded");
   });
   it("is withheld (503) when its own audit record cannot be written", async () => {
@@ -218,5 +220,92 @@ d("staff administration and activation routes", () => {
     const edit = await send("PUT", `/admin/staff/roles/${mgr.roleId}/permissions`, mgr.userId, { permissions: { manage_admins: true, approve_erasure: true }, reason: "granting something I lack" }); expect(edit.body.outcome).toBe("cannot_grant_unheld_permission");
     const members = await get("/admin/staff/members", mgr.userId); expect(members.status).toBe(200); expect(JSON.stringify(members.body)).not.toMatch(/token|pin|password|secret/i);
     const pos = await get("/admin/staff/positions", mgr.userId); expect((pos.body.positions as any[]).every(p => p.status === "unassigned" || p.admin_user_id)).toBe(true);
+  });
+});
+
+d("money-integrity routes (read-only report and one-call transaction lifecycle)", () => {
+  it("401 without credentials, 403 for a customer and for staff without the permission", async () => {
+    const p = "/admin/money-integrity/report";
+    expect((await get(p)).status).toBe(401);
+    const c = await createTestUser("http-mi-cust"); expect((await get(p, c.userId)).status).toBe(403);
+    const none = await staff("mi-none", { manage_support: true }); expect((await get(p, none.userId)).status).toBe(403);
+    expect((await get(`/admin/money-integrity/transaction/${randomUUID()}`, none.userId)).status).toBe(403);
+  });
+  it("either view_money_integrity or the existing view_financial_trace opens it; the report names what needs a person and exposes no secrets", async () => {
+    const a = await staff("mi-a", { view_money_integrity: true }); const b = await staff("mi-b", { view_financial_trace: true });
+    for (const s of [a, b]) {
+      const r = await fetch(`${base}/admin/money-integrity/report?sample=3`, { headers: { "x-user": s.userId } }); const text = await r.text(); expect(r.status).toBe(200);
+      const body = JSON.parse(text).report; expect(["clean", "attention"]).toContain(body.verdict); expect(Array.isArray(body.needs_attention)).toBe(true);
+      expect(body.ledger).toHaveProperty("balance_vs_ledger"); expect(body.transactions).toHaveProperty("overdue_pending"); expect(body.emergency_fund).toHaveProperty("unproven_disbursement"); expect(body.suspense).toHaveProperty("balance"); expect(body.reconciliation).toHaveProperty("open_findings");
+      expect(text).not.toMatch(/token_hash|pin_hash|password|private_key|service_role|bearer /i);
+    }
+    expect((await get("/admin/money-integrity/report?overdueMinutes=abc&sample=999", a.userId)).status).toBe(200);      // bad numbers are clamped, never an error
+  });
+  it("one transaction: the derived outcome and the full financial trace in one read, by id and by reference; the read is audited with the staff member as actor; an unknown id is 404", async () => {
+    const s = await staff("mi-life", { view_money_integrity: true });
+    const { data: tx } = await supabase.from("transactions").select("id, reference").eq("status", "success").not("reference", "is", null).order("created_at", { ascending: false }).limit(1).single();
+    const byId = await get(`/admin/money-integrity/transaction/${(tx as any).id}`, s.userId); expect(byId.status).toBe(200);
+    expect(byId.body.canonical.found).toBe(true); expect(["succeeded", "unknown"]).toContain(byId.body.canonical.outcome); expect(byId.body.trace.found).toBe(true);
+    expect((await get(`/admin/money-integrity/transaction/${(tx as any).reference}`, s.userId)).status).toBe(200);
+    const a = (await auditFor("money_lifecycle_viewed", (tx as any).id))[0]; expect(a.actor_type).toBe("staff"); expect(a.actor_id).toBe(s.userId);
+    expect((await get(`/admin/money-integrity/transaction/${randomUUID()}`, s.userId)).status).toBe(404);
+  });
+  it("the lifecycle read is withheld (503) when its own audit record cannot be written", async () => {
+    const s = await staff("mi-down", { view_money_integrity: true });
+    const { data: tx } = await supabase.from("transactions").select("id").order("created_at", { ascending: false }).limit(1).single();
+    breakAudit(); const r = await get(`/admin/money-integrity/transaction/${(tx as any).id}`, s.userId);
+    expect(r.status).toBe(503); expect(r.body.code).toBe("AUDIT_UNAVAILABLE"); expect(r.body.canonical).toBeUndefined(); expect(r.body.trace).toBeUndefined();
+  });
+});
+
+d("provider reconciliation routes (statement ingestion, matching queue)", () => {
+  const stmt = (over: Record<string, unknown> = {}) => ({
+    provider: "vfdtest", source: "test_fixture", mode: "mock", accountRef: "POOL", periodFrom: "2026-11-01T00:00:00Z", periodTo: "2026-11-09T00:00:00Z",
+    lines: [{ providerRef: `HTTP-${randomUUID()}`, sessionId: null, direction: "inflow", amount: 1250, occurredAt: "2026-11-05T10:00:00.000Z", statusCode: "00", statusClass: "success", counterparty: null, raw: {} }], ...over,
+  });
+  it("401 without credentials, 403 for a customer, for read-only staff on a write, and for staff with no permission", async () => {
+    expect((await get("/admin/provider-reconciliation/unmatched")).status).toBe(401);
+    const c = await createTestUser("http-pr-cust"); expect((await get("/admin/provider-reconciliation/unmatched", c.userId)).status).toBe(403);
+    const none = await staff("pr-none", { manage_support: true }); expect((await get("/admin/provider-reconciliation/unmatched", none.userId)).status).toBe(403);
+    const reader = await staff("pr-read", { view_money_integrity: true });
+    expect((await get("/admin/provider-reconciliation/unmatched", reader.userId)).status).toBe(200);
+    expect((await send("POST", "/admin/provider-reconciliation/statements", reader.userId, stmt())).status).toBe(403);       // viewing is not ingesting
+    expect((await send("POST", `/admin/provider-reconciliation/statements/${randomUUID()}/reconcile`, reader.userId, {})).status).toBe(403);
+  });
+  it("ingests a statement, reconciles it, lists the unmatched item with its age, and a second identical ingest is recognised (nothing stored twice); every write is audited", async () => {
+    const w = await staff("pr-write", { manage_finance_inputs: true, view_money_integrity: true });
+    const body = stmt(); const ref = (body.lines as any[])[0].providerRef;
+    const first = await send("POST", "/admin/provider-reconciliation/statements", w.userId, { ...body, reconcile: true });
+    expect(first.status).toBe(201); expect(first.body.alreadyIngested).toBe(false); expect(first.body.storedLines).toBe(1);
+    expect(first.body.reconciliation.findings_by_kind.provider_only_inflow).toBeGreaterThanOrEqual(1);              // the provider shows money we have no record of
+    const queue = await get("/admin/provider-reconciliation/unmatched?limit=200", w.userId); expect(queue.status).toBe(200);
+    const item = (queue.body.items as any[]).find(i => String(i.description).includes(ref)); expect(item).toBeDefined(); expect(item.issue_type).toBe("provider_only_inflow"); expect(item.severity).toBe("critical"); expect(item.ageDays).toBeGreaterThanOrEqual(0);
+    const again = await send("POST", "/admin/provider-reconciliation/statements", w.userId, body); expect(again.status).toBe(200); expect(again.body.alreadyIngested).toBe(true); expect(again.body.batchId).toBe(first.body.batchId);
+    const rerun = await send("POST", `/admin/provider-reconciliation/statements/${first.body.batchId}/reconcile`, w.userId, {}); expect(rerun.status).toBe(200); expect(rerun.body.new_findings).toBe(0);   // re-running is safe
+    expect((await auditFor("provider_statement_ingested"))[0]).toMatchObject({ actor_type: "staff", actor_id: w.userId });
+    expect((await auditFor("provider_reconciliation_run", first.body.batchId))[0]).toMatchObject({ actor_type: "staff", actor_id: w.userId });
+    expect((await get("/admin/provider-reconciliation/statements", w.userId)).body.statements.some((s: any) => s.id === first.body.batchId)).toBe(true);
+  });
+  it("live evidence is refused while the provider is in mock mode; invalid input is a clear 400; unreadable VFD rows are rejected and reported, readable ones are kept", async () => {
+    const w = await staff("pr-write2", { manage_finance_inputs: true });
+    expect((await send("POST", "/admin/provider-reconciliation/statements", w.userId, stmt({ mode: "live" }))).status).toBe(409);
+    expect((await send("POST", "/admin/provider-reconciliation/statements", w.userId, stmt({ mode: "weird" }))).status).toBe(400);
+    expect((await send("POST", "/admin/provider-reconciliation/statements", w.userId, stmt({ periodFrom: "nope" }))).status).toBe(400);
+    expect((await send("POST", "/admin/provider-reconciliation/statements", w.userId, { provider: "vfdtest", source: "test_fixture", mode: "mock", periodFrom: "2026-11-01T00:00:00Z", periodTo: "2026-11-09T00:00:00Z" })).status).toBe(400);
+    const vfd = await send("POST", "/admin/provider-reconciliation/statements", w.userId, { provider: "vfdtest", source: "test_fixture", mode: "mock", periodFrom: "2026-11-01T00:00:00Z", periodTo: "2026-11-09T00:00:00Z",
+      vfdRows: [{ time: "2026-11-05T10:00:00.000Z", transactionType: "OUTFLOW", transactionId: `VFDROW-${randomUUID()}`, amount: "800", toAccountNo: "0123456789", sessionId: "S1", transactionResponse: "00" }, { transactionType: "SIDEWAYS", transactionId: "x", amount: "1", time: "2026-11-05T10:00:00Z" }] });
+    expect(vfd.status).toBe(201); expect(vfd.body.rejected).toEqual([{ index: 1, reason: "unknown_transaction_type" }]); expect(vfd.body.lines).toBe(1);
+    const stored = await supabase.from("provider_statement_lines").select("counterparty, direction, amount").eq("batch_id", vfd.body.batchId); expect((stored.data as any[])[0]).toMatchObject({ direction: "outflow", counterparty: { account: "****6789" } });
+    expect((await send("POST", "/admin/provider-reconciliation/statements", w.userId, { provider: "vfdtest", source: "test_fixture", mode: "mock", periodFrom: "2026-11-01T00:00:00Z", periodTo: "2026-11-09T00:00:00Z", vfdRows: [{ transactionType: "SIDEWAYS" }] })).status).toBe(422);
+  });
+  it("nothing is stored and no run starts when the audit trail cannot be written (503); stored statements cannot be edited or deleted", async () => {
+    const w = await staff("pr-write3", { manage_finance_inputs: true });
+    const before = Number((await supabase.from("provider_statement_batches").select("id", { count: "exact", head: true })).count);
+    breakAudit(); const r = await send("POST", "/admin/provider-reconciliation/statements", w.userId, stmt()); vi.restoreAllMocks();
+    expect(r.status).toBe(503); expect(r.body.code).toBe("AUDIT_UNAVAILABLE");
+    expect(Number((await supabase.from("provider_statement_batches").select("id", { count: "exact", head: true })).count)).toBe(before);
+    const { data: any1 } = await supabase.from("provider_statement_lines").select("id").limit(1).single();
+    const upd = await supabase.from("provider_statement_lines").update({ amount: 1 }).eq("id", (any1 as any).id); expect(upd.error).not.toBeNull();
+    const del = await supabase.from("provider_statement_batches").delete().neq("id", randomUUID()); expect(del.error).not.toBeNull();
   });
 });

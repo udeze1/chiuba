@@ -4,6 +4,7 @@ import { validate as isUuid } from "uuid";
 import { supabase } from "../lib/supabase";
 import { hasPermission, logAdminAction } from "../lib/security";
 import { recordAudit, AuditUnavailableError } from "../lib/audit";
+import { refuseProtectedPermissionGrant, refuseProtectedRoleAssignment } from "../lib/operatingFundsRbac";
 
 // Staff administration: who may use Chiuba's operations tools, with which permissions, and how that changes. Mounted at /admin/staff (the admin guard covers every /admin path: valid JWT, active admin row,
 // second factor, rate limit). Every route needs the existing permission manage_admins, enforced HERE on the server. People are added ONLY by invitation (single-use, expiring, token stored hashed) that the
@@ -52,6 +53,7 @@ router.post("/invitations", async (req, res) => {
     if (!role) { res.status(404).json({ error: "Role not found" }); return; }
     const r = role as { id: string; name: string; permissions: Record<string, boolean> };
     if (isOwner(r) && !isOwner(req.adminRole)) { res.status(403).json({ error: "Only an owner can invite an owner" }); return; }
+    { const refusal = refuseProtectedRoleAssignment(r.permissions); if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }   // an invitation into a funding-approval role is a database-administrator action
     // least privilege: an inviter cannot hand out a role holding permissions they do not hold themselves
     if (!isOwner(req.adminRole)) for (const [k, v] of Object.entries(r.permissions)) if (v === true && req.adminRole?.permissions[k] !== true) { res.status(403).json({ error: `Cannot grant a role containing a permission you do not hold: ${k}` }); return; }
     if (position) {
@@ -94,6 +96,8 @@ router.post("/members/:adminUserId/revoke", async (req, res) => {
 
 router.post("/members/:adminUserId/role", async (req, res) => {
   if (!isUuid(req.params.adminUserId) || !isUuid((req.body ?? {}).roleId)) { res.status(400).json({ error: "adminUserId and roleId are required" }); return; }
+  { const { data: target } = await supabase.from("admin_roles").select("permissions").eq("id", req.body.roleId).maybeSingle();
+    const refusal = refuseProtectedRoleAssignment((target as { permissions?: Record<string, unknown> } | null)?.permissions); if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }   // moving someone INTO a funding-approval role is refused; moving them out is not
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase as any).rpc("change_staff_role", { p_admin_user_id: req.params.adminUserId, p_role_id: req.body.roleId, p_actor: req.userId, p_reason: req.body.reason ?? "", p_actor_is_owner: isOwner(req.adminRole) });
   if (error) { res.status(500).json({ error: error.message }); return; }
@@ -102,6 +106,10 @@ router.post("/members/:adminUserId/role", async (req, res) => {
 
 router.put("/roles/:roleId/permissions", async (req, res) => {
   if (!isUuid(req.params.roleId)) { res.status(400).json({ error: "Invalid id" }); return; }
+  { // refuse only an INCREASE of funding authority (a protected key the role does not already carry). Removing a key, keeping one and editing other permissions are ordinary role management and stay allowed.
+    const { data: current } = await supabase.from("admin_roles").select("permissions").eq("id", req.params.roleId).maybeSingle();
+    const refusal = refuseProtectedPermissionGrant((req.body ?? {}).permissions, (current as { permissions?: Record<string, unknown> } | null)?.permissions);
+    if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase as any).rpc("update_role_permissions", { p_role_id: req.params.roleId, p_permissions: (req.body ?? {}).permissions, p_actor: req.userId, p_reason: (req.body ?? {}).reason ?? "", p_actor_is_owner: isOwner(req.adminRole), p_actor_permissions: req.adminRole?.permissions ?? {} });
   if (error) { res.status(500).json({ error: error.message }); return; }

@@ -21,6 +21,16 @@ async function testUserIds(): Promise<Set<string>> {
     for (const u of data ?? []) ids.add(u.user_id as string);
     if (!data || data.length < 1000) break;
   }
+  // The authoritative definition of "test user" is the name prefix AND, where the test-origin marker migration is installed, the system-controlled marker (OW-37, docs/evidence/money_movement_closure/
+  // test_origin_marker_design_2026-11-12.md). A marked account whose name does not start with ZZ_TEST is excluded by the metric functions, so this independent recount must exclude it too. A database
+  // without the column answers with an error: the name rule alone applies, exactly as before.
+  for (let off = 0; ; off += 1000) {
+    const { data, error } = await (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: boolean) => { order: (c: string) => { range: (a: number, b: number) => Promise<{ data: { user_id: string }[] | null; error: unknown }> } } } } })
+      .from("profiles").select("user_id").eq("is_test_origin", true).order("user_id").range(off, off + 999);
+    if (error || !data) break;
+    for (const u of data) ids.add(u.user_id);
+    if (data.length < 1000) break;
+  }
   return ids;
 }
 
@@ -93,10 +103,13 @@ describe("figures match independent calculations", () => {
     const r = await view("GET", "/admin/ops/business/category/growth?period=year");
     const to = new Date(r.body.generatedAt);
     const from = new Date(to.getTime() - 365 * 86_400_000);
+    // profiles.created_at is a timestamp WITHOUT time zone whose default is now() in the DATABASE's own zone. The metric function compares it using that zone; a PostgREST filter string with "Z" is read as a bare clock time. On a UTC database (hosted Supabase) the two agree. The local rehearsal database runs in Africa/Lagos (UTC+1), so the recount must express its bounds in the database's clock or it misses the rows created in the last hour of the window (the five "DEV · E2E Member" fixtures, 2026-11-12 investigation). Set TEST_DB_UTC_OFFSET_HOURS=1 for such a database.
+    const dbOffsetMs = Number(process.env.TEST_DB_UTC_OFFSET_HOURS ?? 0) * 3_600_000;
+    const dbClock = (d: Date) => new Date(d.getTime() + dbOffsetMs).toISOString();
     const test = await testUserIds();
     let n = 0;
     for (let off = 0; ; off += 1000) {
-      const { data } = await supabase.from("profiles").select("user_id").gte("created_at", from.toISOString()).lt("created_at", to.toISOString()).order("user_id").range(off, off + 999);
+      const { data } = await supabase.from("profiles").select("user_id").gte("created_at", dbClock(from)).lt("created_at", dbClock(to)).order("user_id").range(off, off + 999);
       n += (data ?? []).filter((p) => !test.has(p.user_id as string)).length;
       if (!data || data.length < 1000) break;
     }

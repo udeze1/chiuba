@@ -1,9 +1,13 @@
 import { describe, it, expect, afterAll } from "vitest";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { supabase } from "../../src/lib/supabase";
 import express from "express";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+import { testDb } from "../helpers/targetDb";
 
 // LIVE (real PostgreSQL through PostgREST; guarded by tests/setup.live.ts, so it can only run against a local address or an
 // approved test project, never Chiuba-dev). Audit open item C: the limit on how many groups one person may LEAD.
@@ -16,7 +20,9 @@ import type { Server } from "node:http";
 // defect and the second is skipped; with it applied (set EXPECT_LEADERSHIP_GUARD=1) the person ends at 2 leaders, never 3,
 // and legitimate hand-overs and ordinary membership changes still work.
 
-const GUARD = process.env.EXPECT_LEADERSHIP_GUARD === "1";
+// The guard is detected from the database itself unless the variable says otherwise explicitly (EXPECT_LEADERSHIP_GUARD=0 forces the "unguarded" expectations, =1 the guarded ones): a batch runner never sets the variable.
+const guardInstalled = (): boolean => execFileSync(path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe"), ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-At", "-c", "select count(*) from pg_trigger where tgname like '%leadership_cap%' and not tgisinternal"], { encoding: "utf8" }).trim() !== "0";
+const GUARD = process.env.EXPECT_LEADERSHIP_GUARD === "1" || (process.env.EXPECT_LEADERSHIP_GUARD !== "0" && process.env.TWOPIN_LIVE === "1" && guardInstalled());
 const CAP = 2;
 const made = { groups: [] as string[], users: [] as string[] };
 
@@ -34,7 +40,17 @@ async function group(): Promise<string> {
   made.groups.push(id);
   return id;
 }
-async function member(groupId: string, userId: string, role: "leader" | "member", status = "active"): Promise<string> {
+// The membership-limit guard (2 live groups) makes "one person belongs to 3 or 6 live groups" unreachable through normal paths, but it deliberately leaves people who are ALREADY over the limit
+// alone (legacy data), and the leadership cap must still hold for them under simultaneous hand-overs. `legacy` builds that state with the guard bypassed (this disposable database only).
+function legacyMember(groupId: string, userId: string, role: "leader" | "member"): string {
+  const out = execFileSync(path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe"), ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-v", "ON_ERROR_STOP=1", "-At", "-c",
+    `set session_replication_role = replica; insert into group_members (group_id, user_id, role, status, joined_at) values ('${groupId}', '${userId}', '${role}', 'active', now()) returning id`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+  const id = out.split(String.fromCharCode(10)).find(l => /^[0-9a-f-]{36}$/.test(l.trim()));
+  if (!id) throw new Error("legacy member insert returned no id: " + out);
+  return id.trim();
+}
+async function member(groupId: string, userId: string, role: "leader" | "member", status = "active", legacy = false): Promise<string> {
+  if (legacy) return legacyMember(groupId, userId, role);
   const { data, error } = await supabase.from("group_members").insert({ group_id: groupId, user_id: userId, role, status, joined_at: new Date().toISOString() }).select("id").single();
   if (error) throw new Error(`member(${role}): ${error.message}`);
   return data.id as string;
@@ -56,9 +72,9 @@ describe("leadership limit under simultaneous hand-overs (real database)", () =>
   it("reproduces: two simultaneous hand-overs to a person already leading one group (limit 2)", async () => {
     const [leaderA, leaderB, target] = [await user(), await user(), await user()];
     const [gHome, gA, gB] = [await group(), await group(), await group()];
-    await member(gHome, target, "leader");                    // target already leads 1
-    const aLead = await member(gA, leaderA, "leader");   const aTarget = await member(gA, target, "member");
-    const bLead = await member(gB, leaderB, "leader");   const bTarget = await member(gB, target, "member");
+    await member(gHome, target, "leader", "active", true);                    // target already leads 1 (legacy: also a member of gA and gB, over the membership limit)
+    const aLead = await member(gA, leaderA, "leader");   const aTarget = await member(gA, target, "member", "active", true);
+    const bLead = await member(gB, leaderB, "leader");   const bTarget = await member(gB, target, "member", "active", true);
 
     const results = await Promise.all([handOver(gA, aLead, aTarget), handOver(gB, bLead, bTarget)]);
     const statuses = results.map(r => (r.error ? `error:${r.error.code ?? r.error.message}` : r.data));
@@ -87,7 +103,7 @@ describe("leadership limit under simultaneous hand-overs (real database)", () =>
     const jobs: { g: string; from: string; to: string }[] = [];
     for (let i = 0; i < 6; i++) {
       const lead = await user(); const g = await group();
-      jobs.push({ g, from: await member(g, lead, "leader"), to: await member(g, target, "member") });
+      jobs.push({ g, from: await member(g, lead, "leader"), to: await member(g, target, "member", "active", true) });
     }
     const results = await Promise.all(jobs.map(j => handOver(j.g, j.from, j.to)));
     const ok = results.filter(r => !r.error && r.data === "ok").length;
@@ -124,7 +140,7 @@ describe("leadership limit under simultaneous hand-overs (real database)", () =>
     const [g1, g2, g3] = [await group(), await group(), await group()];
     await member(g1, p, "leader"); await member(g2, p, "leader");
     await member(g3, other, "leader");
-    const pInG3 = await member(g3, p, "member");
+    const pInG3 = await member(g3, p, "member", "active", true);   // legacy: a third live membership (see legacyMember)
     const { error } = await supabase.from("group_members").update({ role: "leader" }).eq("id", pInG3);
     expect(error?.code ?? error?.message).toBeTruthy();       // refused (check_violation)
     expect(await leaderCount(p)).toBe(CAP);
@@ -177,8 +193,8 @@ describe("L1-L3, D1: leadership limit across routes, crossing hand-overs, same-g
     for (let rep = 0; rep < 3; rep++) {
       const [p, leaderA, leaderC] = [await user(), await user(), await user()];
       const gHome = await group(); await member(gHome, p, "leader");                         // p already leads 1 live group (limit 2)
-      const gA = await group(); const aLead = await member(gA, leaderA, "leader"); const aP = await member(gA, p, "member");
-      const gC = await group(); const cLead = await member(gC, leaderC, "leader"); const cP = await member(gC, p, "member");
+      const gA = await group(); const aLead = await member(gA, leaderA, "leader"); const aP = await member(gA, p, "member", "active", true);
+      const gC = await group(); const cLead = await member(gC, leaderC, "leader"); const cP = await member(gC, p, "member", "active", true);
 
       const [hand, created, left] = await Promise.all([handOver(gA, aLead, aP), createViaRpc(p), leaveWithSuccessor(gC, cLead, cP)]);
       const handOk = !hand.error && hand.data === "ok";
@@ -230,7 +246,7 @@ describe("L1-L3, D1: leadership limit across routes, crossing hand-overs, same-g
   it.skipIf(!GUARD)("D1a: dissolving frees a slot (member rows untouched), and reviving a dissolved group is refused while its leader leads two others", async () => {
     const p = await user(); const [gA, gB] = [await group(), await group()];
     const rowA = await member(gA, p, "leader"); await member(gB, p, "leader");
-    const gC = await group(); const cLead = await member(gC, await user(), "leader"); const cP = await member(gC, p, "member");
+    const gC = await group(); const cLead = await member(gC, await user(), "leader"); const cP = await member(gC, p, "member", "active", true);
     expect((await handOver(gC, cLead, cP)).error).not.toBeNull();                            // at the limit: a third live group is refused
     await setGroupStatus(gA, "dissolved");
     expect((await supabase.from("group_members").select("role, status").eq("id", rowA).single()).data).toEqual({ role: "leader", status: "active" });   // history kept

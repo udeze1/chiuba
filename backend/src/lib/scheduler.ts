@@ -34,6 +34,9 @@ import { ingestSystemEvent } from "./systemIntelligence";
 import { alertOpsAdmins } from "./opsAlerts";
 import { shouldAlertJobFailure } from "./jobAlerting";
 import { reconcileUnresolvedGroupMoney } from "./groupMoneyReconciliation";
+import { runPendingTransactionEscalation } from "./pendingEscalation";
+import { runOperatingFundsCheck } from "./operatingFunds";
+import { retryMirrorGaps } from "./mirrorControls";
 import { runBookkeepingFailureWatch, runBookkeepingFailureEscalation, BOOKKEEPING_WATCH_JOB, BOOKKEEPING_ESCALATION_JOB } from "./bookkeepingWatch";
 import { runDecisionSnapshotGapCheck, verifyGapCheckCoverage, SNAPSHOT_GAP_CHECK_JOB, SNAPSHOT_GAP_WATCHDOG_JOB } from "./decisionSnapshotMonitor";
 import { runEvidenceDivergenceMonitor, verifyEvidenceMonitorCoverage, EVIDENCE_CHECK_JOB, EVIDENCE_WATCHDOG_JOB } from "./evidenceMonitor";
@@ -400,9 +403,33 @@ const JOBS: JobDef[] = [
     name:        "group_money_outcome_reconciliation",
     schedule:    "*/10 * * * *",     // every 10 minutes
     timezone:    "Africa/Lagos",
-    description: "Group money: settles contributions / Emergency Fund covers / Emergency Fund repayments whose outcome was UNKNOWN, from the immutable ledger only (success -> recorded once; no ledger entry after the 10-minute lease -> failed and the claim released; partial or unreadable -> left and escalated). Never moves money",
+    description: "Group money: settles contributions / Emergency Fund covers / Emergency Fund repayments / payouts (judged by ledger amounts; a held payout whose ledger shows nothing moved only has its hold lifted, never failed) whose outcome was UNKNOWN, from the immutable ledger only (success -> recorded once; no ledger entry after the 10-minute lease -> failed and the claim released; partial or unreadable -> left and escalated). Never moves money",
     timeoutMs:   4 * 60 * 1000,
     run:         () => reconcileUnresolvedGroupMoney(),
+  },
+  {
+    name:        "pending_transaction_escalation",
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "D-MF-07: MONITORING ONLY. Pages the ops admins while any transaction has stayed pending past its provisional per-type threshold (transfers/withdrawals 24h, bills 4h, payouts 30 min, deposits 2h; override with PENDING_ALERT_THRESHOLDS_JSON). Never fails, refunds, reverses, retries or releases anything",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { const r = await runPendingTransactionEscalation(); return { success: r.success, errors: r.errors }; },
+  },
+  {
+    name:        "mfb_mirror_retry",
+    schedule:    "*/30 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "D-MF-04: finds float cash movements whose bank-mirror posting is missing and retries them with the same idempotent, movement-keyed posting (never doubled). A debit the mirror cannot cover is NOT forced; it stays a visible gap until a verified opening balance exists. Fails (and pages) only on an unexpected posting error. Never touches customer money",
+    timeoutMs:   4 * 60 * 1000,
+    run:         async () => { const r = await retryMirrorGaps(); return { success: r.success, errors: r.errors }; },
+  },
+  {
+    name:        "operating_funds_check",
+    schedule:    "*/30 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "D-MF-05: pages the ops admins when CHiUBA's own operating funds (chiuba_operating) are negative or below OPERATING_FUNDS_FLOOR_NAIRA. Read-only; no float amount is assumed",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { const r = await runOperatingFundsCheck(); return { success: r.success, errors: r.errors }; },
   },
   {
     name:        BOOKKEEPING_WATCH_JOB,

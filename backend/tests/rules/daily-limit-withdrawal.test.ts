@@ -10,6 +10,12 @@ import { creditAccount } from "../../src/lib/ledger";
 import { insertIdempotentTransaction } from "../../src/lib/idempotency";
 import { enforceRules, ENFORCEMENT_RULES } from "../../src/lib/rules";
 import walletRouter from "../../src/routes/wallet";
+import txAuthRouter from "../../src/routes/transactionAuth";
+import crypto from "crypto";
+import { issueDeviceChallenge, verifyDeviceProof, activateDevice } from "../../src/lib/deviceBinding";
+import { signDeviceProof } from "../../../src/lib/deviceProof";
+import { signedHeaders } from "../helpers/deviceSigning";
+import { enrolTwoPins, authorisePayment, authHeader } from "../helpers/twoPin";
 
 // The CBN tier daily limit (Tier 1 = ₦50,000) must count successful external
 // withdrawals. The stored transaction_type is "withdrawal"; getDailyOutflow()
@@ -44,8 +50,10 @@ describe("Tier daily limit counts successful withdrawals", () => {
 
   beforeAll(async () => {
     const app = express();
-    app.use(express.json());
+    // The device signature covers the EXACT request bytes, so the raw body is captured as index.ts does.
+    app.use(express.json({ verify: (req, _res, buf) => { (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf); } }));
     app.use("/wallet", walletRouter);
+    app.use("/auth/tx-auth", txAuthRouter);
     await new Promise<void>(resolve => { server = app.listen(0, () => resolve()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   });
@@ -60,10 +68,19 @@ describe("Tier daily limit counts successful withdrawals", () => {
     await creditAccount({ accountId: account!.id, transactionId: funding, amount: 100_000, referenceType: "deposit" });
 
     const { data: auth } = await createAuthClient().auth.signInWithPassword({ email: user.email, password: "TestPass123!" });
+    // The customer's phone is bound, both PINs are enrolled (Login PIN for the session, Transaction PIN for payments), and this payment is authorised with its own per-payment approval.
+    const token = auth.session!.access_token; const key = crypto.randomBytes(32).toString("hex");
+    const proof = signDeviceProof(key, issueDeviceChallenge().challenge, `test:${user.userId}`, { deviceType: "ios", osVersion: "17" });
+    const verified = verifyDeviceProof(proof, `test:${user.userId}`); if (!verified.ok) throw new Error(verified.reason);
+    await activateDevice({ userId: user.userId, proof, fingerprint: verified.fingerprint, allowReplacement: false, accessToken: token });
+    await enrolTwoPins(user.userId, token);
+    const withdrawBody = { bankCode: "058", bankAccountNumber: "0123456789", amount: 30_000, idempotencyKey: uuidv4() };
+    const text = JSON.stringify(withdrawBody);
+    const authId = await authorisePayment(base, { token, key }, "withdraw", withdrawBody);
     const res = await fetch(`${base}/wallet/withdraw`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${auth.session!.access_token}` },
-      body: JSON.stringify({ bankCode: "058", bankAccountNumber: "0123456789", amount: 30_000, idempotencyKey: uuidv4() }),
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", text), ...authHeader(authId) },
+      body: text,
     });
     const body = await res.json();
     expect(res.status, JSON.stringify(body)).toBeLessThan(300);

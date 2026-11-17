@@ -10,46 +10,56 @@ import { emitSignal, RULES } from "../../src/lib/signals";
 // directly (same fixture pattern as the Phase 0 reputation-strength test) so
 // every evidence type's reference can be checked against a known source row.
 
+
+type AnyDb = { from: (t: string) => any };
+const db = supabase as unknown as AnyDb;
+
+// Wait until this user's background metric recompute has gone quiet: trust_engine row exists and behavioral/capacity/trust rows are unchanged across two polls 1s apart.
+async function settleMetrics(userId: string): Promise<void> {
+  const snap = async () => {
+    const out: string[] = [];
+    for (const t of ["behavioral_metrics", "capacity_metrics", "trust_engine"]) {
+      const { data } = await db.from(t).select("id,updated_at").eq("user_id", userId).order("updated_at", { ascending: false });
+      out.push(JSON.stringify(data ?? []));
+    }
+    return out.join("|");
+  };
+  const deadline = Date.now() + 30_000;
+  let prev = "";
+  while (Date.now() < deadline) {
+    const cur = await snap();
+    if (cur === prev && cur.includes('"id"')) return;
+    prev = cur;
+    await new Promise(r => setTimeout(r, 1000));
+  }
+  throw new Error("Background metric recompute did not settle within 30s");
+}
+
+// Set the known fixture values on the (possibly recompute-created) row for this key, or insert it; returns the row id.
+async function seedRow(table: string, key: Record<string, string>, values: Record<string, unknown>): Promise<{ id: string }> {
+  let q = db.from(table).select("id");
+  for (const [k, v] of Object.entries(key)) q = q.eq(k, v);
+  const { data: existing, error: selErr } = await q.limit(1).maybeSingle();
+  if (selErr) throw new Error(`Fixture setup failed (${table} lookup): ${selErr.message}`);
+  if (existing) {
+    const { error } = await db.from(table).update(values).eq("id", existing.id);
+    if (error) throw new Error(`Fixture setup failed (${table} update): ${error.message}`);
+    return { id: existing.id };
+  }
+  const { data, error } = await db.from(table).insert({ ...key, ...values }).select("id").single();
+  if (error) throw new Error(`Fixture setup failed (${table}): ${error.message}`);
+  return { id: data.id };
+}
+
 describe("Financial Identity — evidence_reference traceability", () => {
   it("each evidence row's reference resolves to the exact source row that produced its value", async () => {
     const user = await createTestUser(`fid-evidence-${Date.now()}`, { withPhone: true });
     const now = new Date().toISOString();
     const windowStart = new Date(Date.now() - 30 * 86400000).toISOString();
 
-    const { data: behavioralRow, error: behavioralErr } = await supabase
-      .from("behavioral_metrics")
-      .insert({
-        user_id: user.userId, product_context: "combined", window_type: "30_day",
-        window_start: windowStart, window_end: now,
-        consistency_score: 0.7, recovery_score: 0.6, predictability_score: 0.5, stability_score: 0.4,
-      })
-      .select("id")
-      .single();
-    if (behavioralErr) throw new Error(`Fixture setup failed (behavioral_metrics): ${behavioralErr.message}`);
-
-    const { data: capacityRow, error: capacityErr } = await supabase
-      .from("capacity_metrics")
-      .insert({ user_id: user.userId, window_type: "30_day", window_start: windowStart, window_end: now, capacity_score: 0.8 })
-      .select("id")
-      .single();
-    if (capacityErr) throw new Error(`Fixture setup failed (capacity_metrics): ${capacityErr.message}`);
-
-    const { data: trustRow, error: trustErr } = await supabase
-      .from("trust_engine")
-      .insert({ user_id: user.userId, window_type: "30_day", window_start: windowStart, window_end: now, chiuba_trust_score: 0.65, trust_band: "trusted" })
-      .select("id")
-      .single();
-    if (trustErr) throw new Error(`Fixture setup failed (trust_engine): ${trustErr.message}`);
-
-    const { data: gbmRow, error: gbmErr } = await (supabase as unknown as { from: (t: string) => any }).from("group_behavior_metrics")
-      .insert({
-        user_id: user.userId, window_type: "lifetime", window_start: windowStart, window_end: now,
-        group_behavior_score: 0.75, contribution_timing_score: 0.9, renewal_rate: 0.5, circles_completed: 2, groups_joined: 2,
-      })
-      .select("id")
-      .single();
-    if (gbmErr) throw new Error(`Fixture setup failed (group_behavior_metrics): ${gbmErr.message}`);
-
+    // emitSignal fires triggerMetrics WITHOUT awaiting it: a background recompute rewrites this user's behavioral/capacity/trust rows ~0.2-0.5s later.
+    // Seeding first and emitting after made the test depend on whether computeFinancialIdentity read before or after that recompute (failed ~2 in 8 runs; proven 2026-11-12:
+    // the seeded trust score 0.65 became 0.12 and the seeded behavioral row was replaced). So: emit first, wait for the recompute to go quiet, then set the known values.
     // A real behavioral_signals row via the actual production write path
     // (emitSignal) — this auto-computes user_default_rate/utility_failure_rate
     // from real transaction history rather than requiring every NOT NULL/FK
@@ -63,6 +73,24 @@ describe("Financial Identity — evidence_reference traceability", () => {
       ruleId: RULES.DEPOSIT_SUCCESS, signalCore: "reliability", rawSignal: 1,
       signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities",
     });
+    await settleMetrics(user.userId);
+
+    const behavioralRow = await seedRow("behavioral_metrics", { user_id: user.userId, product_context: "combined", window_type: "30_day" }, {
+        user_id: user.userId, product_context: "combined", window_type: "30_day",
+        window_start: windowStart, window_end: now,
+        consistency_score: 0.7, recovery_score: 0.6, predictability_score: 0.5, stability_score: 0.4,
+      });
+
+    const capacityRow = await seedRow("capacity_metrics", { user_id: user.userId, window_type: "30_day" }, { user_id: user.userId, window_type: "30_day", window_start: windowStart, window_end: now, capacity_score: 0.8 });
+
+    const trustRow = await seedRow("trust_engine", { user_id: user.userId, window_type: "30_day" }, { user_id: user.userId, window_type: "30_day", window_start: windowStart, window_end: now, chiuba_trust_score: 0.65, trust_band: "trusted" });
+
+    const gbmRow = await seedRow("group_behavior_metrics", { user_id: user.userId, window_type: "lifetime" }, {
+        user_id: user.userId, window_type: "lifetime", window_start: windowStart, window_end: now,
+        group_behavior_score: 0.75, contribution_timing_score: 0.9, renewal_rate: 0.5, circles_completed: 2, groups_joined: 2,
+      });
+
+
     // emitSignal auto-computes user_default_rate/utility_failure_rate from
     // real transaction history, which is empty for this fresh user (both
     // would land as 0/null) — force known, non-zero values afterward so the
@@ -88,12 +116,12 @@ describe("Financial Identity — evidence_reference traceability", () => {
 
     const byType = new Map(evidence!.map(e => [e.evidence_type, e.evidence_reference]));
 
-    expect(byType.get("trust_score_input")).toBe(trustRow!.id);
-    expect(byType.get("capacity_signal")).toBe(capacityRow!.id);
-    expect(byType.get("streak_record")).toBe(behavioralRow!.id);
-    expect(byType.get("recovery_event")).toBe(behavioralRow!.id);
-    expect(byType.get("contribution_pattern")).toBe(gbmRow!.id);
-    expect(byType.get("payout_behavior")).toBe(gbmRow!.id);
+    expect(byType.get("trust_score_input")).toBe(trustRow.id);
+    expect(byType.get("capacity_signal")).toBe(capacityRow.id);
+    expect(byType.get("streak_record")).toBe(behavioralRow.id);
+    expect(byType.get("recovery_event")).toBe(behavioralRow.id);
+    expect(byType.get("contribution_pattern")).toBe(gbmRow.id);
+    expect(byType.get("payout_behavior")).toBe(gbmRow.id);
     expect(byType.get("default_event")).toBe(signalRow!.id);
     expect(byType.get("utility_usage")).toBe(signalRow!.id);
 

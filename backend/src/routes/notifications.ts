@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabase";
 import { EVENT_REGISTRY } from "../lib/eventRegistry";
 import { PREFERENCE_GATED_CHANNELS } from "../lib/notificationDecisionEngine";
 import type { NotificationCategory } from "../lib/notificationTypes";
+import { safeClientMessage } from "../lib/customerErrors";
 
 // ── Notification Inbox — user-facing read API ──────────────────────────────
 //
@@ -148,7 +149,7 @@ router.get("/", async (req, res) => {
 
     res.json({ success: true, notifications, total: count ?? 0, unreadCount: unreadCount ?? 0, page, limit });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch notifications" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch notifications") });
   }
 });
 
@@ -164,7 +165,7 @@ router.get("/unread-count", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, unreadCount: count ?? 0 });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch unread count" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch unread count") });
   }
 });
 
@@ -205,7 +206,7 @@ router.get("/:id/deep-link", async (req, res) => {
       deepLink: resolveDeepLink(n.event_type, src?.aggregate_type ?? null, src?.aggregate_id ?? null, src?.payload ?? null),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve notification link" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to resolve notification link") });
   }
 });
 
@@ -229,7 +230,7 @@ router.post("/:id/read", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, alreadyRead: !data });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark notification read" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to mark notification read") });
   }
 });
 
@@ -246,7 +247,7 @@ router.post("/read-all", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, markedCount: (data ?? []).length });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark all notifications read" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to mark all notifications read") });
   }
 });
 
@@ -320,7 +321,7 @@ router.get("/preferences", async (req, res) => {
 
     res.json({ success: true, preferences });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch notification preferences" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch notification preferences") });
   }
 });
 
@@ -369,7 +370,7 @@ router.patch("/preferences", async (req, res) => {
 
     res.json({ success: true, category, enabled });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update notification preference" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update notification preference") });
   }
 });
 
@@ -412,7 +413,7 @@ router.post("/push-token", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, releaseSecret });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to register push token" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to register push token") });
   }
 });
 
@@ -433,7 +434,7 @@ router.delete("/push-token", async (req, res) => {
     if (error) throw error;
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to deactivate push token" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to deactivate push token") });
   }
 });
 

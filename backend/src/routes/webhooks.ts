@@ -17,6 +17,7 @@ import { emitSignal, RULES } from "../lib/signals";
 import { emitSignalIfMemberCaused, classifyFailureCause } from "../lib/failureAttribution";
 import { recordOutcome } from "../lib/outcomes";
 import { writeAuditLog } from "../lib/compliance";
+import { recordWebhookEvidence, secureWebhookEvidence, recordWebhookOutcome } from "../lib/providerWebhookEvidence";
 import { isUuid } from "../lib/opsSearch";
 import { enforceRules } from "../lib/rules";
 import { triggerLiquidityEvent, fulfillSettlementForecastByTransaction, markForecastFailedByTransaction } from "../lib/treasury";
@@ -24,7 +25,8 @@ import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvi
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { getSuspenseAccount } from "../lib/platformAccounts";
-import { isOutwardPaymentType, resolveOutwardPayment } from "../lib/outwardPayments";
+import { isOutwardPaymentType, resolveOutwardPayment, verifyAndResolve, type Tx as OutwardTx } from "../lib/outwardPayments";
+import { assessConfirmedAmount, type AmountAssessment } from "../lib/payments/vfdStatus";
 
 // ── Provider webhooks — async settlement notifications ─────────────────────
 //
@@ -109,6 +111,82 @@ function respondInProgress(res: Response): void {
   res.status(409).json({ received: true, matched: true, inProgress: true });
 }
 
+// ── Provider-confirmed amounts (G-17) ───────────────────────────────────────────────────────────────────────────────────────────────────
+// The amount exactly as the provider sent it (a documented payout webhook nests it in `data`).
+function providerAmountField(event: WebhookEvent): unknown {
+  const raw = event.raw as Record<string, unknown> | null | undefined;
+  if (!raw || typeof raw !== "object") return undefined;
+  if (raw.amount !== undefined) return raw.amount;
+  const data = raw.data;
+  return data && typeof data === "object" ? (data as Record<string, unknown>).amount : undefined;
+}
+const rawAmountStated = (raw: unknown): boolean => raw !== undefined && raw !== null && !(typeof raw === "string" && raw.trim() === "");
+
+async function mergeTransactionMetadata(transactionId: string, patch: Record<string, unknown>): Promise<void> {
+  const { data } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
+  const current = ((data as { metadata?: Record<string, unknown> } | null)?.metadata ?? {}) as Record<string, unknown>;
+  await supabase.from("transactions").update({ metadata: { ...current, ...patch }, updated_at: new Date().toISOString() }).eq("id", transactionId);
+}
+
+type WebhookTx = { id: string; status: string; transaction_type: string; total_amount: number; metadata: unknown; initiated_by: string | null };
+
+/** Record that a provider confirmation disagreed with the amount CHiUBA expected, once, and make it visible to operations. Moves no money. */
+async function recordAmountVerification(provider: PaymentProvider, event: WebhookEvent, tx: WebhookTx, assessed: AmountAssessment, raw: unknown, extra: Record<string, unknown>): Promise<boolean> {
+  const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+  const prior = meta.amountVerification as { firstSeenAt?: string; suspenseTransactionId?: string | null; providerEvidence?: unknown } | undefined;
+  const now = new Date().toISOString();
+  const verification = {
+    status: "quarantined", reason: `amount_${assessed.status}`, requestedAmount: tx.total_amount, confirmedAmount: assessed.confirmed, providerReference: event.providerReference,
+    // the FIRST delivery's payload is kept verbatim: payment_references.response_payload is overwritten by every later delivery
+    providerEvidence: prior?.providerEvidence ?? event.raw ?? null,
+    providerAmountRaw: raw ?? null, providerStatus: event.status, providerEventType: event.eventType, firstSeenAt: prior?.firstSeenAt ?? now, lastSeenAt: now,
+    suspenseTransactionId: prior?.suspenseTransactionId ?? null, ...extra,
+  };
+  await mergeTransactionMetadata(tx.id, { amountVerification: verification, requiresManualReview: true });
+  const first = !prior;
+  if (first) {
+    await writeAuditLog({ action: "provider_confirmed_amount_mismatch", entityId: tx.id, entityType: "transaction", metadata: { provider: provider.name, reason: verification.reason, requestedAmount: tx.total_amount, confirmedAmount: assessed.confirmed, providerReference: event.providerReference, transactionType: tx.transaction_type } });
+    ingestSystemEvent({
+      event_type: "provider_confirmed_amount_mismatch", source_layer: 5, source_table: "transactions", entity_type: "transaction", entity_id: tx.id, severity: "high",
+      metadata: { provider: provider.name, reason: verification.reason, requestedAmount: tx.total_amount, confirmedAmount: assessed.confirmed, transactionType: tx.transaction_type },
+    }).catch(err => console.error("[SYSTEM_INTELLIGENCE] provider_confirmed_amount_mismatch failed:", (err as Error).message));
+  }
+  return first;
+}
+
+/** An outward payment the provider says it paid for a different amount: nothing is completed and nothing is reversed; it is flagged for a person. The debit stands. */
+async function holdForAmountReview(provider: PaymentProvider, event: WebhookEvent, tx: WebhookTx, assessed: AmountAssessment, raw: unknown): Promise<void> {
+  await recordAmountVerification(provider, event, tx, assessed, raw, { held: "outward_payment_not_completed" });
+}
+
+/**
+ * A deposit confirmation whose amount is not exactly what was asked for. Never credited, never rounded, never replaced by the requested amount.
+ *   lower / higher  the money the provider says it settled is real: it is staged in SUSPENSE (the existing home for received money with no agreed destination), under a key tied to this deposit
+ *                   so a duplicate delivery cannot stage it twice, and the deposit is closed as failed with the reason and a pointer to the Suspense entry. An operator resolves the Suspense item.
+ *   missing / invalid  no amount can be trusted, so nothing is credited or staged: the deposit stays pending with a manual-review flag until a delivery that states an amount arrives.
+ */
+async function quarantineDepositAmount(provider: PaymentProvider, event: WebhookEvent, tx: WebhookTx, assessed: AmountAssessment, raw: unknown, res: Response): Promise<void> {
+  const first = await recordAmountVerification(provider, event, tx, assessed, raw, {});
+  if (assessed.status === "lower" || assessed.status === "higher") {
+    const staged = await handleUnresolvedInboundCredit(provider, event, event.destinationAccountNumber ?? `deposit:${tx.id}`, assessed.confirmed, res, {
+      idempotencyKey: `suspense-credit-deposit-mismatch-${tx.id}`, skipPaymentReference: true,
+      extraMeta: { amountMismatch: { depositTransactionId: tx.id, requestedAmount: tx.total_amount, confirmedAmount: assessed.confirmed, reason: `amount_${assessed.status}` } },
+    });
+    if (staged.staged && staged.transactionId) {
+      const meta = ((await supabase.from("transactions").select("metadata").eq("id", tx.id).maybeSingle()).data as { metadata?: Record<string, unknown> } | null)?.metadata ?? {};
+      const av = (meta.amountVerification ?? {}) as Record<string, unknown>;
+      await mergeTransactionMetadata(tx.id, { amountVerification: { ...av, suspenseTransactionId: staged.transactionId }, closedReason: "amount_mismatch_staged_to_suspense" });
+      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", tx.id).eq("status", "pending");
+    }
+    return;                                   // handleUnresolvedInboundCredit has already answered the provider
+  }
+  // Nothing was credited or staged, so the processing claim is released: a corrected delivery (one that states the exact amount) must not have to wait out the five-minute lease.
+  // Crediting is still guarded by the same compare-and-set claim, so releasing it here cannot allow a double credit.
+  const { data: created } = await supabase.from("transactions").select("created_at").eq("id", tx.id).maybeSingle();
+  if (created) await supabase.from("transactions").update({ updated_at: (created as { created_at: string }).created_at }).eq("id", tx.id).eq("status", "pending");
+  res.status(200).json({ received: true, matched: true, resolved: "quarantined", reason: `amount_${assessed.status}`, credited: false, firstDelivery: first });
+}
+
 router.use(webhookContextMiddleware);          // everything a provider callback causes is attributed to the webhook, under its own correlation id
 
 router.post("/:provider", async (req, res) => {
@@ -125,6 +203,8 @@ router.post("/:provider", async (req, res) => {
   }
 
   if (!provider.verifyWebhookSignature(rawBody, req.headers)) {
+    // D-MF-08: a failed-signature delivery is recorded as a minimal row (hash and size only, no payload).
+    await recordWebhookEvidence({ provider: provider.name, rawBody, headers: req.headers, signatureVerified: false, requestId: req.requestId ?? null, note: "signature verification failed" });
     console.error(`[WEBHOOK] ${provider.name}: signature verification failed`);
     ingestSystemEvent({
       event_type:   "webhook_signature_verification_failed",
@@ -139,6 +219,14 @@ router.post("/:provider", async (req, res) => {
   }
 
   const event = provider.parseWebhookEvent(rawBody);
+  // D-MF-08: the original delivery is recorded BEFORE any processing (secrets removed, exact bytes hashed). With NO durable evidence (table and audit fallback both unavailable) it is NOT processed.
+  const evidence = await secureWebhookEvidence({ provider: provider.name, rawBody, headers: req.headers, signatureVerified: true, eventType: event?.eventType ?? null, providerReference: event?.providerReference ?? null, requestId: req.requestId ?? null, note: event ? undefined : "payload not recognised" });
+  if (evidence.mode === "none") {
+    res.setHeader("Retry-After", "30");
+    res.status(503).json({ error: "Temporarily unable to record this notification; it was not processed. Please send it again." });
+    return;
+  }
+  res.on("finish", () => { recordWebhookOutcome(evidence.id, res.statusCode).catch(() => undefined); });
   if (!event) {
     res.status(400).json({ error: "Unrecognized webhook payload" });
     return;
@@ -157,11 +245,26 @@ router.post("/:provider", async (req, res) => {
   });
 
   try {
-    const { data: paymentRef } = await supabase
+    let { data: paymentRef } = await supabase
       .from("payment_references")
       .select("id, transaction_id, status")
       .eq("provider_reference", event.providerReference)
       .maybeSingle();
+
+    // G-18: a transfer-outcome webhook (`payout.success` / `payout.failed`) names OUR reference (the one we sent) in `data.reference`. After a timeout there is no payment_reference row yet (no provider
+    // reference was ever received), so the payment is found by its own reference, and only if it is an outward payment of ours. The row that is created (or reused) carries the provider's evidence.
+    if (!paymentRef && /^payout\./i.test(event.eventType)) {
+      const { data: byRef } = await supabase.from("transactions").select("id, transaction_type").eq("reference", event.providerReference).maybeSingle();
+      if (byRef && isOutwardPaymentType((byRef as { transaction_type: string }).transaction_type)) {
+        const txId = (byRef as { id: string }).id;
+        const { data: existing } = await supabase.from("payment_references").select("id, transaction_id, status").eq("transaction_id", txId).limit(1).maybeSingle();
+        if (existing) paymentRef = existing;
+        else {
+          const { data: created } = await supabase.from("payment_references").insert({ transaction_id: txId, provider: provider.name, provider_reference: event.providerReference, status: "pending", response_payload: event.raw as Record<string, unknown> }).select("id, transaction_id, status").maybeSingle();
+          paymentRef = created ?? null;
+        }
+      }
+    }
 
     if (!paymentRef) {
       // No pre-existing payment_reference — either a test webhook / stray
@@ -185,7 +288,7 @@ router.post("/:provider", async (req, res) => {
 
     const { data: transaction } = await supabase
       .from("transactions")
-      .select("id, status, transaction_type, total_amount, metadata, initiated_by")
+      .select("id, status, transaction_type, total_amount, metadata, initiated_by, reference, updated_at")
       .eq("id", paymentRef.transaction_id)
       .maybeSingle();
 
@@ -233,6 +336,26 @@ router.post("/:provider", async (req, res) => {
       if (event.status === "pending") {
         res.status(200).json({ received: true, matched: true, resolved: "pending" });
         return;
+      }
+      // G-17: a payment the provider reports as paid for a DIFFERENT amount than we sent is not completed and not reversed: it is held for a person. When the provider states no amount at all the
+      // authenticated confirmation is accepted as before (a payout status carries none).
+      if (event.status === "success") {
+        const rawAmount = providerAmountField(event);
+        const assessed = assessConfirmedAmount(transaction.total_amount, event.amount, rawAmount);
+        if ((event.amount !== undefined || rawAmountStated(rawAmount)) && assessed.status !== "match") {
+          await holdForAmountReview(provider, event, transaction, assessed, rawAmount);
+          res.status(200).json({ received: true, matched: true, resolved: "held_for_review", reason: `amount_${assessed.status}` });
+          return;
+        }
+      }
+      // G-18: a FAILURE reported by a webhook is a claim, not proof. The customer is refunded only after the provider's own status query confirms it (VFD: "FAILED -> run TSQ to confirm").
+      if (event.status === "failed") {
+        const verified = await verifyAndResolve(transaction as unknown as OutwardTx, "webhook");
+        if (verified.result === "busy") { respondInProgress(res); return; }
+        if (verified.result !== "not_applicable") {
+          res.status(200).json({ received: true, matched: true, resolved: verified.result === "completed" ? "success" : verified.result === "reversed" ? "failed" : verified.result === "still_unknown" ? "pending" : "already_resolved", ...(verified.result === "still_unknown" ? { confirmation: "status_query_inconclusive" } : {}) });
+          return;
+        }
       }
       const outward = await resolveOutwardPayment({
         transactionId: transaction.id, verdict: event.status === "success" ? "success" : "failed",
@@ -323,6 +446,20 @@ router.post("/:provider", async (req, res) => {
       await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transaction.id);
       res.status(200).json({ received: true, matched: true, resolved: "success", alreadyCredited: true });
       return;
+    }
+
+    // G-17: the customer is credited what the PROVIDER CONFIRMED, and only when that is exactly what was asked for. A lower, higher, missing or malformed amount is never credited, never rounded and
+    // never replaced by the requested amount: it is quarantined (below), the provider's evidence is kept, and a person is alerted.
+    const rawConfirmed = providerAmountField(event);
+    const assessed = assessConfirmedAmount(transaction.total_amount, event.amount, rawConfirmed);
+    if (assessed.status !== "match") {
+      await quarantineDepositAmount(provider, event, transaction, assessed, rawConfirmed, res);
+      return;
+    }
+    // An earlier delivery without a usable amount left this deposit flagged; an exact confirmation clears the flag (the history stays on the record).
+    const priorVerification = ((transaction.metadata ?? {}) as Record<string, unknown>).amountVerification as { status?: string } | undefined;
+    if (priorVerification?.status === "quarantined") {
+      await mergeTransactionMetadata(transaction.id, { amountVerification: { ...priorVerification, status: "resolved_by_exact_confirmation", resolvedAt: new Date().toISOString() }, requiresManualReview: false });
     }
 
     const accountId = (transaction.metadata as { account_id?: string } | null)?.account_id;
@@ -683,14 +820,15 @@ async function handleUnresolvedInboundCredit(
   event: WebhookEvent,
   destinationAccountNumber: string,
   amount: number,
-  res: Response
-): Promise<void> {
+  res: Response,
+  opts: { idempotencyKey?: string; skipPaymentReference?: boolean; extraMeta?: Record<string, unknown> } = {}
+): Promise<{ staged: boolean; transactionId?: string }> {
   try {
     const suspense = await getSuspenseAccount();
     if (!suspense) {
       console.error(`[WEBHOOK] ${provider.name}: suspense account not found — cannot stage unresolved inbound credit`);
       res.status(200).json({ received: true, matched: false, staged: false });
-      return;
+      return { staged: false };
     }
 
     // The ledger holds whole naira. For a fractional transfer the whole-naira part is staged in the ledger and the
@@ -711,8 +849,8 @@ async function handleUnresolvedInboundCredit(
       const sub = await insertIdempotentTransaction({
         id: subTxId, reference: `SUS-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
         transaction_type: "suspense_credit", status: "pending", total_amount: 0, currency: "NGN", initiated_by: null,
-        idempotency_key: `suspense-credit-${event.providerReference}`,
-        metadata: { destinationAccountNumber, provider: provider.name, providerReference: event.providerReference, resolutionStatus: "pending", reason: "amount_below_one_naira", ...fractionalMeta },
+        idempotency_key: opts.idempotencyKey ?? `suspense-credit-${event.providerReference}`,
+        metadata: { destinationAccountNumber, provider: provider.name, providerReference: event.providerReference, resolutionStatus: "pending", reason: "amount_below_one_naira", ...fractionalMeta, ...(opts.extraMeta ?? {}) },
       });
       await writeAuditLog({
         action: "inbound_credit_below_one_naira_recorded", entityId: sub.transaction.transactionId, entityType: "transaction",
@@ -723,12 +861,12 @@ async function handleUnresolvedInboundCredit(
         entity_id: sub.transaction.transactionId, severity: "high", metadata: { provider: provider.name, destinationAccountNumber, exactAmount },
       }).catch(err => console.error("[SYSTEM_INTELLIGENCE] inbound_credit_fractional_unledgered failed:", (err as Error).message));
       res.status(200).json({ received: true, matched: false, staged: false, recorded: true, reason: "amount_below_one_naira", transactionId: sub.transaction.transactionId });
-      return;
+      return { staged: false, transactionId: sub.transaction.transactionId };
     }
 
     // Deterministic key on the provider's own reference — a webhook retry
     // for the same real-world event must never stage the same money twice.
-    const idempotencyKey = `suspense-credit-${event.providerReference}`;
+    const idempotencyKey = opts.idempotencyKey ?? `suspense-credit-${event.providerReference}`;
     let transactionId = uuidv4();
     const reference = `SUS-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
     let alreadyStaged = false;
@@ -753,14 +891,14 @@ async function handleUnresolvedInboundCredit(
         .maybeSingle();
       if (existingEntry) {
         res.status(200).json({ received: true, matched: false, staged: true, idempotentReplay: true });
-        return;
+        return { staged: true, transactionId: replay.transactionId };
       }
       // Prior attempt created the transaction row but never finished
       // staging it. Finish it ONLY if that attempt is provably dead (its row is stale and we win the claim); if it may
       // still be running, post nothing. Reuses the same transaction id rather than inserting a second row.
       if (!(await claimStaleStaging(replay.transactionId))) {
         respondInProgress(res);
-        return;
+        return { staged: false };
       }
       transactionId = replay.transactionId;
       alreadyStaged = true;
@@ -782,6 +920,7 @@ async function handleUnresolvedInboundCredit(
           providerReference: event.providerReference,
           resolutionStatus: "pending",
           ...fractionalMeta,
+          ...(opts.extraMeta ?? {}),
         },
       });
       if (txInsert.isReplay) {
@@ -793,11 +932,11 @@ async function handleUnresolvedInboundCredit(
           .maybeSingle();
         if (existingEntry) {
           res.status(200).json({ received: true, matched: false, staged: true, idempotentReplay: true });
-          return;
+          return { staged: true, transactionId: txInsert.transaction.transactionId };
         }
         if (!(await claimStaleStaging(txInsert.transaction.transactionId))) {
           respondInProgress(res);
-          return;
+          return { staged: false };
         }
         transactionId = txInsert.transaction.transactionId;
       }
@@ -814,7 +953,9 @@ async function handleUnresolvedInboundCredit(
       .eq("transaction_id", transactionId)
       .limit(1)
       .maybeSingle();
-    if (!existingPaymentRef) {
+    // (An amount-mismatch staging, G-17, skips this row: the deposit it came from already owns the payment reference for this provider reference, and a second row with the same
+    // provider reference would make the webhook lookup ambiguous. The provider's evidence is kept on the Suspense transaction's own metadata instead.)
+    if (!existingPaymentRef && !opts.skipPaymentReference) {
       await supabase.from("payment_references").insert({
         transaction_id: transactionId,
         provider: provider.name,
@@ -853,6 +994,7 @@ async function handleUnresolvedInboundCredit(
 
     console.warn(`[WEBHOOK] ${provider.name}: inbound credit to unresolvable account ${destinationAccountNumber} staged to suspense (${transactionId})`);
     res.status(200).json({ received: true, matched: false, staged: true, transactionId, ...(fractional ? { fractional: true, ledgerAmount, unledgeredKobo } : {}) });
+    return { staged: true, transactionId };
   } catch (err: unknown) {
     console.error(`[WEBHOOK] ${provider.name}: suspense staging failed:`, (err as Error).message);
     // entity_id is a real uuid column — event.providerReference is a
@@ -872,6 +1014,7 @@ async function handleUnresolvedInboundCredit(
     // downstream bug indefinitely. Real money that failed to stage here is
     // logged clearly enough for an operator to find and stage manually.
     res.status(200).json({ received: true, matched: false, staged: false, error: "staging_failed" });
+    return { staged: false };
   }
 }
 

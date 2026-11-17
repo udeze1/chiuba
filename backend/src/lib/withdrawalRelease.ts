@@ -75,12 +75,31 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
   const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
   const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
 
+  // G-24 / D-MF-12: clear the hold with an atomic compare-and-set BEFORE debiting. The first-debit guard (CG003) refuses to start a
+  // movement while the hold is set, and two simultaneous releases must not both proceed: only the request that actually flips the
+  // flag (still pending, hold still set) continues. The staff decision is preserved in metadata and in the audit record.
+  const claim = await supabase.from("transactions")
+    .update({ metadata: { ...(tx.metadata as Record<string, unknown>), requiresManualReview: false, releasedBy: adminId, releasedAt: new Date().toISOString() }, updated_at: new Date().toISOString() })
+    .eq("id", transactionId).eq("status", "pending").eq("metadata->>requiresManualReview", "true")
+    .select("id");
+  if (claim.error || !claim.data || claim.data.length === 0) {
+    if (reserveId) await releaseSettlementReserve(reserveId, "release_not_claimed");
+    throw new Error("This withdrawal has already been released or is no longer held for review");
+  }
+
   let ledgerResult;
   try {
     ledgerResult = await debitAccount({ accountId: account.id, transactionId, amount, description: narration, referenceType: "withdrawal", firstMovementGuard: true });   // D-S1-02
   } catch (ledgerErr) {
     if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
-    await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+    // Fail the withdrawal only if the ledger proves nothing moved AND it is still pending. If the check itself cannot be made, or a
+    // movement exists, leave it as it is for investigation: marking a paid withdrawal failed would hide real money.
+    const { data: posted, error: postedErr } = await supabase.from("ledger_entries").select("id").eq("transaction_id", transactionId).limit(1);
+    if (!postedErr && (posted ?? []).length === 0) {
+      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId).eq("status", "pending");
+    } else {
+      console.error("CRITICAL: released withdrawal debit raised an error but the ledger shows a movement (or could not be read); left unchanged for investigation", { transactionId });
+    }
     throw new Error(ledgerErr instanceof Error ? ledgerErr.message : "Ledger error");
   }
 

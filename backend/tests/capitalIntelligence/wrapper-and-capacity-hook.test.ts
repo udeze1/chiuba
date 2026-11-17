@@ -54,7 +54,9 @@ describe("capacity.ts triggerCapacity() regression guard (Task 9 before/after ch
       .maybeSingle();
     expect(capacity).toBeTruthy();
     expect(Number(capacity!.total_inflow)).toBe(5000);
-    expect(capacity!.capacity_score).not.toBeNull();
+    // Settled decision D-S3-05 (capacity.ts MIN_POINTS = 3): a user with fewer than 3 genuine inflows has an UNKNOWN capacity score (null), never an invented one. This user has ONE inflow,
+    // so null is the correct, current result; the guard here is that the row exists, its inflow is exactly right, and the score is not fabricated.
+    expect(capacity!.capacity_score).toBeNull();
   });
 
   it("a capital-intelligence failure never blocks or corrupts capacity.ts's own output", async () => {

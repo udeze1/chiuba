@@ -16,6 +16,8 @@ import { otpProvider } from "../../src/lib/otpProvider";
 import { MOCK_OTP_CODE } from "../../src/lib/otpMode";
 import { signDeviceProof } from "../../../src/lib/deviceProof";
 import authRouter from "../../src/routes/auth";
+import txAuthRouter from "../../src/routes/transactionAuth";
+import { enrolTwoPins, authorisePayment, authHeader, subOf } from "../helpers/twoPin";
 import walletRouter from "../../src/routes/wallet";
 
 // End-to-end through the REAL routers over HTTP, in explicit development mode
@@ -58,8 +60,15 @@ async function fund(userId: string, amount: number) {
 }
 
 async function signedWithdraw(token: string, key: string, amount = 200) {
-  const body = JSON.stringify({ bankCode: "058", bankAccountNumber: "0123456789", amount, idempotencyKey: uuidv4() });
-  return call("POST", "/wallet/withdraw", body, { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body) });
+  const payload = { bankCode: "058", bankAccountNumber: "0123456789", amount, idempotencyKey: uuidv4() };
+  const body = JSON.stringify(payload);
+  let headers: Record<string, string> = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body) };
+  try {
+    // The real protocol: both PINs enrolled and this session unlocked, then ONE per-payment approval with the Transaction PIN (device-signed).
+    await enrolTwoPins(subOf(token), token);
+    headers = { ...headers, ...authHeader(await authorisePayment(base, { token, key }, "withdraw", payload)) };
+  } catch { /* a revoked or unbound session cannot even begin an approval: send the request anyway so the REAL refusal is what the test asserts */ }
+  return call("POST", "/wallet/withdraw", body, headers);
 }
 
 const readBalance = (token: string) => call("GET", "/wallet/balance", undefined, { Authorization: `Bearer ${token}` });
@@ -68,6 +77,7 @@ const deviceEvents = async (userId: string) => ((await supabase.from("events").s
 beforeAll(async () => {
   const app = express();
   app.use(express.json({ verify: (req, _res, buf) => { (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf); } }));
+  app.use("/auth/tx-auth", txAuthRouter);
   app.use("/auth", authRouter);
   app.use("/wallet", walletRouter);
   await new Promise<void>(resolve => { server = app.listen(0, () => resolve()); });
@@ -84,7 +94,7 @@ function devMode() { vi.stubEnv("OTP_MOCK_MODE", DEV.OTP_MOCK_MODE); vi.stubEnv(
 describe("Real OTP + device binding flows, end to end", () => {
   it("NEW USER: request-otp → verify-otp → onboarding → first device bound free → can move money (no cap)", async () => {
     devMode();
-    const phone = `07${String(Date.now()).slice(-7)}${String(Math.floor(Math.random() * 100)).padStart(2, "0")}`;
+    const phone = `0803${String(Date.now()).slice(-5)}${String(Math.floor(Math.random() * 100)).padStart(2, "0")}`;   // an assigned range: the old 07<random> form fails the current phone contract
 
     const sent = await call("POST", "/auth/request-otp", { phone });
     expect(sent.status).toBe(200);
@@ -262,7 +272,10 @@ describe("Real OTP + device binding flows, end to end", () => {
     const login = await otpSignIn(phone, key);
     const token = login.body.token as string;
 
-    const body = JSON.stringify({ bankCode: "058", bankAccountNumber: "0123456789", amount: 200, idempotencyKey: uuidv4() });
+    // Both PINs are enrolled and the session unlocked (the Login-PIN gate sits before the signature gate; this test is about the signature gate and the replay check).
+    await enrolTwoPins(user.userId, token);
+    const payload = { bankCode: "058", bankAccountNumber: "0123456789", amount: 200, idempotencyKey: uuidv4() };
+    const body = JSON.stringify(payload);
     const tokenOnly = await call("POST", "/wallet/withdraw", body, { Authorization: `Bearer ${token}` });
     expect(tokenOnly.status).toBe(403);
     expect(tokenOnly.body.code).toBe("DEVICE_SIGNATURE_REQUIRED");
@@ -270,7 +283,7 @@ describe("Real OTP + device binding flows, end to end", () => {
     const otherKey = await call("POST", "/wallet/withdraw", body, { Authorization: `Bearer ${token}`, ...signedHeaders(newKey(), "POST", "/wallet/withdraw", body) });
     expect(otherKey.body.code).toBe("DEVICE_SIGNATURE_INVALID");
 
-    const goodHeaders = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body) };
+    const goodHeaders = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body), ...authHeader(await authorisePayment(base, { token, key }, "withdraw", payload)) };
     expect((await call("POST", "/wallet/withdraw", body, goodHeaders)).status).toBeLessThan(300);
     const replay = await call("POST", "/wallet/withdraw", body, goodHeaders);
     expect(replay.status).toBe(403);

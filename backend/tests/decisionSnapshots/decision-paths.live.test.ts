@@ -17,11 +17,13 @@ import type { Server } from "node:http";
 vi.mock("../../src/middleware/auth", async (orig) => ({ ...(await orig() as object), authMiddleware: (req: any, _res: any, next: any) => { req.userId = req.headers["x-test-user"]; next(); } }));
 
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import groupRoutes from "../../src/routes/groups";
 import { admitPendingMember } from "../../src/lib/groupAdmission";
+import { testDb } from "../helpers/targetDb";
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const psql = (sql: string) => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "evid_test", "-v", "ON_ERROR_STOP=1", "-At", "-c", sql], { encoding: "utf8" }).replace(/\r/g, "").trim();
+const psql = (sql: string) => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("evid_test"), "-v", "ON_ERROR_STOP=1", "-At", "-c", sql], { encoding: "utf8" }).replace(/\r/g, "").trim();
 const made = { users: [] as string[], groups: [] as string[] };
 let server: Server; let base = "";
 
@@ -49,7 +51,7 @@ async function group(n: number, status: "forming" | "active", opts: { trust?: (i
     members.push(m.data.id as string);
   }
   for (const [type, ownerId] of [["group_pool", id], ["group_emergency_fund", id]] as const) {
-    const a = await supabase.from("accounts").insert({ account_number: `ZZD${randomUUID().replace(/-/g, "").slice(0, 10)}`, owner_id: ownerId, owner_type: "group", account_type: type, account_status: "active", balance: 0 });
+    const a = await insertAccountsFixture({ account_number: `ZZD${randomUUID().replace(/-/g, "").slice(0, 10)}`, owner_id: ownerId, owner_type: "group", account_type: type, account_status: "active", balance: 0 });
     if (a.error) throw new Error(`account: ${a.error.message}`);
   }
   return { id, users, members };
@@ -66,7 +68,10 @@ beforeAll(async () => {
 });
 afterAll(() => { server?.close(); delete process.env.ENABLE_DECISION_SNAPSHOTS; });
 
-describe("Decision Snapshots with the switch ON: the real application decision paths (local disposable database)", () => {
+// This file breaks and repairs a constraint in the evid_test database DIRECTLY (psql) to prove the routes fail closed, so the application under test must be talking to that same database: the
+// S1 stack (PostgREST on 127.0.0.1:54341 -> evid_test). Run on any other stack it cannot make its failure injection reach the app, so it is skipped there rather than reported as a false failure.
+const ON_S1_STACK = (process.env.SUPABASE_URL ?? "").startsWith("http://127.0.0.1:54341");
+describe.skipIf(!ON_S1_STACK)("Decision Snapshots with the switch ON: the real application decision paths (local disposable database)", () => {
   it("PAYOUT RANKING at activation: the group is activated with EXACTLY the recorded order, every member is a candidate, the inputs are preserved", async () => {
     const g = await group(5, "forming", { trust: i => (i === 1 ? 0.5 : i === 2 ? 0.25 : undefined) });
     const r = await call("POST", `/${g.id}/activate`, g.users[0]);

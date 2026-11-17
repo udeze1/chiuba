@@ -15,9 +15,10 @@ import { triggerJobNow } from "../../src/lib/scheduler";
 import { EVIDENCE_CHECK_JOB, EVIDENCE_WATCHDOG_JOB } from "../../src/lib/evidenceMonitor";
 import { BOOKKEEPING_WATCH_JOB, BOOKKEEPING_ESCALATION_JOB } from "../../src/lib/bookkeepingWatch";
 import { reportBookkeepingFailure } from "../../src/lib/bookkeeping";
+import { testDb } from "../helpers/targetDb";
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "evid_test", "-At", "-v", "ON_ERROR_STOP=1", "-c", q], { encoding: "utf8" }).replace(/\r/g, "").trim();
+const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("evid_test"), "-At", "-v", "ON_ERROR_STOP=1", "-c", q], { encoding: "utf8" }).replace(/\r/g, "").trim();
 const first = (q: string) => sql(q).split("\n")[0].trim();
 const pageEvents = (adminId: string, job: string) => Number(sql(`select count(*) from events where event_type='scheduled_job_failure_alert' and aggregate_id='${adminId}' and payload->>'jobName'='${job}'`));
 const lastRun = (job: string) => sql(`select status||'|'||coalesce(errors->>0,'') from scheduler_runs where job_name='${job}' order by started_at desc limit 1`).split("|");

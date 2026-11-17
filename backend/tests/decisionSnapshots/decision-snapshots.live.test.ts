@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { testDb, testDbIf } from "../helpers/targetDb";
 
 // LIVE (needs the local PostgreSQL cluster; ~1 GB of free memory). Stage 2 decision snapshots against the REAL Chiuba table definitions (database `evid_matrix`, a local
 // copy), with true concurrency from separate psql sessions: duplicate and conflicting simultaneous requests, concurrent Trust updates, the real column names of the
@@ -12,7 +13,7 @@ import os from "node:os";
 const LOCAL = /^http:\/\/127\.0\.0\.1/.test(process.env.SUPABASE_URL ?? "") && process.env.R053_MATRIX === "1";
 const d = describe.skipIf(!LOCAL);
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const BASE = ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "evid_matrix", "-v", "ON_ERROR_STOP=1", "-At"];
+const BASE = ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDbIf(LOCAL, "evid_matrix"), "-v", "ON_ERROR_STOP=1", "-At"];
 const tmp = path.join(os.tmpdir(), `ds-${process.pid}`); fs.mkdirSync(tmp, { recursive: true });
 let n = 0;
 type R = { out: string; err: string };
@@ -83,7 +84,8 @@ d("decision snapshots on the real schema, with real concurrency", () => {
     const u = randomUUID();
     const out = q(`begin;
       insert into auth.users(id) values ('${u}'); insert into public.users (id, phone_number) values ('${u}', '+23452' || floor(random()*1e8)::text);
-      insert into trust_engine (user_id, window_type, window_start, window_end) values ('${u}', '30_day', now() - interval '30 days', now());
+      -- computed_at is pinned (it was the row's default now()): the snapshot's decided_at comes from it, and the two promotions below carry fixed 2026-11-01 times, so with the default the first assignment sorted AFTER them as soon as the real clock passed 2026-11-01 (a time bomb, not a Trust defect).
+      insert into trust_engine (user_id, window_type, window_start, window_end, computed_at) values ('${u}', '30_day', now() - interval '30 days', now(), '2026-11-01T00:00:00Z');
       update trust_engine set trust_band = 'trusted', chiuba_trust_score = 0.45, computed_at = '2026-11-01T01:00:00Z' where user_id = '${u}';
       update trust_engine set trust_band = 'respected', chiuba_trust_score = 0.65, computed_at = '2026-11-01T02:00:00Z' where user_id = '${u}';
       select string_agg(outcome, ',' order by decided_at) || '|' || count(distinct decision_key)::text || '|' || (select count(*) from decision_snapshot_failures)::text from decision_snapshots where subject_user_id = '${u}';

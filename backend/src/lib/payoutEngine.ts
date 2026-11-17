@@ -2,7 +2,7 @@ import { rankingBandsForSet, isTrustThreeStateEnforced } from "./trustThreeState
 import { auditSystemMovement } from "./systemAudit";
 import { assessMemberObligations, consumerActive, decideFromResolved, effectiveCountersFor, isResolverObserving, memberKey, observe } from "./obligationAssessment";
 import { v4 as uuidv4 } from "uuid";
-import { runChecked, reportBookkeepingFailure } from "./bookkeeping";
+import { runChecked, reportBookkeepingFailure, type CheckedWrite } from "./bookkeeping";
 import { decideMoneyOutcome, flagLedgerStateUnknown, closeAsFailedUnlessMoved } from "./moneyOutcome";
 import { readAll } from "./pagedRead";
 import { supabase } from "./supabase";
@@ -671,20 +671,23 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     }
 
     const payoutsCompletedAfterResume = resume ? await countGroupPayouts(groupId, transactionId) : 0;
-    await Promise.all([
-      supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", transactionId),
-      supabase.from("group_members").update({
-        payout_collected: true,
-        payout_collected_at: new Date().toISOString(),
-        payout_amount: payoutAmount,
-      }).eq("id", recipientMember.id),
-      supabase.from("groups").update({
-        total_payouts_completed: resume ? payoutsCompletedAfterResume : (group.total_payouts_completed ?? 0) + 1,
-      }).eq("id", groupId),
+    // G-22 / D-MF-11: the money has moved. Every record of it is written and CHECKED (the client returns a database error instead of throwing it).
+    // Each write sets absolute values, so repeating it on the resume path leaves the same state. If any write did not land, the group is NOT advanced:
+    // the cycle stays where it is, which is what lets decidePayoutResume pick this same transaction up again (it reads the ledger and pays nobody twice).
+    const stamp = new Date().toISOString();
+    const bookkeeping = await Promise.all([
+      runChecked(() => supabase.from("transactions").update({ status: "success", updated_at: stamp }).eq("id", transactionId)),
+      runChecked(() => supabase.from("group_members").update({ payout_collected: true, payout_collected_at: stamp, payout_amount: payoutAmount }).eq("id", recipientMember.id)),
+      runChecked(() => supabase.from("groups").update({ total_payouts_completed: resume ? payoutsCompletedAfterResume : (group.total_payouts_completed ?? 0) + 1 }).eq("id", groupId)),
       cycleRow
-        ? supabase.from("group_cycles").update({ status: "completed", updated_at: new Date().toISOString() }).eq("id", cycleRow.id)
-        : Promise.resolve(),
+        ? runChecked(() => supabase.from("group_cycles").update({ status: "completed", updated_at: stamp }).eq("id", cycleRow.id))
+        : Promise.resolve<CheckedWrite>({ ok: true, attempts: 0 }),
     ]);
+    const failedWrite = bookkeeping.find(w => !w.ok);
+    if (failedWrite) {
+      reportBookkeepingFailure({ operation: "payout.completed_but_not_recorded", moneyMoved: true, next: "retry_next_run", entityType: "transactions", entityId: transactionId, transactionId, detail: failedWrite.error ?? "write failed" });
+      return { ok: false, httpStatus: 202, error: "The payout reached the ledger; its records are being completed automatically. Nothing will be paid twice." };
+    }
 
     const totalCyclesPlanned = group.total_cycles_planned ?? group.current_member_count ?? currentCycle;
     const nextCycle = currentCycle + 1;

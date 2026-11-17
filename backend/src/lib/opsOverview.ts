@@ -4,6 +4,7 @@ import { getCurrentState } from "./maintenanceMode";
 import { paymentProvider } from "./payments";
 import { INVARIANT_WINDOW_HOURS, RECONCILIATION_STALE_HOURS } from "./healthScoring";
 import { summariseCalls, judgeProvider, type CallRow } from "./providerHealth";
+import { buildMoneyControlChecks } from "./opsMoneyChecks";
 
 // Command Center checks. Each check answers one question an operator asks at
 // 2 AM, with an honest status:
@@ -88,7 +89,7 @@ async function count(table: string, build: (q: any) => any, col = "id"): Promise
 async function sumPending(build: (q: any) => any): Promise<{ n: number; sum: number; partial: boolean } | null> {
   let sum = 0, n = 0;
   for (let from = 0; from < 5000; from += 1000) {
-    const { data, error } = await build(supabase.from("transactions").select("total_amount")).range(from, from + 999);
+    const { data, error } = await build(supabase.from("transactions").select("total_amount")).order("id", { ascending: true }).range(from, from + 999);   // stable order: offset paging without one can skip or repeat rows
     if (error) return null;
     n += (data ?? []).length;
     sum += (data ?? []).reduce((s: number, r: any) => s + Number(r.total_amount ?? 0), 0);
@@ -324,7 +325,7 @@ export async function buildOpsOverview(now = new Date()): Promise<OpsOverview> {
     checkManualReview(now), checkTreasury(now), checkJobs(now), checkSystemEvents(now),
     checkAnalyticsFreshness(now), checkBackendCrashes(now), checkMaintenance(now), checkCompliance(now),
   ]);
-  const checks = [...settled.flat(), await checkProvider(now)];
+  const checks = [...settled.flat(), ...(await buildMoneyControlChecks(now)), await checkProvider(now)];
   const attention = checks.filter((c) => c.status !== "ok").sort((a, b) => RANK[b.status] - RANK[a.status]);
   return { generatedAt: now.toISOString(), overall: worstStatus(checks.map((c) => c.status)), checks, attention };
 }

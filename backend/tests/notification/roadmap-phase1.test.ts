@@ -11,7 +11,18 @@ import { runMonthlyMoneySummary } from "../../src/lib/moneySummary";
 import { runUsagePrediction } from "../../src/lib/usagePrediction";
 import { sendPlatformBroadcast } from "../../src/lib/broadcasts";
 import { runKycIncompleteReminders } from "../../src/lib/kycReminder";
-import { processPendingEvents } from "../../src/lib/eventProcessor";
+import { processPendingEvents as processPendingEventsOnce } from "../../src/lib/eventProcessor";
+
+// The real processor takes the OLDEST 100 pending events per call (strict FIFO), so on a shared database that already holds older pending events a single call never reaches the
+// event this test just created (3 of 31 tests failed in a full-file run on 2026-11-12; each passed alone and the file passed on rerun once the backlog was consumed). The tests'
+// subject is what the real jobs and mapping produce, not the queue depth, so keep calling the real processor until it reports nothing left to do. No event is deleted or skipped.
+async function processPendingEvents(): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    const r = await processPendingEventsOnce(200);
+    if (r.processed + r.failed + r.skipped === 0) return;
+  }
+  throw new Error("pending-event backlog did not drain within 100 batches");
+}
 import { createTestUser } from "../helpers/testUser";
 import { getUserAccount } from "../../src/lib/groupAccounts";
 import { creditAccount, debitAccount } from "../../src/lib/ledger";

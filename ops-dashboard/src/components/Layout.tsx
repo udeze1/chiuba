@@ -21,6 +21,8 @@ const NAV_SECTIONS: { label: string; items: { to: string; label: string; icon: s
     label: "Money",
     items: [
       { to: "/money/transactions", label: "Transactions", icon: "💸" },
+      { to: "/money/controls", label: "Money controls", icon: "🧭" },
+      { to: "/money/payments-awaiting", label: "Payments awaiting provider", icon: "🕒" },
       { to: "/money/suspense", label: "Suspense", icon: "⏳" },
       { to: "/money/approvals", label: "Approvals", icon: "✅" },
       { to: "/money/settlement", label: "Platform accounts", icon: "🏦" },

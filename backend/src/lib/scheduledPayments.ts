@@ -127,6 +127,33 @@ export async function cancelScheduledPayment(userId: string, id: string): Promis
   return { success: true };
 }
 
+const SCHEDULE_REPLAY_LEASE_MS = 15 * 60 * 1000;
+
+/**
+ * F-C1. A schedule whose purchase was already attempted. What the schedule says must follow what the LEDGER proves:
+ *   success                              -> executed
+ *   failed / reversed (any other final)   -> failed
+ *   pending or processing:
+ *     a debit exists  -> the customer was charged and the provider outcome is not recorded: the schedule is "executed" (it can never run again), NOT failed. The purchase itself is settled by the
+ *                       outward-payment resolver (lib/interruptedUtilityRecovery.ts then the provider's own answer); if the provider is confirmed to have failed, the resolver refunds and marks this schedule failed.
+ *     no debit, younger than the lease -> another run may still be in flight: leave everything as it is.
+ *     no debit, older than the lease   -> nothing moved and nothing can still move: close the transaction as failed (atomic, refuses if a ledger entry has appeared) and mark the schedule failed.
+ */
+async function settleScheduleFromExistingTransaction(scheduleId: string, tx: { transactionId: string; status: string }): Promise<void> {
+  const mark = (status: "executed" | "failed", reason?: string) => supabase.from("scheduled_payments").update({
+    status, transaction_id: tx.transactionId, executed_at: new Date().toISOString(), ...(reason ? { failure_reason: reason } : {}),
+  }).eq("id", scheduleId).eq("status", "pending");
+  if (tx.status === "success") { await mark("executed"); return; }
+  if (tx.status !== "pending" && tx.status !== "processing") { await mark("failed"); return; }
+  const { data: debit, error } = await supabase.from("ledger_entries").select("id").eq("transaction_id", tx.transactionId).eq("entry_type", "debit").limit(1).maybeSingle();
+  if (error) { console.error("[scheduledPayments] could not read the ledger for", tx.transactionId, error.message); return; }   // unknown: change nothing
+  if (debit) { await mark("executed"); return; }
+  const { data: row } = await supabase.from("transactions").select("created_at").eq("id", tx.transactionId).maybeSingle();
+  if (!row || Date.now() - new Date(row.created_at as string).getTime() < SCHEDULE_REPLAY_LEASE_MS) return;
+  const { data: closed } = await supabase.rpc("reconcile_fail_transaction_if_no_ledger", { p_transaction_id: tx.transactionId });
+  if (closed === "failed" || closed === "not_pending") await mark("failed", "The purchase was interrupted before your wallet was charged. Nothing was taken.");
+}
+
 // One row's real execution — same shape as POST /utilities/airtime's own
 // try/catch, minus the HTTP response, and minus the manual-review hold path
 // (a scheduled job can't interactively hand a user a 202-pending response —
@@ -151,13 +178,8 @@ async function executeOne(payment: {
 
   const replay = await findIdempotentReplay(idempotencyKey);
   if (replay) {
-    // Already executed by a prior run of this same job (crash/retry) —
-    // reconcile this row to match, don't attempt a second purchase.
-    await supabase.from("scheduled_payments").update({
-      status: replay.status === "success" ? "executed" : "failed",
-      transaction_id: replay.transactionId,
-      executed_at: new Date().toISOString(),
-    }).eq("id", payment.id);
+    // Already attempted by a prior run of this same job (crash/retry): reconcile this row to what the LEDGER shows, never attempt a second purchase.
+    await settleScheduleFromExistingTransaction(payment.id, { transactionId: replay.transactionId, status: replay.status });
     return;
   }
 
@@ -194,13 +216,8 @@ async function executeOne(payment: {
     return failScheduled((err as Error).message);
   }
   if (txInsert.isReplay) {
-    // Same status-aware reconciliation as the early replay branch above —
-    // this row existing doesn't mean the purchase succeeded.
-    await supabase.from("scheduled_payments").update({
-      status: txInsert.transaction.status === "success" ? "executed" : "failed",
-      transaction_id: txInsert.transaction.transactionId,
-      executed_at: new Date().toISOString(),
-    }).eq("id", payment.id);
+    // Same ledger-aware reconciliation as the early replay branch above: this row existing doesn't mean the purchase succeeded, and "pending" doesn't mean nothing was debited.
+    await settleScheduleFromExistingTransaction(payment.id, { transactionId: txInsert.transaction.transactionId, status: txInsert.transaction.status });
     return;
   }
 

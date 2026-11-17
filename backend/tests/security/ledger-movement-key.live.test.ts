@@ -1,16 +1,18 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { setBalanceViaLedgerSql } from "../helpers/financialFixtures";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { testDb, testDbIf } from "../helpers/targetDb";
 
 // Real-PostgreSQL tests for the movement_key unique index and the report-only repeated-movement check
 // (supabase/migrations/20261031140000_ledger_movement_key.sql) on the local copy of Chiuba-dev's function layer. Run with ~/chiuba-tools/s1verify/run_matrix.sh.
 const LOCAL = /^http:\/\/127\.0\.0\.1/.test(process.env.SUPABASE_URL ?? "") && process.env.R053_MATRIX === "1";
 const d = describe.skipIf(!LOCAL);
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const BASE = ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "evid_matrix", "-v", "ON_ERROR_STOP=1", "-At"];
+const BASE = ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDbIf(LOCAL, "evid_matrix"), "-v", "ON_ERROR_STOP=1", "-At"];
 const tmp = path.join(os.tmpdir(), `mk-${process.pid}`); fs.mkdirSync(tmp, { recursive: true });
 let n = 0;
 function run(sql: string): { out: string; err: string } {
@@ -25,7 +27,8 @@ const svc = (sql: string) => run(`begin; set local role service_role; ${sql} com
 
 function world() {
   const w = { u1: randomUUID(), u2: randomUUID(), w1: randomUUID(), w2: randomUUID(), pool: randomUUID(), ef: randomUUID(), g: randomUUID(), op: randomUUID() };
-  const acct = (id: string, owner: string | null, ot: string, at: string, bal: number) => `insert into accounts (id, account_number, owner_id, owner_type, account_type, account_status, balance) values ('${id}', 'ZZK' || substr(md5('${id}'),1,10), ${owner ? `'${owner}'` : "null"}, '${ot}', '${at}', 'active', ${bal});`;
+  // accounts are created EMPTY and funded through the real ledger function (helpers/financialFixtures.ts; migration 20261116120000 forbids writing a balance directly)
+  const acct = (id: string, owner: string | null, ot: string, at: string, bal: number) => `insert into accounts (id, account_number, owner_id, owner_type, account_type, account_status, balance) values ('${id}', 'ZZK' || substr(md5('${id}'),1,10), ${owner ? `'${owner}'` : "null"}, '${ot}', '${at}', 'active', 0);${bal > 0 ? " " + setBalanceViaLedgerSql(id, bal) : ""}`;
   q(`insert into auth.users(id) values ('${w.u1}'), ('${w.u2}');
      insert into public.users (id, phone_number) values ('${w.u1}', '+23460' || floor(random()*1e8)::text), ('${w.u2}', '+23461' || floor(random()*1e8)::text);
      insert into groups (id, name, created_by, contribution_amount, contribution_frequency, start_date, status, current_cycle, current_member_count, max_members, total_cycles_planned) values ('${w.g}', 'ZZ_KEY_' || substr(md5('${w.g}'),1,6), '${w.u1}', 1000, 'weekly', '2026-12-01', 'active', 1, 2, 5, 5);

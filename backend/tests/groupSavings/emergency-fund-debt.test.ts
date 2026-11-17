@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount } from "../../src/lib/groupAccounts";
 import { creditAccount, transferBetweenAccounts, processGroupPayoutWithDebtRepayment, processVoluntaryDebtRepayment } from "../../src/lib/ledger";
@@ -50,7 +51,7 @@ async function setupGroup(memberCount: number): Promise<{ groupId: string; group
   // Date.now() would collapse to the same value across many groups created
   // within the same ~10s window (found live: this silently failed the
   // accounts insert on a unique-constraint conflict for several scenarios).
-  const { error: accountsError } = await supabase.from("accounts").insert([
+  const { error: accountsError } = await insertAccountsFixture([
     { owner_id: group.id, owner_type: "group", account_type: "group_pool", account_number: `8${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`, balance: 0, account_status: "active" },
     { owner_id: group.id, owner_type: "group", account_type: "group_emergency_fund", account_number: `9${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`, balance: 0, account_status: "active" },
   ]);
@@ -433,10 +434,12 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
     const topUpTxId = uuidv4();
     await insertIdempotentTransaction({
       id: topUpTxId, reference: `EFD-${Date.now()}-SIM`, transaction_type: "emergency_fund_disbursement",
-      status: "success", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: leader.userId,
+      // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
+      status: "pending", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: leader.userId,
       metadata: { group_id: groupId, group_name: groupName, cycle: 1, reason: "payout_shortfall_cover" },
     });
     await transferBetweenAccounts({ senderAccountId: efAccount!.id, recipientAccountId: poolAccount!.id, transactionId: topUpTxId, amount: CONTRIBUTION_AMOUNT, description: "ZZ simulated crash-before-debt top-up" });
+    await supabase.from("transactions").update({ status: "success" }).eq("id", topUpTxId).eq("status", "pending");
 
     // No debt exists yet — the "crash" happened before reconciliation ran.
     const { data: noDebtYet } = await supabase.from("group_emergency_fund_debts").select("id").eq("group_id", groupId).eq("cycle_number", 1);

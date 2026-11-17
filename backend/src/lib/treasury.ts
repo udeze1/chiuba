@@ -70,10 +70,10 @@ export type LiquidityEventType =
 // deposit_received/withdrawal_processed/utility_payment_processed/reversal_credit
 // move the "float" account; reserve_funded/reserve_released move "reserve";
 // settlement_received/settlement_sent move "settlement" (see accountType below).
-const CREDIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
+export const CREDIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
   "deposit_received", "reversal_credit", "reserve_funded", "settlement_received",
 ]);
-const DEBIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
+export const DEBIT_EVENTS: ReadonlySet<LiquidityEventType> = new Set([
   "withdrawal_processed", "utility_payment_processed", "reserve_released", "settlement_sent",
 ]);
 // Recorded for audit/observability only — no external cash actually moved, so
@@ -434,6 +434,9 @@ async function getCustomerFloatAccountBalances(): Promise<number[]> {
       .select("balance")
       .eq("account_status", "active")
       .in("account_type", CUSTOMER_FLOAT_ACCOUNT_TYPES)
+      // A STABLE order is required for offset paging: without it PostgreSQL may skip or repeat rows across page boundaries, which silently mis-states total float
+      // (found 2026-11-11 through ledger-remediation-e2e, whose float delta changed on every run).
+      .order("id", { ascending: true })
       .range(offset, offset + PAGE_SIZE - 1);
     if (error) {
       console.error("[TREASURY] computePosition: failed to fetch a page of custodied accounts:", error.message);

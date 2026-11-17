@@ -42,9 +42,10 @@ import { hashPin, verifyPin, loadPeppers } from "../../src/lib/pinVerifier";
 import { consumeAuthorisationDetailed, paymentHash, canonicalPayment, revokeBiometricKeys, getActiveBiometricKey } from "../../src/lib/transactionAuth";
 import { createScheduledPayment, runScheduledPayments, SCHEDULE_AUTHORISED_ACTION } from "../../src/lib/scheduledPayments";
 import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+import { testDb } from "../helpers/targetDb";
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "twopin_rehearsal", "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
+const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
 const FAULT = (body: unknown) => fetch(`${process.env.SUPABASE_URL}/__fault`, { method: "POST", body: JSON.stringify(body) });
 
 const PURPOSES = ["transfer", "withdraw", "airtime", "data", "bill", "airtime_schedule"] as const;

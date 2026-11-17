@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { execFileSync } from "node:child_process";
+import { testDbIf } from "../helpers/targetDb";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
@@ -14,7 +15,7 @@ const LOCAL = /^http:\/\/127\.0\.0\.1/.test(process.env.SUPABASE_URL ?? "") && p
 const d = describe.skipIf(!LOCAL);
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const DB = "evid_matrix";
+const DB = testDbIf(LOCAL, "evid_matrix");
 const BASE = ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", DB, "-v", "ON_ERROR_STOP=1"];
 const tmp = path.join(os.tmpdir(), `matrix-${process.pid}`);
 fs.mkdirSync(tmp, { recursive: true });
@@ -69,11 +70,22 @@ insert into groups (name, created_by, contribution_amount, contribution_frequenc
   values ('ZZ_MATRIX_' || substr(md5(random()::text), 1, 6), :'u1_id', 1000, 'weekly', '2026-12-01', 'active', 1, 2, 5, 5) returning id \\gset g_
 insert into group_members (group_id, user_id, role, status) values (:'g_id', :'u1_id', 'leader', 'active') returning id \\gset m1_
 insert into group_members (group_id, user_id, role, status) values (:'g_id', :'u2_id', 'member', 'active') returning id \\gset m2_
-insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'u1_id', 'user', 'user_main', 'active', 5000) returning id \\gset w1_
-insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'u2_id', 'user', 'user_main', 'active', 100) returning id \\gset w2_
-insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'g_id', 'group', 'group_pool', 'active', 5000) returning id \\gset pool_
-insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'g_id', 'group', 'group_emergency_fund', 'active', 1000) returning id \\gset ef_
-insert into accounts (account_number, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), 'system', 'chiuba_operating', 'active', 100) returning id \\gset op_
+-- accounts are created EMPTY, then funded through the real ledger function (migration 20261116120000 forbids creating a funded account or writing a balance directly)
+insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'u1_id', 'user', 'user_main', 'active', 0) returning id \\gset w1_
+insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'u2_id', 'user', 'user_main', 'active', 0) returning id \\gset w2_
+insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'g_id', 'group', 'group_pool', 'active', 0) returning id \\gset pool_
+insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), :'g_id', 'group', 'group_emergency_fund', 'active', 0) returning id \\gset ef_
+insert into accounts (account_number, owner_type, account_type, account_status, balance) values ('ZZM' || substr(md5(random()::text),1,10), 'system', 'chiuba_operating', 'active', 0) returning id \\gset op_
+insert into transactions (transaction_type, status, total_amount) values ('deposit', 'pending', 5000) returning id \\gset fx1_
+select public.process_ledger_credit(:'w1_id', :'fx1_id', 5000, 'matrix fixture funding');
+insert into transactions (transaction_type, status, total_amount) values ('deposit', 'pending', 100) returning id \\gset fx2_
+select public.process_ledger_credit(:'w2_id', :'fx2_id', 100, 'matrix fixture funding');
+insert into transactions (transaction_type, status, total_amount) values ('deposit', 'pending', 5000) returning id \\gset fx3_
+select public.process_ledger_credit(:'pool_id', :'fx3_id', 5000, 'matrix fixture funding');
+insert into transactions (transaction_type, status, total_amount) values ('deposit', 'pending', 1000) returning id \\gset fx4_
+select public.process_ledger_credit(:'ef_id', :'fx4_id', 1000, 'matrix fixture funding');
+insert into transactions (transaction_type, status, total_amount) values ('deposit', 'pending', 100) returning id \\gset fx5_
+select public.process_ledger_credit(:'op_id', :'fx5_id', 100, 'matrix fixture funding');
 insert into transactions (transaction_type, status, total_amount, initiated_by) values ('contribution', 'pending', 1000, :'u1_id') returning id \\gset t1_
 insert into transactions (transaction_type, status, total_amount, initiated_by) values ('fee', 'success', 50, :'u1_id') returning id \\gset t2_
 insert into transactions (transaction_type, status, total_amount, initiated_by) values ('transfer', 'pending', 200, :'u1_id') returning id \\gset t3_

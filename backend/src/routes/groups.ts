@@ -75,6 +75,7 @@ import {
 } from "../lib/groupAccounts";
 import { getGroupEmergencyFundOwnership } from "../lib/groupOwnership";
 import { decisionSnapshotsEnabled, decidePayoutOrderRecorded, enforceRulesRecorded, decideSuccessor, DecisionSnapshotError } from "../lib/decisionSnapshots";
+import { safeClientMessage } from "../lib/customerErrors";
 
 // Stage 2: a request key for decision snapshots (the client's Idempotency-Key when present, else one per request) and the fail-closed answer.
 const reqKey = (req: { headers: Record<string, unknown> }): string => (req.headers["idempotency-key"] as string | undefined) ?? uuidv4();
@@ -168,7 +169,7 @@ router.post("/create", async (req, res) => {
       message: "Group created successfully",
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Group creation failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Group creation failed") });
   }
 });
 
@@ -300,7 +301,7 @@ router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
       message: "Joined group successfully",
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to join group" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to join group") });
   }
 });
 
@@ -929,7 +930,7 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
       message: "Contribution successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Contribution failed";
+    const message = safeClientMessage(err, "Contribution failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -998,7 +999,7 @@ router.post("/:groupId/request-early-payout", async (req, res) => {
         : "Early payout is decided automatically by the system, not by request. " + earlyPayoutRule.reason,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check early payout eligibility" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to check early payout eligibility") });
   }
 });
 
@@ -1129,7 +1130,7 @@ router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, 
       message: "Paid early access recorded for this cycle (no real payment was charged — infrastructure only).",
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record paid early access" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to record paid early access") });
   }
 });
 
@@ -1317,7 +1318,7 @@ router.post("/:groupId/activate", async (req, res) => {
 
     res.json({ success: true, groupId, status: "active", message: `${group.name} is now active — contributions open` });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Activation failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Activation failed") });
   }
 });
 
@@ -1486,7 +1487,7 @@ router.post("/:groupId/leave", async (req, res) => {
 
     res.json({ success: true, groupId, message: "You have left the group" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to leave group" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to leave group") });
   }
 });
 
@@ -1551,7 +1552,7 @@ router.post("/:groupId/dissolve", async (req, res) => {
 
     res.json({ success: true, groupId, status: "dissolved", message: `${group.name} has been dissolved` });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to dissolve group" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to dissolve group") });
   }
 });
 
@@ -1670,7 +1671,7 @@ router.patch("/:groupId", async (req, res) => {
 
     res.json({ success: true, groupId, updated: Object.keys(updates), message: "Group settings updated" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update group" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update group") });
   }
 });
 
@@ -1709,7 +1710,7 @@ router.post("/:groupId/invite-link/regenerate", async (req, res) => {
 
     res.json({ success: true, inviteCode });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to regenerate invite link" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to regenerate invite link") });
   }
 });
 
@@ -1835,7 +1836,7 @@ router.get("/invite/:code/preview", async (req, res) => {
       status: group.status,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invitation" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch invitation") });
   }
 });
 
@@ -1910,7 +1911,7 @@ router.get("/invites/mine", blockIfInvitationsDisabled, async (req, res) => {
 
     res.json({ success: true, invites: invitesOut });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch invitations" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch invitations") });
   }
 });
 
@@ -1994,7 +1995,7 @@ router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, async (req,
 
     res.json({ success: true, groupId: group.id, groupName: group.name, message: "Joined group successfully" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to accept invitation" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to accept invitation") });
   }
 });
 
@@ -2022,7 +2023,7 @@ router.post("/invites/:memberId/decline", blockIfInvitationsDisabled, async (req
 
     res.json({ success: true, message: "Invitation declined" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to decline invitation" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to decline invitation") });
   }
 });
 
@@ -2113,7 +2114,7 @@ router.post("/join-request", blockIfPublicJoiningDisabled, async (req, res) => {
 
     res.status(201).json({ success: true, groupId: group.id, groupName: group.name, memberId, message: "Join request sent to the group leader" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to submit join request" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to submit join request") });
   }
 });
 
@@ -2161,7 +2162,7 @@ router.get("/:groupId/join-requests", async (req, res) => {
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch join requests" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch join requests") });
   }
 });
 
@@ -2258,7 +2259,7 @@ router.post("/join-requests/:memberId/approve", blockIfPublicJoiningDisabled, as
 
     res.json({ success: true, groupId: group.id, groupName: group.name, message: "Join request approved" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to approve join request" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to approve join request") });
   }
 });
 
@@ -2305,7 +2306,7 @@ router.post("/join-requests/:memberId/reject", async (req, res) => {
 
     res.json({ success: true, message: "Join request rejected" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to reject join request" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to reject join request") });
   }
 });
 
@@ -2418,7 +2419,7 @@ router.post("/:groupId/transfer-leadership", async (req, res) => {
 
     res.json({ success: true, groupId, newLeaderUserId, message: "Leadership transferred" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to transfer leadership" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to transfer leadership") });
   }
 });
 
@@ -2438,7 +2439,7 @@ router.get("/contribution-fee", async (req, res) => {
     const { feeAmount } = await calculateFee("contribution", amount);
     res.json({ success: true, amount, feeAmount, totalCharge: amount + feeAmount });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute fee" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute fee") });
   }
 });
 
@@ -2498,7 +2499,7 @@ router.get("/mine", async (req, res) => {
       }),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch your groups" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch your groups") });
   }
 });
 
@@ -2560,7 +2561,7 @@ router.get("/discover", async (req, res) => {
       pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch groups" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch groups") });
   }
 });
 
@@ -2638,7 +2639,7 @@ router.get("/:groupId/public-preview", async (req, res) => {
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group preview" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch group preview") });
   }
 });
 
@@ -2705,7 +2706,7 @@ router.get("/:groupId/schedule", async (req, res) => {
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch schedule" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch schedule") });
   }
 });
 
@@ -2783,7 +2784,7 @@ router.get("/:groupId/follow-ups", async (req, res) => {
       }),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch follow-ups" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch follow-ups") });
   }
 });
 
@@ -2843,7 +2844,7 @@ router.get("/:groupId/members/:memberId/history", async (req, res) => {
       })),
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch member history" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch member history") });
   }
 });
 
@@ -2865,7 +2866,7 @@ router.get("/:groupId/my-reputation", async (req, res) => {
     }
     res.json({ success: true, ...result });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute group reputation" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute group reputation") });
   }
 });
 
@@ -2912,7 +2913,7 @@ router.get("/:groupId/members/:memberId/reputation", async (req, res) => {
     }
     res.json({ success: true, ...result });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute group reputation" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute group reputation") });
   }
 });
 
@@ -3022,7 +3023,7 @@ router.get("/:groupId/emergency-fund", async (req, res) => {
       myOwnership: ownership.members.find(m => m.userId === req.userId) ?? null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch emergency fund" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch emergency fund") });
   }
 });
 
@@ -3149,7 +3150,7 @@ router.get("/:groupId", async (req, res) => {
       yourRole: callerMember.role,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch group" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch group") });
   }
 });
 
@@ -3168,7 +3169,7 @@ router.get("/migration-confirmation/:checkpointId", async (req, res) => {
     }
     res.json({ success: true, claim });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch migration claim" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch migration claim") });
   }
 });
 

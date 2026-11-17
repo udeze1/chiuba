@@ -15,6 +15,7 @@ process.env.TZ = "Africa/Lagos";
 import "dotenv/config";
 import "./lib/bootEnvironment"; // ── declares production when EITHER NODE_ENV or APP_ENV says so, before anything reads NODE_ENV
 import { validateEnv } from "./lib/env";
+import { assertTestOriginClosedInProduction } from "./lib/testOriginPolicy";
 validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
 
 import { enforceEnvironmentIsolation, developerToolsAllowed } from "./lib/environmentIsolation";
@@ -46,6 +47,9 @@ import phoneChangeRoutes from "./routes/phoneChange";
 import adminRecoveryRoutes from "./routes/adminRecovery";
 import adminTraceRoutes from "./routes/adminTrace";
 import adminRetentionRoutes from "./routes/adminRetention";
+import adminMoneyIntegrityRoutes from "./routes/adminMoneyIntegrity";
+import adminOperatingFundsRoutes from "./routes/adminOperatingFunds";
+import adminProviderReconciliationRoutes from "./routes/adminProviderReconciliation";
 import adminAuditOpsRoutes from "./routes/adminAuditOps";
 import adminStaffRoutes from "./routes/adminStaff";
 import staffActivationRoutes from "./routes/staffActivation";
@@ -1462,6 +1466,9 @@ app.use("/admin/ops", adminOpsRoutes);
 app.use("/admin/staff", adminStaffRoutes);            // staff administration: invitations, roles, revocation (manage_admins; atomic and audited)
 app.use("/staff-activation", authLimiter, staffActivationRoutes);   // an invitee redeems a one-time invitation while signed in as themselves (NOT public registration)
 app.use("/admin/audit-ops", adminAuditOpsRoutes);   // audit health + payment attempts without outcomes (narrow permissions; every change audited)
+app.use("/admin/provider-reconciliation", adminProviderReconciliationRoutes);   // provider statement ingestion + matching queue (manage_finance_inputs to write; every write audited, mock evidence only until the provider is live)
+app.use("/admin/money-integrity", adminMoneyIntegrityRoutes);   // read-only money-integrity report and one-call transaction lifecycle (view_money_integrity or view_financial_trace)
+app.use("/admin/operating-funds", adminOperatingFundsRoutes);   // operating-account policy view, ledger-derived statement, dual-approval funding (explicit permissions only; the database enforces every rule)
 app.use("/admin/retention", adminRetentionRoutes);    // retention policies, legal holds, two-person erasure (narrow permissions; every step audited; ledger/evidence never erased)
 app.use("/admin/trace", adminTraceRoutes);           // read-only financial evidence for investigators (narrow permission view_financial_trace; every read is audited)
 app.use("/admin/review", adminRecoveryRoutes);        // account-recovery and BVN/NIN conflict review (narrow permissions; see routes/adminRecovery.ts)
@@ -1491,6 +1498,9 @@ const server = app.listen(PORT, () => {
     paymentMode:     paymentProvider.isMockMode() ? "mock" : "live",
     pid:     process.pid,
   });
+
+  // Production must refuse test-origin accounts and instructions: the database policy is default-deny; a production process that finds it OPEN stops (docs/evidence/money_movement_closure/test_origin_marker_design_2026-11-12.md).
+  assertTestOriginClosedInProduction().catch(err => { logger.error((err as Error).message); process.exit(1); });
 
   ensureTreasuryAccounts().catch(err =>
     logger.error("Treasury bootstrap failed", { message: (err as Error).message })

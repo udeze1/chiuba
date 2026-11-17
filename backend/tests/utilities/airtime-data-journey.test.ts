@@ -18,6 +18,9 @@ import { buildCsv, buildPdf } from "../../src/lib/statementGenerator";
 import { describePurchaseOutcome } from "../../../src/lib/purchaseOutcome";
 import walletRouter from "../../src/routes/wallet";
 import utilitiesRouter from "../../src/routes/utilities";
+import txAuthRouter from "../../src/routes/transactionAuth";
+import { enrolTwoPins, authorisePayment, authHeader } from "../helpers/twoPin";
+import { verifyAndResolve } from "../../src/lib/outwardPayments";
 
 // The customer journey, against real Supabase and the real routers over HTTP:
 // purchase → transaction record → history → statement → (failure paths) →
@@ -45,6 +48,7 @@ async function boundCustomer(label: string): Promise<Customer> {
   const v = verifyDeviceProof(proof, `test:${user.userId}`);
   if (!v.ok) throw new Error(v.reason);
   await activateDevice({ userId: user.userId, proof, fingerprint: v.fingerprint, allowReplacement: false, accessToken: data.session.access_token });
+  await enrolTwoPins(user.userId, data.session.access_token);   // Login PIN + Transaction PIN, kept separate; the session is unlocked as at sign-in
   return { user, token: data.session.access_token, key, accountId };
 }
 
@@ -62,6 +66,7 @@ describe("Airtime & Data — purchase to statement", () => {
     app.use(express.json({ verify: (req, _res, buf) => { (req as unknown as { rawBody?: Buffer }).rawBody = Buffer.from(buf); } }));
     app.use("/wallet", walletRouter);
     app.use("/utilities", utilitiesRouter);
+    app.use("/auth/tx-auth", txAuthRouter);
     await new Promise<void>((resolve) => { server = app.listen(0, () => resolve()); });
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     ada = await boundCustomer("ada");
@@ -72,9 +77,12 @@ describe("Airtime & Data — purchase to statement", () => {
 
   async function post(c: Customer, path: string, body: Record<string, unknown>) {
     const text = JSON.stringify(body);
+    // Every purchase is authorised the way the app does it: a per-payment approval with the Transaction PIN (device-signed), carried in X-Transaction-Authorisation.
+    const purpose = path === "/utilities/airtime" ? "airtime" : path === "/utilities/data" ? "data" : null;
+    const approval = purpose ? authHeader(await authorisePayment(base, c, purpose, body)) : {};
     const res = await fetch(`${base}${path}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${c.token}`, ...signedHeaders(c.key, "POST", path, text) },
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${c.token}`, ...signedHeaders(c.key, "POST", path, text), ...approval },
       body: text,
     });
     return { status: res.status, body: await res.json().catch(() => ({})) as Record<string, any> };
@@ -173,6 +181,30 @@ describe("Airtime & Data — purchase to statement", () => {
     expect(await balanceOf(ada.accountId)).toBe(after);
   }, 60_000);
 
+  it("a provider TIMEOUT is UNCERTAIN: the debit stands, nothing is refunded or resent, the customer is told it is processing; a later provider confirmation completes it exactly once", async () => {
+    const send = vi.spyOn(paymentProvider, "buyAirtime").mockRejectedValue(new Error("ETIMEDOUT waiting for the provider"));
+    const before = await balanceOf(ada.accountId);
+    const res = await post(ada, "/utilities/airtime", { phone: "08031234567", amount: 150, network: "MTN", idempotencyKey: uuidv4() });
+    expect(res.status, JSON.stringify(res.body)).toBe(202);
+    expect(res.body.status).toBe("processing");
+    expect(describePurchaseOutcome(res.body).kind).not.toBe("failed");                  // never presented as a failure
+    expect(await balanceOf(ada.accountId)).toBe(before - 150);                          // the debit stands
+    expect(send).toHaveBeenCalledTimes(1);                                              // never resent
+    const tx = await txByReference(res.body.reference);
+    expect(tx.status).toBe("pending"); expect((tx.metadata as any).providerOutcome).toBe("unknown");
+    const refunds = await supabase.from("transactions").select("id", { count: "exact", head: true }).eq("transaction_type", "reversal").contains("metadata", { originalTransactionId: tx.id });
+    expect(refunds.count).toBe(0);                                                      // not refunded on a guess
+
+    // The provider later confirms (a real status query in production): it completes once, and a second confirmation changes nothing.
+    vi.spyOn(paymentProvider, "checkStatus").mockResolvedValue({ success: true, reference: "p", providerReference: "PR-LATE", status: "success", message: "paid" } as any);
+    const row = (await supabase.from("transactions").select("id, status, transaction_type, total_amount, initiated_by, reference, metadata, updated_at").eq("id", tx.id).single()).data as any;
+    expect((await verifyAndResolve(row, "poller")).result).toBe("completed");
+    expect(["already_resolved", "not_applicable", "busy"]).toContain((await verifyAndResolve({ ...row, status: "pending" }, "poller")).result);
+    expect(await balanceOf(ada.accountId)).toBe(before - 150);                          // not debited again
+    expect(send).toHaveBeenCalledTimes(1);
+    expect((await txByReference(res.body.reference)).status).toBe("success");
+  }, 90_000);
+
   it("a pending or failed attempt in history says what it was (not just 'Transaction') and shows its recipient", async () => {
     const mk = async (status: string, type: "airtime" | "data", metadata: Record<string, unknown>, amount: number) => {
       const reference = `ZZ-${type}-${status}-${Date.now()}`;
@@ -207,13 +239,13 @@ describe("Airtime & Data — purchase to statement", () => {
     const entries = Array.from({ length: 120 }, (_, i) => mkEntry(i, statuses[i % 4]));
 
     const csv = buildCsv(entries).toString("utf-8").split("\n");
-    expect(csv[0]).toBe("Date,Description,Category,Status,Reference,Debit,Credit,Fee,Balance After");
+    expect(csv[0]).toBe("Date,Description,Category,Status,Reference,Debit,Credit,Fee Charged,Balance After");   // the column is "Fee Charged": the fee is also its own line, so it must not be read as an extra amount
     expect(csv).toHaveLength(121);
     expect(csv[2]).toContain("pending");
     expect(csv[2]).toContain("AIR-REF-1");
     expect(csv[3]).toContain("failed");
 
-    const pdf = await buildPdf({ accountNumber: "0123456789", fullName: "Ada Obi", address: null, balance: null, periodLabel: "Oct 2026", entries, summary: { totalIn: 0, totalOut: 1, count: 120 } });
+    const pdf = await buildPdf({ accountNumber: "0123456789", fullName: "Ada Obi", address: null, openingBalance: 9_000, closingBalance: 8_000, currentBalance: null, periodLabel: "Oct 2026", entries, summary: { totalIn: 0, totalOut: 1, count: 120 } });
     const head = pdf.subarray(0, 5).toString("latin1");
     expect(head).toBe("%PDF-");
     expect(pdf.subarray(-16).toString("latin1")).toContain("%%EOF");
@@ -225,7 +257,7 @@ describe("Airtime & Data — purchase to statement", () => {
     const st = await get(bola, `/wallet/statement?month=1&year=2000`);
     expect(st.status).toBe(200);
     expect(st.body.entries).toEqual([]);
-    const pdf = await buildPdf({ accountNumber: "0123456789", fullName: "Bola", address: null, balance: null, periodLabel: "Jan 2000", entries: [], summary: { totalIn: 0, totalOut: 0, count: 0 } });
+    const pdf = await buildPdf({ accountNumber: "0123456789", fullName: "Bola", address: null, openingBalance: 0, closingBalance: 0, currentBalance: null, periodLabel: "Jan 2000", entries: [], summary: { totalIn: 0, totalOut: 0, count: 0 } });
     expect(pdf.subarray(0, 5).toString("latin1")).toBe("%PDF-");
     expect(buildCsv([]).toString("utf-8").split("\n")).toHaveLength(1);
   });
@@ -254,6 +286,49 @@ describe("Airtime & Data — purchase to statement", () => {
     expect(own.status).toBe(200);
     expect(own.body.requestId).toBe(request!.id);
   }, 60_000);
+
+  // Added 2026-11-12 with the dedicated bills journey: the same shared outcome rules, asserted for the airtime and data routes too.
+  it("airtime and data share the bill outcome rules: a timeout followed by an authoritative FAILED answer refunds exactly once (never resent); asking again changes nothing", async () => {
+    for (const kind of ["airtime", "data"] as const) {
+      const send = vi.spyOn(paymentProvider, kind === "airtime" ? "buyAirtime" : "buyData").mockRejectedValue(new Error("socket hang up"));
+      const before = await balanceOf(ada.accountId);
+      const res = kind === "airtime"
+        ? await post(ada, "/utilities/airtime", { phone: "08031234567", amount: 210, network: "MTN", idempotencyKey: uuidv4() })
+        : await post(ada, "/utilities/data", { phone: "08051234567", planCode: "d3", planName: "2GB", amount: 310, network: "AIRTEL", idempotencyKey: uuidv4() });
+      expect(res.status, kind).toBe(202);
+      const tx = await txByReference(res.body.reference);
+      vi.spyOn(paymentProvider, "checkStatus").mockResolvedValue({ success: false, reference: "p", providerReference: "PR-FAIL", status: "failed", message: "not delivered" } as any);
+      const row = (await supabase.from("transactions").select("id, status, transaction_type, total_amount, initiated_by, reference, metadata, updated_at").eq("id", tx.id).single()).data as any;
+      expect((await verifyAndResolve(row, "poller")).result, kind).toBe("reversed");
+      expect(["already_resolved", "not_applicable", "busy"]).toContain((await verifyAndResolve({ ...row, status: "pending" }, "poller")).result);
+      expect(await balanceOf(ada.accountId), kind).toBe(before);
+      const rev = await supabase.from("transactions").select("id", { count: "exact", head: true }).eq("transaction_type", "reversal").contains("metadata", { originalTransactionId: tx.id });
+      expect(rev.count, kind).toBe(1); expect(send, kind).toHaveBeenCalledTimes(1);
+      vi.restoreAllMocks();
+    }
+  }, 180_000);
+
+  it("airtime and data FAIL CLOSED: when the provider-attempt row cannot be written the provider is never called and the customer is refunded once", async () => {
+    for (const kind of ["airtime", "data"] as const) {
+      const send = vi.spyOn(paymentProvider, kind === "airtime" ? "buyAirtime" : "buyData");
+      const realFrom = supabase.from.bind(supabase);
+      const failing: unknown = new Proxy({}, { get: (_t, k) => (k === "then" ? (r: (v: unknown) => void) => r({ data: null, error: { message: "canceling statement due to statement timeout" } }) : () => failing) });
+      const spy = vi.spyOn(supabase, "from").mockImplementation(((t: string) => { const real = realFrom(t as never) as any; return t !== "transaction_attempts" ? real : new Proxy(real, { get: (target, k) => (k === "insert" ? () => failing : (target as any)[k]) }); }) as never);
+      const before = await balanceOf(ada.accountId); let res: { status: number; body: Record<string, any> };
+      try {
+        res = kind === "airtime"
+          ? await post(ada, "/utilities/airtime", { phone: "08031234567", amount: 220, network: "MTN", idempotencyKey: uuidv4() })
+          : await post(ada, "/utilities/data", { phone: "08051234567", planCode: "d4", planName: "3GB", amount: 320, network: "AIRTEL", idempotencyKey: uuidv4() });
+      } finally { spy.mockRestore(); }
+      expect(send, kind).not.toHaveBeenCalled(); expect(res.status, kind).toBeGreaterThanOrEqual(400);
+      expect(await balanceOf(ada.accountId), kind).toBe(before);
+      const { data: last } = await supabase.from("transactions").select("id, status").eq("initiated_by", ada.user.userId).eq("transaction_type", kind).order("created_at", { ascending: false }).limit(1);
+      expect(last![0].status, kind).toBe("reversed");
+      const att = await supabase.from("transaction_attempts").select("id", { count: "exact", head: true }).eq("transaction_id", last![0].id);
+      expect(att.count, kind).toBe(0);
+      vi.restoreAllMocks();
+    }
+  }, 180_000);
 
   it("a request without a session is refused (statement and purchase)", async () => {
     expect((await fetch(`${base}/wallet/statement`)).status).toBe(401);

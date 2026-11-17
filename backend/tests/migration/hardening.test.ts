@@ -151,7 +151,8 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
     const contribTxId = uuidv4();
     await insertIdempotentTransaction({
       id: contribTxId, reference: `ZZ-HARDENING-CONTRIB-${Date.now()}`, transaction_type: "contribution",
-      status: "success", total_amount: contributionAmount, currency: "NGN", initiated_by: leader.userId,
+      // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
+      status: "pending", total_amount: contributionAmount, currency: "NGN", initiated_by: leader.userId,
       metadata: { group_id: groupId, emergency_fund_amount: efAmount },
     });
     const splitResult = await creditAccountsSplit({
@@ -159,6 +160,7 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
       transactionId: contribTxId, totalAmount: contributionAmount, poolAmount, emergencyFundAmount: efAmount,
       description: "ZZ_TEST hardening first contribution",
     });
+    await supabase.from("transactions").update({ status: "success" }).eq("id", contribTxId).eq("status", "pending");
     expect(splitResult.poolBalanceAfter).toBe(48500);
 
     const { data: poolAfter } = await supabase.from("accounts").select("balance").eq("id", poolAccount!.id).maybeSingle();

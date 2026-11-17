@@ -41,9 +41,10 @@ import { createAccountPin, recordOtpProof, markPinVerified } from "../../src/lib
 import { createTransactionPin } from "../../src/lib/transactionPin";
 import { TRANSACTION_AUTH_HEADER } from "../../src/middleware/requireTransactionAuthorisation";
 import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+import { testDb } from "../helpers/targetDb";
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "twopin_rehearsal", "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
+const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
 
 type Purpose = "transfer" | "withdraw" | "airtime" | "data" | "bill";
 type Cust = { user: string; sid: string; accountId: string; accountNumber: string; txpin: string };

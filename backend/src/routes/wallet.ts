@@ -1,4 +1,6 @@
 import { Router } from "express";
+import { runChecked } from "../lib/bookkeeping";
+import { customerSafeTransaction } from "../lib/heldDepositReview";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
@@ -27,6 +29,7 @@ import { closeAsFailedUnlessMoved } from "../lib/moneyOutcome";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
+import { respondWithSafeProviderError, safeClientMessage } from "../lib/customerErrors";
 import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
@@ -73,7 +76,7 @@ router.get("/balance", async (req, res) => {
       status: account.account_status,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch balance" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch balance") });
   }
 });
 
@@ -106,7 +109,7 @@ router.get("/account-details", async (req, res) => {
       providerReference: account.provider_reference,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch account details" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch account details") });
   }
 });
 
@@ -160,7 +163,7 @@ router.get("/resolve-recipient", async (req, res) => {
       profileImageUrl: profile?.profile_image_url ?? null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve recipient" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to resolve recipient") });
   }
 });
 
@@ -180,7 +183,7 @@ router.get("/resolve-bank-account", async (req, res) => {
     }
     res.json({ success: true, accountName: result.accountName });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve bank account" });
+    respondWithSafeProviderError(req, res, err, "resolve_bank_account");
   }
 });
 
@@ -243,7 +246,7 @@ router.get("/recent-recipients", async (req, res) => {
 
     res.json({ success: true, recipients });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent recipients" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch recent recipients") });
   }
 });
 
@@ -279,7 +282,7 @@ router.get("/recent-external-recipients", async (req, res) => {
 
     res.json({ success: true, recipients });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent recipients" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch recent recipients") });
   }
 });
 
@@ -312,7 +315,7 @@ router.get("/account-limits", async (req, res) => {
       tiers,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch account limits" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch account limits") });
   }
 });
 
@@ -338,11 +341,11 @@ router.get("/transactions", async (req, res) => {
 
     res.json({
       success: true,
-      transactions: data ?? [],
+      transactions: (data ?? []).map(customerSafeTransaction),     // D-MF-15: provider evidence and staging pointers never reach a customer; a held deposit says "held for review"
       pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch transactions" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch transactions") });
   }
 });
 
@@ -379,7 +382,7 @@ router.get("/ledger", async (req, res) => {
       pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ledger" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ledger") });
   }
 });
 
@@ -438,7 +441,7 @@ router.get("/statement", async (req, res) => {
       accountCreatedAt,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch statement" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch statement") });
   }
 });
 
@@ -525,7 +528,7 @@ router.post("/statement/download-request", statementLimiter, async (req, res) =>
 
     res.status(202).json({ success: true, requestId: created.id, status: created.status });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to request statement" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to request statement") });
   }
 });
 
@@ -558,7 +561,7 @@ router.get("/statement/download-request/:id", async (req, res) => {
       downloadUrl: request.status === "completed" && !isExpired ? `/wallet/statement/download-request/${request.id}/file` : null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check statement status" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to check statement status") });
   }
 });
 
@@ -609,7 +612,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(decrypted);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to download statement" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to download statement") });
   }
 });
 
@@ -764,7 +767,7 @@ router.post("/deposit", auditMoneyMovement("deposit"), blockDuringMaintenance, r
       message: "Deposit successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Deposit failed";
+    const message = safeClientMessage(err, "Deposit failed");
     res.status(500).json({ error: message });
   }
 });
@@ -1023,7 +1026,7 @@ router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockD
       message: "Transfer successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Transfer failed";
+    const message = safeClientMessage(err, "Transfer failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -1171,12 +1174,15 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
         currency: "NGN",
         idempotency_key: idempotencyKey ?? null,
         initiated_by: req.userId,
+        // The facts recovery needs if the process dies after the debit (the fee to charge on confirmation, the rule it came from, the narration) are written WITH the transaction, before any money moves.
+        // They used to exist only in memory, so an interrupted withdrawal could not be completed with its correct fee.
         metadata: {
           account_id: account.id,
           bank_code: bankCode,
           bank_account_number: bankAccountNumber,
           beneficiary_name: nameEnquiry.accountName,
           description: narration,
+          feeAmount, feeRuleId, narration,
         },
       });
     } catch (err) {
@@ -1197,6 +1203,11 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
     // 3. Lock a settlement reserve — funds are committed, unavailable for other outflows
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(); // +2 hours
     const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
+    // Record the reserve on the transaction BEFORE the debit, so recovery can release it. Best effort: a reserve expires by itself after 2 hours, so a failed write here is logged, never allowed to stop the withdrawal.
+    if (reserveId) {
+      const noted = await runChecked(() => supabase.from("transactions").update({ metadata: { account_id: account.id, bank_code: bankCode, bank_account_number: bankAccountNumber, beneficiary_name: nameEnquiry.accountName, description: narration, feeAmount, feeRuleId, narration, reserveId } }).eq("id", transactionId).eq("status", "pending"));
+      if (!noted.ok) console.error("[wallet/withdraw] could not record the settlement reserve on the transaction (it expires by itself):", { transactionId, reserveId, error: noted.error });
+    }
 
     // 4. Debit ledger BEFORE calling VFD (prevents double-spend)
     let ledgerResult!: Awaited<ReturnType<typeof debitAccount>>;
@@ -1425,8 +1436,7 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
       message: feeAmount > 0 ? `Withdrawal successful — ₦${feeAmount.toLocaleString()} fee applied` : "Withdrawal successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Withdrawal failed";
-    res.status(500).json({ error: message });
+    respondWithSafeProviderError(req, res, err, "withdraw", { genericMessage: "Your withdrawal could not be completed. Please check your transaction history before trying again." });
   }
 });
 
@@ -1447,7 +1457,7 @@ router.post("/verify-account", async (req, res) => {
     }
     res.json({ success: true, accountName: result.accountName, accountNumber, bankCode });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Account verification failed" });
+    respondWithSafeProviderError(req, res, err, "verify_account");
   }
 });
 

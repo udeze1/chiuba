@@ -48,9 +48,10 @@ import { triggerFraudCheck } from "../../src/lib/fraud";
 import { checkRepeatedAuthorisationFailures, checkRepeatedFailuresOrReversals, checkOutflowAfterAccountChange } from "../../src/lib/fraudSignalRules";
 import { TRANSACTION_AUTH_HEADER } from "../../src/middleware/requireTransactionAuthorisation";
 import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+import { testDb } from "../helpers/targetDb";
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
-const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", "twopin_rehearsal", "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
+const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
 const sqlFails = (q: string): string => { try { sql(q); return ""; } catch (e) { return String((e as { stderr?: unknown }).stderr ?? e); } };
 const FAULT = (b: unknown) => fetch(`${process.env.SUPABASE_URL}/__fault`, { method: "POST", body: JSON.stringify(b) });
 const CLEAR_FAULT = () => fetch(`${process.env.SUPABASE_URL}/__fault`, { method: "DELETE" });
@@ -244,8 +245,9 @@ d("audit integrity: no payment without its audit record; evidence cannot be edit
       expect(sqlFails(q), q).toMatch(/audit_append_only|events_protected|cannot truncate a table referenced in a foreign key/);
     expect(sqlFails(`update events set status = status, processed_at = now() where id='${eid}'`)).toBe("");                     // the notification worker's own columns still work
     // through the API (service role) as the application would
-    expect((await supabase.from("audit_logs").update({ action: "tampered" }).eq("id", id)).error?.message).toMatch(/audit_append_only/);
-    expect((await supabase.from("audit_logs").delete().eq("id", id)).error?.message).toMatch(/audit_append_only/);
+    // (since migration 20261116120000 the application credential has no UPDATE/DELETE privilege on audit_logs, so it is refused first by privilege; the append-only trigger, asserted above for every role, is the second layer)
+    expect((await supabase.from("audit_logs").update({ action: "tampered" }).eq("id", id)).error?.message).toMatch(/audit_append_only|permission denied/);
+    expect((await supabase.from("audit_logs").delete().eq("id", id)).error?.message).toMatch(/audit_append_only|permission denied/);
     expect((await supabase.from("admin_actions").delete().eq("id", aid)).error?.message).toMatch(/audit_append_only/);
     expect(sql(`select action from audit_logs where id='${id}'`)).not.toBe("tampered");
   });

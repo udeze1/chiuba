@@ -4,7 +4,20 @@ import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
 import { mapEventToNotification } from "../../src/lib/notificationEventMapping";
 import { generateNotification } from "../../src/lib/notificationDecisionEngine";
-import { processPendingEvents } from "../../src/lib/eventProcessor";
+import { processPendingEvents as processPendingEventsOnce } from "../../src/lib/eventProcessor";
+
+// The real processor takes the OLDEST `limit` pending events per call (strict FIFO), so on a shared database that already holds older pending events a single call never reaches the event this test just
+// created (found 2026-11-12 in the marked full regression; the same class as roadmap-phase1). The subject here is what the real linkMember()/resolveDispute() events become, not the queue depth, so keep calling
+// the REAL processor until it reports nothing left, and return the summed result so the assertions below are unchanged. No event is deleted or skipped.
+async function processPendingEvents(limit = 100): ReturnType<typeof processPendingEventsOnce> {
+  const total = { processed: 0, failed: 0, skipped: 0, notificationsGenerated: 0, notificationsSuppressed: 0 };
+  for (let i = 0; i < 100; i++) {
+    const r = await processPendingEventsOnce(limit);
+    total.processed += r.processed; total.failed += r.failed; total.skipped += r.skipped; total.notificationsGenerated += r.notificationsGenerated; total.notificationsSuppressed += r.notificationsSuppressed;
+    if (r.processed + r.failed + r.skipped === 0) return total;
+  }
+  throw new Error("pending-event backlog did not drain within 100 batches");
+}
 import {
   createCheckpoint, addMemberClaim, submitForConfirmation, resolveLeader,
   linkMember, disputeOwnClaim, resolveDispute,

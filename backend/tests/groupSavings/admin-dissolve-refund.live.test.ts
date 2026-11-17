@@ -4,6 +4,7 @@ import express from "express";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import adminRoutes from "../../src/routes/admin";
 
 // LIVE (real PostgreSQL through PostgREST on the LOCAL disposable stack only; tests/setup.live.ts refuses anything else).
@@ -25,7 +26,7 @@ async function user(): Promise<string> {
 }
 async function account(owner: string, ownerType: "user" | "group", type: string, balance: number): Promise<string> {
   const id = randomUUID();
-  const { error } = await supabase.from("accounts").insert({ id, account_number: `ZZD${randomUUID().replace(/-/g, "").slice(0, 10)}`, owner_id: owner, owner_type: ownerType, account_type: type, account_status: "active", balance });
+  const { error } = await insertAccountsFixture({ id, account_number: `ZZD${randomUUID().replace(/-/g, "").slice(0, 10)}`, owner_id: owner, owner_type: ownerType, account_type: type, account_status: "active", balance });
   if (error) throw new Error(`account: ${error.message}`);
   return id;
 }
@@ -67,7 +68,10 @@ describe("admin dissolve: refunds are real, atomic, recorded and repeat-safe", (
     const bystander = await setup([500], 700); const bystanderBefore = [await balance(bystander.pool), await balance(bystander.members[0].wallet)];
     const r = await post(s.groupId);
     expect(r.status).toBe(200); expect(r.body.status).toBe("dissolved");
-    expect(r.body.refunds.map((x: any) => x.status)).toEqual(["refunded", "refunded", "skipped_zero"]);
+    // G-26: the route reads members without an ORDER BY, so the ORDER of the refund list is whatever the database returns. The facts are asserted PER MEMBER, not by position.
+    const statusOf = (userId: string) => r.body.refunds.find((x: any) => x.userId === userId)?.status;
+    expect(r.body.refunds).toHaveLength(3);
+    expect([statusOf(s.members[0].userId), statusOf(s.members[1].userId), statusOf(s.members[2].userId)]).toEqual(["refunded", "refunded", "skipped_zero"]);
     expect(await status(s.groupId)).toBe("dissolved");
     const txs = await refundTxs(s.groupId); expect(txs).toHaveLength(2);
     for (const t of txs) {

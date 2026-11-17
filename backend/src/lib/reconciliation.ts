@@ -76,9 +76,18 @@ async function getTestUserIds(): Promise<Set<string>> {
   const ids = new Set<string>();
   const PAGE_SIZE = 1000;
   for (let offset = 0; ; offset += PAGE_SIZE) {
-    const { data } = await supabase.from("profiles").select("user_id").ilike("full_name", "ZZ_TEST%").range(offset, offset + PAGE_SIZE - 1);
+    const { data } = await supabase.from("profiles").select("user_id").ilike("full_name", "ZZ_TEST%").order("user_id", { ascending: true }).range(offset, offset + PAGE_SIZE - 1);   // stable order for offset paging
     for (const row of data ?? []) ids.add(row.user_id);
     if (!data || data.length < PAGE_SIZE) break;
+  }
+  // The system-controlled test-origin marker (docs/evidence/money_movement_closure/test_origin_marker_design_2026-11-12.md) is honoured too, where the marker migration is installed. A database without the
+  // column answers with an error, which simply means "no marked accounts": the name convention above keeps working exactly as before.
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: boolean) => { order: (c: string, o: { ascending: boolean }) => { range: (a: number, b: number) => Promise<{ data: { user_id: string }[] | null; error: unknown }> } } } } })
+      .from("profiles").select("user_id").eq("is_test_origin", true).order("user_id", { ascending: true }).range(offset, offset + PAGE_SIZE - 1);
+    if (error || !data) break;
+    for (const row of data) ids.add(row.user_id);
+    if (data.length < PAGE_SIZE) break;
   }
   return ids;
 }
@@ -801,7 +810,7 @@ async function checkTransactionStates(runId: string): Promise<CheckResult> {
 // this shape check.
 const INTERNAL_PAIR_TYPES = new Set(["transfer", "payout", "emergency_fund_disbursement", "fee", "fee_reversal"]);
 const SPLIT_CREDIT_TYPES  = new Set(["contribution"]); // 1 debit, N credits summing to the debit
-const SINGLE_ENTRY_TYPES  = new Set(["deposit", "withdrawal", "airtime", "data", "bill", "reversal"]);
+const SINGLE_ENTRY_TYPES  = new Set(["deposit", "withdrawal", "airtime", "data", "bill", "reversal", "operating_funding"]);
 
 // A NULL initiated_by transaction is legitimate ONLY for transaction_type
 // "suspense_credit" — an unmatched inbound webhook credit genuinely has no
@@ -1523,6 +1532,7 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
         const { data: page } = await supabase
           .from("group_emergency_fund_debts")
           .select("id, group_id, user_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note")
+          .order("id", { ascending: true })   // stable order: unordered offset paging can skip or repeat debts, which would hide or double-count them in this reconciliation check
           .range(offset, offset + PAGE_SIZE - 1);
         for (const row of page ?? []) rawDebts.push(row as DebtRow);
         if (!page || page.length < PAGE_SIZE) break;

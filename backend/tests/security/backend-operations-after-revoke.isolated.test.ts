@@ -38,10 +38,11 @@ describe("the backend (service_role) keeps full working access after the revoke"
       await db.exec(`insert into public.users(id,phone_number,email,status,identity_state) values ('${A}','+2340000000001','a@chiuba.test','active','unverified'),('${B}','+2340000000002','b@chiuba.test','active','unverified')`);
       await db.exec(`insert into public.profiles(user_id,phone_number,kyc_tier,kyc_status,account_status) values ('${A}','+2340000000001',0,'pending','active'),('${B}','+2340000000002',0,'pending','active')`);
       await db.exec(`update public.profiles set kyc_tier = 2, kyc_status = 'verified' where user_id = '${A}'`);                          // the BACKEND may change KYC (e.g. after real verification)
-      await db.exec(`insert into public.accounts(id,owner_id,owner_type,account_type,account_number) values ('${ACC_A}','${A}','user','user_main','2300000001'),('${ACC_B}','${B}','user','user_main','2300000002')`);
       await db.exec(`insert into public.devices(user_id, device_fingerprint) values ('${A}', 'fp-test-a')`);
       await db.exec(`insert into public.transactions(id,transaction_type,total_amount) values ('${TX1}','deposit',500000),('${TX2}','transfer',200000)`);
     });
+    // Since migration 20261116120000 the backend credential can no longer INSERT accounts: an account is created EMPTY by a database function running as the owner, so the fixture does the same.
+    await db.exec(`insert into public.accounts(id,owner_id,owner_type,account_type,account_number) values ('${ACC_A}','${A}','user','user_main','2300000001'),('${ACC_B}','${B}','user','user_main','2300000002')`);
     expect((await db.query<any>("select kyc_tier, kyc_status from public.profiles where user_id=$1", [A])).rows[0]).toMatchObject({ kyc_tier: 2, kyc_status: "verified" });
   });
 
@@ -56,7 +57,8 @@ describe("the backend (service_role) keeps full working access after the revoke"
   });
 
   it("the ledger stays append-only for the backend too (the protection is a trigger, not a privilege)", async () => {
-    expect(await denied("service_role", "update public.ledger_entries set amount = 1")).toMatch(/immutable|cannot|not allowed|append/i);
+    // refused either by the immutability trigger (baseline before migration 20261116120000) or, once that migration is in the baseline, first by privilege (service_role no longer holds UPDATE on the ledger)
+    expect(await denied("service_role", "update public.ledger_entries set amount = 1")).toMatch(/immutable|cannot|not allowed|append|permission denied/i);
     expect(await denied("service_role", "delete from public.ledger_entries")).not.toBeNull();
   });
 

@@ -6,6 +6,7 @@ import { chargePlatformExpense } from "./ledger";
 import { insertIdempotentTransaction } from "./idempotency";
 import { getUserAccount } from "./groupAccounts";
 import { getChiubaOperatingAccount } from "./platformAccounts";
+import { checkDiscretionarySpend, parseDiscretionaryBlock } from "./operatingPolicy";
 import { notificationProviders } from "./notificationProviders";
 import { getActiveReferralRewardPolicy, computeReferralRewardAmount, type ReferralRewardTriggerType } from "./referralRewardPolicy";
 
@@ -129,6 +130,15 @@ export async function creditReferralRewardIfEligible(
   const rewardAmount = computeReferralRewardAmount(policy.config, context.baseAmount);
   if (rewardAmount <= 0) return;
 
+  // OPERATING-ACCOUNT RULE 3 (D-MF-29): a referral reward is DISCRETIONARY spending. It is refused BEFORE any claim row exists unless the operating floor and monthly budget are configured and it fits inside them
+  // (an unreadable policy also blocks: fail closed). The referral stays 'joined', so it can be paid later once funding and budget allow. The database repeats the check authoritatively inside
+  // process_platform_expense after locking the accounts, so concurrent rewards cannot overspend together. Customer obligations (refunds, reversals) are never gated.
+  const gate = await checkDiscretionarySpend(rewardAmount);
+  if (!gate.allowed) {
+    console.warn(`[REFERRALS] reward of ₦${rewardAmount} for referral ${referral.id} NOT paid (${gate.reason}): ${gate.message}`);
+    return;
+  }
+
   const transactionId = uuidv4();
   const reference = `RWD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
   // Deterministic key — one referral can only ever pay one reward, so the
@@ -153,6 +163,10 @@ export async function creditReferralRewardIfEligible(
       metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
     });
     rewardTransactionId = txInsert.transaction.transactionId;
+    if (txInsert.isReplay && txInsert.transaction.status === "failed") {
+      // An earlier attempt was refused by the discretionary gate and closed as failed with no ledger entry: reopen THE SAME claim (same id, same key), so this referral can only ever get one reward.
+      await supabase.from("transactions").update({ status: "success" }).eq("id", rewardTransactionId).eq("status", "failed");
+    }
     if (txInsert.isReplay) {
       // Another concurrent call already created this exact reward's
       // transaction row — but the row existing doesn't prove the credit
@@ -182,6 +196,14 @@ export async function creditReferralRewardIfEligible(
       description: "Referral reward",
     });
   } catch (err) {
+    const block = parseDiscretionaryBlock(err);
+    if (block.blocked) {
+      // The pre-check passed but the authoritative database check refused (a concurrent reward used the room). The claim row has no ledger entry, so it must not stay "success": close it as failed with the reason.
+      // The referral stays 'joined' and the same claim is reopened if it is paid later.
+      await supabase.from("transactions").update({ status: "failed", metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType, discretionaryBlocked: true, blockedReason: block.reason } }).eq("id", rewardTransactionId).eq("status", "success");
+      console.warn(`[REFERRALS] reward for referral ${referral.id} refused by the database gate (${block.reason}): ${block.message}`);
+      return;
+    }
     console.error("[REFERRALS] reward crediting failed:", (err as Error).message);
     return;
   }

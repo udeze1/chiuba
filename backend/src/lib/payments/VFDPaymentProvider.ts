@@ -1,6 +1,9 @@
 import crypto from "crypto";
 import type { PaymentProvider, TransferOutPayload, ProviderResult, NameEnquiryResult, WebhookEvent, VirtualAccountResult, ProviderBalanceResult } from "./PaymentProvider";
 import { ProviderNotSentError } from "./PaymentProvider";
+import { classifyVfdWebhookPayload } from "./vfdStatus";
+import { liveNameEnquiry, liveTransfer, liveCheckStatus, liveBalance } from "./vfdLive";
+import { evaluateVfdLiveConfig } from "./vfdSandboxGuard";
 
 // VFD MFB adapter. Mock mode active until VFD sandbox credentials are
 // received — every method below returns a synthetic success after a
@@ -22,8 +25,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       await delay(600);
       return { success: true, accountName: "MOCK ACCOUNT NAME", accountNumber, bankCode };
     }
-    // TODO: real VFD name enquiry API call when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    return liveNameEnquiry(accountNumber, bankCode); // sandbox-only; refuses unless the explicit sandbox switch is on (vfdSandboxGuard.ts)
   }
 
   async transfer(payload: TransferOutPayload): Promise<ProviderResult> {
@@ -37,8 +39,7 @@ export class VFDPaymentProvider implements PaymentProvider {
         message: "Transfer successful (mock)",
       };
     }
-    // TODO: real VFD transfer API call when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    return liveTransfer(payload); // sandbox-only; see vfdLive.ts for the success / pending / unknown mapping
   }
 
   async deposit(reference: string, amount: number): Promise<ProviderResult> {
@@ -56,7 +57,7 @@ export class VFDPaymentProvider implements PaymentProvider {
     // deposit is confirmed by VFD calling POST /webhooks/vfd when funds land
     // in the user's dedicated virtual account, handled by webhooks.ts, not
     // by this method. Kept here only so mock mode has a synchronous story.
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live deposit is webhook-driven: there is no synchronous deposit call");
   }
 
   async buyAirtime(phone: string, amount: number, network: string, reference: string): Promise<ProviderResult> {
@@ -71,7 +72,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD airtime API call when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode: this operation is not wired in the sandbox phase (bills provider is a separate gate; virtual-account creation needs identity data)");
   }
 
   async buyData(phone: string, planCode: string, network: string, reference: string): Promise<ProviderResult> {
@@ -86,7 +87,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD data API call when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode: this operation is not wired in the sandbox phase (bills provider is a separate gate; virtual-account creation needs identity data)");
   }
 
   async payBill(billType: string, customerId: string, amount: number, reference: string): Promise<ProviderResult> {
@@ -101,7 +102,7 @@ export class VFDPaymentProvider implements PaymentProvider {
       };
     }
     // TODO: real VFD bill payment API call when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode: this operation is not wired in the sandbox phase (bills provider is a separate gate; virtual-account creation needs identity data)");
   }
 
   async checkStatus(providerReference: string): Promise<ProviderResult> {
@@ -115,8 +116,7 @@ export class VFDPaymentProvider implements PaymentProvider {
         message: "Transaction confirmed (mock)",
       };
     }
-    // TODO: real VFD status check when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    return liveCheckStatus(providerReference);
   }
 
   async createVirtualAccount(userId: string, accountReference: string): Promise<VirtualAccountResult> {
@@ -141,7 +141,7 @@ export class VFDPaymentProvider implements PaymentProvider {
     // Confirm with VFD directly before wiring live mode for NIN-only users;
     // until then this call site is called for whichever identity method the
     // caller verified, and will need a real branch here once that's answered.
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    throw new ProviderNotSentError("VFD live mode: this operation is not wired in the sandbox phase (bills provider is a separate gate; virtual-account creation needs identity data)");
   }
 
   async getProviderBalance(): Promise<ProviderBalanceResult> {
@@ -149,12 +149,16 @@ export class VFDPaymentProvider implements PaymentProvider {
       await delay(300);
       return { balance: 0, currency: "NGN", asOf: new Date().toISOString() };
     }
-    // TODO: real VFD settlement-account balance API call when sandbox is ready
-    throw new ProviderNotSentError("VFD live mode not yet configured");
+    return liveBalance();
   }
 
   isMockMode(): boolean {
     return MOCK_MODE;
+  }
+
+  /** True only when mock mode is off AND the explicit sandbox switch and the DEV-host rule all pass. Never means production. */
+  isSandbox(): boolean {
+    return !MOCK_MODE && evaluateVfdLiveConfig().ok;
   }
 
   // A static, dashboard-configured auth header — confirmed live 2026-10-02
@@ -197,6 +201,21 @@ export class VFDPaymentProvider implements PaymentProvider {
       payload = JSON.parse(rawBody.toString("utf8"));
     } catch {
       return null;
+    }
+
+    // The documented VFD shapes (docs/VFD_API_REFERENCE.md section 6) are read first, with the tested classifier:
+    //   * the PAYOUT outcome  { status: "00", event: "payout.success" | "payout.failed", data: { reference, ... } }: the reference is inside `data`, the status is a code, and the account_number in
+    //     `data` is the BENEFICIARY'S, never one of our virtual accounts, so destinationAccountNumber is deliberately left unset (the route would otherwise treat it as money arriving).
+    //     A failure is reported as "failed" for the route to CONFIRM with a status query before anything is refunded; a contradictory or reference-less payload is not acted on ("pending" / null).
+    //   * the PRE-SETTLEMENT inward credit (`initialCreditRequest: true`): the money has NOT settled, so it is reported "pending" and is never credited.
+    const classified = classifyVfdWebhookPayload(payload);
+    if (classified.kind === "payout_outcome") {
+      if (!classified.reference) return null;
+      const status: WebhookEvent["status"] = classified.reported === "success" ? "success" : classified.reported === "failed" ? "failed" : "pending";
+      return { eventType: String(payload.event), providerReference: classified.reference, status, amount: classified.amount ?? undefined, raw: payload };
+    }
+    if (classified.kind === "inward_credit" && classified.preSettlement) {
+      return { eventType: "inward_credit_pre_settlement", providerReference: classified.reference!, status: "pending", amount: classified.amount ?? undefined, destinationAccountNumber: classified.accountNumber ?? undefined, raw: payload };
     }
 
     const providerReference = (payload.reference ?? payload.providerReference ?? payload.txnRef) as string | undefined;

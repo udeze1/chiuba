@@ -30,17 +30,21 @@ export async function callProviderWithAttempts<T extends ProviderCallResult>(
   let lastThrown: unknown = null;
 
   for (let attemptNumber = 1; attemptNumber <= maxAttempts; attemptNumber++) {
-    const { data: attempt, error: insertError } = await supabase
-      .from("transaction_attempts")
-      .insert({ transaction_id: transactionId, attempt_number: attemptNumber, status: "initiated" })
-      .select("id")
-      .single();
+    // The insert can also THROW (network failure, no answer at all) instead of returning an error. Either way the provider has not been called yet, so both are the same definite "not sent".
+    // (If the lost answer was a committed insert, an unused "initiated" attempt row exists; it is harmless and visible to the audit detector.)
+    let attempt: { id: string } | null = null; let insertError: { message?: string } | null = null;
+    try {
+      const r = await supabase.from("transaction_attempts").insert({ transaction_id: transactionId, attempt_number: attemptNumber, status: "initiated" }).select("id").single();
+      attempt = (r.data as { id: string } | null) ?? null; insertError = r.error as { message?: string } | null;
+    } catch (e) { insertError = { message: e instanceof Error ? e.message : String(e) }; }
 
     if (insertError || !attempt) {
-      // Attempt logging failed — proceed with the call anyway (never let
-      // observability failures block a real money movement), just unlogged.
-      console.error("[TRANSACTION_ATTEMPTS] insert failed:", insertError?.message);
-      return call();
+      // FAIL CLOSED (2026-11-11). This used to proceed with the call "unlogged". That made "debited, no attempt record" mean EITHER "never submitted" OR "submitted but the
+      // record was lost", and nobody could tell which (the 16 test withdrawals on Chiuba-dev are the harmless version of that ambiguity). A money-moving call is now made ONLY after
+      // its attempt row is durably written, so no attempt row means the provider was provably never called. The error is ProviderNotSentError, which the outward-payment path treats as
+      // a definite "not sent": the debit is reversed through the existing failure path and the customer can simply try again. Nothing is sent, nothing is guessed.
+      console.error("[TRANSACTION_ATTEMPTS] attempt could not be recorded; refusing to call the provider:", insertError?.message);
+      throw new ProviderNotSentError("The payment was not sent because its attempt could not be recorded");
     }
 
     try {

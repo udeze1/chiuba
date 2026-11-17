@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { computeFinancialMetrics } from "../../src/lib/analytics";
 import { supabase } from "../../src/lib/supabase";
 import { TPV_TYPES, isTpvType } from "../../src/lib/tpv";
 
@@ -22,6 +23,8 @@ describe("TPV definition", () => {
     const days = 12;
     const to = new Date(Date.now() + 3_600_000 - 86_400_000).toISOString().slice(0, 10);
     const from = new Date(Date.now() + 3_600_000 - days * 86_400_000).toISOString().slice(0, 10);
+    // The nightly rollup is a job; a disposable database that has not run it for these days has nothing to compare. Run the REAL job for each day first, so the parity check still compares the job's own output with the SQL series.
+    for (let i = 0; i < days; i++) await computeFinancialMetrics(new Date(Date.now() + 3_600_000 - (i + 1) * 86_400_000).toISOString().slice(0, 10));
     const { data: series } = await (supabase as any).rpc("ops_daily_series", { p_from_date: from, p_to_date: to });
     const { data: rollup } = await supabase.from("financial_metrics").select("date_bucket, transaction_volume, transaction_count").gte("date_bucket", from).lte("date_bucket", to);
     expect((rollup ?? []).length).toBeGreaterThan(5);

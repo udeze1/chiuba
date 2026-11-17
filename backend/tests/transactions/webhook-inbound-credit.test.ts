@@ -89,6 +89,8 @@ vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefine
 vi.mock("../../src/lib/rules", () => ({ enforceRules: async () => ({ allowed: true }) }));
 vi.mock("../../src/lib/treasury", () => ({ triggerLiquidityEvent: (e: { eventType: string; amount: number; referenceId: string }) => { liquidity.push(e); }, fulfillSettlementForecastByTransaction: async () => undefined, markForecastFailedByTransaction: async () => undefined }));
 vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: async () => undefined }));
+// D-MF-08: the evidence recorder has its own tests (provider-webhook-evidence.isolated, money-flows-http.live); this file is about the credit being applied exactly once.
+vi.mock("../../src/lib/providerWebhookEvidence", () => ({ secureWebhookEvidence: async () => ({ mode: "primary", id: "ev-1", duplicateOf: null }), recordWebhookEvidence: async () => ({ id: "ev-1", duplicateOf: null }), recordWebhookOutcome: async () => undefined }));
 vi.mock("../../src/lib/platformAccounts", () => ({ getSuspenseAccount: async () => ({ id: "suspense-1" }) }));
 
 import webhooksRouter from "../../src/routes/webhooks";

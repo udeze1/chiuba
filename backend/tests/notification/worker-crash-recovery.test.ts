@@ -18,7 +18,7 @@ describe("Worker crash recovery", () => {
     vi.useRealTimers();
   });
 
-  it("eventually dispatches every queued delivery across several small, interrupted runs, with no duplicates and no loss", async () => {
+  it("eventually dispatches every queued delivery across several small, interrupted runs, with no duplicates and no loss", { timeout: 900_000 }, async () => {
     // createTestUser() derives its phone number from Date.now(), and the
     // occurrenceKey below feeds the dedup_key unique constraint — both
     // need a real, advancing clock for uniqueness across repeated runs.
@@ -62,8 +62,14 @@ describe("Worker crash recovery", () => {
     // poll with limit=1 until this test's own rows are all terminal. Bounded
     // generously since processNotificationQueue scans the whole table (other
     // test files' due rows may interleave and consume some calls too).
+    // The queue is strict FIFO and a one-row run takes the OLDEST due row, so this test's rows are reached only after every older due row. The bound therefore scales with the
+    // number of due rows ahead of them (measured here) instead of a fixed 20: a fixed bound made the test fail with ~270 older rows queued (2026-11-12), although the property
+    // under test (interrupted runs lose nothing and duplicate nothing) is independent of backlog size. Nothing is deleted or skipped to make room.
+    const nowIso = new Date().toISOString();
+    const { count: dueAhead } = await supabase.from("notification_deliveries").select("id", { count: "exact", head: true })
+      .or(`and(status.eq.queued,next_retry_at.is.null),and(status.eq.queued,next_retry_at.lte.${nowIso}),and(status.eq.failed,next_retry_at.lte.${nowIso})`);
     let allTerminal = false;
-    for (let i = 0; i < deliveryIds.length + 20 && !allTerminal; i++) {
+    for (let i = 0; i < (dueAhead ?? 0) + deliveryIds.length + 20 && !allTerminal; i++) {
       await processNotificationQueue(1);
       const { data: check } = await supabase.from("notification_deliveries").select("status").in("id", deliveryIds);
       allTerminal = (check ?? []).every((d) => d.status === "sent" || d.status === "delivered");

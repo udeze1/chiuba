@@ -2,6 +2,7 @@ import { normalizeNigerianMobile } from "../lib/phone";
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
+import { checkMismatchRelease } from "../lib/heldDepositReview";
 import { creditAccount, debitAccount, transferBetweenAccounts, verifyLedgerChainIntegrity, chargePlatformExpense } from "../lib/ledger";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
@@ -46,6 +47,7 @@ import {
 import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
 import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 import { runInBackground } from "../lib/backgroundTask";
+import { refuseProtectedPermissionGrant, refuseProtectedRoleAssignment } from "../lib/operatingFundsRbac";
 import { checkMembershipCap, checkLeadershipCap, isMembershipLimitError, isLeadershipLimitError, MEMBERSHIP_LIMIT_MEMBER, LEADERSHIP_LIMIT_SUCCESSOR } from "../lib/groupLimits";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
@@ -1385,7 +1387,10 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
       .from("group_members")
       .select("id, user_id, total_amount_contributed, payout_collected, payout_amount")
       .eq("group_id", groupId)
-      .eq("status", "active");
+      .eq("status", "active")
+      // G-26: a deterministic order. When the pool cannot cover everyone, WHICH member is refunded first must not depend on the order the database happens to return rows in.
+      .order("joined_at", { ascending: true })
+      .order("id", { ascending: true });
 
     const poolAccount = await getGroupPoolAccount(groupId);
     if (!poolAccount) {
@@ -1801,7 +1806,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
   }
 
   const { transactionId } = req.params;
-  const { userId, reason } = req.body as { userId?: string; reason?: string };
+  const { userId, reason, fundsConfirmed, confirmationSource, confirmedAmount } = req.body as { userId?: string; reason?: string; fundsConfirmed?: boolean; confirmationSource?: string; confirmedAmount?: number };
   if (!userId || !reason) {
     res.status(400).json({ error: "userId and reason are required" });
     return;
@@ -1810,7 +1815,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
   try {
     const { data: suspenseTx } = await supabase
       .from("transactions")
-      .select("id, total_amount, metadata")
+      .select("id, total_amount, currency, metadata")
       .eq("id", transactionId)
       .eq("transaction_type", "suspense_credit")
       .eq("status", "success")
@@ -1834,6 +1839,25 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
       return;
     }
 
+    // D-MF-15: money staged because a provider confirmed a DIFFERENT deposit amount is released only against proof (same customer, amount equal to the provider-confirmed amount,
+    // NGN, same provider reference, staff confirmation that the funds arrived and where that was confirmed). Any other suspense item keeps the ordinary rules.
+    const mismatch = (meta.amountMismatch ?? null) as { depositTransactionId?: string } | null;
+    type DepositRow = { id: string; initiated_by: string | null; total_amount: number; currency: string | null; metadata: Record<string, unknown> | null };
+    let originalDeposit = null as DepositRow | null;
+    if (mismatch?.depositTransactionId) {
+      originalDeposit = ((await supabase.from("transactions").select("id, initiated_by, total_amount, currency, metadata").eq("id", mismatch.depositTransactionId).maybeSingle()).data as DepositRow | null) ?? null;
+      const providerMock = process.env.VFD_MOCK_MODE !== "false";
+      const check = checkMismatchRelease({
+        suspense: { total_amount: Number(suspenseTx.total_amount), currency: (suspenseTx as { currency?: string | null }).currency ?? null, metadata: meta, providerReference: (meta.providerReference as string | undefined) ?? null },
+        deposit: originalDeposit, destinationUserId: userId, evidence: { fundsConfirmed, confirmationSource, confirmedAmount }, providerMock,
+      });
+      if (!check.ok) {
+        await writeAuditLog({ action: "suspense_mismatch_release_refused", userId: req.userId, entityId: transactionId, entityType: "transaction", metadata: { problems: check.problems } });
+        res.status(422).json({ error: "This deposit was confirmed by the provider for a different amount. It cannot be released yet.", problems: check.problems });
+        return;
+      }
+    }
+
     const amount = suspenseTx.total_amount;
     const resolutionTxId = uuidv4();
     const idempotencyKey = `suspense-resolve-${transactionId}`;
@@ -1853,6 +1877,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
         .limit(1)
         .maybeSingle();
       if (existingEntry) {
+        await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", replay.transactionId).eq("status", "pending");
         res.json({ success: true, transactionId: replay.transactionId, idempotentReplay: true });
       } else {
         res.status(409).json({
@@ -1868,7 +1893,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
       id: resolutionTxId,
       reference: `SUSRES-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
       transaction_type: "deposit",
-      status: "success",
+      status: "pending",       // marked successful only AFTER the movement is posted: the first-debit guard refuses to start a movement under an already-successful transaction
       total_amount: amount,
       currency: "NGN",
       initiated_by: userId,
@@ -1883,6 +1908,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
         .limit(1)
         .maybeSingle();
       if (existingEntry) {
+        await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", txInsert.transaction.transactionId).eq("status", "pending");
         res.json({ success: true, transactionId: txInsert.transaction.transactionId, idempotentReplay: true });
       } else {
         res.status(409).json({
@@ -1903,17 +1929,24 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
       amount,
       description: `Suspense resolved to user: ${reason}`,
     });
+    const marked = await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", resolutionTxId).eq("status", "pending");
+    if (marked.error) console.error("[ADMIN] suspense resolution moved the money but could not mark it successful (a retry completes it):", resolutionTxId, marked.error.message);
 
     await supabase.from("transactions").update({
       metadata: { ...meta, resolutionStatus: "resolved", resolvedTo: userId, resolvedBy: req.userId, resolvedAt: new Date().toISOString(), resolutionTransactionId: resolutionTxId, resolutionReason: reason },
     }).eq("id", transactionId);
 
+    if (originalDeposit) {
+      // The original deposit stays as it was (failed, evidence kept); it records how the held money was released, which also lifts it out of the customer's "held for review" view.
+      const av = (originalDeposit.metadata?.amountVerification ?? {}) as Record<string, unknown>;
+      await supabase.from("transactions").update({ metadata: { ...(originalDeposit.metadata ?? {}), amountVerification: { ...av, resolution: { kind: "released", releasedAmount: amount, resolutionTransactionId: resolutionTxId, releasedBy: req.userId, releasedAt: new Date().toISOString(), fundsConfirmationSource: confirmationSource ?? null } } }, updated_at: new Date().toISOString() }).eq("id", originalDeposit.id);
+    }
     await writeAuditLog({
       action: "suspense_resolved",
       userId: req.userId,
       entityId: transactionId,
       entityType: "transaction",
-      metadata: { resolvedTo: userId, amount, resolutionTransactionId: resolutionTxId, reason },
+      metadata: { resolvedTo: userId, amount, resolutionTransactionId: resolutionTxId, reason, ...(originalDeposit ? { mismatchRelease: { depositTransactionId: originalDeposit.id, fundsConfirmationSource: confirmationSource ?? null, providerMock: process.env.VFD_MOCK_MODE !== "false" } } : {}) },
     });
 
     // Intelligence fires ONLY now — the money has reached its real,
@@ -3498,6 +3531,8 @@ router.post("/roles", async (req, res) => {
     res.status(400).json({ error: "Role name is required" });
     return;
   }
+  // Funding approval permissions can never be granted through the API (a database administrator does it directly). Refused here, BEFORE any database call; the database trigger is the authority behind this.
+  { const refusal = refuseProtectedPermissionGrant(permissions); if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }
 
   try {
     const { data, error } = await supabase
@@ -3531,6 +3566,9 @@ router.post("/grant", async (req, res) => {
     res.status(400).json({ error: "userId and roleId are required" });
     return;
   }
+  { const { data: target } = await supabase.from("admin_roles").select("permissions").eq("id", roleId).maybeSingle();
+    // reading the target role is the only database call made before the refusal; nothing is written. Assigning anyone to a role that carries a funding approval key is a database-administrator action.
+    const refusal = refuseProtectedRoleAssignment((target as { permissions?: Record<string, unknown> } | null)?.permissions); if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }
 
   try {
     // Staff identity stays separate from customer identity (same rule as invitation acceptance): an account with a wallet or a customer profile cannot be made staff.

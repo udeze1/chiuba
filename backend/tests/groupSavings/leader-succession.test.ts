@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 import { removeDefaultingMember } from "../../src/lib/groupMembership";
+import { testDb } from "../helpers/targetDb";
 
 // Final Production Closure, item 5 — Leader Succession / Leader Removal.
 // Real Supabase, no mocking. Exercises groupMembership.ts's new
@@ -179,6 +183,7 @@ describe("Leader Succession / Removal", () => {
 
   // L4 additions (leadership limit of 2 live groups; needs the leadership-cap trigger applied). Each makes a person lead two OTHER
   // live groups, which is exactly the limit, so they cannot be given a third.
+  const sqlBypassingGuards = (statement: string) => execFileSync(path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe"), ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-v", "ON_ERROR_STOP=1", "-c", "set session_replication_role = replica; " + statement], { stdio: ["ignore", "pipe", "pipe"] });
   async function leadTwoOtherLiveGroups(userId: string) {
     for (let i = 0; i < 2; i++) {
       const { data: g, error } = await supabase.from("groups").insert({
@@ -186,8 +191,9 @@ describe("Leader Succession / Removal", () => {
         start_date: new Date().toISOString().slice(0, 10), status: "active", current_cycle: 1, current_member_count: 1,
       }).select("id").single();
       if (error || !g) throw new Error(`other group: ${error?.message}`);
-      const { error: mErr } = await supabase.from("group_members").insert({ group_id: g.id, user_id: userId, role: "leader", status: "active", joined_at: new Date().toISOString() });
-      if (mErr) throw new Error(`other group leader: ${mErr.message}`);
+      // The membership-limit guard (2 live groups) now makes "leads two OTHER live groups AND belongs to this one" unreachable through normal paths, but it deliberately leaves people who are
+      // already over the limit alone (legacy data). That legacy state is what the succession code must still handle, so it is built with the guard bypassed (this disposable database only).
+      sqlBypassingGuards(`insert into group_members (group_id, user_id, role, status, joined_at) values ('${g.id}', '${userId}', 'leader', 'active', now())`);
     }
   }
 

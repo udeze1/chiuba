@@ -23,6 +23,7 @@ import {
 } from "../lib/supportIntelligence";
 import { emitSupportEventSafely } from "../lib/supportDeliveryHealth";
 import { sealSupportText, openSupportText } from "../lib/supportContentCrypto";
+import { safeClientMessage } from "../lib/customerErrors";
 
 // ── Layer 17 — Customer Support System ────────────────────────────────────────
 //
@@ -320,7 +321,7 @@ router.post("/tickets", async (req, res) => {
       message:        "Ticket submitted. We typically respond within 2-24 hours.",
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create ticket" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to create ticket") });
   }
 });
 
@@ -337,7 +338,7 @@ router.get("/attributions", async (req, res) => {
     for (const t of txs ?? []) out.push({ transactionId: t.id, type: t.transaction_type, amount: t.total_amount, at: t.created_at, review: memberAttributionView(await loadFailureAttributions(t.id)) });
     res.json({ success: true, attributions: out });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load reviews" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to load reviews") });
   }
 });
 
@@ -372,7 +373,7 @@ router.get("/tickets", async (req, res) => {
 
     res.json({ success: true, tickets, total: count ?? 0, page, limit });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch tickets" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch tickets") });
   }
 });
 
@@ -417,7 +418,7 @@ router.get("/tickets/:ticketId", async (req, res) => {
       sla,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ticket" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ticket") });
   }
 });
 
@@ -487,7 +488,7 @@ router.post("/tickets/:ticketId/messages", async (req, res) => {
 
     res.status(201).json({ success: true, message: { ...msg, message: openSupportText(msg.message) } });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send message" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to send message") });
   }
 });
 
@@ -547,7 +548,7 @@ router.post("/tickets/:ticketId/attachments", async (req, res) => {
 
     res.status(201).json({ success: true, attachment });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record attachment" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to record attachment") });
   }
 });
 
@@ -575,7 +576,7 @@ router.get("/upload-url", async (req, res) => {
 
     res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to generate upload URL") });
   }
 });
 
@@ -610,7 +611,7 @@ router.get("/chargebacks", async (req, res) => {
 
     res.json({ success: true, chargebacks: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch chargebacks" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch chargebacks") });
   }
 });
 
@@ -626,7 +627,7 @@ router.get("/admin/attention", async (_req, res) => {
     const attention = await getSupportAttention(ORG_ID);
     res.json({ success: true, ...attention });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute support attention" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute support attention") });
   }
 });
 
@@ -667,7 +668,7 @@ router.get("/admin/tickets", async (req, res) => {
       limit,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch tickets" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch tickets") });
   }
 });
 
@@ -746,7 +747,7 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
       sla,                                                  // A.
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ticket" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ticket") });
   }
 });
 
@@ -828,7 +829,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
 
     res.json({ success: true, ticketId, newStatus: formatDisplayStatus(status) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Status update failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Status update failed") });
   }
 });
 
@@ -895,7 +896,7 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
 
     res.json({ success: true, message: `Ticket assigned to ${agentId}` });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Assignment failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Assignment failed") });
   }
 });
 
@@ -960,7 +961,7 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
 
     res.status(201).json({ success: true, message: { ...msg, message: openSupportText(msg.message) } });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send message" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to send message") });
   }
 });
 
@@ -1034,7 +1035,7 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
 
     res.status(201).json({ success: true, escalation });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Escalation failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Escalation failed") });
   }
 });
 
@@ -1070,7 +1071,7 @@ router.get("/admin/chargebacks", async (req, res) => {
       chargebacks: data ?? [],
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch chargebacks" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch chargebacks") });
   }
 });
 
@@ -1153,7 +1154,7 @@ router.post("/admin/chargebacks", async (req, res) => {
 
     res.status(201).json({ success: true, chargeback });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to open chargeback" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to open chargeback") });
   }
 });
 
@@ -1366,7 +1367,7 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
 
     res.json({ success: true, caseId, resolution, message: `Chargeback ${resolution}.` });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Chargeback resolution failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Chargeback resolution failed") });
   }
 });
 
@@ -1378,7 +1379,7 @@ router.get("/admin/sla", async (_req, res) => {
     const dashboard = await getSLADashboard();
     res.json({ success: true, ...dashboard });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute SLA dashboard" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute SLA dashboard") });
   }
 });
 
@@ -1400,7 +1401,7 @@ router.get("/admin/sla/:ticketId", async (req, res) => {
     const sla = await computeTicketSLA({ ticketId, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at! });
     res.json({ success: true, ticketId, sla });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute SLA" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute SLA") });
   }
 });
 
@@ -1410,7 +1411,7 @@ router.get("/admin/workload", async (_req, res) => {
     const workload = await getAgentWorkload();
     res.json({ success: true, agents: workload, leastLoaded: workload[0] ?? null });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute workload" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute workload") });
   }
 });
 
@@ -1429,7 +1430,7 @@ router.get("/admin/tickets/:ticketId/history", async (req, res) => {
 
     res.json({ success: true, ticketId, history: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ticket history" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ticket history") });
   }
 });
 

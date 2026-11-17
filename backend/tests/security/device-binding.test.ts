@@ -322,19 +322,19 @@ describe("₦20,000 cumulative external-outflow cap (first 24h after a replaceme
     expect(NEW_DEVICE_OUTFLOW_CAP).toBe(20_000);
   });
 
-  it("internal CHiUBA transfers, group contributions and deposits neither consume nor hit the allowance", async () => {
+  it("group contributions and deposits neither consume nor hit the allowance; a CHiUBA-to-CHiUBA transfer IS capped and shares the same budget (approved policy 2026-11-08)", async () => {
     const { user } = await userWithNewDevice("exempt");
 
-    // ₦20,000 of internal movement today — would exhaust the allowance if it counted.
-    await insertTx(user.userId, "transfer", "success", 10_000);
+    // Contributions and deposits are NOT restricted on a newly replaced device (customers must be able to meet group commitments and receive money): ₦110,000 of them uses none of the allowance.
     await insertTx(user.userId, "contribution", "success", 10_000);
     await insertTx(user.userId, "deposit", "success", 100_000);
 
     // A full ₦20,000 external payment is still allowed.
     expect((await enforceRules(user.userId, "withdraw", { amount: 20_000 })).allowed).toBe(true);
-    // The internal actions themselves are never capped by this rule.
-    expect((await enforceRules(user.userId, "transfer", { amount: 30_000 })).ruleId).not.toBe(ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP);
-    expect((await enforceRules(user.userId, "transfer", { amount: 30_000 })).allowed).toBe(true);
+    // APPROVED POLICY (founder, 2026-11-08): a CHiUBA-to-CHiUBA transfer on a newly replaced device is capped and shares the SAME ₦20,000 budget as external payments.
+    const bigTransfer = await enforceRules(user.userId, "transfer", { amount: 30_000 });
+    expect(bigTransfer.allowed).toBe(false); expect(bigTransfer.ruleId).toBe(ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP);
+    expect((await enforceRules(user.userId, "transfer", { amount: 20_000 })).allowed).toBe(true);   // within the budget
     expect((await enforceRules(user.userId, "deposit", { amount: 100_000 })).allowed).toBe(true);
     const contribution = await enforceRules(user.userId, "contribution", { amount: 30_000 });
     expect(contribution.ruleId).not.toBe(ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP);

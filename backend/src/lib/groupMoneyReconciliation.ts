@@ -31,8 +31,10 @@ export const MONEY_RECONCILIATION_LEASE_MS = 10 * 60 * 1000;
  */
 export const MONEY_RECONCILIATION_WINDOW_MS = 14 * 24 * 60 * 60 * 1000;
 
-const EXPECTED_ENTRIES: Record<string, number> = { contribution: 3, emergency_fund_disbursement: 2, emergency_fund_repayment: 2 };
-const OUTCOME_TYPE: Record<string, OperationType> = { contribution: "contribution", emergency_fund_disbursement: "payout", emergency_fund_repayment: "emergency_fund_repayment" };
+// A payout has NO fixed entry count: pool debit + recipient credit, plus an Emergency Fund credit when debt was deducted from it (and no recipient
+// credit at all if the debt took the whole payout). It is judged by amounts instead (payoutLedgerState below).
+const EXPECTED_ENTRIES: Record<string, number> = { contribution: 3, emergency_fund_disbursement: 2, emergency_fund_repayment: 2, payout: 0 };
+const OUTCOME_TYPE: Record<string, OperationType> = { contribution: "contribution", emergency_fund_disbursement: "payout", emergency_fund_repayment: "emergency_fund_repayment", payout: "payout" };
 
 export type MoneyReconciliationResult = {
   success: boolean;
@@ -43,6 +45,8 @@ export type MoneyReconciliationResult = {
   examined: number;
   /** Pending movements older than the window: not touched by this job. */
   backlog: number;
+  /** Held payouts whose hold was lifted because the ledger proved nothing moved (the engine then pays the same transaction once). */
+  released?: number;
 };
 
 type PendingTx = { id: string; transaction_type: string; total_amount: number; created_at: string; initiated_by: string | null; metadata: Record<string, unknown> | null };
@@ -53,6 +57,26 @@ async function ledgerState(transactionId: string, expected: number): Promise<{ s
   const rows = (data ?? []) as Array<{ created_at: string }>;
   if (rows.length === 0) return { state: "none" };
   if (rows.length < expected) return { state: "partial", detail: `${rows.length} of ${expected} expected ledger entries exist` };
+  return { state: "posted", firstAt: rows.map(r => r.created_at).sort()[0] };
+}
+
+/**
+ * A payout's ledger state, from amounts, not a count. The movement is one atomic database call, so it is either wholly posted (one debit of the full
+ * amount on the group's pool account, and credits that add up to exactly that amount) or absent. Anything else is left for investigation.
+ */
+async function payoutLedgerState(tx: PendingTx): Promise<{ state: "posted" | "none" | "partial" | "unreadable"; firstAt?: string; detail?: string }> {
+  const { data, error } = await supabase.from("ledger_entries").select("account_id, entry_type, amount, created_at").eq("transaction_id", tx.id);
+  if (error) return { state: "unreadable", detail: error.message };
+  const rows = (data ?? []) as Array<{ account_id: string; entry_type: string; amount: number; created_at: string }>;
+  if (rows.length === 0) return { state: "none" };
+  const poolId = (tx.metadata ?? {}).pool_account_id as string | undefined;
+  const total = Number(tx.total_amount);
+  const debits = rows.filter(r => r.entry_type === "debit");
+  const creditSum = rows.filter(r => r.entry_type === "credit").reduce((n, r) => n + Number(r.amount), 0);
+  const poolDebit = debits.length === 1 && Number(debits[0].amount) === total && (!poolId || debits[0].account_id === poolId);
+  if (!poolDebit || creditSum !== total) {
+    return { state: "partial", detail: `${rows.length} ledger entries exist but do not add up to one payout of ${total} (debit entries ${debits.length}, credits ${creditSum})` };
+  }
   return { state: "posted", firstAt: rows.map(r => r.created_at).sort()[0] };
 }
 
@@ -80,7 +104,7 @@ export async function reconcileUnresolvedGroupMoney(opts: { now?: Date; leaseMs?
   for (const tx of (data ?? []) as PendingTx[]) {
     result.examined++;
     try {
-      const ledger = await ledgerState(tx.id, EXPECTED_ENTRIES[tx.transaction_type]);
+      const ledger = tx.transaction_type === "payout" ? await payoutLedgerState(tx) : await ledgerState(tx.id, EXPECTED_ENTRIES[tx.transaction_type]);
       if (ledger.state === "partial" || ledger.state === "unreadable") {
         result.notSettled++;
         result.errors.push(`${tx.transaction_type} ${tx.id} NOT settled (${ledger.detail}); left pending for investigation`);
@@ -99,6 +123,22 @@ export async function reconcileUnresolvedGroupMoney(opts: { now?: Date; leaseMs?
           happyPath: false, frictionType: "retry", recoveryType: "self_recovered",
           metadata: { resolvedBy: "group_money_reconciliation", evidence: "ledger_entries", ledgerFirstEntryAt: ledger.firstAt },
         }).catch(e => console.error("[MONEY_RECONCILIATION] recordOutcome failed:", (e as Error).message));
+        continue;
+      }
+
+      if (tx.transaction_type === "payout") {
+        // A payout is never FAILED by this job: the member is owed it. If it is held (the engine could not tell whether the money moved) and the ledger
+        // proves nothing moved after the lease, only the hold is lifted, by compare-and-set; the engine's own resume path then pays THE SAME transaction
+        // on its next run (it reads the ledger first, so a late commit is never paid twice). An unheld payout needs nothing: the resume path owns it.
+        if (meta.requiresManualReview === true) {
+          const again = await payoutLedgerState(tx);
+          if (again.state !== "none") { result.notSettled++; result.errors.push(`payout ${tx.id} was about to be released but the ledger changed meanwhile; left as is, the next run settles it`); continue; }
+          const lifted = await supabase.from("transactions")
+            .update({ metadata: { ...meta, requiresManualReview: false, holdReleasedBy: "group_money_reconciliation", holdReleasedAt: now.toISOString(), holdReleasedEvidence: "no ledger entry after the lease" }, updated_at: now.toISOString() })
+            .eq("id", tx.id).eq("status", "pending").eq("metadata->>requiresManualReview", "true").select("id");
+          if (lifted.error) { result.errors.push(`payout ${tx.id}: could not release the hold: ${lifted.error.message}`); continue; }
+          if (lifted.data && lifted.data.length > 0) result.released = (result.released ?? 0) + 1;
+        }
         continue;
       }
 

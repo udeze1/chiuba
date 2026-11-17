@@ -22,6 +22,7 @@ import { loadOnboardingState } from "../lib/onboardingState";
 import { sessionIdOf, sessionPinState, getPinRecord, createAccountPin, checkAccountPin, markPinVerified, recordOtpProof, attachDeviceToProof, peppersOrNull } from "../lib/pinService";
 import { isAcceptableNewLoginPin } from "../lib/pinPolicy";
 import { checkSelfieBase64 } from "../lib/selfieImage";
+import { safeClientMessage } from "../lib/customerErrors";
 import {
   issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
   getBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
@@ -473,7 +474,7 @@ router.post("/verify-liveness", authMiddleware, livenessLimiter, livenessJsonPar
     // providerMode keeps the mock honest: while VFD_MOCK_MODE is on, this "verification" only checks that a well-formed photo arrived. It is NOT a real liveness check.
     res.json({ success: true, message: "Identity verification complete", providerMode: process.env.VFD_MOCK_MODE === "false" ? "live" : "mock" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Liveness verification failed";
+    const message = safeClientMessage(err, "Liveness verification failed");
     res.status(500).json({ error: message });
   }
 });
@@ -679,7 +680,7 @@ router.post("/login", async (req, res) => {
       userId: data.user.id,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Login failed";
+    const message = safeClientMessage(err, "Login failed");
     res.status(500).json({ error: message });
   }
 });
@@ -710,7 +711,7 @@ router.post("/refresh", async (req, res) => {
       refreshToken: data.session.refresh_token,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Token refresh failed";
+    const message = safeClientMessage(err, "Token refresh failed");
     res.status(500).json({ error: message });
   }
 });
@@ -745,7 +746,7 @@ router.post("/request-otp", ...otpRequestLimiter, async (req, res) => {
 
     res.json({ success: true, message: "Verification code sent" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to send verification code";
+    const message = safeClientMessage(err, "Failed to send verification code");
     res.status(500).json({ error: message });
   }
 });
@@ -924,7 +925,7 @@ router.post("/verify-otp", ...otpVerifyLimiter, async (req, res) => {
       ...(realBinding.restrictedUntil ? { newDeviceRestrictedUntil: realBinding.restrictedUntil } : {}),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "OTP verification failed";
+    const message = safeClientMessage(err, "OTP verification failed");
     res.status(500).json({ error: message });
   }
 });
@@ -957,7 +958,7 @@ router.post("/request-email-otp", ...otpRequestLimiter, async (req, res) => {
 
     res.json({ success: true, message: "Verification code sent" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to send verification code";
+    const message = safeClientMessage(err, "Failed to send verification code");
     res.status(500).json({ error: message });
   }
 });
@@ -1028,7 +1029,7 @@ router.post("/verify-email-otp", ...otpVerifyLimiter, async (req, res) => {
       userId: result.userId,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Verification failed";
+    const message = safeClientMessage(err, "Verification failed");
     res.status(500).json({ error: message });
   }
 });
@@ -1146,7 +1147,7 @@ router.get("/me", authMiddleware, async (req, res) => {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to fetch profile";
+    const message = safeClientMessage(err, "Failed to fetch profile");
     res.status(500).json({ error: message });
   }
 });
@@ -1186,7 +1187,7 @@ router.patch("/profile", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update profile" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update profile") });
   }
 });
 
@@ -1214,7 +1215,7 @@ router.get("/avatar-upload-url", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to generate upload URL") });
   }
 });
 
@@ -1235,7 +1236,7 @@ router.patch("/avatar", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, profileImageUrl: data.publicUrl });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to save avatar" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to save avatar") });
   }
 });
 
@@ -1252,7 +1253,7 @@ router.delete("/avatar", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove avatar" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to remove avatar") });
   }
 });
 
@@ -1290,7 +1291,7 @@ router.get("/identity-document-upload-url", authMiddleware, async (req, res) => 
     if (error) throw error;
     res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to generate upload URL") });
   }
 });
 
@@ -1333,7 +1334,7 @@ router.post("/identity-documents", authMiddleware, async (req, res) => {
 
     res.json({ success: true, document: doc });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record identity document" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to record identity document") });
   }
 });
 
@@ -1348,7 +1349,7 @@ router.get("/identity-documents", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, documents: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity documents" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch identity documents") });
   }
 });
 
@@ -1360,7 +1361,7 @@ router.get("/device/challenge", (_req, res) => {
   try {
     res.json({ success: true, ...issueDeviceChallenge() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Could not issue a challenge" });
+    res.status(500).json({ error: safeClientMessage(err, "Could not issue a challenge") });
   }
 });
 
@@ -1417,7 +1418,7 @@ router.post("/device/bind", authMiddleware, async (req, res) => {
       newDeviceRestrictedUntil: restriction?.windowEndsAt ?? null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Could not bind this device" });
+    res.status(500).json({ error: safeClientMessage(err, "Could not bind this device") });
   }
 });
 
@@ -1435,7 +1436,7 @@ router.get("/devices", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, devices: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch devices" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch devices") });
   }
 });
 
@@ -1448,7 +1449,7 @@ router.delete("/devices/:deviceId", authMiddleware, async (req, res) => {
     }
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove device" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to remove device") });
   }
 });
 
@@ -1500,7 +1501,7 @@ router.post("/change-email", authMiddleware, async (req, res) => {
 
     res.json({ success: true, email: newEmail });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update email address" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update email address") });
   }
 });
 
@@ -1539,7 +1540,7 @@ router.patch("/biometric", authMiddleware, async (req, res) => {
 
     res.json({ success: true, biometricEnabled: enabled });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update biometric setting" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update biometric setting") });
   }
 });
 
@@ -1551,7 +1552,7 @@ router.post("/logout", authMiddleware, async (req, res) => {
     // Auth session invalidation is handled by the client dropping the token.
     res.json({ success: true, message: "Logged out" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Logout failed";
+    const message = safeClientMessage(err, "Logout failed");
     res.status(500).json({ error: message });
   }
 });
@@ -1620,7 +1621,7 @@ router.delete("/account", authMiddleware, async (req, res) => {
 
     res.json({ success: true, message: "Account deleted" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Account deletion failed";
+    const message = safeClientMessage(err, "Account deletion failed");
     res.status(500).json({ error: message });
   }
 });

@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from "uuid";
+import { recoverInterruptedUtilityPayments } from "./interruptedUtilityRecovery";
 import { recordAudit } from "./audit";
 import { supabase } from "./supabase";
 import { creditAccount, chargePlatformFee } from "./ledger";
@@ -42,6 +43,17 @@ export const RESOLUTION_LEASE_MS = 60_000;
 /** Unresolved this long: raise it for human attention (polling continues; nothing is ever auto-reversed). */
 export const ESCALATION_AFTER_MS = 30 * 60 * 1000;
 
+// ── Recovery horizon (2026-11-12) ───────────────────────────────────────────────────────────────────────────────────────────────────────────────
+// The lifetime of a financial obligation is NOT the same thing as how long the system keeps asking the provider about it.
+//   * AUTOMATED CHECKS are bounded: each unresolved payment is rechecked on a back-off schedule (2 min, 4 min ... capped at 24 h). After AUTOMATED_CHECK_HORIZON_MS of silence from the provider
+//     it becomes DORMANT: the poller stops asking, so old unresolvable rows can neither flood the provider nor push NEWER payments out of the per-run batch.
+//   * OBLIGATION VISIBILITY is unbounded: a dormant payment is still pending, still debited, still listed (as "awaiting human evidence"), still counted by the Command Center, still found by search,
+//     and a verified webhook or an operator can still settle it at any age. Nothing here refunds, completes or re-sends anything.
+export const AUTOMATED_CHECK_MIN_BACKOFF_MS = 2 * 60 * 1000;
+export const AUTOMATED_CHECK_MAX_BACKOFF_MS = 24 * 60 * 60 * 1000;
+export const AUTOMATED_CHECK_HORIZON_MS = 30 * 24 * 60 * 60 * 1000;
+export const DORMANT_NEXT_CHECK = "9999-12-31T00:00:00.000Z";   // sorts after every real time, so one filter (next check due) also excludes dormant rows
+
 type ProviderLike = ProviderCallResult & { providerReference?: string | null; reference?: string | null; status?: string };
 
 export type ProviderOutcome<T extends ProviderLike> =
@@ -72,7 +84,7 @@ export async function callOutwardProvider<T extends ProviderLike>(transactionId:
   }
 }
 
-type Tx = {
+export type Tx = {
   id: string;
   status: string;
   transaction_type: string;
@@ -400,16 +412,33 @@ export async function verifyAndResolve(tx: Tx, source: ResolveSource, actorId?: 
 
 // ── 5. The scheduled resolver ─────────────────────────────────────────────────────
 
-export type ResolutionRun = { success: boolean; errors: string[]; checked: number; completed: number; reversed: number; escalated: number };
+export type ResolutionRun = { success: boolean; errors: string[]; checked: number; completed: number; reversed: number; escalated: number; wentDormant?: number };
+
+/** What to write after an unanswered check: the next time it is due, or DORMANT once the horizon has passed. Pure, so it is tested directly. */
+export function nextAutomatedCheck(meta: Record<string, unknown>, now: Date): { providerOutcomeChecks: number; providerOutcomeNextCheckAt: string; providerOutcomeAutomatedChecks: "active" | "dormant"; dormant: boolean } {
+  const checks = Number(meta.providerOutcomeChecks ?? 0) + 1;
+  const since = new Date(String(meta.providerOutcomeUnknownSince ?? "")).getTime();
+  const age = Number.isFinite(since) ? now.getTime() - since : 0;
+  if (age >= AUTOMATED_CHECK_HORIZON_MS) return { providerOutcomeChecks: checks, providerOutcomeNextCheckAt: DORMANT_NEXT_CHECK, providerOutcomeAutomatedChecks: "dormant", dormant: true };
+  const backoff = Math.min(AUTOMATED_CHECK_MAX_BACKOFF_MS, AUTOMATED_CHECK_MIN_BACKOFF_MS * 2 ** Math.min(checks - 1, 20));
+  return { providerOutcomeChecks: checks, providerOutcomeNextCheckAt: new Date(now.getTime() + backoff).toISOString(), providerOutcomeAutomatedChecks: "active", dormant: false };
+}
 
 export async function runOutwardPaymentResolution(): Promise<ResolutionRun> {
-  const run: ResolutionRun = { success: true, errors: [], checked: 0, completed: 0, reversed: 0, escalated: 0 };
+  const run: ResolutionRun = { success: true, errors: [], checked: 0, completed: 0, reversed: 0, escalated: 0, wentDormant: 0 };
+  // F-C1: first give a debited purchase whose process died before its provider result was recorded an honest state (see lib/interruptedUtilityRecovery.ts), so the loop below settles it.
+  const interrupted = await recoverInterruptedUtilityPayments();
+  run.errors.push(...interrupted.errors);
+  const now = new Date();
+  // ONLY rows that are DUE. A row with no schedule yet is due; a row checked recently is pushed into the future; a dormant row is parked at DORMANT_NEXT_CHECK. This is what stops a pile of old
+  // unanswered rows from filling the 200-row batch every run (the same shape as the R-3 and recovery-starvation defects) and from being polled every two minutes for ever.
   const { data, error } = await supabase
     .from("transactions")
     .select("id, status, transaction_type, total_amount, initiated_by, reference, metadata, updated_at")
     .eq("status", "pending")
     .in("transaction_type", [...OUTWARD_TYPES])
     .contains("metadata", { providerOutcome: "unknown" })
+    .or(`metadata->>providerOutcomeNextCheckAt.is.null,metadata->>providerOutcomeNextCheckAt.lte.${now.toISOString()}`)
     .order("created_at", { ascending: true })
     .limit(200);
   if (error) return { ...run, success: false, errors: [error.message] };
@@ -422,13 +451,33 @@ export async function runOutwardPaymentResolution(): Promise<ResolutionRun> {
       else if (out.result === "reversed") run.reversed += 1;
       else if (out.result === "still_unknown") {
         if (await maybeEscalate(tx, out.detail)) run.escalated += 1;
+        if (await scheduleNextCheck(tx, out.detail, now)) run.wentDormant = (run.wentDormant ?? 0) + 1;
       }
     } catch (err) {
       run.errors.push(`${tx.id}: ${(err as Error).message}`);
+      await scheduleNextCheck(tx, `check failed: ${(err as Error).message}`.slice(0, 200), now).catch(() => false);   // a row that keeps failing must not hold a batch slot every run
     }
   }
   run.success = run.errors.length === 0;
   return run;
+}
+
+/** Writes the back-off (or dormancy) after an unanswered check. Returns true when the payment just went dormant. Changes no money and no status. */
+async function scheduleNextCheck(tx: Tx, detail: string, now: Date): Promise<boolean> {
+  const { data } = await supabase.from("transactions").select("status, metadata").eq("id", tx.id).maybeSingle();
+  if (!data || data.status !== "pending") return false;
+  const meta = (data.metadata ?? {}) as Record<string, unknown>;
+  const next = nextAutomatedCheck(meta, now);
+  const wasDormant = meta.providerOutcomeAutomatedChecks === "dormant";
+  await mergeMetadata(tx.id, { providerOutcomeChecks: next.providerOutcomeChecks, providerOutcomeNextCheckAt: next.providerOutcomeNextCheckAt, providerOutcomeAutomatedChecks: next.providerOutcomeAutomatedChecks, providerOutcomeLastCheck: detail.slice(0, 200), ...(next.dormant && !wasDormant ? { providerOutcomeDormantSince: now.toISOString() } : {}) });
+  if (next.dormant && !wasDormant) {
+    // the ONE moment automated recovery gives up asking is itself recorded: this is a handover to people, not an ending.
+    await writeAuditLog({ action: "outward_payment_automated_checks_dormant", entityId: tx.id, entityType: "transaction", metadata: { amount: tx.total_amount, checks: next.providerOutcomeChecks, detail: detail.slice(0, 200), stillPendingAndDebited: true } });
+    ingestSystemEvent({ event_type: "outward_payment_dormant_awaiting_evidence", source_layer: 5, source_table: "transactions", entity_type: "transaction", entity_id: tx.id, severity: "high", metadata: { operationType: tx.transaction_type, amount: tx.total_amount } })
+      .catch(err => console.error("[SYSTEM_INTELLIGENCE] outward_payment_dormant_awaiting_evidence failed:", (err as Error).message));
+    return true;
+  }
+  return false;
 }
 
 /** Past ESCALATION_AFTER_MS still unverified: tell operations, once. Never reverses, never retries the payment. */
@@ -453,22 +502,54 @@ async function maybeEscalate(tx: Tx, detail: string): Promise<boolean> {
 
 // ── 6. Operations ────────────────────────────────────────────────────────────────
 
-export async function listUnresolvedOutwardPayments(limit = 100) {
-  const { data, error } = await supabase
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * Search term for the unresolved list: matches the CHiUBA reference or provider reference (partial, any age), a payment id, the customer (user id), or the customer's wallet account (account id or number).
+ * Read-only. The term is cleaned here as well as in the route, because it is placed into a filter expression.
+ */
+async function unresolvedSearchFilter(raw: string): Promise<{ or: string } | { none: true }> {
+  const term = raw.replace(/[,()%\*"'`;:]/g, " ").replace(/\s+/g, " ").trim().slice(0, 64);
+  if (!term) return { or: "" };
+  const parts = [`reference.ilike.%${term}%`, `metadata->>providerReference.ilike.%${term}%`];
+  if (UUID_RE.test(term)) {
+    parts.push(`id.eq.${term}`, `initiated_by.eq.${term}`);
+    const { data: accts } = await supabase.from("accounts").select("owner_id").eq("id", term).limit(5);
+    for (const a of accts ?? []) if (a.owner_id) parts.push(`initiated_by.eq.${a.owner_id}`);
+  } else if (/^\d{6,14}$/.test(term)) {
+    // an account number need not be unique across account types, so take every owner it names
+    const { data: accts } = await supabase.from("accounts").select("owner_id").eq("account_number", term).limit(20);
+    for (const a of new Set((accts ?? []).map(x => x.owner_id).filter(Boolean))) parts.push(`initiated_by.eq.${a}`);
+  }
+  return { or: parts.join(",") };
+}
+
+export async function listUnresolvedOutwardPayments(limit = 100, offset = 0, search = "") {
+  // No age limit anywhere: an unresolved payment stays listed until a properly evidenced terminal resolution.
+  const f = await unresolvedSearchFilter(search);
+  if ("none" in f) return [];
+  let query = supabase
     .from("transactions")
     .select("id, transaction_type, total_amount, reference, initiated_by, created_at, updated_at, metadata")
     .eq("status", "pending")
     .in("transaction_type", [...OUTWARD_TYPES])
     .contains("metadata", { providerOutcome: "unknown" })
     .order("created_at", { ascending: true })
-    .limit(limit);
+    .order("id", { ascending: true })
+    .range(offset, offset + limit - 1);
+  if (f.or) query = query.or(f.or);
+  const { data, error } = await query;
   if (error) throw new Error(error.message);
   return (data ?? []).map(t => {
     const m = (t.metadata ?? {}) as Record<string, unknown>;
+    const unknownSince = (m.providerOutcomeUnknownSince as string | undefined) ?? null;
+    const evidence = Array.isArray(m.operatorEvidence) ? (m.operatorEvidence as Array<Record<string, unknown>>) : [];
     return {
       id: t.id, type: t.transaction_type, amount: t.total_amount, reference: t.reference, userId: t.initiated_by, createdAt: t.created_at,
-      unknownSince: m.providerOutcomeUnknownSince ?? null, reason: m.providerOutcomeReason ?? null, providerReference: m.providerReference ?? null,
+      unknownSince, ageDays: Math.floor((Date.now() - new Date(String(unknownSince ?? t.created_at)).getTime()) / 86_400_000), reason: m.providerOutcomeReason ?? null, providerReference: m.providerReference ?? null,
       escalatedAt: m.providerOutcomeEscalatedAt ?? null, lastCheck: m.providerOutcomeLastCheck ?? null,
+      automatedChecks: m.providerOutcomeAutomatedChecks === "dormant" ? "dormant (awaiting human evidence)" : "active", checksMade: Number(m.providerOutcomeChecks ?? 0), nextCheckAt: m.providerOutcomeNextCheckAt === DORMANT_NEXT_CHECK ? null : (m.providerOutcomeNextCheckAt ?? null),
+      operatorEvidence: evidence.map(e => ({ id: e.id, outcome: e.outcome, source: e.source, reference: e.reference, note: e.note, attachedBy: e.attachedBy, attachedAt: e.attachedAt })),
     };
   });
 }
@@ -486,4 +567,75 @@ export async function resolveOutwardPaymentByOperator(p: { transactionId: string
   const out = await verifyAndResolve(tx, "ops", p.actorId);
   await writeAuditLog({ action: "outward_payment_operator_resolution", userId: p.actorId, entityId: tx.id, entityType: "transaction", metadata: { result: out.result, reason: p.reason, amount: tx.total_amount } });
   return out;
+}
+
+
+// ── 7. Human-authorised resolution from verified evidence (2026-11-12) ───────────────────────────────────────────────────────────────────────────────
+// When the provider can no longer answer a status query (an old payment, a purged record), a payment must not stay uncertain for ever, and it must never be settled on a guess. A PERSON attaches the
+// evidence (a provider statement line, the provider's written confirmation, a bank statement); a DIFFERENT authorised person approves the resolution from it. Rules that cannot be bypassed here:
+//   * the provider's own DEFINITE answer, if it can still give one, always decides; evidence that contradicts it refuses and changes nothing;
+//   * attaching evidence changes no status and moves no money; resolving uses the same claim, the same keyed reversal and fee as every other path (so it can happen at most once);
+//   * both acts write a REQUIRED audit record first: if the audit trail is unavailable, nothing happens;
+//   * the attacher and the approver must be different people.
+export const EVIDENCE_SOURCES = ["provider_statement", "provider_written_confirmation", "bank_statement"] as const;
+export type EvidenceSource = (typeof EVIDENCE_SOURCES)[number];
+export type OperatorEvidence = { id: string; outcome: "provider_paid" | "provider_not_paid"; source: EvidenceSource; reference: string; note: string; attachedBy: string; attachedAt: string };
+
+export async function attachOperatorEvidence(p: { transactionId: string; actorId: string; outcome: "provider_paid" | "provider_not_paid"; source: string; reference: string; note: string }):
+  Promise<{ ok: true; evidenceId: string } | { ok: false; reason: string }> {
+  if (!(EVIDENCE_SOURCES as readonly string[]).includes(p.source)) return { ok: false, reason: `source must be one of: ${EVIDENCE_SOURCES.join(", ")}` };
+  if (p.outcome !== "provider_paid" && p.outcome !== "provider_not_paid") return { ok: false, reason: "outcome must be provider_paid or provider_not_paid" };
+  const reference = (p.reference ?? "").trim(), note = (p.note ?? "").trim();
+  if (reference.length < 6) return { ok: false, reason: "an evidence reference (statement line, ticket or document id) of at least 6 characters is required" };
+  if (note.length < 10) return { ok: false, reason: "a note explaining what the evidence shows (at least 10 characters) is required" };
+  const tx = await loadTx(p.transactionId);
+  if (!tx || !isOutwardPaymentType(tx.transaction_type)) return { ok: false, reason: "not an outward payment" };
+  if (tx.status !== "pending") return { ok: false, reason: "this payment is already settled" };
+  if ((tx.metadata ?? {}).providerOutcome !== "unknown") return { ok: false, reason: "this payment has no unresolved provider outcome" };
+
+  const evidence: OperatorEvidence = { id: uuidv4(), outcome: p.outcome, source: p.source as EvidenceSource, reference: reference.slice(0, 200), note: note.slice(0, 1000), attachedBy: p.actorId, attachedAt: nowIso() };
+  // the audit record comes FIRST and is REQUIRED: if it cannot be written, the evidence is not attached (throws AuditUnavailableError to the caller)
+  await recordAudit({ action: "outward_payment_evidence_attached", outcome: "succeeded", reason: `${evidence.source}:${evidence.outcome}`, transactionId: tx.id, entityType: "transaction", entityId: tx.id, actorId: p.actorId, metadata: { evidenceId: evidence.id, outcome: evidence.outcome, source: evidence.source, reference: evidence.reference, note: evidence.note, amount: tx.total_amount } }, { required: true });
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data: row } = await supabase.from("transactions").select("status, updated_at, metadata").eq("id", tx.id).maybeSingle();
+    if (!row || row.status !== "pending") return { ok: false, reason: "this payment was settled while the evidence was being attached" };
+    const meta = (row.metadata ?? {}) as Record<string, unknown>;
+    const existing = Array.isArray(meta.operatorEvidence) ? (meta.operatorEvidence as OperatorEvidence[]) : [];
+    const { data: won } = await supabase.from("transactions").update({ updated_at: nowIso(), metadata: { ...meta, operatorEvidence: [...existing, evidence] } }).eq("id", tx.id).eq("status", "pending").eq("updated_at", row.updated_at as string).select("id");
+    if (won && won.length === 1) return { ok: true, evidenceId: evidence.id };
+  }
+  return { ok: false, reason: "the payment was being updated by something else; try again" };
+}
+
+export type EvidenceResolution = VerifiedResolution | { result: "refused"; detail: string };
+
+export async function resolveWithOperatorEvidence(p: { transactionId: string; actorId: string; evidenceId: string; reason: string }): Promise<EvidenceResolution> {
+  const reason = (p.reason ?? "").trim();
+  if (reason.length < 10) return { result: "refused", detail: "a reason of at least 10 characters is required" };
+  const tx = await loadTx(p.transactionId);
+  if (!tx || !isOutwardPaymentType(tx.transaction_type)) return { result: "not_applicable", detail: "not an outward payment" };
+  if (tx.status !== "pending") return { result: "already_resolved" };
+  const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+  if (meta.providerOutcome !== "unknown") return { result: "not_applicable", detail: "no unresolved provider outcome" };
+  const evidence = (Array.isArray(meta.operatorEvidence) ? (meta.operatorEvidence as OperatorEvidence[]) : []).find(e => e.id === p.evidenceId);
+  if (!evidence) return { result: "refused", detail: "that evidence is not attached to this payment" };
+  if (evidence.attachedBy === p.actorId) return { result: "refused", detail: "a second authorised person must approve: the person who attached the evidence cannot also resolve the payment" };
+
+  // The provider decides if it still can. Ask it first; evidence never overrides a definite provider answer.
+  let providerKind: "success" | "failed" | "unknown" = "unknown"; let providerRef: string | null = null; let providerDetail = "the provider gave no definite answer";
+  try {
+    const answer = await paymentProvider.checkStatus(String(meta.providerReference ?? tx.reference ?? ""));
+    const verdict = classifyProviderResult(answer as ProviderLike);
+    providerKind = verdict.kind; providerRef = answer.providerReference || null; providerDetail = `provider says ${answer.status}`;
+  } catch (err) { providerDetail = `status check failed: ${err instanceof Error ? err.message : "error"}`; }
+
+  const evidenceVerdict = evidence.outcome === "provider_paid" ? "success" : "failed";
+  if (providerKind !== "unknown" && providerKind !== evidenceVerdict) {
+    await recordAudit({ action: "outward_payment_evidence_contradicts_provider", outcome: "failed", reason: `provider:${providerKind} evidence:${evidenceVerdict}`, transactionId: tx.id, entityType: "transaction", entityId: tx.id, actorId: p.actorId, metadata: { evidenceId: evidence.id, providerDetail, amount: tx.total_amount } }, { required: true });
+    return { result: "refused", detail: `the provider's own answer (${providerKind}) contradicts the attached evidence (${evidenceVerdict}). Nothing was changed. Escalate to the provider.` };
+  }
+  // a REQUIRED audit record of the decision, written BEFORE any money moves
+  await recordAudit({ action: "outward_payment_resolved_with_evidence", outcome: "succeeded", reason: `${evidence.source}:${evidence.outcome}`, transactionId: tx.id, entityType: "transaction", entityId: tx.id, actorId: p.actorId, metadata: { evidenceId: evidence.id, evidenceReference: evidence.reference, evidenceSource: evidence.source, attachedBy: evidence.attachedBy, approvedBy: p.actorId, providerCheck: providerDetail, decision: evidenceVerdict, reason, amount: tx.total_amount } }, { required: true });
+  const res = await resolveOutwardPayment({ transactionId: tx.id, verdict: evidenceVerdict, source: "ops", providerReference: providerRef ?? (evidence.outcome === "provider_paid" ? evidence.reference : null), actorId: p.actorId });
+  return res;
 }

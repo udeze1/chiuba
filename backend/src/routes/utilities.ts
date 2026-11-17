@@ -24,6 +24,7 @@ import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { createScheduledPayment, cancelScheduledPayment } from "../lib/scheduledPayments";
 import { normalizeNigerianMobile } from "../lib/phoneNumber";
 import type { Response } from "express";
+import { safeClientMessage } from "../lib/customerErrors";
 
 const router = Router();
 router.use(authMiddleware);
@@ -342,7 +343,7 @@ router.get("/recent-numbers", async (req, res) => {
 
     res.json({ success: true, numbers });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent numbers" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch recent numbers") });
   }
 });
 
@@ -484,7 +485,7 @@ router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, r
       message: `₦${amount} airtime sent to ${phone}`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Airtime purchase failed";
+    const message = safeClientMessage(err, "Airtime purchase failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -507,7 +508,7 @@ router.post("/airtime/schedule", auditMoneyMovement("airtime_schedule"), blockDu
     const payment = await createScheduledPayment({ userId: req.userId!, phone, amount, network, scheduledFor, authorisation: res.locals.transactionAuthorisation });
     res.status(201).json({ success: true, scheduledPayment: payment });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : "Failed to schedule payment" });
+    res.status(400).json({ error: safeClientMessage(err, "Failed to schedule payment") });
   }
 });
 
@@ -521,7 +522,7 @@ router.get("/airtime/schedule", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, scheduledPayments: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch scheduled payments" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch scheduled payments") });
   }
 });
 
@@ -534,7 +535,7 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
     }
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to cancel scheduled payment" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to cancel scheduled payment") });
   }
 });
 
@@ -677,7 +678,7 @@ router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, require
       message: `${label} data sent to ${phone}`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Data purchase failed";
+    const message = safeClientMessage(err, "Data purchase failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -819,7 +820,7 @@ router.post("/bill", auditMoneyMovement("bill"), blockDuringMaintenance, require
       message: `${billLabel} payment of ₦${amount} successful`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Bill payment failed";
+    const message = safeClientMessage(err, "Bill payment failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }

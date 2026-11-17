@@ -16,7 +16,8 @@ import { assessJob, cronIntervalMinutes } from "../lib/opsOverview";
 import { summariseCalls, judgeProvider } from "../lib/providerHealth";
 import { getSuspenseAccount, getChiubaOperatingAccount, getMfbMirrorAccount } from "../lib/platformAccounts";
 import { buildUserIntelligenceView, buildGroupIntelligenceView, identityRecordBlock } from "../lib/intelligenceEvidenceView";
-import { listUnresolvedOutwardPayments, resolveOutwardPaymentByOperator } from "../lib/outwardPayments";
+import { listUnresolvedOutwardPayments, resolveOutwardPaymentByOperator, attachOperatorEvidence, resolveWithOperatorEvidence } from "../lib/outwardPayments";
+import { AuditUnavailableError } from "../lib/audit";
 
 // Operational Dashboard read APIs (Command Center and the investigation views).
 // Mounted at /admin/ops, so the admin guard in index.ts (authMiddleware +
@@ -66,8 +67,27 @@ router.get("/transactions", async (req, res) => {
   const to = parseDateBound(req.query.to, true);
   const page = clampInt(req.query.page, 1, 1, 100000);
   const limit = clampInt(req.query.limit, 25, 1, 100);
+  const providerRef = sanitizeSearchTerm(req.query.providerRef, 80);
+  const accountId = sanitizeSearchTerm(req.query.account, 64);
 
   try {
+    // Investigation filters that work at ANY age: the provider's reference (as recorded on the payment reference or in the transaction) and the wallet account that moved.
+    let idFilter: string[] | null = null;
+    if (providerRef) {
+      const [byRef, byMeta] = await Promise.all([
+        supabase.from("payment_references").select("transaction_id").eq("provider_reference", providerRef).limit(100),
+        supabase.from("transactions").select("id").eq("metadata->>providerReference", providerRef).limit(100),
+      ]);
+      idFilter = [...new Set([...(byRef.data ?? []).map((r) => r.transaction_id as string), ...(byMeta.data ?? []).map((r) => r.id as string)])];
+      if (idFilter.length === 0) { res.json({ success: true, transactions: [], total: 0, page, limit, note: "No transaction carries that provider reference." }); return; }
+    }
+    if (accountId) {
+      if (!isUuid(accountId)) { res.status(400).json({ error: "account must be an account id (UUID)" }); return; }
+      const { data: led } = await supabase.from("ledger_entries").select("transaction_id").eq("account_id", accountId).order("created_at", { ascending: false }).limit(500);
+      const ids = [...new Set((led ?? []).map((r) => r.transaction_id as string))];
+      idFilter = idFilter ? idFilter.filter((i) => ids.includes(i)) : ids;
+      if (idFilter.length === 0) { res.json({ success: true, transactions: [], total: 0, page, limit, note: "No ledger movement on that account matches." }); return; }
+    }
     let userIds: string[] | null = null;
     if (userTerm) {
       if (isUuid(userTerm)) userIds = [userTerm];
@@ -83,6 +103,7 @@ router.get("/transactions", async (req, res) => {
     if (type) query = query.eq("transaction_type", type);
     if (status) query = query.eq("status", status);
     if (userIds) query = query.in("initiated_by", userIds);
+    if (idFilter) query = query.in("id", idFilter);
     if (min !== null) query = query.gte("total_amount", min);
     if (max !== null) query = query.lte("total_amount", max);
     if (from) query = query.gte("created_at", from);
@@ -596,9 +617,29 @@ router.get("/reconciliation", async (_req, res) => {
 router.get("/payments/unresolved", async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
   try {
-    res.json({ success: true, payments: await listUnresolvedOutwardPayments(clampInt(req.query.limit, 100, 1, 200)) });
+    res.json({ success: true, payments: await listUnresolvedOutwardPayments(clampInt(req.query.limit, 100, 1, 200), clampInt(req.query.offset, 0, 0, 1_000_000), sanitizeSearchTerm(req.query.q)) });   // no age limit: a payment stays listed until a properly evidenced terminal resolution
   } catch (err: unknown) {
     fail(res, err, "Failed to load unresolved payments");
+  }
+});
+
+// GET /admin/ops/payments/:transactionId/history
+// The recovery decisions recorded for one payment, from the required audit trail (who attached evidence, who approved, any refusal because evidence contradicted the provider), plus how many provider
+// attempts exist. Read-only.
+router.get("/payments/:transactionId/history", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
+  const transactionId = String(req.params.transactionId);
+  if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
+  try {
+    const [audit, attempts] = await Promise.all([
+      supabase.from("audit_logs").select("id, action, outcome, actor_id, reason, created_at").eq("transaction_id", transactionId).like("action", "outward_payment%").order("created_at", { ascending: false }).limit(100),
+      supabase.from("transaction_attempts").select("id", { count: "exact", head: true }).eq("transaction_id", transactionId),
+    ]);
+    if (audit.error) throw audit.error;
+    if (attempts.error) throw attempts.error;
+    res.json({ success: true, audit: audit.data ?? [], attempts: attempts.count ?? 0 });
+  } catch (err: unknown) {
+    fail(res, err, "Failed to load the payment's recovery history");
   }
 });
 
@@ -629,6 +670,50 @@ router.post("/payments/:transactionId/resolve", async (req, res) => {
     }
   } catch (err: unknown) {
     fail(res, err, "Failed to resolve payment");
+  }
+});
+
+// POST /admin/ops/payments/:transactionId/evidence   { outcome: "provider_paid" | "provider_not_paid", source, reference, note }
+// Step 1 of resolving a payment the provider can no longer answer for: a person ATTACHES evidence (a provider statement line, the provider's written confirmation, a bank statement). This changes no status and moves
+// no money. A REQUIRED audit record is written first; if the audit trail is unavailable nothing happens.
+router.post("/payments/:transactionId/evidence", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
+  const transactionId = String(req.params.transactionId);
+  if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  try {
+    const out = await attachOperatorEvidence({ transactionId, actorId: req.userId, outcome: b.outcome as "provider_paid" | "provider_not_paid", source: String(b.source ?? ""), reference: String(b.reference ?? ""), note: String(b.note ?? "") });
+    if (!out.ok) { res.status(400).json({ error: out.reason }); return; }
+    await logAdminAction({ actorId: req.userId, actionType: "outward_payment_evidence_attach", targetEntityType: "transaction", targetEntityId: transactionId, afterState: { evidenceId: out.evidenceId }, reason: String(b.note ?? "").slice(0, 300), metadata: { source: b.source, outcome: b.outcome } });
+    res.status(201).json({ success: true, evidenceId: out.evidenceId, message: "Evidence recorded. It has NOT changed the payment: a different authorised person must now approve a resolution from it." });
+  } catch (err: unknown) {
+    if (err instanceof AuditUnavailableError) { res.status(503).json({ error: "The audit trail is unavailable, so nothing was recorded. Try again shortly." }); return; }
+    fail(res, err, "Failed to attach evidence");
+  }
+});
+
+// POST /admin/ops/payments/:transactionId/resolve-with-evidence   { evidenceId, reason }
+// Step 2: a DIFFERENT authorised person approves a resolution from the attached evidence. The provider's own definite answer still decides if it can give one; evidence that contradicts it refuses and
+// changes nothing. Uses the same single-claim, keyed refund and keyed fee as every other path, so it can happen at most once.
+router.post("/payments/:transactionId/resolve-with-evidence", async (req, res) => {
+  if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
+  const transactionId = String(req.params.transactionId);
+  if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
+  const b = (req.body ?? {}) as Record<string, unknown>;
+  try {
+    const out = await resolveWithOperatorEvidence({ transactionId, actorId: req.userId, evidenceId: String(b.evidenceId ?? ""), reason: String(b.reason ?? "") });
+    await logAdminAction({ actorId: req.userId, actionType: "outward_payment_resolve_with_evidence", targetEntityType: "transaction", targetEntityId: transactionId, afterState: { result: out.result }, reason: String(b.reason ?? "").slice(0, 300), metadata: { evidenceId: b.evidenceId, detail: "detail" in out ? out.detail : undefined } });
+    switch (out.result) {
+      case "completed": res.json({ success: true, result: "completed", message: "Completed from the attached evidence." }); return;
+      case "reversed": res.json({ success: true, result: "reversed", message: "The customer has been refunded from the attached evidence." }); return;
+      case "already_resolved": res.json({ success: true, result: "already_resolved", message: "This payment was already settled. Nothing was changed." }); return;
+      case "busy": res.status(409).json({ error: "Another resolution of this payment is in progress. Try again in a minute.", result: "busy" }); return;
+      case "refused": res.status(409).json({ error: "detail" in out ? out.detail : "Refused", result: "refused" }); return;
+      default: res.status(404).json({ error: "This is not a payment waiting for a provider result.", result: out.result, detail: "detail" in out ? out.detail : undefined });
+    }
+  } catch (err: unknown) {
+    if (err instanceof AuditUnavailableError) { res.status(503).json({ error: "The audit trail is unavailable, so nothing was changed. Try again shortly." }); return; }
+    fail(res, err, "Failed to resolve payment from evidence");
   }
 });
 

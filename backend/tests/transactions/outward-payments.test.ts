@@ -254,13 +254,51 @@ describe("a verified webhook settles an unknown payment (and a late 'failed' now
     expect(eventsOfType("withdrawal_completed")).toHaveLength(1);
   });
 
-  it("'failed': the customer is refunded exactly once, even if delivered twice at the same time", async () => {
-    const tx = await unknownWithRef();
+  it("'failed' CONFIRMED by the provider's status query: the customer is refunded exactly once, even if delivered twice at the same time", async () => {
+    const tx = await unknownWithRef(); provider.statusAnswer = "failed";
     const [a, b] = await Promise.all([hook("failed"), hook("failed")]);
     expect([a.status, b.status].every(s => s === 200 || s === 409)).toBe(true);
     expect(tx.status).toBe("reversed");
     expect(reversals()).toHaveLength(1);
     expect(balanceOf("acct-user-1")).toBe(100_000);
+  });
+
+  it("'failed' NOT confirmed (the status query still says pending): nothing is refunded; the payment stays unknown and visible", async () => {
+    const tx = await unknownWithRef(); provider.statusAnswer = "pending";
+    const r = await hook("failed"); expect(r.status).toBe(200);
+    expect((await r.json()) as Record<string, unknown>).toMatchObject({ resolved: "pending", confirmation: "status_query_inconclusive" });
+    expect(tx.status).toBe("pending"); expect(reversals()).toHaveLength(0);
+    expect(balanceOf("acct-user-1")).toBeLessThan(100_000);        // the debit stands
+  });
+
+  it("'failed' but the status query says the provider PAID: the payment is completed, never refunded (a wrong webhook cannot make us pay twice)", async () => {
+    const tx = await unknownWithRef(); provider.statusAnswer = "success";
+    expect((await hook("failed")).status).toBe(200);
+    expect(tx.status).toBe("success"); expect(reversals()).toHaveLength(0); expect(fees()).toHaveLength(1);
+  });
+
+  it("out of order: a confirmed failure is refunded once; a LATE contradictory 'success' webhook changes nothing", async () => {
+    const tx = await unknownWithRef(); provider.statusAnswer = "failed";
+    await hook("failed"); expect(tx.status).toBe("reversed");
+    const late = await hook("success"); expect(late.status).toBe(200);
+    expect(tx.status).toBe("reversed"); expect(reversals()).toHaveLength(1); expect(fees()).toHaveLength(0);
+    expect(balanceOf("acct-user-1")).toBe(100_000);
+  });
+
+  it("a success webhook for a DIFFERENT amount completes nothing and reverses nothing: it is held for a person (G-17 for outward payments)", async () => {
+    const tx = await unknownWithRef();
+    const r = await fetch(`${base}/webhooks/vfd`, { method: "POST", headers: { "content-type": "application/json", "x-test-sig": "ok" }, body: JSON.stringify({ eventType: "transfer", providerReference: "PROV-PENDING-1", status: "success", amount: 4000, raw: { amount: "4000" } }) });
+    expect(r.status).toBe(200); expect((await r.json()) as Record<string, unknown>).toMatchObject({ resolved: "held_for_review", reason: "amount_lower" });
+    expect(tx.status).toBe("pending"); expect(reversals()).toHaveLength(0); expect(fees()).toHaveLength(0);
+    expect((tx.metadata as Record<string, any>).amountVerification).toMatchObject({ reason: "amount_lower", requestedAmount: 5000, confirmedAmount: 4000 });
+    expect((tx.metadata as Record<string, any>).requiresManualReview).toBe(true);
+  });
+
+  it("webhook first, then the poller: the poller finds it already settled and moves nothing; poller first, then a webhook: the same", async () => {
+    const tx1 = await unknownWithRef(); provider.statusAnswer = "success";
+    await hook("success"); expect(tx1.status).toBe("success"); expect(fees()).toHaveLength(1);
+    expect(await resolveOutwardPaymentByOperator({ transactionId: tx1.id, actorId: "admin-1", reason: "poll after webhook" })).toMatchObject({ result: "already_resolved" });
+    expect(fees()).toHaveLength(1);
   });
 
   it("'pending': nothing happens", async () => {

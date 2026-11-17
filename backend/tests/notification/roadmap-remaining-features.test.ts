@@ -1,4 +1,9 @@
-import { describe, it, expect, beforeAll } from "vitest";
+import { describe, it, expect, beforeAll, afterAll } from "vitest";
+import { permitRewardsLocal, setPolicyLocal } from "../helpers/operatingPolicyLocal";
+import { randomUUID } from "node:crypto";
+import { normalizeNigerianMobile } from "../../src/lib/phone";
+// A scheduled instruction must carry the customer's approval (founder decision 4); the fixtures supply one exactly as the route does, so enforcement stays ON.
+const testAuth = () => ({ authId: randomUUID(), method: "pin" as const, idempotencyKey: randomUUID(), replay: false });
 import { supabase } from "../../src/lib/supabase";
 import { mapEventToNotification } from "../../src/lib/notificationEventMapping";
 import { emitEvent } from "../../src/lib/events";
@@ -423,12 +428,13 @@ describe("Feature 6/9 — Scheduled Payments (MM-25, MM-26)", () => {
     await creditAccount({ accountId: account.id, transactionId: creditTxId, amount: 5000, description: "ZZ test credit" });
 
     const scheduled = await createScheduledPayment({
+      authorisation: testAuth(),
       userId: user.userId, phone: "08031234567", amount: 500, network: "MTN",
-      scheduledFor: new Date(Date.now() + 3600_000).toISOString(),
+      scheduledFor: new Date(Date.now() + 1500).toISOString(),
     });
     // Backdate past the future-only creation check — simulates time having
     // passed, same technique already used for group_cycles due-date tests.
-    await supabase.from("scheduled_payments").update({ scheduled_for: new Date(Date.now() - 60_000).toISOString() }).eq("id", scheduled.id);
+    await new Promise(r => setTimeout(r, 1700));   // the approved due time (creation + 1.5 s) has genuinely passed; the instruction is not edited, so its approval still matches
 
     const result = await runScheduledPayments();
     expect(result.success).toBe(true);
@@ -451,10 +457,11 @@ describe("Feature 6/9 — Scheduled Payments (MM-25, MM-26)", () => {
     const user = await createTestUser("mm26-job", { withPhone: true });
 
     const scheduled = await createScheduledPayment({
+      authorisation: testAuth(),
       userId: user.userId, phone: "08031234567", amount: 500, network: "MTN",
-      scheduledFor: new Date(Date.now() + 3600_000).toISOString(),
+      scheduledFor: new Date(Date.now() + 1500).toISOString(),
     });
-    await supabase.from("scheduled_payments").update({ scheduled_for: new Date(Date.now() - 60_000).toISOString() }).eq("id", scheduled.id);
+    await new Promise(r => setTimeout(r, 1700));   // the approved due time (creation + 1.5 s) has genuinely passed; the instruction is not edited, so its approval still matches
 
     const result = await runScheduledPayments();
     expect(result.success).toBe(true);
@@ -471,11 +478,13 @@ describe("Feature 6/9 — Scheduled Payments (MM-25, MM-26)", () => {
   it("rejects scheduling in the past, and refuses to cancel a payment that's no longer pending", async () => {
     const user = await createTestUser("mm25-validation");
     await expect(createScheduledPayment({
+      authorisation: testAuth(),
       userId: user.userId, phone: "08031234567", amount: 500, network: "MTN",
       scheduledFor: new Date(Date.now() - 60_000).toISOString(),
     })).rejects.toThrow("scheduledFor must be in the future");
 
     const scheduled = await createScheduledPayment({
+      authorisation: testAuth(),
       userId: user.userId, phone: "08031234567", amount: 500, network: "MTN",
       scheduledFor: new Date(Date.now() + 3600_000).toISOString(),
     });
@@ -490,6 +499,7 @@ describe("Feature 6/9 — Scheduled Payments (MM-25, MM-26)", () => {
     const owner = await createTestUser("mm25-owner");
     const attacker = await createTestUser("mm25-attacker");
     const scheduled = await createScheduledPayment({
+      authorisation: testAuth(),
       userId: owner.userId, phone: "08031234567", amount: 500, network: "MTN",
       scheduledFor: new Date(Date.now() + 3600_000).toISOString(),
     });
@@ -538,6 +548,9 @@ describe("Feature 7/9 — Emergency Fund Proactive Eligibility Scan (RL-05)", ()
 });
 
 describe("Feature 8/9 — Referral Program (RW-04, RW-05, RL-07, RW-07)", () => {
+  // D-MF-29: a reward is optional spending and is refused until a floor, a budget and company funds exist. This disposable database is configured the way the founder eventually will (real two-approver funding), then put back to unconfigured.
+  beforeAll(() => { permitRewardsLocal(); });
+  afterAll(() => { setPolicyLocal(null, 0, "unconfigured: no floor, budget 0 (discretionary spending fails closed)"); });
   it("maps invitation_sent/referral_reward_earned/referral_milestone_achieved/reward_earned to their canonical IDs", async () => {
     const user = await createTestUser("rw04-map");
     const rw04 = await mapEventToNotification({
@@ -573,7 +586,7 @@ describe("Feature 8/9 — Referral Program (RW-04, RW-05, RL-07, RW-07)", () => 
     const result = await sendReferralInvitation(referrer.userId, "08099999901");
     expect(result.success).toBe(true);
 
-    const { data: row } = await supabase.from("referrals").select("status, referred_phone").eq("referrer_user_id", referrer.userId).eq("referred_phone", "08099999901").single();
+    const { data: row } = await supabase.from("referrals").select("status, referred_phone").eq("referrer_user_id", referrer.userId).eq("referred_phone", normalizeNigerianMobile("08099999901")!).single();   // the invited number is stored in canonical form
     expect(row.status).toBe("invited");
 
     await processPendingEvents();
@@ -674,6 +687,9 @@ describe("Feature 8/9 — Referral Program (RW-04, RW-05, RL-07, RW-07)", () => 
 });
 
 describe("Configurable Referral Reward Policy (referralRewardPolicy.ts)", () => {
+  // D-MF-29: a reward is optional spending and is refused until a floor, a budget and company funds exist. This disposable database is configured the way the founder eventually will (real two-approver funding), then put back to unconfigured.
+  beforeAll(() => { permitRewardsLocal(); });
+  afterAll(() => { setPolicyLocal(null, 0, "unconfigured: no floor, budget 0 (discretionary spending fails closed)"); });
   it("getActiveReferralRewardPolicy reads the seeded default (first_contribution, fixed ₦500)", async () => {
     const policy = await getActiveReferralRewardPolicy();
     expect(policy).not.toBeNull();

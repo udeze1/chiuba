@@ -1,8 +1,10 @@
 import { describe, it, expect, afterEach } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import { createTestUser } from "../helpers/testUser";
 import { creditAccount } from "../../src/lib/ledger";
+import { postBackedDisbursement } from "../helpers/efBackedDisbursement";
 import { getGroupPoolOwnership, getGroupEmergencyFundOwnership } from "../../src/lib/groupOwnership";
 
 // Production Ledger Remediation (2026-08-20), Workstreams 3 & 4 — regression
@@ -61,7 +63,7 @@ async function setupGroup(currentCycle: number): Promise<{ groupId: string; pool
 
   const poolAccountId = uuidv4();
   const efAccountId = uuidv4();
-  const { error: acctError } = await supabase.from("accounts").insert([
+  const { error: acctError } = await insertAccountsFixture([
     { id: poolAccountId, account_number: `ZZT${Date.now()}1`, account_type: "group_pool", owner_type: "group", owner_id: groupId, balance: 0, account_status: "active" },
     { id: efAccountId, account_number: `ZZT${Date.now()}2`, account_type: "group_emergency_fund", owner_type: "group", owner_id: groupId, balance: 0, account_status: "active" },
   ]);
@@ -205,13 +207,9 @@ describe("getGroupEmergencyFundOwnership", () => {
       .single();
     if (aContribLookupError || !aContribRow) throw new Error(`Failed to find A's contribution row: ${aContribLookupError?.message}`);
 
-    const disbursementTxId = uuidv4();
-    const { error: disbursementTxError } = await supabase.from("transactions").insert({
-      id: disbursementTxId, transaction_type: "emergency_fund_disbursement", status: "success", total_amount: 500,
-      metadata: { group_id: groupId, test: "ownership-attribution-regression" },
-    });
-    if (disbursementTxError) throw new Error(`Failed to insert test disbursement transaction: ${disbursementTxError.message}`);
-    createdTransactionIds.push(disbursementTxId);
+    // A real, ledger-backed disbursement (EF debt integrity, 20261111120000). Its ledger entries are permanent, so it is not cleaned up.
+    // The EF balance is unchanged by it (it is funded with the same amount first), so the balances asserted below still hold.
+    const disbursementTxId = await postBackedDisbursement({ groupId, amount: 500, efAccountId, poolAccountId, metadata: { test: "ownership-attribution-regression" } });
 
     const { data: debtRow, error: debtError } = await supabase
       .from("group_emergency_fund_debts")
@@ -307,12 +305,7 @@ describe("getGroupEmergencyFundOwnership", () => {
     const { data: bContribRow, error: bContribLookupError } = await supabase
       .from("group_cycle_contributions").select("id").eq("group_id", groupId).eq("member_id", memberB).eq("cycle_number", 1).single();
     if (bContribLookupError || !bContribRow) throw new Error(`Failed to find B's contribution row: ${bContribLookupError?.message}`);
-    const disbursementTxId = uuidv4();
-    await supabase.from("transactions").insert({
-      id: disbursementTxId, transaction_type: "emergency_fund_disbursement", status: "success", total_amount: 300,
-      metadata: { group_id: groupId, test: "ownership-attribution-forfeiture" },
-    });
-    createdTransactionIds.push(disbursementTxId);
+    const disbursementTxId = await postBackedDisbursement({ groupId, amount: 300, efAccountId, poolAccountId, metadata: { test: "ownership-attribution-forfeiture" } });
     const { data: debtRow } = await supabase.from("group_emergency_fund_debts").insert({
       group_id: groupId, cycle_number: 1, member_id: memberB, user_id: b.userId,
       group_cycle_contribution_id: bContribRow.id, disbursement_transaction_id: disbursementTxId,

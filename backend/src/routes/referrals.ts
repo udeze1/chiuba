@@ -3,6 +3,7 @@ import { supabase } from "../lib/supabase";
 import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { sendReferralInvitation } from "../lib/referrals";
+import { safeClientMessage } from "../lib/customerErrors";
 
 const router = Router();
 router.use(authMiddleware);
@@ -46,7 +47,7 @@ router.get("/me", async (req, res) => {
 
     res.json({ success: true, referralCode });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch referral code" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch referral code") });
   }
 });
 
@@ -67,7 +68,7 @@ router.post("/invite", async (req, res) => {
     }
     res.status(201).json({ success: true, message: "Invitation sent" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send invitation" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to send invitation") });
   }
 });
 
@@ -83,7 +84,7 @@ router.get("/", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, referrals: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch referrals" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch referrals") });
   }
 });
 

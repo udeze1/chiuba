@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
+import { ownerAttempt } from "../helpers/financialFixtures";
 import { creditAccount, debitAccount, chargePlatformExpense } from "../../src/lib/ledger";
 import { getUserAccount } from "../../src/lib/groupAccounts";
 import { getChiubaOperatingAccount } from "../../src/lib/platformAccounts";
@@ -121,7 +122,12 @@ describe("Non-negative balance — database layer (the actual new guarantee)", (
     // protect against (a bug elsewhere, a manual/ad hoc admin query, a
     // future code path that forgets to use the RPC). Before this pass,
     // this would have silently succeeded.
-    const { error: updateError } = await supabase.from("accounts").update({ balance: -1 }).eq("id", account.id);
+    // Since migration 20261116120000 the application credential can no longer write accounts.balance at all (refused by privilege, before any constraint is evaluated).
+    const credentialAttempt = await supabase.from("accounts").update({ balance: -1 }).eq("id", account.id);
+    expect(credentialAttempt.error).not.toBeNull();
+    expect(credentialAttempt.error!.message).toMatch(/permission denied/);
+    // The constraint this test is about must still hold against the one party that CAN write the table, the database owner (the original assertion, unchanged).
+    const { error: updateError } = ownerAttempt(`update public.accounts set balance = -1 where id = '${account.id}'`);
     expect(updateError).not.toBeNull();
     expect(updateError!.message).toMatch(/accounts_customer_balance_nonnegative|violates check constraint/);
 
@@ -160,7 +166,8 @@ describe("Non-negative balance — database layer (the actual new guarantee)", (
 
     const expenseTxId = uuidv4();
     await supabase.from("transactions").insert({
-      id: expenseTxId, transaction_type: "reward", status: "success", total_amount: 1,
+      // "refund" (a chargeback refund: an obligation to a customer, always honoured). A "reward" is optional spending and, since D-MF-29, is refused until a founder-approved floor and budget exist; the assertions below are unchanged.
+      id: expenseTxId, transaction_type: "refund", status: "success", total_amount: 1,
       initiated_by: recipient.userId, metadata: { test: "nonnegative-balance-constraint-TEST-E" },
     });
     const result = await chargePlatformExpense({

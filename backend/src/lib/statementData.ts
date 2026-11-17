@@ -1,3 +1,4 @@
+import { isHeldForAmountReview, isResolvedAmountReview, heldForReviewMessage } from "./heldDepositReview";
 import { supabase } from "./supabase";
 
 // Shared by the interactive Transaction History screen and (later) statement
@@ -227,7 +228,8 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
   // (group leader) rather than the recipient, since no ledger entry exists yet
   // to anchor it to the recipient's account.
   if (status === "all" || status === "pending" || status === "failed") {
-    const wantedStatuses = status === "all" ? ["pending", "processing", "failed"] : status === "pending" ? ["pending", "processing"] : ["failed"];
+    // D-MF-15: a deposit held for an amount review is internally "failed" but is shown to the customer as pending ("held for review"), so the pending lens must read failed rows too.
+    const wantedStatuses = status === "all" || status === "pending" ? ["pending", "processing", "failed"] : ["failed"];
     const pendingRows = await readAllPages((from, to) => supabase
       .from("transactions")
       .select("id, transaction_type, reference, status, total_amount, metadata, created_at")
@@ -244,7 +246,9 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
       const entryCategory = classifyCategory(row.transaction_type);
       if (category !== "all" && entryCategory !== category) continue;
 
-      const entryStatus: StatementStatus = row.status === "failed" ? "failed" : "pending";
+      if (isResolvedAmountReview(row)) continue;       // released or refunded: the credited deposit (a ledger entry of its own) is what the customer sees
+      const held = isHeldForAmountReview(row);
+      const entryStatus: StatementStatus = held ? "pending" : row.status === "failed" ? "failed" : "pending";
       if (status !== "all" && status !== entryStatus) continue;
 
       entries.push({
@@ -257,7 +261,7 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
         amount: row.total_amount,
         feeAmount: 0,
         balanceAfter: null,
-        description: describeAttempt(row.transaction_type, row.total_amount, row.metadata as Record<string, unknown> | null),
+        description: held ? heldForReviewMessage(row.metadata) : describeAttempt(row.transaction_type, row.total_amount, row.metadata as Record<string, unknown> | null),
         counterparty: entryCategory === "airtime_data" ? counterpartyFor(row.transaction_type, false, row.metadata as Record<string, unknown> | null) : null,
         channel: CHANNEL,
         createdAt: row.created_at ?? new Date().toISOString(),

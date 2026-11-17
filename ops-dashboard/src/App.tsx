@@ -19,6 +19,8 @@ import { AiFindingDetailPage } from "./pages/AiFindingDetailPage";
 import { MoneyTransactionsPage } from "./pages/MoneyTransactionsPage";
 import { TransactionDetailPage } from "./pages/TransactionDetailPage";
 import { SuspensePage } from "./pages/SuspensePage";
+import { MoneyControlsPage } from "./pages/MoneyControlsPage";
+import { PaymentsAwaitingProviderPage } from "./pages/PaymentsAwaitingProviderPage";
 import { RecoveryReviewPage } from "./pages/RecoveryReviewPage";
 import { IdentityReviewPage } from "./pages/IdentityReviewPage";
 import { LedgerAccountPage } from "./pages/LedgerAccountPage";
@@ -58,6 +60,9 @@ export default function App() {
             <Route path="/money/transactions" element={<MoneyTransactionsPage />} />
             <Route path="/money/transactions/:id" element={<TransactionDetailPage />} />
             <Route path="/money/suspense" element={<SuspensePage />} />
+            <Route path="/money/payments-awaiting" element={<PaymentsAwaitingProviderPage />} />
+            <Route path="/money/controls" element={<MoneyControlsPage />} />
+            <Route path="/money/controls/:key" element={<MoneyControlsPage />} />
             <Route path="/risk/recovery" element={<RecoveryReviewPage />} />
             <Route path="/risk/identity" element={<IdentityReviewPage />} />
             <Route path="/money/approvals" element={<ApprovalsPage />} />

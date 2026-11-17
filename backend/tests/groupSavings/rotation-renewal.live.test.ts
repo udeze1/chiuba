@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount } from "../../src/lib/groupAccounts";
 import { creditAccount, creditAccountsSplit } from "../../src/lib/ledger";
@@ -33,7 +34,7 @@ async function newGroup(members: TestUser[], name: string) {
   }).select("id").single();
   if (error || !group) throw new Error(`group: ${error?.message}`);
   created.groups.push(group.id);
-  const acc = await supabase.from("accounts").insert([
+  const acc = await insertAccountsFixture([
     { owner_id: group.id, owner_type: "group", account_type: "group_pool", account_number: `8${Math.floor(Math.random() * 9e9 + 1e9)}`, balance: 0, account_status: "active" },
     { owner_id: group.id, owner_type: "group", account_type: "group_emergency_fund", account_number: `9${Math.floor(Math.random() * 9e9 + 1e9)}`, balance: 0, account_status: "active" },
   ]);
@@ -70,8 +71,9 @@ async function contribute(userId: string, groupId: string, poolId: string, efId:
   await insertIdempotentTransaction({ id: fund, reference: `REF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, transaction_type: "deposit", status: "success", total_amount: AMOUNT, currency: "NGN", initiated_by: userId });
   await creditAccount({ accountId: account.id, transactionId: fund, amount: AMOUNT, description: "ZZ wallet funding" });
   const ef = Math.round(AMOUNT * EF_RATE), tx = uuidv4();
-  await insertIdempotentTransaction({ id: tx, reference: `REF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, transaction_type: "contribution", status: "success", total_amount: AMOUNT, currency: "NGN", initiated_by: userId, metadata: { group_id: groupId, emergency_fund_amount: ef, cycle } });
+  await insertIdempotentTransaction({ id: tx, reference: `REF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, transaction_type: "contribution", status: "pending", total_amount: AMOUNT, currency: "NGN", initiated_by: userId, metadata: { group_id: groupId, emergency_fund_amount: ef, cycle } });   // first-debit guard: money moves under a PENDING transaction, which is marked successful after the movement is posted
   await creditAccountsSplit({ senderAccountId: account.id, poolAccountId: poolId, emergencyFundAccountId: efId, transactionId: tx, totalAmount: AMOUNT, poolAmount: AMOUNT - ef, emergencyFundAmount: ef, description: "ZZ contribution" });
+  await supabase.from("transactions").update({ status: "success" }).eq("id", tx).eq("status", "pending");
   const m = (await supabase.from("group_members").select("id, total_contributions_made, total_amount_contributed, consecutive_on_time, emergency_fund_contributed").eq("group_id", groupId).eq("user_id", userId).single()).data!;
   await supabase.from("group_members").update({ total_contributions_made: (m.total_contributions_made ?? 0) + 1, total_amount_contributed: (m.total_amount_contributed ?? 0) + AMOUNT, consecutive_on_time: (m.consecutive_on_time ?? 0) + 1, emergency_fund_contributed: (m.emergency_fund_contributed ?? 0) + ef }).eq("id", m.id);
   await supabase.from("group_cycle_contributions").update({ status: "paid_on_time", paid_at: new Date().toISOString(), transaction_id: tx }).eq("group_id", groupId).eq("cycle_number", cycle).eq("member_id", m.id);

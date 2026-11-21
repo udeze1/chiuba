@@ -1,0 +1,20 @@
+identity: opfund_verify_d45l|5432|postgres
+PostgREST: POSTGREST_PID=5680
+shim pid=9956
+PostgREST connections by database: opfund_verify_d45l=2
+runner pins TEST_DB_NAME=opfund_verify_d45l: 1; shim 54369: 1
+--- Day 34 constrained route suite (41 tests on Day 36)
+identity: opfund_verify_d45l|5432|postgres
+vitest exit=0
+[test target database] opfund_verify_d45l (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+--- Day 36 live pilot suite
+identity: opfund_verify_d45l|5432|postgres
+vitest exit=0
+[test target database] opfund_verify_d45l (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  34 passed (34)
+--- stopping what this task started
+postgrest running: 0; shim listening: 0; postgrest port listening: 0
+DROP DATABASE

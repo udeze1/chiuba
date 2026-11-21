@@ -1,0 +1,6 @@
+2026-11-21T08:57:45+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q1_auth_access_and_claims_support.sql
+2026-11-21T08:57:54+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q2_preconditions.sql
+2026-11-21T08:58:06+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q3_functions_tables_grants.sql
+2026-11-21T08:58:14+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q4_schema_fingerprint.sql
+2026-11-21T08:58:21+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q5_drift_and_auth_state.sql
+2026-11-21T09:00:34+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q6_auth_triggers_and_signup_side_effects.sql

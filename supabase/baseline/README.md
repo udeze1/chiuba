@@ -4,6 +4,8 @@
 (4,761 objects: columns, constraints, indexes, functions, triggers, RLS, policies, enums, grants; 0 missing,
 0 extra, 0 different), on two engines (PGlite, and a native PostgreSQL 17.6 built with `scripts/build-fresh-database.sh`).
 
+**Refreshed 2026-11-20 (Day 33):** `chiuba_schema_baseline_2026-11-20.sql` and `chiuba_schema_fingerprint_2026-11-20.json` were regenerated from Chiuba-dev AFTER the wildcard migrations `20261121090000` (CHECK constraint `admin_roles_wildcard_keys_boolean`) and `20261121100000` (`is_wildcard_permissions` and the four strict staff functions) were applied. `scripts/build-fresh-database.sh` now cuts over at `20261121100000`. A native build from it matches Chiuba-dev: 5,115 of 5,115 catalog fingerprint entries and the six wildcard functions (body, owner, SECURITY DEFINER, search_path, grants); compare the fingerprint with the session time zone set to UTC (one index definition prints a timestamp in the server time zone). Evidence: `docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day33_stage2_backend_schema_closure/`. The 2026-11-06 and 2026-11-16 files are kept unchanged as history.
+
 > **Security (finding B-SEC-01, fixed 2026-11-06):** the baseline was regenerated AFTER migration `20261106100000` was applied to
 > Chiuba-dev, so it carries the fixed privilege model: `anon` and `authenticated` hold NO privilege on any public table, view or
 > sequence, and new tables are granted to `service_role` only. A production project built from this baseline starts secure; the
@@ -31,7 +33,7 @@ So the catalog, not the files, is the truth; the baseline is generated from it.
 | `schema_fingerprint.sql` | read-only catalog fingerprint; run on two databases and compare |
 | `chiuba_schema_fingerprint_2026-11-06.json` | the fingerprint captured from Chiuba-dev (the expected result) |
 | `../../scripts/generate-schema-baseline.js` | regenerates the baseline from a linked project (read-only) |
-| `../../scripts/build-fresh-database.sh` | builds a fresh LOCAL database: prerequisites, baseline, then later migrations |
+| `../../scripts/build-fresh-database.sh` | builds a fresh LOCAL database: prerequisites, baseline, then every tracked migration newer than the baseline. Today that is the two identity migrations `20261122090000` and `20261123090000`, which are NOT yet applied to Chiuba-dev, so a database built with the script differs from the Chiuba-dev fingerprint by exactly those objects (the fresh-baseline test builds from the baseline alone and is unaffected). Set `MIGRATIONS_UP_TO=<14-digit version>` to stop earlier, for example when a test script applies a migration itself (Day 51); the script refuses protected or production-like database names |
 | `../../scripts/export-reference-data.js` | exports configuration tables (see "Reference data") for review |
 
 ## The process (repeatable)

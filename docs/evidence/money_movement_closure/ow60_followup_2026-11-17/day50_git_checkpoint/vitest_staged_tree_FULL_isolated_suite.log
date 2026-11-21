@@ -1,0 +1,29 @@
+export: git -c core.autocrlf=false checkout-index (LF, identical to the index)
+tsc exit=0
+=== BATCH 0 files=26
+ Test Files  26 passed (26)
+      Tests  479 passed (479)
+=== BATCH 1 files=26
+ Test Files  26 passed (26)
+      Tests  318 passed (318)
+=== BATCH 2 files=26
+ Test Files  26 passed (26)
+      Tests  415 passed (415)
+=== BATCH 3 files=26
+ Test Files  26 passed (26)
+      Tests  332 passed (332)
+=== BATCH 4 files=26
+ Test Files  26 passed (26)
+      Tests  457 passed (457)
+=== BATCH 5 files=26
+ FAIL  tests/launch/trigger-register.isolated.test.ts > the register documents every mechanism in the code > lists every database trigger function in the schema baseline
+ FAIL  tests/migration/fresh-baseline.isolated.test.ts > a fresh database built from the baseline equals Chiuba-dev > its catalog fingerprint is identical to the fingerprint captured from Chiuba-dev (no missing, extra or different object)
+ Test Files  2 failed | 24 passed (26)
+      Tests  2 failed | 480 passed | 6 expected fail (488)
+=== BATCH 6 files=26
+ Test Files  26 passed (26)
+      Tests  563 passed (563)
+=== BATCH 7 files=25
+ Test Files  25 passed (25)
+      Tests  504 passed (504)
+=== DONE

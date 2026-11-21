@@ -1,0 +1,47 @@
+NOTICE:  database "opfund_verify_d48c" does not exist, skipping
+identity: opfund_verify_d48c|5432|postgres
+=== K1: two DIFFERENT users redeem two invitations for the SAME seat (founder_1) concurrently
+--- K1
+    A_start  2026-11-21 11:15:52.913481+01
+    A_result accepted
+    A_commit 2026-11-21 11:15:56.002828+01
+    B_start  2026-11-21 11:15:54.191543+01
+    B_result position_taken
+    B_end    2026-11-21 11:15:56.065977+01
+    B elapsed 2085 ms (about 2000 ms or more means B genuinely waited on A's locks)
+    seat founder_1 assigned rows: 1 (must be 1); active admin rows: 1 (must be 1); accepted invitations: 1 (must be 1)
+=== K2: ONE token redeemed twice at the same moment by the same user (service_role legacy path)
+--- K2
+    A_start  2026-11-21 11:16:00.925688+01
+    A_result accepted
+    A_commit 2026-11-21 11:16:03.975557+01
+    B_start  2026-11-21 11:16:02.077475+01
+    B_result already_used
+    B_end    2026-11-21 11:16:03.989876+01
+    B elapsed 2081 ms (about 2000 ms or more means B genuinely waited on A's locks)
+    admin rows for the user: 1 (must be 1); accepted invitations: 1 (must be 1); acceptance audit rows: 1 (must be 1)
+=== K2b: the same on the JWT-bound path (two authenticated sessions, same verified subject, token only)
+    A_result accepted
+    B_result already_used
+    B elapsed 2160 ms; admin rows: 1 (must be 1); accepted invitations: 1 (must be 1)
+=== K3: ONE user redeems invitations for BOTH seats concurrently (must end holding exactly one seat)
+--- K3
+    A_start  2026-11-21 11:16:16.60336+01
+    A_result accepted
+    A_commit 2026-11-21 11:16:19.664499+01
+    B_start  2026-11-21 11:16:17.92026+01
+    B_result already_seated
+    B_end    2026-11-21 11:16:19.785738+01
+    B elapsed 2258 ms (about 2000 ms or more means B genuinely waited on A's locks)
+    seats held: 1 (must be 1); admin rows: 1 (must be 1)
+=== K4: a seat is being claimed (A, row locks held) while a second session tries to DEACTIVATE the claimant (B)
+--- K4
+    A_start  2026-11-21 11:16:23.89846+01
+    A_result seat_claimed
+    A_commit 2026-11-21 11:16:26.924519+01
+    B_start  2026-11-21 11:16:25.045169+01
+    psql:<TMP>/b.sql:1: ERROR:  founder_protected: a seated founder cannot be deactivated, re-pointed or moved off the founder_owner role
+    B elapsed 2132 ms (about 2000 ms or more means B waited on A's lock; B must then be REFUSED because the claimant now holds a seat)
+    claimant still active: t (must be t); seat status: assigned (must be assigned)
+--- cleanup: dropping the throwaway database
+DROP DATABASE

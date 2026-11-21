@@ -1,0 +1,7 @@
+## ACTIVE TREE tests/launch/trigger-register.isolated.test.ts
+ FAIL  tests/launch/trigger-register.isolated.test.ts > the register documents every mechanism in the code > lists every named scheduled job
+ Test Files  1 failed (1)
+      Tests  1 failed | 20 passed (21)
+## ACTIVE TREE tests/migration/fresh-baseline.isolated.test.ts
+ Test Files  1 passed (1)
+      Tests  4 passed (4)

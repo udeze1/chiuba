@@ -1,0 +1,59 @@
+=== local cluster identity
+data_directory=<HOME>/chiuba-tools/rehearsal-data-2026-10-29-leadership port=5432 listen=127.0.0.1
+729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27 *supabase/proposed/20261122090000_staff_identity_pilot.sql
+6b3b3b3a9e1d30f3ce63f3f2133c9561854940199820cfef1a5fa1e392c467d6 *supabase/proposed/20261123090000_founder_authority_protection.sql
+identity: opfund_verify_d48e|5432|postgres
+PostgREST config (credentials hidden):
+db-uri = "postgres://authenticator:<hidden>@127.0.0.1:5432/opfund_verify_d48e"
+db-schemas = "public"
+db-anon-role = "anon"
+jwt-secret = <hidden>
+server-host = "127.0.0.1"
+server-port = 54368
+db-pool = 2
+PostgREST: POSTGREST_PID=132
+shim pid=5380
+PostgREST connections by database: opfund_verify_d48e=2
+listening sockets of the stack (must all be 127.0.0.1):
+  TCP    127.0.0.1:5432         0.0.0.0:0              LISTENING       10008
+  TCP    127.0.0.1:54368        0.0.0.0:0              LISTENING       132
+  TCP    127.0.0.1:54369        0.0.0.0:0              LISTENING       5380
+non-loopback established connections owned by the PostgREST/shim processes: 0
+runner pins TEST_DB_NAME=opfund_verify_d48e: 1; empty dotenv file bytes: 0; backend env file referenced by the runner: 0
+hosted markers in the runner environment (names only): 0
+--- live_day34_constrained_routes
+identity: opfund_verify_d48e|5432|postgres
+vitest exit=0
+[test target database] opfund_verify_d48e (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+--- live_day36_pilot
+identity: opfund_verify_d48e|5432|postgres
+vitest exit=0
+[test target database] opfund_verify_d48e (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  34 passed (34)
+--- live_http_routes_activation
+identity: opfund_verify_d48e|5432|postgres
+vitest exit=0
+[test target database] opfund_verify_d48e (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  4 passed | 22 skipped (26)
+--- live_http_routes_whole_file
+identity: opfund_verify_d48e|5432|postgres
+vitest exit=1
+[test target database] opfund_verify_d48e (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 failed (1)
+      Tests  5 failed | 21 passed (26)
+--- live_e2e_jwt_redemption
+identity: opfund_verify_d48e|5432|postgres
+vitest exit=0
+[test target database] opfund_verify_d48e (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  40 passed (40)
+=== after the suites
+identity: opfund_verify_d48e|5432|postgres
+leftover pilot/test helpers: 0
+--- stopping what this task started
+postgrest running: 0; shim listening: 0; postgrest port listening: 0
+DROP DATABASE

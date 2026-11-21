@@ -1,0 +1,54 @@
+=== START 2026-11-20T15:48:07+01:00
+memory free 938 MB (gate: >=600)
+cluster start exit=0
+PostgreSQL 17.6 on x86_64-windows, compiled by msvc-19.44.35
+build exit=0
+3/3 migrations newer than the baseline (version > 20261121100000), excluding the held one
+done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerprint_*.json
+identity: opfund_verify_d39|5432|postgres
+--- 1. apply the EXACT migration; hash recorded at the moment of apply
+729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27 *supabase/proposed/20261122090000_staff_identity_pilot.sql
+cc36c6a52d7ab19dc9b698bc94c2fd87bf06105625eb167744b56330c6c73527 *supabase/proposed/20261122090000_staff_identity_pilot.down.sql
+apply exit=0
+catalog fingerprint: before=5115 after=5121 ADDED=6 REMOVED=0 CHANGED=0
+  ADDED   function|staff_actor()
+  ADDED   function|staff_revoke_member(p_admin_user_id uuid, p_reason text)
+function-body md5 recorded now vs the Day 36 tested values:
+staff_actor()|de94d9aa03d614dea76a5621b8243343
+staff_revoke_member(p_admin_user_id uuid, p_reason text)|173a2b848545e184867721c1db7a2950
+staff_whoami()|6a548415c8a91b34192a5b0cb5522d44
+--- 2. ORIGINAL-state regression: the Day 36 84-check SQL suite
+identity: opfund_verify_d39|5432|postgres
+  84 PASS, 0 FAIL  (docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/sql_original_state_run1.log)
+--- 3. REHEARSE the restriction: REVOKE EXECUTE ON staff_revoke_member FROM authenticated
+revoke exit=0 (BEGIN REVOKE COMMIT )
+catalog fingerprint: before=5121 after=5120 ADDED=0 REMOVED=1 CHANGED=0
+  REMOVED function_grant|staff_revoke_member(p_admin_user_id uuid, p_reason text).authenticated
+public functions (body md5 + owner + SECURITY DEFINER + config + ACL): before=162 after=162 ADDED=0 REMOVED=0 CHANGED=1
+  CHANGED staff_revoke_member(p_admin_user_id uuid, p_reason text)
+ACL diff (after migration vs after revoke):
+156c156
+< staff_revoke_member(p_admin_user_id uuid, p_reason text)|{postgres=X/postgres,authenticated=X/postgres}
+---
+> staff_revoke_member(p_admin_user_id uuid, p_reason text)|{postgres=X/postgres}
+--- 4. narrowed-state positive and negative tests
+identity: opfund_verify_d39|5432|postgres
+  38 PASS, 0 FAIL  (docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/sql_narrowed_state.log)
+--- 5. REVERSE it: GRANT EXECUTE back; must restore the exact original grants and behaviour
+regrant exit=0 (BEGIN GRANT COMMIT )
+catalog fingerprint after REGRANT == after migration: IDENTICAL
+all public function definitions/owners/ACLs after REGRANT == after migration: IDENTICAL
+ACL listing after REGRANT == after migration: IDENTICAL (byte for byte)
+original-state regression again after the restore:
+identity: opfund_verify_d39|5432|postgres
+  84 PASS, 0 FAIL  (docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/sql_original_state_run2_after_restore.log)
+--- 6. the DOWN script from the NARROWED state must still restore the baseline exactly
+down exit=0
+after DOWN (from the narrowed state) the catalog fingerprint == fresh baseline: IDENTICAL
+public functions == baseline: IDENTICAL
+public function ACLs == baseline: IDENTICAL
+--- cleanup
+identity: opfund_verify_d39|5432|postgres
+drop exit=0
+cluster stop exit=0; postgres processes left: 0
+=== END 2026-11-20T15:48:53+01:00

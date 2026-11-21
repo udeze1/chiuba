@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeAll, afterAll, afterEach } from "vitest";
 import express from "express";
-import { randomUUID } from "node:crypto";
+import crypto, { randomUUID } from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
 import type { Server } from "http";
 import type { AddressInfo } from "net";
 
@@ -15,8 +19,9 @@ process.env.RATE_LIMIT_DEV_BYPASS = "true"; process.env.ADMIN_REQUIRE_MFA = "fal
 vi.mock("../../src/middleware/auth", async (orig) => ({
   ...(await orig<typeof import("../../src/middleware/auth")>()),
   authMiddleware: (req: { headers: Record<string, string>; userId?: string }, res: { status: (n: number) => { json: (b: unknown) => void } }, next: () => void) => {
-    if (!req.headers["x-user"]) { res.status(401).json({ error: "Authentication required" }); return; }
-    req.userId = req.headers["x-user"]; next();
+    let sub: string | undefined; try { sub = JSON.parse(Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").split(".")[1], "base64url").toString("utf8")).sub; } catch { /* no usable bearer */ }
+    const u = req.headers["x-user"] ?? sub; if (!u) { res.status(401).json({ error: "Authentication required" }); return; }
+    req.userId = u; next();
   },
 }));
 
@@ -33,12 +38,20 @@ import { requestContextMiddleware } from "../../src/lib/requestContext";
 import { globalErrorHandler } from "../../src/middleware/errorHandler";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
+import { testDb } from "../helpers/targetDb";
 
 let server: Server; let base = ""; let orgId = "";
 const staffRows: string[] = [];
 type Staff = { userId: string; adminRowId: string; roleId: string };
 const get = async (url: string, user?: string) => { const r = await fetch(base + url, { headers: user ? { "x-user": user } : {} }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any>, text: "" }; };
 const send = async (method: string, url: string, user: string | undefined, body?: unknown) => { const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(user ? { "x-user": user } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> }; };
+
+// DAY 47/48: /staff-activation/accept forwards the caller's OWN bearer to the identity-bound database function, and PostgREST verifies it with the local throwaway secret. The staff Auth identities are created straight in the
+// disposable database WITH an email (the local shim's createUser stores only an id, and the database now proves the Auth email). Local disposable database only (testDb() refuses anything else).
+const psql = (q: string): string => execFileSync(path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe"), ["-X", "-q", "-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb(), "-v", "ON_ERROR_STOP=1", "-At", "-c", q], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).replace(/\r/g, "").trim();
+const authUser = (label: string) => { const id = randomUUID(); const email = `${label}-${Date.now()}-${id.slice(0, 6)}@chiuba.test`; psql(`insert into auth.users (id, email, email_confirmed_at) values ('${id}', '${email}', now())`); return { id, email }; };
+const bearerFor = (userId: string, over: Record<string, unknown> = {}) => { const secret = fs.readFileSync(path.join(os.homedir(), "chiuba-tools", "rehearsal_jwt_secret.txt"), "utf8").trim(); const b = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url"); const h = b({ alg: "HS256", typ: "JWT" }), p = b({ sub: userId, role: "authenticated", aal: "aal1", iss: "local", exp: Math.floor(Date.now() / 1000) + 3600, is_anonymous: false, ...over }); return `${h}.${p}.${crypto.createHmac("sha256", secret).update(`${h}.${p}`).digest("base64url")}`; };
+const accept = async (userId: string | undefined, body: unknown, over: Record<string, unknown> = {}) => { const r = await fetch(base + "/staff-activation/accept", { method: "POST", headers: { "content-type": "application/json", ...(userId ? { authorization: `Bearer ${bearerFor(userId, over)}` } : {}) }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> }; };
 
 async function staff(label: string, permissions: Record<string, boolean>): Promise<Staff> {
   const u = await createTestUser(`http-${label}`);
@@ -185,23 +198,24 @@ d("staff administration and activation routes", () => {
     expect((await send("POST", "/admin/staff/invitations", mgr.userId, { email: "f@y.test", roleId: (fin as any).id })).status).toBe(403);
     expect((await send("POST", "/admin/staff/invitations", mgr.userId, { email: "p@y.test", roleId: (fin as any).id, position: "founder_2" })).status).toBe(403);
   });
-  it("activation: refused for a customer account and for the wrong email; accepted once for a staff-only account; reuse refused; access then works through the real guard", async () => {
+  it("activation (Day 47 contract: signed-in bearer -> identity-bound database function with only the token hash): refused for a customer account and for the wrong user; accepted once for a staff-only account; reuse refused; access then works through the real guard", async () => {
     const mgr = await staff("mgr3", { manage_admins: true, view_audit_health: true, view_financial_trace: true, view_retention: true });
     const { data: role } = await supabase.from("admin_roles").select("id").eq("name", "read_only_auditor").single();
-    const created = await supabase.auth.admin.createUser({ email: `http-staff-${Date.now()}@chiuba.test`, email_confirm: true, password: "TestPass123!" }); expect(created.error).toBeNull();
-    const staffUser = created.data.user!; const email = staffUser.email!;
+    const staffUser = authUser("http-staff"); const email = staffUser.email;          // an Auth identity that exists in the database WITH its confirmed email, and has no customer profile
     const inv = await send("POST", "/admin/staff/invitations", mgr.userId, { email, roleId: (role as any).id }); const token = inv.body.token as string;
-    const custAuth = await supabase.auth.admin.createUser({ email: `http-cust-${Date.now()}@chiuba.test`, email_confirm: true, password: "TestPass123!" }); expect(custAuth.error).toBeNull();
-    const cust = { userId: custAuth.data.user!.id, email: custAuth.data.user!.email! };
+    const custA = authUser("http-cust"); const cust = { userId: custA.id, email: custA.email };
     const phone = `+2348${String(Date.now()).slice(-9)}`; expect((await supabase.from("users").insert({ id: cust.userId, phone_number: phone })).error).toBeNull(); expect((await supabase.from("profiles").insert({ user_id: cust.userId, phone_number: phone })).error).toBeNull();   // a CUSTOMER identity: has a profile
     const custInv = await send("POST", "/admin/staff/invitations", mgr.userId, { email: cust.email, roleId: (role as any).id });
-    const asCustomer = await send("POST", "/staff-activation/accept", cust.userId, { token: custInv.body.token }); expect(asCustomer.status).toBe(403); expect(asCustomer.body.outcome).toBe("customer_identity");
-    expect((await send("POST", "/staff-activation/accept", undefined, { token })).status).toBe(401);
-    expect((await send("POST", "/staff-activation/accept", staffUser.id, { token: "short" })).status).toBe(400);
-    const wrong = await createTestUser("http-act-wrong"); expect((await send("POST", "/staff-activation/accept", wrong.userId, { token })).body.outcome).not.toBe("accepted");
+    const asCustomer = await accept(cust.userId, { token: custInv.body.token }); expect(asCustomer.status).toBe(403); expect(asCustomer.body.outcome).toBe("customer_identity");
+    expect((await accept(undefined, { token })).status).toBe(401);
+    expect((await accept(staffUser.id, { token }, { exp: Math.floor(Date.now() / 1000) - 120 })).status).toBe(401);                 // an expired bearer is refused by the API layer
+    expect((await send("POST", "/staff-activation/accept", staffUser.id, { token })).status).toBe(401);                                // a backend identity header alone is not a bearer: nothing is sent to the database
+    expect((await accept(staffUser.id, { token: "short" })).status).toBe(400);
+    const wrong = await createTestUser("http-act-wrong"); const wrongTry = await accept(wrong.userId, { token }); expect(wrongTry.body.outcome).not.toBe("accepted"); expect(wrongTry.status).toBe(403);
+    expect(((await supabase.from("staff_invitations").select("status").eq("id", inv.body.invitationId).single()).data as any).status).toBe("pending");   // the wrong person did not consume it
     expect((await get("/admin/audit-ops/health", staffUser.id)).status).toBe(403);                            // not staff yet
-    const ok = await send("POST", "/staff-activation/accept", staffUser.id, { token }); expect(ok.status).toBe(200); expect(ok.body.outcome).toBe("accepted");
-    expect((await send("POST", "/staff-activation/accept", staffUser.id, { token })).status).toBe(409);
+    const ok = await accept(staffUser.id, { token }); expect(ok.status).toBe(200); expect(ok.body.outcome).toBe("accepted");
+    expect((await accept(staffUser.id, { token })).status).toBe(409);
     expect((await get("/admin/trace/request/abc", staffUser.id)).status).toBe(200);                           // read_only_auditor holds view_financial_trace
     expect((await get("/admin/staff/members", staffUser.id)).status).toBe(403);                               // but not manage_admins
     expect((await auditFor("staff_invitation_accepted"))[0]).toMatchObject({ actor_type: "staff", actor_id: staffUser.id });

@@ -1,0 +1,7 @@
+db-uri = "postgres://authenticator:<hidden>@127.0.0.1:5432/opfund_verify_d48e"
+db-schemas = "public"
+db-anon-role = "anon"
+jwt-secret = <hidden>
+server-host = "127.0.0.1"
+server-port = 54368
+db-pool = 2

@@ -1,0 +1,4 @@
+# Day 46: hosted Chiuba-dev READ-ONLY preflight (summary; full report delivered in chat)
+Project pjvspgmciblnmmulkena = Chiuba-dev, eu-west-1, PostgreSQL 17.6, the only project visible to the CLI. Four read-only scripts (BEGIN READ ONLY; one SELECT; ROLLBACK; transaction_read_only = on in every result), run with `supabase db query --linked -f`, after a mechanical guard.
+Hosted schema fingerprint == repository baseline 2026-11-20 (5115 objects, 0 missing / 0 extra / 0 different). Legacy staff function bodies byte-identical to the local originals. All Day 36 / Day 45 preconditions pass. Hosted JWT claims: UNVERIFIED (needs a real session).
+No hosted write, no migration, no account/invitation, no backend/dashboard start, no commit. Known CLI side effect: the CLI's own temporary login role ("Initialising login role"), as on Day 39.

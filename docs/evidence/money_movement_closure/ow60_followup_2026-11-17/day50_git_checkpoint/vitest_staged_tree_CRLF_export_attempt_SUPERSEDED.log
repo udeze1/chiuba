@@ -1,0 +1,31 @@
+=== BATCH 0 files=35
+ FAIL  tests/decisionSnapshots/decision-snapshots.isolated.test.ts > mutation tests: breaking a safeguard makes its test fail > M3: without ON CONFLICT DO NOTHING a retry fails instead of returning the same snapshot
+ Test Files  1 failed | 34 passed (35)
+      Tests  1 failed | 601 passed (602)
+=== BATCH 1 files=35
+ Test Files  35 passed (35)
+      Tests  477 passed (477)
+=== BATCH 2 files=35
+ FAIL  tests/evidence/derivation-protection.isolated.test.ts > mutation checks: deliberately broken M3 variants are detected > derivation moved back outside the block is detected
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: baseline, rollback and installation properties > the baseline is ONE statement over the locked table, group_cycles and ledger_entries and never reads `transactions` (I7)
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: claim detection made NULL-unsafe is noticed by "claimRecorded"
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: function-side empty-change guard AND the WHEN gate removed is noticed by "noFalseEvent"
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: protection triggers left in ORIGIN mode (ALWAYS removed) is noticed by "protectionHoldsInReplica"
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: TRUNCATE guard removed is noticed by "truncateRefused"
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: table privileges not revoked from the API roles is noticed by "apiRoleCannotWrite"
+ Test Files  2 failed | 33 passed (35)
+      Tests  7 failed | 463 passed (470)
+=== BATCH 3 files=35
+=== BATCH 4 files=35
+ FAIL  tests/launch/trigger-register.isolated.test.ts > the register documents every mechanism in the code > lists every database trigger function in the schema baseline
+ FAIL  tests/migration/fresh-baseline.isolated.test.ts > a fresh database built from the baseline equals Chiuba-dev > its catalog fingerprint is identical to the fingerprint captured from Chiuba-dev (no missing, extra or different object)
+ Test Files  2 failed | 33 passed (35)
+      Tests  2 failed | 698 passed (700)
+=== BATCH 5 files=32
+ FAIL  tests/security/financial-integrity-boundary.isolated.test.ts > service_role privileges on the three financial tables > only these three tables' privileges are changed (no global privilege sweep, no default-privilege change, no function re-grant)
+ FAIL  tests/security/financial-integrity-boundary.isolated.test.ts > scope discipline and safety > runs in one transaction with a lock timeout, and does not touch the operating-funds objects
+ FAIL  tests/security/operating-funding-grants.isolated.test.ts > TEXT: grants and revokes in the proposed migration (R-053 exception list) > is_discretionary_expense_type is called ONLY from inside SECURITY DEFINER functions of the migration (so no API role needs EXECUTE on it)
+ FAIL  tests/security/platform-suspense-account.isolated.test.ts > creation is idempotent, empty, system-owned and never alters an existing account > never updates, deletes or relabels an existing row
+ FAIL  tests/security/platform-suspense-account.isolated.test.ts > scope and rollback safety > one transaction with a lock timeout; touches nothing else
+ Test Files  3 failed | 29 passed (32)
+      Tests  5 failed | 645 passed (650)

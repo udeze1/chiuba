@@ -1,0 +1,37 @@
+=== START 2026-11-20T14:15:04+01:00
+identity: opfund_verify_d36|5432|postgres
+--- 1. rollback rehearsal: apply the DOWN script (additive pilot only)
+down exit=0
+DROP FUNCTION
+DROP INDEX
+COMMIT
+catalog fingerprint: before=5115 after=5115 ADDED=0 REMOVED=0 CHANGED=0
+public functions (body md5 + owner + SECURITY DEFINER + config + ACL): before=159 after=159 ADDED=0 REMOVED=0 CHANGED=0
+after ROLLBACK the catalog fingerprint is IDENTICAL to the fresh baseline build (5115 entries)
+after ROLLBACK the 159 public functions are IDENTICAL (bodies, owners, grants)
+pilot objects left: 0 functions, 0 index
+
+--- 2. precondition: a duplicate ACTIVE administrator fixture must make the migration REFUSE (inside a rolled-back transaction)
+FP_BEFORE|88c374e038f31e137908947fc915d581|rows=70
+ERROR:  Refusing to create admin_users_one_active_per_user: 2 active administrator rows share a user_id. Offending admin_users ids: {aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}. Nothing was changed.
+FP_AFTER_REFUSAL|88c374e038f31e137908947fc915d581|rows=70
+INDEX_PRESENT_AFTER_REFUSAL|0
+PILOT_FUNCTIONS_AFTER_REFUSAL|0
+RESULT precondition: names both offending ids: PASS; does NOT name the inactive history row: PASS; no administrator row changed (fingerprint equal): PASS; index not created: PASS; no pilot function created: PASS
+fixture rows persisted? 0 (must be 0)
+
+--- 3. re-apply the migration on the clean database (so the end state equals the tested state)
+re-apply exit=0
+RE-APPLY FINGERPRINT DIFFERS from the first post-migration capture (expected if the migration text changed since: see report)
+catalog fingerprint: before=5115 after=5121 ADDED=6 REMOVED=0 CHANGED=0
+  ADDED   function|staff_actor()
+  ADDED   function|staff_revoke_member(p_admin_user_id uuid, p_reason text)
+  ADDED   function|staff_whoami()
+  ADDED   function_grant|staff_revoke_member(p_admin_user_id uuid, p_reason text).authenticated
+  ADDED   function_grant|staff_whoami().authenticated
+  ADDED   index|admin_users_one_active_per_user
+public functions (body md5 + owner + SECURITY DEFINER + config + ACL): before=159 after=162 ADDED=3 REMOVED=0 CHANGED=0
+  ADDED   staff_actor()
+  ADDED   staff_revoke_member(p_admin_user_id uuid, p_reason text)
+  ADDED   staff_whoami()
+=== END 2026-11-20T14:15:09+01:00

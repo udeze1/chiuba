@@ -47,7 +47,6 @@ import {
 import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
 import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 import { runInBackground } from "../lib/backgroundTask";
-import { refuseProtectedPermissionGrant, refuseProtectedRoleAssignment } from "../lib/operatingFundsRbac";
 import { checkMembershipCap, checkLeadershipCap, isMembershipLimitError, isLeadershipLimitError, MEMBERSHIP_LIMIT_MEMBER, LEADERSHIP_LIMIT_SUCCESSOR } from "../lib/groupLimits";
 
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
@@ -146,6 +145,10 @@ import { checkMembershipCap, checkLeadershipCap, isMembershipLimitError, isLeade
 const router = Router();
 const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
 
+// Columns of profiles that GET /admin/users/:userId returns. Deliberately EXCLUDES date_of_birth, address, bvn_hash and nin_hash (sensitive identity; see the route). Exported so a test can assert the list.
+export const ADMIN_USER_PROFILE_COLUMNS =
+  "user_id, full_name, gender, profile_image_url, language, occupation, phone_number, kyc_tier, kyc_status, account_status, onboarding_completed, pin_set, wallet_id, referral_code, referred_by, is_test_origin, created_at, updated_at";
+
 // recordOutcome()'s OperationType is narrower than the real transaction_type
 // enum (fee/reversal/reward/interest/refund/emergency_fund_disbursement/
 // utility_payment have no Operational Intelligence shape) — only these are
@@ -194,7 +197,9 @@ router.get("/users/:userId", async (req, res) => {
       profileRes, accountRes, kycRes, trustRes,
       riskRes, fraudRes, recentTxRes, adminStateRes,
     ] = await Promise.all([
-      supabase.from("profiles").select("*").eq("user_id", userId).maybeSingle(),
+      // Administrator authority, Step 1 (Day 27): an explicit column list instead of select("*"). The general user view must not carry date of birth, residential address or the
+      // BVN / NIN hashes. (view_sensitive_identity exists as a role-template key but nothing in the backend enforces it, so it is NOT used here; the fields are simply omitted.)
+      supabase.from("profiles").select(ADMIN_USER_PROFILE_COLUMNS).eq("user_id", userId).maybeSingle(),
       supabase.from("accounts").select("id, account_number, balance, account_status, owner_type").eq("owner_id", userId).maybeSingle(),
       supabase.from("kyc_profiles").select("*").eq("user_id", userId).maybeSingle(),
       supabase.from("financial_identity_snapshots").select("trust_score, identity_class, trajectory, snapshot_date").eq("user_id", userId).order("snapshot_date", { ascending: false }).limit(1).maybeSingle(),
@@ -3493,12 +3498,17 @@ router.post("/risk-flags/:flagId/resolve", async (req, res) => {
 });
 
 // ── ADMIN ROLE MANAGEMENT ─────────────────────────────────────────────────────
-// GET  /admin/roles            — list all admin roles
-// POST /admin/roles            — create a new admin role
-// POST /admin/grant            — grant admin access to a user
-// POST /admin/revoke/:adminId  — revoke admin access
+// GET  /admin/roles            — list all admin roles (needs manage_admins: the list includes every role's permissions)
+// POST /admin/roles            — DISABLED (403 LEGACY_ADMIN_ROUTE_DISABLED) — use /admin/staff
+// POST /admin/grant            — DISABLED (403 LEGACY_ADMIN_ROUTE_DISABLED) — use /admin/staff
+// POST /admin/revoke/:adminId  — DISABLED (403 LEGACY_ADMIN_ROUTE_DISABLED) — use /admin/staff
 
-router.get("/roles", async (_req, res) => {
+router.get("/roles", async (req, res) => {
+  // Administrator authority, Step 1 (Day 27): this read used to be open to any active administrator. Role names and permission sets are administrator-management data.
+  if (!hasPermission(req.adminRole, "manage_admins")) {
+    res.status(403).json({ error: "Missing permission: manage_admins" });
+    return;
+  }
   try {
     const { data, error } = await supabase
       .from("admin_roles")
@@ -3513,125 +3523,23 @@ router.get("/roles", async (_req, res) => {
   }
 });
 
-router.post("/roles", async (req, res) => {
-  // Found live during the Layer 16 review: this endpoint (and /grant, /revoke
-  // below) had no permission gate at all — any active admin, regardless of
-  // their own role, could create a role with { "*": true } and grant it to
-  // themselves. A real privilege-escalation path. Only one role
-  // ("Superadmin", { "*": true }) exists in this DB today so nothing has
-  // exploited it yet, but the schema's own 4-role design makes this a live
-  // hole the moment a lower-tier role is actually assigned to someone.
-  if (!hasPermission(req.adminRole, "manage_admins")) {
-    res.status(403).json({ error: "Missing permission: manage_admins" });
-    return;
-  }
-
-  const { name, permissions } = req.body as { name: string; permissions: Record<string, boolean> };
-  if (!name) {
-    res.status(400).json({ error: "Role name is required" });
-    return;
-  }
-  // Funding approval permissions can never be granted through the API (a database administrator does it directly). Refused here, BEFORE any database call; the database trigger is the authority behind this.
-  { const refusal = refuseProtectedPermissionGrant(permissions); if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }
-
-  try {
-    const { data, error } = await supabase
-      .from("admin_roles")
-      .insert({ org_id: ORG_ID, name, permissions: permissions ?? {} })
-      .select("id, name, permissions")
-      .single();
-
-    if (error) throw error;
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "create_admin_role",
-      targetEntityType: "admin_role", targetEntityId: data.id,
-      afterState: { name, permissions },
-    });
-
-    res.status(201).json({ success: true, role: data });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create role" });
-  }
-});
-
-router.post("/grant", async (req, res) => {
-  if (!hasPermission(req.adminRole, "manage_admins")) {
-    res.status(403).json({ error: "Missing permission: manage_admins" });
-    return;
-  }
-
-  const { userId, roleId } = req.body as { userId: string; roleId: string };
-  if (!userId || !roleId) {
-    res.status(400).json({ error: "userId and roleId are required" });
-    return;
-  }
-  { const { data: target } = await supabase.from("admin_roles").select("permissions").eq("id", roleId).maybeSingle();
-    // reading the target role is the only database call made before the refusal; nothing is written. Assigning anyone to a role that carries a funding approval key is a database-administrator action.
-    const refusal = refuseProtectedRoleAssignment((target as { permissions?: Record<string, unknown> } | null)?.permissions); if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }
-
-  try {
-    // Staff identity stays separate from customer identity (same rule as invitation acceptance): an account with a wallet or a customer profile cannot be made staff.
-    const [{ data: wallet }, { data: profile }] = await Promise.all([supabase.from("accounts").select("id").eq("owner_id", userId).eq("owner_type", "user").limit(1), supabase.from("profiles").select("user_id").eq("user_id", userId).limit(1)]);
-    if ((wallet ?? []).length > 0 || (profile ?? []).length > 0) { res.status(403).json({ error: "That account is a customer account. Staff need their own separate account (use an invitation).", code: "customer_identity" }); return; }
-    const { data, error } = await supabase
-      .from("admin_users")
-      .upsert({ user_id: userId, role_id: roleId, org_id: ORG_ID, is_active: true }, { onConflict: "user_id" })
-      .select("id")
-      .single();
-
-    if (error) throw error;
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "grant_admin",
-      targetEntityType: "user", targetEntityId: userId,
-      afterState: { role_id: roleId, is_active: true },
-    });
-
-    res.status(201).json({ success: true, adminUserId: data.id, message: `Admin access granted to user ${userId}` });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Grant failed" });
-  }
-});
-
-router.post("/revoke/:adminUserId", async (req, res) => {
-  if (!hasPermission(req.adminRole, "manage_admins")) {
-    res.status(403).json({ error: "Missing permission: manage_admins" });
-    return;
-  }
-
-  const { adminUserId } = req.params;
-  const { reason } = req.body as { reason?: string };
-
-  try {
-    const { data: adminUser } = await supabase.from("admin_users").select("user_id, is_active").eq("id", adminUserId).maybeSingle();
-    if (!adminUser) {
-      res.status(404).json({ error: "Admin user not found" });
-      return;
-    }
-    // Self-revocation guard: without this, an admin who fat-fingers their own
-    // adminUserId (or a compromised session) can lock themselves out with no
-    // recovery path other than direct DB access. Someone else with
-    // manage_admins must revoke you.
-    if (adminUser.user_id === req.userId) {
-      res.status(400).json({ error: "Cannot revoke your own admin access — ask another admin with manage_admins permission." });
-      return;
-    }
-
-    await supabase.from("admin_users").update({ is_active: false }).eq("id", adminUserId);
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "revoke_admin",
-      targetEntityType: "user", targetEntityId: adminUser.user_id,
-      beforeState: { is_active: true }, afterState: { is_active: false },
-      reason,
-    });
-
-    res.json({ success: true, message: "Admin access revoked." });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Revoke failed" });
-  }
-});
+// Administrator authority, Step 1 (Day 27): the three legacy WRITE routes are DISABLED. They were a second, weaker way to change administrator authority next to the staff
+// workflow (/admin/staff: invitations, role change, permission edit and revocation, each atomic and audited in the database):
+//   POST /admin/roles               let anyone holding manage_admins create a wildcard ({"*": true}) role;
+//   POST /admin/grant               had no self-grant or founder protection;
+//   POST /admin/revoke/:adminUserId had no last-owner protection and ignored the result of its own update.
+// Every caller, including a wildcard holder, now receives HTTP 403 with the ONE machine-readable code LEGACY_ADMIN_ROUTE_DISABLED; nothing is read or written. Use /admin/staff/*.
+// The three paths stay registered on purpose so the answer is an explicit, stable refusal (not an accidental 404) and no alias or duplicate handler can reappear unnoticed.
+export const LEGACY_ADMIN_ROUTE_DISABLED = "LEGACY_ADMIN_ROUTE_DISABLED";
+const legacyAdminWriteDisabled = (_req: import("express").Request, res: import("express").Response): void => {
+  res.status(403).json({
+    error: "This legacy administrator route is disabled. Use the staff administration routes under /admin/staff.",
+    code: LEGACY_ADMIN_ROUTE_DISABLED,
+  });
+};
+router.post("/roles", legacyAdminWriteDisabled);
+router.post("/grant", legacyAdminWriteDisabled);
+router.post("/revoke/:adminUserId", legacyAdminWriteDisabled);
 
 // ── AUDIT TRAIL ───────────────────────────────────────────────────────────────
 // GET /admin/audit — recent admin actions with optional filters

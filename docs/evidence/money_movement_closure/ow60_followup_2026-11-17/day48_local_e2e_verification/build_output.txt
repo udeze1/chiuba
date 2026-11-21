@@ -1,0 +1,4 @@
+1/3 platform prerequisites
+2/3 schema baseline
+3/3 migrations newer than the baseline (version > 20261121100000), excluding the held one
+done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerprint_*.json

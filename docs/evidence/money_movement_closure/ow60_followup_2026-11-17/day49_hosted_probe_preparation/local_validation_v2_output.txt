@@ -1,0 +1,33 @@
+BEGIN
+{
+    "all_pass": false,
+    "database": "opfund_verify_d49v",
+    "triggers": [
+        "guard_founder_admin_roles",
+        "guard_founder_admin_users",
+        "guard_founder_positions"
+    ],
+    "current_user": "postgres",
+    "indexes_present": {
+        "one_seat_per_admin": true,
+        "one_founder_owner_per_org": true
+    },
+    "seats_unassigned": true,
+    "founder_owner_role": {
+        "count": 0,
+        "perm_md5": null
+    },
+    "row_counts_unchanged": {
+        "admin_roles": 0,
+        "admin_users": 0,
+        "staff_invitations": 0
+    },
+    "constraints_validated": {
+        "founder_positions_admin_user_fk": true,
+        "staff_invitations_expiry_window": false
+    },
+    "transaction_read_only": "on",
+    "function_acl_mismatches": [
+    ]
+}
+ROLLBACK

@@ -1,0 +1,8 @@
+# 03. Expo app versus ops dashboard authentication
+
+Verified from source:
+* **Same identity system.** Both call the same backend route `POST /auth/login` (`backend/src/routes/auth.ts:530`), which signs the user in against Supabase Auth with `signInWithPassword`. The Expo app's client is `src/lib/apiClient.ts` (also `/auth/refresh`); the dashboard's is `ops-dashboard/src/context/AuthContext.tsx:28`.
+* **Different inputs.** The dashboard sends **email + password** only (`AuthContext.tsx:31`; `LoginPage.tsx` has an email field). The app accepts **phone or email + password**; for phone it looks the email up in the `users` table (auth.ts:555-569). Customers registered in the app by phone get an internal address of the form `<phone>@chiuba.local` (auth.ts:196, 785) unless they gave an email.
+* **Login succeeds for ANY customer.** The dashboard comment at `AuthContext.tsx:36` says `/auth/login` works for any user; admin status is then tested by loading `/admin/groups`. A user is an administrator only if an active `admin_users` row points at their auth user id.
+* **Consequence.** Someone who registered in Expo has an auth user, but is NOT an administrator unless an admin record was created for that same auth user. The dev-edition script instead creates a separate auth user (fixed dev-admin address), unrelated to any Expo-registered founder. Using the Developer Edition via Expo (simulated users or a registered dev account, DEVELOPER_EDITION.md step 5) does not by itself link the founder to either admin record.
+* The founder's recollection that `dev_edition_super_admin` is related to the development environment accessed through Expo is consistent with the script, but it does not show the founder owns that login.

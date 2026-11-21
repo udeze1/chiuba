@@ -1,0 +1,52 @@
+BEGIN
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:9: ERROR:  syntax error at or near "$"
+LINE 1: ...boolean, d text) RETURNS void LANGUAGE plpgsql AS $ BEGIN RA...
+                                                             ^
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:24: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:25: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:25: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:26: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:27: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:28: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:39: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:42: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:43: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:44: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:45: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:46: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:47: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:48: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:49: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:50: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:51: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:52: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:53: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:54: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:55: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:56: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:57: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:58: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:61: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:63: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:64: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:65: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:107: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:130: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:147: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:148: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:151: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:158: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:159: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:160: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:164: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:165: ERROR:  savepoint "dup" does not exist
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:166: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:220: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:224: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:225: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:226: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:231: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:232: ERROR:  savepoint "failaudit" does not exist
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:237: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:238: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK

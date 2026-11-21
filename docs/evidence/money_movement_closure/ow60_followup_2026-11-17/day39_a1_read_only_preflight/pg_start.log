@@ -1,0 +1,13 @@
+2026-11-20 15:48:11.567 WAT [11480] LOG:  starting PostgreSQL 17.6 on x86_64-windows, compiled by msvc-19.44.35213, 64-bit
+2026-11-20 15:48:11.569 WAT [11480] LOG:  listening on IPv4 address "127.0.0.1", port 5432
+2026-11-20 15:48:11.726 WAT [3116] LOG:  database system was shut down at 2026-11-20 10:41:53 WAT
+2026-11-20 15:48:11.787 WAT [11480] LOG:  database system is ready to accept connections
+2026-11-20 15:48:51.924 WAT [7800] LOG:  checkpoint starting: immediate force wait
+2026-11-20 15:48:51.980 WAT [7800] LOG:  checkpoint complete: wrote 21 buffers (0.1%); 0 WAL file(s) added, 1 removed, 0 recycled; write=0.018 s, sync=0.012 s, total=0.057 s; sync files=9, longest=0.003 s, average=0.002 s; distance=13744 kB, estimate=13744 kB; lsn=0/15869930, redo lsn=0/158698D8
+2026-11-20 15:48:52.447 WAT [11480] LOG:  received fast shutdown request
+2026-11-20 15:48:52.449 WAT [11480] LOG:  aborting any active transactions
+2026-11-20 15:48:52.460 WAT [11480] LOG:  background worker "logical replication launcher" (PID 8728) exited with exit code 1
+2026-11-20 15:48:52.463 WAT [7800] LOG:  shutting down
+2026-11-20 15:48:52.465 WAT [7800] LOG:  checkpoint starting: shutdown immediate
+2026-11-20 15:48:52.500 WAT [7800] LOG:  checkpoint complete: wrote 1 buffers (0.0%); 0 WAL file(s) added, 0 removed, 0 recycled; write=0.003 s, sync=0.021 s, total=0.037 s; sync files=1, longest=0.021 s, average=0.021 s; distance=0 kB, estimate=12369 kB; lsn=0/15869A48, redo lsn=0/15869A48
+2026-11-20 15:48:52.519 WAT [11480] LOG:  database system is shut down

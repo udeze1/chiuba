@@ -2,9 +2,10 @@ import { Router } from "express";
 import crypto from "node:crypto";
 import { validate as isUuid } from "uuid";
 import { supabase } from "../lib/supabase";
-import { hasPermission, logAdminAction } from "../lib/security";
+import { hasPermission, logAdminAction, isWildcardRole, malformedWildcardKeys } from "../lib/security";
 import { recordAudit, AuditUnavailableError } from "../lib/audit";
 import { refuseProtectedPermissionGrant, refuseProtectedRoleAssignment } from "../lib/operatingFundsRbac";
+import { resolveInvitationTtlHours } from "../lib/staffInvitationTtl";
 
 // Staff administration: who may use Chiuba's operations tools, with which permissions, and how that changes. Mounted at /admin/staff (the admin guard covers every /admin path: valid JWT, active admin row,
 // second factor, rate limit). Every route needs the existing permission manage_admins, enforced HERE on the server. People are added ONLY by invitation (single-use, expiring, token stored hashed) that the
@@ -13,13 +14,13 @@ import { refuseProtectedPermissionGrant, refuseProtectedRoleAssignment } from ".
 // least privilege (nobody can grant a permission they do not hold; only an owner can create or change an owner), the last active owner cannot be removed, and nobody can change or revoke their own access.
 const router = Router();
 export const MANAGE_STAFF_PERMISSION = "manage_admins";
-const INVITE_TTL_HOURS = Number(process.env.STAFF_INVITATION_TTL_HOURS ?? 72);
+// Day 45: the invitation lifetime is validated on every creation (see lib/staffInvitationTtl.ts); a malformed value refuses the request BEFORE any token exists.
 const sha256 = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
-const isOwner = (role: { permissions: Record<string, boolean> } | null | undefined) => !!role && (role.permissions["*"] === true || role.permissions["all"] === true);
+const isOwner = (role: { permissions: Record<string, boolean> } | null | undefined) => isWildcardRole(role);   // same canonical rule as hasPermission and the database (Day 29)
 
 router.use((req, res, next) => { if (!hasPermission(req.adminRole, MANAGE_STAFF_PERMISSION)) { res.status(403).json({ error: `Missing permission: ${MANAGE_STAFF_PERMISSION}` }); return; } next(); });
 
-const HTTP: Record<string, number> = { changed: 200, updated: 200, revoked: 200, reason_required: 400, invalid_permissions: 400, not_found: 404, role_not_found: 404, self_revocation_forbidden: 403, self_change_forbidden: 403, owner_only: 403, cannot_grant_unheld_permission: 403, last_owner: 409, already_revoked: 409 };
+const HTTP: Record<string, number> = { changed: 200, updated: 200, revoked: 200, reason_required: 400, invalid_permissions: 400, not_found: 404, role_not_found: 404, self_revocation_forbidden: 403, self_change_forbidden: 403, owner_only: 403, cannot_grant_unheld_permission: 403, last_owner: 409, already_revoked: 409, founder_protected: 403, founder_role_protected: 403, founder_role_via_invitation_only: 403, actor_not_authorised: 403 };
 const answer = (res: import("express").Response, out: { outcome: string; [k: string]: unknown }) => res.status(HTTP[out.outcome] ?? 400).json({ success: ["changed", "updated", "revoked"].includes(out.outcome), ...out });
 const auditDown = (res: import("express").Response) => res.status(503).json({ error: "The audit trail is unavailable, so this change cannot be made right now.", code: "AUDIT_UNAVAILABLE" });
 
@@ -45,6 +46,8 @@ router.get("/invitations", async (_req, res) => {
 
 router.post("/invitations", async (req, res) => {
   try {
+    const ttl = resolveInvitationTtlHours(process.env.STAFF_INVITATION_TTL_HOURS);
+    if (!ttl.ok) { res.status(500).json({ error: "Staff invitations are unavailable: the invitation lifetime setting is invalid.", code: "STAFF_INVITATION_TTL_INVALID" }); return; }
     const { email, roleId, position } = (req.body ?? {}) as { email?: string; roleId?: string; position?: string };
     if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 200) { res.status(400).json({ error: "A valid email address is required" }); return; }
     if (!roleId || !isUuid(roleId)) { res.status(400).json({ error: "roleId is required" }); return; }
@@ -57,12 +60,12 @@ router.post("/invitations", async (req, res) => {
     // least privilege: an inviter cannot hand out a role holding permissions they do not hold themselves
     if (!isOwner(req.adminRole)) for (const [k, v] of Object.entries(r.permissions)) if (v === true && req.adminRole?.permissions[k] !== true) { res.status(403).json({ error: `Cannot grant a role containing a permission you do not hold: ${k}` }); return; }
     if (position) {
-      if (!isOwner(r)) { res.status(400).json({ error: "A founder seat needs the founder_owner role" }); return; }
+      if (r.name !== "founder_owner" || !isOwner(r)) { res.status(400).json({ error: "A founder seat needs the founder_owner role" }); return; }   // the database enforces the exact role too (guard_founder_positions)
       const { data: seat } = await supabase.from("founder_positions").select("status").eq("position", position).maybeSingle();
       if (!seat || (seat as { status: string }).status === "assigned") { res.status(409).json({ error: "That founder seat is already assigned" }); return; }
     }
     const token = crypto.randomBytes(32).toString("base64url");                       // shown ONCE, never stored; delivered to the invitee out of band
-    const expiresAt = new Date(Date.now() + INVITE_TTL_HOURS * 3_600_000).toISOString();
+    const expiresAt = new Date(Date.now() + ttl.hours * 3_600_000).toISOString();
     const { data: inv, error } = await supabase.from("staff_invitations").insert({ invited_email: email.trim().toLowerCase(), role_id: roleId, position: position ?? null, token_hash: sha256(token), expires_at: expiresAt, invited_by: req.userId }).select("id").single();
     if (error) throw error;
     await recordAudit({ action: "staff_invitation_created", outcome: "succeeded", entityType: "staff_invitation", entityId: (inv as { id: string }).id, after: { role: r.name, position: position ?? null, expires_at: expiresAt }, metadata: { invited_email_domain: email.split("@")[1] } }, { required: true });
@@ -106,12 +109,17 @@ router.post("/members/:adminUserId/role", async (req, res) => {
 
 router.put("/roles/:roleId/permissions", async (req, res) => {
   if (!isUuid(req.params.roleId)) { res.status(400).json({ error: "Invalid id" }); return; }
+  { // Day 31: a wildcard key ("*" / "all") must be the JSON Boolean true or false. The database constraint admin_roles_wildcard_keys_boolean is the final enforcement; this gives the clear answer first.
+    const bad = malformedWildcardKeys((req.body ?? {}).permissions);
+    if (bad.length) { res.status(400).json({ error: `The wildcard permission ${bad.map((k) => `"${k}"`).join(" and ")} must be true or false (a JSON Boolean), not text, a number, null, a list or an object.`, code: "INVALID_WILDCARD_VALUE", keys: bad }); return; } }
   { // refuse only an INCREASE of funding authority (a protected key the role does not already carry). Removing a key, keeping one and editing other permissions are ordinary role management and stay allowed.
     const { data: current } = await supabase.from("admin_roles").select("permissions").eq("id", req.params.roleId).maybeSingle();
     const refusal = refuseProtectedPermissionGrant((req.body ?? {}).permissions, (current as { permissions?: Record<string, unknown> } | null)?.permissions);
     if (refusal) { res.status(403).json({ error: refusal, code: "PROTECTED_FUNDING_PERMISSION" }); return; } }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase as any).rpc("update_role_permissions", { p_role_id: req.params.roleId, p_permissions: (req.body ?? {}).permissions, p_actor: req.userId, p_reason: (req.body ?? {}).reason ?? "", p_actor_is_owner: isOwner(req.adminRole), p_actor_permissions: req.adminRole?.permissions ?? {} });
+  // 23514 = check_violation: the database refused a malformed wildcard value that got past the pre-check above (the constraint is the boundary)
+  if (error && (error as { code?: string }).code === "23514" && /admin_roles_wildcard_keys_boolean/.test(String(error.message))) { res.status(400).json({ error: "The wildcard permission \"*\" / \"all\" must be true or false (a JSON Boolean).", code: "INVALID_WILDCARD_VALUE" }); return; }
   if (error) { res.status(500).json({ error: error.message }); return; }
   answer(res, data);
 });

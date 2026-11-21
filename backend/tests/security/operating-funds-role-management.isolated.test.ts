@@ -149,33 +149,39 @@ describe("ordinary role and permission management still works and reaches the da
   });
 });
 
-describe("the legacy /admin/roles and /admin/grant routes (same rules)", () => {
+// Administrator authority, Step 1 (Day 27): the legacy /admin/roles, /admin/grant and /admin/revoke WRITE routes are DISABLED (403, code LEGACY_ADMIN_ROUTE_DISABLED). These cases used to prove that the legacy routes applied the same
+// funding-key rules as the staff routes and still created roles and granted access. They now prove something stronger: a funding approval key (or anything else) cannot be reached through the legacy routes at all, for any caller,
+// and the legacy routes make no database call and no RPC. The staff-route cases above are unchanged. The full Step 1 coverage is in admin-step1-routes.isolated.test.ts.
+describe("the legacy /admin/roles, /admin/grant and /admin/revoke routes are disabled for every caller", () => {
   const adminLoaded = () => !(globalThis as any).__adminImportError;
   it("the admin router loads under the stand-in (otherwise these cases are reported, not silently skipped)", () => { expect((globalThis as any).__adminImportError ?? "").toBe(""); });
 
   for (const caller of Object.keys(CALLERS)) {
-    it.skipIf(!adminLoaded())(`[${caller}] creating a role that carries a funding approval key is refused before any database call`, async () => {
+    it.skipIf(!adminLoaded())(`[${caller}] POST /admin/roles with a funding approval key is refused with the documented legacy 403 before any database call`, async () => {
       const c = { ...CALLERS[caller], permissions: { ...CALLERS[caller].permissions, manage_admins: true } }; CALLERS[caller] = c;
       for (const permissions of [{ operating_funds_controller: true }, { operating_funds_founder: true, view_money_integrity: true }, { operating_funds_controller: "true" }]) {
         const r = await call(caller, "POST", "/admin/roles", { name: "Funding Approver", permissions });
-        expect(r.status, JSON.stringify(r.json)).toBe(403); expect(r.json.error).toBe(DBA_ONLY_MESSAGE); expect(r.json.code).toBe("PROTECTED_FUNDING_PERMISSION");
+        expect(r.status, JSON.stringify(r.json)).toBe(403); expect(r.json.code).toBe("LEGACY_ADMIN_ROUTE_DISABLED");
       }
       expect(rec.calls).toEqual([]);                                                       // not even a read
+      expect(rec.rpcs).toEqual([]);
     });
-    it.skipIf(!adminLoaded())(`[${caller}] granting admin access into a funding-approval role is refused; only the read of the role happens, nothing is written`, async () => {
+    it.skipIf(!adminLoaded())(`[${caller}] POST /admin/grant into a funding-approval role is refused with the documented legacy 403; nothing is read or written`, async () => {
       for (const roleId of [PROTECTED_CONTROLLER, PROTECTED_FOUNDER]) {
         const r = await call(caller, "POST", "/admin/grant", { userId: ADMIN_USER, roleId });
-        expect(r.status, JSON.stringify(r.json)).toBe(403); expect(r.json.error).toBe(DBA_ONLY_MESSAGE);
+        expect(r.status, JSON.stringify(r.json)).toBe(403); expect(r.json.code).toBe("LEGACY_ADMIN_ROUTE_DISABLED");
       }
-      expect(writes()).toEqual([]);
+      expect(rec.calls).toEqual([]);
+      expect(rec.rpcs).toEqual([]);
     });
   }
-  it.skipIf(!adminLoaded())("creating an ordinary role and granting access into it still work and write", async () => {
+  it.skipIf(!adminLoaded())("creating an ordinary role, granting access and revoking access through the legacy routes no longer work, even for the owner wildcard; no write happens", async () => {
     const created = await call("owner", "POST", "/admin/roles", { name: "Support Lead", permissions: { view_support: true } });
-    expect(created.status, JSON.stringify(created.json)).toBe(201);
-    expect(rec.calls.some((c: Call) => c.table === "admin_roles" && c.mode === "insert")).toBe(true);
+    expect(created.status, JSON.stringify(created.json)).toBe(403); expect(created.json.code).toBe("LEGACY_ADMIN_ROUTE_DISABLED");
     const granted = await call("owner", "POST", "/admin/grant", { userId: ADMIN_USER, roleId: PLAIN });
-    expect(granted.status, JSON.stringify(granted.json)).toBe(201);
-    expect(rec.calls.some((c: Call) => c.table === "admin_users" && c.mode === "upsert")).toBe(true);
+    expect(granted.status, JSON.stringify(granted.json)).toBe(403); expect(granted.json.code).toBe("LEGACY_ADMIN_ROUTE_DISABLED");
+    const revoked = await call("owner", "POST", `/admin/revoke/${ADMIN_USER}`, { reason: "legacy revoke attempt" });
+    expect(revoked.status, JSON.stringify(revoked.json)).toBe(403); expect(revoked.json.code).toBe("LEGACY_ADMIN_ROUTE_DISABLED");
+    expect(writes()).toEqual([]); expect(rec.calls).toEqual([]); expect(rec.rpcs).toEqual([]);
   });
 });

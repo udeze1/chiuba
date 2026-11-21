@@ -1,0 +1,24 @@
+== E. privacy, path and secret scans of the staged blobs (index at the time of writing; scanner no longer quotes samples)
+  staged files scanned: 412
+  totals: {"home_tilde_tools":12}
+  files with any hit: 12
+  home_tilde_tools files: 12
+  windows_drive_path     hits: 0     files: 0 
+  msys_drive_path        hits: 0     files: 0 
+  appdata                hits: 0     files: 0 
+  session_ids_in_paths   hits: 0     files: 0 
+  computer_name          hits: 0     files: 0 
+  usernames_env          hits: 0     files: 0 
+  ipv4_non_loopback      hits: 0     files: 0 
+  JWT-shaped strings: 0
+  private key blocks: 0 
+  secret-like assignments: 0
+  local rehearsal secret present in files: 0 
+  otpauth/recovery: 1 backend/tests/security/admin-step1-routes.isolated.test.ts
+
+== F. staged diff checks
+  deletions or renames staged: 0
+  staged paths inside Day 25-35 evidence folders: 0
+  .bak files staged: 0
+  admin.ts: staged hunks=6 unstaged hunks preserved=2
+  HEAD: 2d383b8; commits created since 2d383b8: 0

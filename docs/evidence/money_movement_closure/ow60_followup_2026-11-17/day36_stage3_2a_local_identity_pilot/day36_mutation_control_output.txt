@@ -1,0 +1,14 @@
+=== START 2026-11-20T14:13:48+01:00
+identity: opfund_verify_d36|5432|postgres
+md5 of the REAL function before the mutation: 173a2b848545e184867721c1db7a2950
+mutant built (COALESCE removed)
+mutant installed; md5 now: b30a5d0c3d3968ec562bae275e107c5c
+vitest exit with the MUTANT installed = 1 (must be NON-zero)
+ Test Files  1 failed (1)
+      Tests  2 failed | 32 passed (34)
+ × 3. authority and audit: the actor cannot be substituted > an administrator WITHOUT manage_admins is denied and nothing changes
+ × 3. authority and audit: the actor cannot be substituted > the caller cannot substitute another actor or supply owner / founder / permission authority in the BODY, query or headers
+md5 after RESTORE: 173a2b848545e184867721c1db7a2950 (IDENTICAL to the real function)
+staff_revoke_member|postgres|t|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,authenticated=X/postgres}
+=== END 2026-11-20T14:14:26+01:00
+postgrest running: 0; shim listening: 0

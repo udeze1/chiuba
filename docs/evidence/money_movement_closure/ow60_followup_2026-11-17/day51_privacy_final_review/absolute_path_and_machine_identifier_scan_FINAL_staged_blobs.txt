@@ -1,0 +1,7 @@
+windows_drive_path     hits: 0     files: 0 
+msys_drive_path        hits: 0     files: 0 
+appdata                hits: 0     files: 0 
+session_ids_in_paths   hits: 0     files: 0 
+computer_name          hits: 0     files: 0 
+usernames_env          hits: 0     files: 0 
+ipv4_non_loopback      hits: 0     files: 0 

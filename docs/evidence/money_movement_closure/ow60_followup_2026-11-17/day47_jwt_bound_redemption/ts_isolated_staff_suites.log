@@ -1,0 +1,61 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BEST EFFORT: a failed write returns false, does not throw, and keeps a failure record naming the lost action
+[2026-11-20T22:54:31.457Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"nice_to_have","requestId":null,"transactionId":null,"error":"simulated outage","required":false}
+[2026-11-20T22:54:31.457Z] [ERROR] [AUDIT FAILURE] failure record could not be kept either  {"action":"nice_to_have","error":"__vite_ssr_import_0__.supabase.rpc is not a function"}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > money-route audit middleware (fake data layer) > an outcome that cannot be recorded does not change or delay the customer's answer; the attempt record still stands
+[2026-11-20T22:54:31.744Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"payment_outcome","requestId":"req-mw-0.855796001211757","transactionId":"tx-2","error":"simulated outage","required":false}
+[2026-11-20T22:54:31.745Z] [ERROR] [AUDIT FAILURE] failure record could not be kept either  {"action":"payment_outcome","error":"__vite_ssr_import_0__.supabase.rpc is not a function"}
+
+ ❯ tests/audit/audit-unit.isolated.test.ts (29 tests | 2 failed) 855ms
+     × BEST EFFORT: a failed write returns false, does not throw, and keeps a failure record naming the lost action 16ms
+     × an outcome that cannot be recorded does not change or delay the customer's answer; the attempt record still stands 124ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BEST EFFORT: a failed write returns false, does not throw, and keeps a failure record naming the lost action
+AssertionError: expected undefined to be 'audit_logs' // Object.is equality
+
+- Expected:
+"audit_logs"
+
++ Received:
+undefined
+
+ ❯ tests/audit/audit-unit.isolated.test.ts:90:111
+     88|   it("BEST EFFORT: a failed write returns false, does not throw, and k…
+     89|     h.mode = "fail"; expect(await recordAudit({ action: "nice_to_have"…
+     90|     const kept = h.inserts.find(i => i.table === "evidence_capture_fai…
+       |                                                                                                               ^
+     91|   });
+     92|   it("BOTH failing: still never throws for best-effort (and the loss i…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/audit/audit-unit.isolated.test.ts > money-route audit middleware (fake data layer) > an outcome that cannot be recorded does not change or delay the customer's answer; the attempt record still stands
+AssertionError: expected false to be true // Object.is equality
+
+- Expected
++ Received
+
+- true
++ false
+
+ ❯ tests/audit/audit-unit.isolated.test.ts:123:74
+    121|     expect([r.status, r.body.transactionId]).toEqual([200, "tx-2"]);
+    122|     expect(h.inserts.filter(i => i.table === "audit_logs").map(i => i.…
+    123|     expect(h.inserts.some(i => i.table === "evidence_capture_failures"…
+       |                                                                          ^
+    124|   });
+    125|   it("only the allow-listed non-secret request fields are stored: a PI…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed | 8 passed (9)
+      Tests  2 failed | 276 passed (278)
+   Start at  23:54:13
+   Duration  23.82s (transform 5.01s, setup 297ms, import 8.20s, tests 10.52s, environment 3ms)
+

@@ -1,0 +1,11 @@
+catalog fingerprint: before=5115 after=5121 ADDED=6 REMOVED=0 CHANGED=0
+  ADDED   function|staff_actor()
+  ADDED   function|staff_revoke_member(p_admin_user_id uuid, p_reason text)
+  ADDED   function|staff_whoami()
+  ADDED   function_grant|staff_revoke_member(p_admin_user_id uuid, p_reason text).authenticated
+  ADDED   function_grant|staff_whoami().authenticated
+  ADDED   index|admin_users_one_active_per_user
+public functions (body md5 + owner + SECURITY DEFINER + config + ACL): before=159 after=162 ADDED=3 REMOVED=0 CHANGED=0
+  ADDED   staff_actor()
+  ADDED   staff_revoke_member(p_admin_user_id uuid, p_reason text)
+  ADDED   staff_whoami()

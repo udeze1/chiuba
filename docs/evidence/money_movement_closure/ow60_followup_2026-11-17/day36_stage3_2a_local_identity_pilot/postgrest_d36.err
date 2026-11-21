@@ -1,0 +1,7 @@
+20/Nov/2026:14:13:51 +0100: Starting PostgREST 12.2.3 (519615d)...
+20/Nov/2026:14:13:51 +0100: Listening on port 54368
+20/Nov/2026:14:13:51 +0100: Listening for notifications on the "pgrst" channel
+20/Nov/2026:14:13:51 +0100: Successfully connected to PostgreSQL 17.6 on x86_64-windows, compiled by msvc-19.44.35213, 64-bit
+20/Nov/2026:14:13:51 +0100: Config reloaded
+20/Nov/2026:14:13:52 +0100: Schema cache queried in 15.6 milliseconds
+20/Nov/2026:14:13:52 +0100: Schema cache loaded 189 Relations, 142 Relationships, 118 Functions, 0 Domain Representations, 4 Media Type Handlers, 598 Timezones

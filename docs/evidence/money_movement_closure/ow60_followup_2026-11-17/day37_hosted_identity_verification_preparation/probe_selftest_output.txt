@@ -1,0 +1,13 @@
+PASS | S1 refuses without approval A3 (exit 2, nothing sent)
+PASS | S2 refuses a host that is not the approved Chiuba-dev project (nothing sent)
+PASS | S3 refuses a secret key supplied as the publishable key
+PASS | S4 refuses a founder token that is not aal2 (nothing sent)
+PASS | S5 full run against a correct mock: exit 0, every case AS_EXPECTED, N2 not run without A4 | cases_as_expected=22
+PASS | S6 GET only (no POST/PATCH/DELETE ever sent) | requests=11
+PASS | S7 no token, key or token fragment appears in the output or the log
+PASS | S8 the output carries no email/name-like response body (only codes, key names, booleans)
+PASS | S9 secret-key control refused without A4 (stops before sending the secret key)
+PASS | S10 with A4 the secret-key control runs and is refused by the mock
+PASS | S11 mutation: a database that lets the no-token case through makes the probe STOP (exit 3) and flag UNEXPECTED
+PASS | S12 after that stop nothing further was sent (no later case ran)
+SELFTEST: 12 passed, 0 failed

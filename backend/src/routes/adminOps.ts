@@ -5,7 +5,7 @@ import { isUuid, sanitizeSearchTerm, clampInt, parseAmount, parseDateBound } fro
 import { getOpenMismatches, getRecentRuns } from "../lib/reconciliation";
 import { getCurrentHealth, getActiveReserves, getPendingForecasts, getTreasuryAccounts, getRecentLiquidityEvents } from "../lib/treasury";
 import { paymentProvider } from "../lib/payments";
-import { hasPermission, logAdminAction } from "../lib/security";
+import { hasPermission, logAdminAction, grantsWildcard } from "../lib/security";
 import { environmentSummary } from "../lib/environmentIsolation";
 import { buildInfo } from "../lib/buildInfo";
 import { getCategory, getExecutive, getGroupEconomics, listInputs, clearBusinessCache, CATEGORIES, type CategoryKey } from "../lib/businessMetrics";
@@ -34,7 +34,7 @@ const fail = (res: import("express").Response, err: unknown, fallback: string) =
 // hide actions the admin cannot perform; the server still enforces every one.
 router.get("/me", (req, res) => {
   const perms = req.adminRole?.permissions ?? {};
-  res.json({ success: true, environment: environmentSummary(), version: buildInfo().gitSha, userId: req.userId, role: req.adminRole?.name ?? null, superAdmin: !!(perms["*"] || perms["all"]), permissions: Object.keys(perms).filter((k) => perms[k] === true) });
+  res.json({ success: true, environment: environmentSummary(), version: buildInfo().gitSha, userId: req.userId, role: req.adminRole?.name ?? null, superAdmin: grantsWildcard(perms), permissions: Object.keys(perms).filter((k) => perms[k] === true) });
 });
 
 router.get("/overview", async (_req, res) => {

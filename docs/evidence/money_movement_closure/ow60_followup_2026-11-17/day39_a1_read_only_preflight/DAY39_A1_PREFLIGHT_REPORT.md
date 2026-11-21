@@ -1,0 +1,50 @@
+# Day 39: A1 read-only Chiuba-dev preflight, COMPLETED
+
+Date 2026-11-20. HEAD `2d383b8`, 0 staged. Target: **Chiuba-dev** (`pjvspgmciblnmmulkena`), positively identified (file 01). Method: `supabase db query --linked -f`, read-only SQL only (`BEGIN READ ONLY … ROLLBACK`, every result `transaction_read_only = on`). Six hosted scripts were run, each inspected first; **no write statement was sent**. Local rehearsal on the disposable database `opfund_verify_d39` only.
+
+## Verdict
+**A2 READY FOR FOUNDER REVIEW** (the migration itself), **with one hard prerequisite for what comes after it: A3 is BLOCKED on TOTP** (below). The migration was **not** applied; no hosted REVOKE was run.
+
+## Results (PASS / FAIL / OPEN / UNVERIFIED / BLOCKED)
+| Item | Status | Evidence |
+|---|---|---|
+| Linked project is exactly Chiuba-dev; only project visible; no production | **PASS** | file 01 |
+| Active administrator records | **PASS**: **5** active (106 inactive, 111 total; 0 with NULL `is_active`) | `q1_supplement_RESULT.json` |
+| Duplicate active `user_id` | **PASS: 0 people, no record ids to list** (Day 38 blocker B-2 cleared) | q1, q2 (`m1 = 0`) |
+| NULL / invalid active user ids | **PASS**: 0 NULL `user_id` (any row), 0 active rows without an `auth.users` row, 0 nil UUID, 0 anonymous | q1 |
+| Pilot objects absent | **PASS**: no `staff_actor/whoami/revoke_member`, no index `admin_users_one_active_per_user`, migration `20261122090000` not in history | q2 |
+| Migration history order | **PASS**: head `20261121100000` (then `…090000`, `20261118120000`…), pilot version is later | q3 |
+| Schema/object compatibility with the real hosted schema | **PASS**: `admin_users.is_active boolean DEFAULT true` nullable; `user_id NOT NULL`; only the primary key index on `admin_users` (no conflicting unique); `is_wildcard_permissions` and the wildcard CHECK present; Stage 2 migrations recorded; **every column the pilot writes exists on hosted** (`audit_logs` incl. `metadata`, `admin_actions` incl. `metadata`); CHECK constraints accept the pilot's values (`actor_type='staff'`, `outcome='succeeded'`; `admin_actions.action_type` unconstrained); no triggers on `admin_users`/`founder_positions`; `audit_logs`/`admin_actions` have the expected append-only triggers; **159 public functions, 189 tables, all owned by `postgres`**; the five legacy staff functions' bodies equal the Day 32 md5s | q2, q3, q4, q6 |
+| Function ownership and execution grants (existing) | **PASS**: the five legacy staff functions and `is_wildcard_permissions`: owner `postgres`, SECURITY DEFINER where expected, ACL `{postgres, service_role}` only | q3 |
+| Default privileges | **PASS (understood)**: for new objects created by `postgres` in `public`, functions default to `{postgres, service_role}` only (no `anon`/`authenticated`, no PUBLIC); `supabase_admin`'s defaults do grant API roles, but it is not the role that would run the migration. The migration also REVOKEs explicitly, so the result does not depend on defaults | q3 |
+| Who would own the new functions | **PASS**: session user = current user = `postgres`; 0 objects owned by the CLI login role; the session may create in `public` | q4 |
+| API-role reachability today | **PASS**: the only function executable by `anon`/`authenticated` is `rls_auto_enable()` (an event-trigger function, flagged only because its body uses `EXECUTE`/`set_config`; it cannot be called as an RPC, and it takes no claims input). No function lets a caller set `request.jwt.claims` | q3 |
+| Direct PostgREST RPC exposure | **UNVERIFIED (partly)**: after the migration, `authenticated` would reach exactly `staff_whoami` (and, unless narrowed, `staff_revoke_member`). Which schemas PostgREST **exposes** is not stored in the database (no `pgrst.*` setting anywhere) so it cannot be read by SQL; only an API call (A3) shows it. `public` and `graphql_public` exist, and `anon`/`authenticated` have USAGE on `public` | q3, q4 |
+| Hosted role settings | noted: `authenticator` has `statement_timeout=8s`, `lock_timeout=8s`, `session_preload_libraries=safeupdate` (not present locally; the pilot's single UPDATE has a WHERE) | q3 |
+| **TOTP aggregate readiness** | **FAIL (for aal2): 0 of the 5 active administrators has a verified TOTP factor**, and 0 of the 2 wildcard holders. 6 verified TOTP factors exist, 6 distinct owners, **all six owners have only inactive admin rows** | q1, q2, q4 |
+| Founder seats | noted: both seats are `unassigned` with no holder (so "founder" on Chiuba-dev is represented by the 2 active wildcard holders) | q4 |
+| Before-snapshot (7 areas) and its hash | **PASS**: `before_snapshot_W0.json`, sha256 `21bdda742a47c5c25be0c8aba5ff62eb10bc7b618a878ccbcdd2a4e7604721ce`: admin_users 111 rows hash `31f9a4a1…`; admin_roles 69 `d9533148…`; founder_positions 2 `3a420604…`; audit_logs 5,282 (latest 2026-11-10); admin_actions 1,360 (latest 2026-10-09); ledger_entries 19,044; account-balance hash `6fbe6e81…` | q2 |
+| A1 itself wrote nothing | **PASS**: the snapshot query re-run at the end is identical in every field (`q5_M_W_recheck_RESULT.json`) | q5 |
+| Migration artifact = tested artifact | **PASS** (file 02 of Day 38; plus hash recorded at apply time in the rehearsal) | `migration_sha256_at_apply.txt` |
+| Grant restriction rehearsal (local) | **PASS**: 84/84 original state; REVOKE removes exactly one grant; 38/38 narrowed; GRANT back restores everything byte for byte; 84/84 after restore; down script from the narrowed state restores the baseline exactly | file 03 |
+| Hosted rollback | **UNVERIFIED** (proven locally only) | |
+| Hosted claim propagation, publishable key, real aal2 | **UNVERIFIED** (A3 questions; no probe was run) | |
+
+## What the results change
+1. **The write-function risk is smaller than analysed on Day 38 and gets smaller still when narrowed.** Today only the **2 wildcard holders** pass the revoke permission gate (`would_pass_revoke_permission_gate = 2`, nobody holds `manage_admins` without wildcard) and the only possible targets are the **3 role-less active records** (wildcard holders are excluded by the pilot). With the REVOKE rehearsed above, nobody can call `staff_revoke_member` through the API at all.
+2. **The hosted identity probe (A3) cannot succeed today, by design.** None of the active administrators, including both wildcard holders, has a verified TOTP factor, and `staff_whoami` demands `aal2`. A founder session is aal1, so P1 would be refused. Nothing needs fixing in the migration; the **founder must enrol TOTP** (the founder's own action, not performed or authorised here) on the account they will use, and obtain a fresh aal2 session (Day 37 file 04). Whether TOTP enrolment is currently enabled on hosted Auth is not visible by SQL, but 6 verified factors prove it worked at some point.
+3. **A founder-seat model note:** both founder seats are unassigned; the migration does not depend on them.
+4. **Corrects Day 36/38 statements:** per-person uniqueness is now **proven 0 duplicates** on Chiuba-dev (not by Day 30).
+
+## Recommendation for A2 (for the founder to decide; nothing is approved by this document)
+* **The migration** (exact file, sha256 `729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27`) is ready for your review: every precondition checked on hosted passes; it is additive; it has been rehearsed with its rollback.
+* **Recommended shape:** apply the exact file **and, in the same sitting, the separately approved narrowing statement** `REVOKE EXECUTE ON FUNCTION public.staff_revoke_member(uuid, text) FROM authenticated;` (rehearsed: file 03). The hosted probe needs only `staff_whoami`.
+* **Recommended sequencing:** do A2 **after** the founder has TOTP enrolled, so A2 and A3 happen in one sitting (the plan's premise that apply and probe stay together and that nothing sits half-verified). If you would rather apply the migration now, nothing breaks (it is additive and unused), but the probe stays blocked until TOTP exists.
+* **How A2 would be performed (for the record, not done):** copy the proposed file byte for byte into `supabase/migrations/` (hash must equal the value above), run `supabase db query --linked -f` on it, `supabase migration repair --status applied 20261122090000`, then re-run the read-only checks (pilot present, grants as designed, legacy function md5s unchanged, W fingerprint equal to W-0), exactly as on Day 32. Never `db push`.
+* **Still open for A2/A3 (not blockers for review):** exposed-schemas check and hosted PostgREST behaviour (A3); hosted rollback (proven locally); the `PGRST303` error-mapping note (Day 37); CLI behaviour for a `BEGIN … COMMIT` file (Day 32 applied two such migrations the same way).
+
+## Boundaries (all respected)
+No migration applied (up or down) on hosted. No hosted REVOKE. No identity probe. No secret-key control. No credential, key, environment or MFA change; no token refreshed. No administrator, role, permission or founder-seat change. No schema change on hosted. No production access. No Day 36/37/38 file modified (copies of the Day 37/38 SQL were taken for evidence and verified byte-identical). Nothing committed, staged, pushed or deployed. The only hosted operations were nine read-only CLI calls (three `projects list` listings to confirm identity, and six `db query` scripts) plus the CLI's own temporary-login-role initialisation.
+
+## Files
+`01_PROJECT_IDENTITY_VERIFICATION.md` · `03_GRANT_REHEARSAL_RESULTS_LOCAL.md` · `cli_commands_log.txt` · hosted SQL: `a1_supplement_identity_uniqueness.sql`, `a1_M_W_checks_copy_of_day37.sql`, `a1_addendum_copy_of_day38.sql`, `a1_followup_owner_pgrst_totp_owners.sql`, `a1_columns_and_checks.sql` · hosted results `q1…q6_*_RESULT.json` (+ stderr) · `before_snapshot_W0.json` · local rehearsal: `day39_grant_rehearsal_run.sh`, `day39_grant_rehearsal_output.txt`, `rehearsal_revoke.sql`, `rehearsal_regrant.sql`, `grant_restriction_rehearsal_tests.sql`, `sql_*.log`, `fp_*`, `fn_*`, `acl_*`, `delta_*`, `migration_sha256_at_apply.txt` · `SHA256SUMS.txt`.

@@ -20,7 +20,7 @@ const rpc = (fn: string, args: Record<string, unknown>) => (supabase as any).rpc
 type Role = Parameters<typeof holdsExplicit>[0];
 /** The route pre-check for propose / post / cancel. The database is the authority and applies the governance mode; this must not be STRICTER than it (in sole-founder mode the database wants the founder permission). */
 const canOperate = (role: Role) => holdsExplicit(role, FUNDING_MANAGE_KEY) || holdsExplicit(role, FUNDING_FOUNDER_KEY);
-const canRead = (role: Role) => holdsExplicit(role, FUNDING_MANAGE_KEY) || holdsExplicit(role, FUNDING_FOUNDER_KEY) || holdsExplicit(role, FUNDING_CONTROLLER_KEY) || holdsExplicit(role, "view_money_integrity") || holdsExplicit(role, "view_financial_trace") || !!role?.permissions["*"];
+const canRead = (role: Role) => holdsExplicit(role, FUNDING_MANAGE_KEY) || holdsExplicit(role, FUNDING_FOUNDER_KEY) || holdsExplicit(role, FUNDING_CONTROLLER_KEY) || holdsExplicit(role, "view_money_integrity") || holdsExplicit(role, "view_financial_trace") || role?.permissions["*"] === true;   // Day 29: strict Boolean. Deliberately "*" only (not the "all" alias), exactly as before, so no read authority is added.
 const deny = (res: Response, key: string) => res.status(403).json({ error: `Missing explicit permission: ${key}`, code: "PERMISSION_REQUIRED" });
 const MISSING = /PGRST202|42883|Could not find the function|does not exist/i;
 

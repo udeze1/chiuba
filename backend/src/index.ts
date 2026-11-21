@@ -52,6 +52,7 @@ import adminOperatingFundsRoutes from "./routes/adminOperatingFunds";
 import adminProviderReconciliationRoutes from "./routes/adminProviderReconciliation";
 import adminAuditOpsRoutes from "./routes/adminAuditOps";
 import adminStaffRoutes from "./routes/adminStaff";
+import adminStaffIdentityPilotRoutes from "./routes/adminStaffIdentityPilot";
 import staffActivationRoutes from "./routes/staffActivation";
 import lostNumberRoutes from "./routes/lostNumber";
 import transactionPinRoutes from "./routes/transactionPin";
@@ -95,6 +96,7 @@ import {
 import { logAdminAction, getAdminActions, hasPermission } from "./lib/security";
 import { unknownComponents } from "./lib/healthScoring";
 import { installAdminGuards } from "./middleware/adminGuard";
+import { requireAdminPermission } from "./middleware/requireAdminPermission";
 import { requireManageSystem } from "./middleware/requireManageSystem";
 import { recordCrash, recordStartup } from "./lib/crashReporting";
 import { buildInfo } from "./lib/buildInfo";
@@ -892,7 +894,8 @@ app.get("/analytics/predictions/entity/:entityType/:entityId", async (req, res) 
 
 app.use(["/security"], authMiddleware, requireAdmin, adminLimiter);
 
-app.get("/security/admin-actions", async (req, res) => {
+// Administrator authority, Step 1 (Day 27): both audit-trail READS now need log_actions (the key POST /security/admin-actions and GET /admin/audit already use); they used to be open to any active administrator.
+app.get("/security/admin-actions", requireAdminPermission("log_actions"), async (req, res) => {
   const { actor, entity, type, limit: rawLimit } = req.query as Record<string, string | undefined>;
   try {
     const actions = await getAdminActions({
@@ -907,9 +910,9 @@ app.get("/security/admin-actions", async (req, res) => {
   }
 });
 
-app.get("/security/admin-actions/:entityId", async (req, res) => {
+app.get("/security/admin-actions/:entityId", requireAdminPermission("log_actions"), async (req, res) => {
   try {
-    const actions = await getAdminActions({ targetEntityId: req.params.entityId });
+    const actions = await getAdminActions({ targetEntityId: String(req.params.entityId) });
     res.json({ success: true, count: actions.length, actions });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch admin actions" });
@@ -1464,6 +1467,7 @@ if (developerToolsAllowed()) {
 app.use("/admin-mfa", authLimiter, adminMfaRoutes);
 app.use("/admin/ops", adminOpsRoutes);
 app.use("/admin/staff", adminStaffRoutes);            // staff administration: invitations, roles, revocation (manage_admins; atomic and audited)
+app.use("/admin/staff-identity", adminStaffIdentityPilotRoutes);   // Stage 3.2a PILOT: database-derived administrator identity (forwards the signed-in admin's own token; no service-role client)
 app.use("/staff-activation", authLimiter, staffActivationRoutes);   // an invitee redeems a one-time invitation while signed in as themselves (NOT public registration)
 app.use("/admin/audit-ops", adminAuditOpsRoutes);   // audit health + payment attempts without outcomes (narrow permissions; every change audited)
 app.use("/admin/provider-reconciliation", adminProviderReconciliationRoutes);   // provider statement ingestion + matching queue (manage_finance_inputs to write; every write audited, mock evidence only until the provider is live)

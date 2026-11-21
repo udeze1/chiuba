@@ -1,0 +1,17 @@
+baseline triggers: 104  baseline public functions: 158
+register rows labelled PROPOSED / NOT APPLIED: 23
+labelled proposed/not-applied but the trigger IS in the 2026-11-20 baseline (register may be stale): 4
+   20261117110000 present: trg_accounts_balance_matches_ledger 
+   20261117140000 present: trg_transactions_status_transition | absent: guard_transaction_status_transition
+   20261117150000 present: trg_accounts_balance_matches_ledger,trg_accounts_born_empty,trg_accounts_no_truncate,trg_ledger_no_truncate,trg_prevent_ledger_mutation,trg_enforce_ledger_entry_integrity,trg_guard_su
+   ? present: trg_accounts_balance_matches_ledger,trg_accounts_born_empty,trg_accounts_no_truncate,trg_guard_success_requires_ledger,trg_transaction_test_origin,trg_transactions_status_transition | absent: trg_
+labelled proposed and NOT in the baseline (consistent): 5
+   20261117100000 absent: trg_transactions_no_truncate
+   20261117130000 absent: trg_treasury_accounts_no_truncate,trg_liquidity_events_no_truncate
+   20261117160000 absent: trg_ledger_account_status,enforce_account_status_on_ledger_entry,trg_account_restriction_overrides_immutable
+   20261118110000 absent: trg_liquidity_events_guard_ins,guard_liquidity_event_rows,trg_liquidity_events_append_only
+   20261118110500 absent: trg_liquidity_events_apply
+rows without a named trigger/function: 14
+register mentions guard_founder_* (Day 45 triggers): false
+baseline contains guard_founder_* : false
+section 13 present at line 239 ; mentions identity/founder items: 0

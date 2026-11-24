@@ -47,6 +47,8 @@ Point Vercel or Netlify at this repo with:
   app, unchanged, still the source of truth) has unresolved placeholders and
   hasn't completed final legal review. Re-add once that content is finalized.
 
-Domain (`chiuba.com`) and support email (`support@chiuba.com`) are confirmed
-real and set throughout — `index.html`'s canonical/OG tags,
-`public/robots.txt`, `public/sitemap.xml`, and the footer's Support link.
+Domain (`chiuba.com`) is confirmed real and set throughout — `index.html`'s
+canonical/OG tags, `public/robots.txt`, `public/sitemap.xml`. The footer's
+Support link uses the temporary support email `chiuba369@gmail.com` (no
+`chiuba.com` mailbox is accessible yet); sending/receiving is still to be
+verified.

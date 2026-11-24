@@ -105,6 +105,56 @@ ul {
   z-index: 100;
 }
 
+.eyebrow {
+  font-size: var(--fs-eyebrow);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--chiuba-green-bright);
+}
+
+.eyebrow--dark {
+  color: var(--chiuba-green-dark);
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  min-height: 44px;
+  padding: 0.65rem 1.4rem;
+  border-radius: var(--radius-pill);
+  font-size: 0.875rem;
+  font-weight: 700;
+  border: 1px solid transparent;
+  transition:
+    background 0.2s var(--ease-standard),
+    transform 0.2s var(--ease-standard);
+}
+
+.btn:hover {
+  transform: translateY(-1px);
+}
+
+.btn--green {
+  background: var(--chiuba-green-bright);
+  color: var(--surface-forest);
+}
+
+.btn--green:hover {
+  background: var(--chiuba-green);
+}
+
+.btn--outline {
+  border-color: rgba(255, 255, 255, 0.7);
+  color: var(--chiuba-white);
+}
+
+.btn--outline:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
 .container {
   width: 100%;
   max-width: var(--content-max);

@@ -79,6 +79,12 @@ function describeEntry(rawDescription: string | null, transactionType: string | 
   return rawDescription ?? "Transaction";
 }
 
+// Day 100: a refund credit reads as a refund of the payment it returns ("Refund for <payment>"), never as a payment of its own. Read-time only; the ledger description ("Reversal: <narration>") is never rewritten.
+export function refundDescription(rawDescription: string | null): string {
+  const base = (rawDescription ?? "").replace(/^Reversal:s*/i, "").trim();
+  return base ? `Refund for ${base}` : "Refund";
+}
+
 function counterpartyFor(transactionType: string | null, isCredit: boolean, txMetadata: Record<string, unknown> | null): string | null {
   // Airtime/data: the recipient is the phone number the top-up went to.
   if (transactionType === "airtime" || transactionType === "data") {
@@ -213,7 +219,7 @@ export async function fetchStatementEntries(params: FetchStatementParams): Promi
         amount: row.amount,
         feeAmount: 0,   // filled in below, once every fee line in the period is known
         balanceAfter: row.balance_after,
-        description: describeEntry(row.description, transactionType, isCredit, txMetadata),
+        description: isRefundLine ? refundDescription(row.description) : describeEntry(row.description, transactionType, isCredit, txMetadata),
         counterparty: counterpartyFor(transactionType, isCredit, txMetadata),
         channel: CHANNEL,
         createdAt: row.created_at ?? new Date().toISOString(),

@@ -235,6 +235,12 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       // added complexity. Considered "fixing" this during the Notification
       // Inbox pass before finding that prior decision — reverted, not a bug.
       return { userId: event.aggregate_id, canonicalEventId: "MM-07", templateVariables: { amount: fmtAmount(event.amount) } };
+    // DR-TL4 (Day 104): an unresolved airtime/data/bill payment past the 30-minute escalation: the existing frozen MM-13 wording. Withdrawals map to nothing (MM-08 promises an update within the hour, which the poller cannot guarantee).
+    case "outward_payment_delayed": {
+      const t = String(payload.utilityType ?? "");
+      if (t !== "airtime" && t !== "data" && t !== "bill") return null;
+      return { userId: event.aggregate_id, canonicalEventId: "MM-13", templateVariables: { biller_name: String(payload.biller_name ?? "your biller") } };
+    }
     case "withdrawal_manual_review_required":
       return { userId: event.aggregate_id, canonicalEventId: "MM-08", templateVariables: { amount: fmtAmount(event.amount) } };
 

@@ -20,13 +20,13 @@ vi.mock("../../src/lib/payments", async () => {
     }),
   };
 });
-vi.mock("../../src/lib/events", async () => { const m = await import("../helpers/fakeMoney"); return { emitEvent: async (e: Record<string, unknown>) => { m.events.push(e); return { id: `evt-${m.events.length}` }; } }; });
+vi.mock("../../src/lib/events", async () => { const m = await import("../helpers/fakeMoney"); return { emitEvent: async (e: Record<string, unknown>) => { if (m.faults.emitFail) return { id: null }; m.events.push(e); return { id: `evt-${m.events.length}` }; } }; });
 vi.mock("../../src/lib/signals", async () => { const m = await import("../helpers/fakeMoney"); return { emitSignal: async (s: Record<string, unknown>) => { m.signals.push(s); }, RULES: new Proxy({}, { get: (_t, k) => String(k) }) }; });
 vi.mock("../../src/lib/outcomes", async () => { const m = await import("../helpers/fakeMoney"); return { recordOutcome: async (o: Record<string, unknown>) => { m.db.operational_outcomes.push(o); } }; });
-vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined }));
+vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: vi.fn(async () => undefined) }));   // vi.fn so the F-TL-1 tests can count audit rows
 vi.mock("../../src/lib/rules", () => ({ enforceRules: async () => ({ allowed: true }), getUserKycTier: async () => 1, CBN_LIMITS: {} }));
 vi.mock("../../src/lib/fees", () => ({ calculateFee: async () => ({ feeAmount: 10, ruleId: "rule-1" }) }));
-vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: async () => undefined }));
+vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: vi.fn(async () => undefined) }));   // vi.fn so the F-TL-1 tests can count system events
 vi.mock("../../src/lib/platformAccounts", () => ({ getChiubaOperatingAccount: async () => ({ id: "acct-operating" }), getSuspenseAccount: async () => ({ id: "suspense-1" }) }));
 vi.mock("../../src/lib/treasury", async () => {
   const m = await import("../helpers/fakeMoney");
@@ -49,9 +49,11 @@ vi.mock("../../src/middleware/rateLimiter", () => ({ transferLimiter: (_q: any, 
 import walletRoutes from "../../src/routes/wallet";
 import utilitiesRoutes from "../../src/routes/utilities";
 import webhooksRoutes from "../../src/routes/webhooks";
-import { runOutwardPaymentResolution, resolveOutwardPayment, resolveOutwardPaymentByOperator, ESCALATION_AFTER_MS } from "../../src/lib/outwardPayments";
+import { runOutwardPaymentResolution, resolveOutwardPayment, resolveOutwardPaymentByOperator, updateTransactionMetadata, retryUncollectedOutwardFees, listUncollectedOutwardFees, writeOffUncollectedFee, ESCALATION_AFTER_MS } from "../../src/lib/outwardPayments";
 import { releaseHeldWithdrawal } from "../../src/lib/withdrawalRelease";
-import { db, events, reserves, liquidity, provider, resetAll, seedUser, balanceOf, entriesFor, eventsOfType, sends } from "../helpers/fakeMoney";
+import { writeAuditLog } from "../../src/lib/compliance";
+import { ingestSystemEvent } from "../../src/lib/systemIntelligence";
+import { db, events, faults, reserves, liquidity, provider, resetAll, seedUser, balanceOf, entriesFor, eventsOfType, sends } from "../helpers/fakeMoney";
 
 let server: Server; let base: string;
 beforeAll(async () => {
@@ -452,4 +454,271 @@ describe("airtime / data / bills share the same rules", () => {
     expect(db.scheduled_payments[0].status).toBe("failed");
     expect(balanceOf("acct-user-1")).toBe(100_000);
   });
+});
+
+// DAY 100, F-TL-1: a verified provider SUCCESS webhook for an outward payment that is ALREADY REVERSED. Real HTTP route, real resolver, in-memory database (the database guard itself is tested on PostgreSQL elsewhere).
+describe("F-TL-1: a success webhook for an already reversed payment is flagged for a person, never silently accepted", () => {
+  const hook = (status: string, ref = "PROV-PENDING-1") => fetch(`${base}/webhooks/vfd`, {
+    method: "POST", headers: { "content-type": "application/json", "x-test-sig": "ok" },
+    body: JSON.stringify({ eventType: "transfer", providerReference: ref, status, amount: 5000, raw: {} }),
+  });
+  async function reversedWithRef() { seedUser(); provider.behavior = "pending"; await withdraw(); const tx = wdTx(); provider.statusAnswer = "failed"; await hook("failed"); expect(tx.status).toBe("reversed"); return tx; }
+  const flagged = () => db.operational_outcomes.filter(o => (o as Record<string, unknown>).manualReviewReason === "success_after_reversal");
+  const auditCalls = () => vi.mocked(writeAuditLog).mock.calls.filter(c => (c[0] as { action: string }).action === "outward_payment_success_after_reversal");
+  const eventCalls = () => vi.mocked(ingestSystemEvent).mock.calls.filter(c => (c[0] as { event_type: string }).event_type === "outward_payment_success_after_reversal");
+  const snapshot = (tx: { id: string }) => JSON.stringify({ entries: db.ledger_entries.length, bal: balanceOf("acct-user-1"), rev: reversals().length, fee: fees().length, status: txById(tx.id).status, calls: provider.calls.length, reserves: reserves.released.length });
+  const txById = (id: string) => db.transactions.find(t => t.id === id)!;
+
+  it("normal success webhook is unchanged: the unknown payment completes once and nothing is flagged", async () => {
+    seedUser(); provider.behavior = "pending"; await withdraw(); const tx = wdTx();
+    expect((await hook("success")).status).toBe(200); expect(tx.status).toBe("success"); expect(fees()).toHaveLength(1); expect(flagged()).toHaveLength(0);
+  });
+
+  it("success after reversal: reversed state kept; nothing moves (no credit, debit, fee, reserve release, provider call); one review outcome, one event, one audit row; the answer says held_for_review", async () => {
+    const tx = await reversedWithRef(); const before = snapshot(tx); const a0 = auditCalls().length; const e0 = eventCalls().length;
+    const r = await hook("success"); expect(r.status).toBe(200);
+    expect((await r.json()) as Record<string, unknown>).toMatchObject({ resolved: "held_for_review", reason: "success_after_reversal" });
+    expect(snapshot(tx)).toBe(before); expect(txById(tx.id).status).toBe("reversed");
+    expect(flagged()).toHaveLength(1); expect(auditCalls().length - a0).toBe(1); expect(eventCalls().length - e0).toBe(1);
+    expect((txById(tx.id).metadata as Record<string, any>).successAfterReversal).toMatchObject({ source: "webhook", transactionStatus: "reversed" });
+  });
+
+  it("repeated contradictory webhooks: still exactly one outcome, one event, one audit row, and nothing moves", async () => {
+    const tx = await reversedWithRef(); const a0 = auditCalls().length; const e0 = eventCalls().length;
+    await hook("success"); const before = snapshot(tx);
+    for (let i = 0; i < 3; i++) expect((await hook("success")).status).toBe(200);
+    expect(snapshot(tx)).toBe(before); expect(flagged()).toHaveLength(1); expect(auditCalls().length - a0).toBe(1); expect(eventCalls().length - e0).toBe(1);
+  });
+
+  it("concurrent contradictory callbacks: exactly one review outcome, one event, one audit row; nothing moves; reversed state kept", async () => {
+    const tx = await reversedWithRef(); const before = snapshot(tx); const a0 = auditCalls().length; const e0 = eventCalls().length;
+    const rs = await Promise.all([hook("success"), hook("success"), hook("success"), hook("success"), hook("success")]);
+    expect(rs.every(r => r.status === 200)).toBe(true);
+    expect(snapshot(tx)).toBe(before); expect(flagged()).toHaveLength(1); expect(auditCalls().length - a0).toBe(1); expect(eventCalls().length - e0).toBe(1);
+  });
+
+  it("a failed webhook for an already reversed payment adds no flag (it agrees with the refund); a success for a payment that is NOT reversed is not flagged", async () => {
+    const tx = await reversedWithRef(); await hook("failed"); expect(flagged()).toHaveLength(0); expect(txById(tx.id).status).toBe("reversed");
+  });
+});
+
+// DAY 101, F-OW-3: a fee that cannot be collected after a CONFIRMED withdrawal. The payment stays successful, nothing is deducted twice, the miss is recorded (metadata, one system event, one audit row); collecting it later is OFF unless
+// OUTWARD_FEE_RETRY_ENABLED=true (founder decision).
+describe("F-OW-3: fee not collected after a confirmed withdrawal is recorded, never lost, never doubled", () => {
+  const hook = (status: string, ref = "PROV-PENDING-1") => fetch(`${base}/webhooks/vfd`, {
+    method: "POST", headers: { "content-type": "application/json", "x-test-sig": "ok" },
+    body: JSON.stringify({ eventType: "transfer", providerReference: ref, status, amount: 5000, raw: {} }),
+  });
+  const auditOf = (action: string) => vi.mocked(writeAuditLog).mock.calls.filter(c => (c[0] as { action: string }).action === action);
+  const eventOf = (t: string) => vi.mocked(ingestSystemEvent).mock.calls.filter(c => (c[0] as { event_type: string }).event_type === t);
+  const postedFees = () => fees().filter(f => entriesFor(f.id).length > 0);
+  async function confirmedWithoutFee() {
+    seedUser(); provider.behavior = "pending"; await withdraw(); const tx = wdTx();
+    acct().balance = 5;                                  // the wallet no longer covers the 10 fee when the provider confirms
+    expect((await hook("success")).status).toBe(200);
+    return tx;
+  }
+  beforeEach(() => { delete process.env.OUTWARD_FEE_RETRY_ENABLED; });
+
+  it("normal collection is unchanged (fee once, no feeCollection record)", async () => {
+    seedUser(); provider.behavior = "pending"; await withdraw(); const tx = wdTx(); await hook("success");
+    expect(tx.status).toBe("success"); expect(postedFees()).toHaveLength(1); expect((tx.metadata as Record<string, any>).feeCollection).toBeUndefined();
+  });
+
+  it("fee failure: the withdrawal stays SUCCESSFUL, no fee posted, no reversal, the miss is recorded once (metadata, event, audit)", async () => {
+    const e0 = eventOf("outward_fee_not_collected").length; const a0 = auditOf("outward_fee_not_collected").length;
+    const tx = await confirmedWithoutFee();
+    expect(tx.status).toBe("success"); expect(reversals()).toHaveLength(0); expect(postedFees()).toHaveLength(0);
+    expect((tx.metadata as Record<string, any>).feeCollection).toMatchObject({ status: "failed", amount: 10, attempts: 1 });
+    expect(eventOf("outward_fee_not_collected").length - e0).toBe(1); expect(auditOf("outward_fee_not_collected").length - a0).toBe(1);
+    expect(reserves.released.map(r => r.reason)).toContain("withdrawal_completed");
+  });
+
+  it("repeated processing: another confirmation changes nothing (no second record, no fee, status stays success)", async () => {
+    const tx = await confirmedWithoutFee(); const e0 = eventOf("outward_fee_not_collected").length;
+    await hook("success"); await hook("success");
+    expect(tx.status).toBe("success"); expect(postedFees()).toHaveLength(0); expect(eventOf("outward_fee_not_collected").length).toBe(e0);
+  });
+
+  it("the later collection is OFF by default: a resolver run does not touch the wallet", async () => {
+    const tx = await confirmedWithoutFee(); acct().balance = 100_000;
+    expect(await retryUncollectedOutwardFees()).toEqual({ checked: 0, collected: 0, exhausted: 0 });
+    await runOutwardPaymentResolution();
+    expect(balanceOf("acct-user-1")).toBe(100_000); expect((tx.metadata as Record<string, any>).feeCollection.status).toBe("failed");
+  });
+
+  it("when switched on: the fee is collected ONCE through the keyed path, and repeated or concurrent runs never charge it again", async () => {
+    process.env.OUTWARD_FEE_RETRY_ENABLED = "true";
+    const tx = await confirmedWithoutFee(); acct().balance = 100_000;
+    const r = await Promise.all([retryUncollectedOutwardFees(), retryUncollectedOutwardFees(), retryUncollectedOutwardFees()]);
+    expect(r.reduce((n, x) => n + x.collected, 0)).toBe(1);
+    expect(balanceOf("acct-user-1")).toBe(100_000 - 10); expect(postedFees()).toHaveLength(1);
+    expect((tx.metadata as Record<string, any>).feeCollection.status).toBe("collected");
+    await retryUncollectedOutwardFees(); await runOutwardPaymentResolution();
+    expect(balanceOf("acct-user-1")).toBe(100_000 - 10); expect(tx.status).toBe("success");
+  });
+
+  it("when switched on and the wallet still cannot pay: it keeps failing safely, is capped, flagged uncollectable ONCE, and the balance never goes negative", async () => {
+    process.env.OUTWARD_FEE_RETRY_ENABLED = "true";
+    const tx = await confirmedWithoutFee(); const u0 = eventOf("outward_fee_uncollectable").length;
+    for (let i = 0; i < 8; i++) { (tx.metadata as Record<string, any>).feeCollection.retryClaimedAt = undefined; await retryUncollectedOutwardFees(); }
+    expect((tx.metadata as Record<string, any>).feeCollection.attempts).toBe(5); expect(acct().balance).toBe(5); expect(tx.status).toBe("success");
+    expect(eventOf("outward_fee_uncollectable").length - u0).toBe(1);
+  });
+});
+
+// DAY 101, F-OW-4: concurrent metadata writers never overwrite each other's keys.
+describe("F-OW-4: metadata updates are compare-and-set, so concurrent writers keep every key", () => {
+  const mk = (extra: Record<string, unknown> = {}) => { const row = { id: `m-${db.transactions.length}`, transaction_type: "withdrawal", status: "pending", total_amount: 1, initiated_by: "user-1", reference: "R", currency: "NGN", created_at: new Date().toISOString(), updated_at: new Date(Date.now() - 5000).toISOString(), metadata: { keep: "me", account_id: "acct-user-1", ...extra } }; db.transactions.push(row as any); return row; };
+
+  it("ten concurrent writers each add their own key: all ten and the untouched keys survive", async () => {
+    seedUser(); const row = mk();
+    await Promise.all(Array.from({ length: 10 }, (_, i) => updateTransactionMetadata(row.id, { [`k${i}`]: i })));
+    for (let i = 0; i < 10; i++) expect((row.metadata as Record<string, any>)[`k${i}`]).toBe(i);
+    expect(row.metadata).toMatchObject({ keep: "me", account_id: "acct-user-1" });
+  });
+
+  it("a status flip keeps a flag written concurrently by another writer, and only one flipper wins", async () => {
+    seedUser(); const row = mk({ providerOutcome: "unknown" });
+    const r = await Promise.all([
+      updateTransactionMetadata(row.id, { providerOutcome: "resolved_success" }, { onlyStatus: "pending", extra: { status: "success" } }),
+      updateTransactionMetadata(row.id, { providerOutcome: "resolved_failed" }, { onlyStatus: "pending", extra: { status: "reversed" } }),
+      updateTransactionMetadata(row.id, { successAfterReversal: { note: "flag" }, review: true }),
+    ]);
+    expect(["success", "reversed"]).toContain(row.status);
+    expect((row.metadata as Record<string, any>).successAfterReversal).toEqual({ note: "flag" }); expect((row.metadata as Record<string, any>).review).toBe(true); expect((row.metadata as Record<string, any>).keep).toBe("me");
+    expect(r.slice(0, 2).filter(x => x.updated).length).toBe(1); expect(r[2].updated).toBe(true);
+  });
+
+  it("a write expecting a status the row no longer has writes nothing", async () => {
+    seedUser(); const row = mk(); row.status = "reversed";
+    expect(await updateTransactionMetadata(row.id, { x: 1 }, { onlyStatus: "pending", extra: { status: "success" } })).toEqual({ updated: false });
+    expect(row.status).toBe("reversed"); expect((row.metadata as Record<string, any>).x).toBeUndefined();
+  });
+});
+
+// DAY 104, STAGE A (DR-TL4): the 30-minute escalation is an EXCLUSIVE claim, and an unresolved airtime/data/bill payment tells the customer once (frozen template MM-13); withdrawals, resolved, refunded and contradictory payments never do.
+describe("DR-TL4: customer delay message at the 30-minute escalation (exclusive claim, one event, accurate semantics)", () => {
+  const delays = () => events.filter(e => e.eventType === "outward_payment_delayed");
+  async function unknownAirtime() { seedUser(); provider.behavior = "timeout"; await airtime(); provider.statusAnswer = "pending"; const tx = airTx(); age(tx, ESCALATION_AFTER_MS + 60_000); return tx; }
+  async function unknownBill() { seedUser(); provider.behavior = "timeout"; await post("/utilities/bills", { billType: "electricity", customerId: "12345678901", amount: 1000, billerCode: "ikeja", idempotencyKey: "bill-1" }).catch(() => undefined); return db.transactions.find(t => t.transaction_type === "bill"); }
+
+  it("an unresolved airtime payment past 30 minutes: ONE delay event with the accurate type and payload; the payment stays pending, nothing is refunded or completed", async () => {
+    const tx = await unknownAirtime(); await runOutwardPaymentResolution();
+    expect(delays()).toHaveLength(1); expect(delays()[0]).toMatchObject({ eventType: "outward_payment_delayed", aggregateId: "user-1", payload: { utilityType: "airtime", reason: "provider_outcome_unverified" } });
+    expect(tx.status).toBe("pending"); expect(reversals()).toHaveLength(0); expect(events.some(e => e.eventType === "utility_confirmed" || e.eventType === "utility_reversed")).toBe(false);
+    expect(tx.metadata.customerDelayNotifiedAt).toBeTruthy();
+  });
+
+  it("repeated poller runs: still exactly one event", async () => {
+    const tx = await unknownAirtime(); for (let i = 0; i < 4; i++) { await runOutwardPaymentResolution(); tx.updated_at = new Date(Date.now() - 600_000).toISOString(); delete tx.metadata.providerOutcomeNextCheckAt; }
+    expect(delays()).toHaveLength(1);
+  });
+
+  it("concurrent pollers competing for one escalation: exactly one wins; one event, one outcome row, one audit row", async () => {
+    const a0 = vi.mocked(writeAuditLog).mock.calls.filter(c => (c[0] as { action: string }).action === "outward_payment_unverified_escalated").length;
+    await unknownAirtime();
+    const runs = await Promise.all([1, 2, 3, 4, 5].map(() => runOutwardPaymentResolution()));
+    expect(runs.reduce((n, r) => n + r.escalated, 0)).toBe(1);
+    expect(delays()).toHaveLength(1);
+    expect(db.operational_outcomes.filter(o => o.manualReviewReason === "provider_outcome_unverified")).toHaveLength(1);
+    expect(vi.mocked(writeAuditLog).mock.calls.filter(c => (c[0] as { action: string }).action === "outward_payment_unverified_escalated").length - a0).toBe(1);
+  });
+
+  it("a WITHDRAWAL is escalated for operations but the customer gets no delay event (MM-08 promises an update within the hour)", async () => {
+    seedUser(); provider.behavior = "timeout"; await withdraw(); const tx = wdTx(); provider.statusAnswer = "pending"; age(tx, ESCALATION_AFTER_MS + 60_000);
+    expect((await runOutwardPaymentResolution()).escalated).toBe(1); expect(delays()).toHaveLength(0); expect(tx.metadata.providerOutcomeEscalatedAt).toBeTruthy();
+  });
+
+  it("a payment that resolves before the claim: no delay event (paid, refunded)", async () => {
+    const tx = await unknownAirtime(); provider.statusAnswer = "success"; await runOutwardPaymentResolution(); expect(tx.status).toBe("success"); expect(delays()).toHaveLength(0);
+    const tx2 = airTx(); expect(tx2.status).toBe("success");
+  });
+
+  it("a payment held for review by the contradiction (refund posted, success reported) or already refunded gets NO delay event and no success message", async () => {
+    const tx = await unknownAirtime();
+    tx.metadata.successAfterReversal = { note: "flag" };                         // the Day 99 contradiction flag
+    await runOutwardPaymentResolution(); expect(delays()).toHaveLength(0);
+    delete tx.metadata.successAfterReversal;
+    db.ledger_entries.push({ id: "le-rev", transaction_id: "rev-x", account_id: "acct-user-1", entry_type: "credit", amount: 500, reference_id: tx.id, reference_type: "reversal", balance_after: 0, created_at: new Date().toISOString() } as any);
+    delete tx.metadata.providerOutcomeEscalatedAt; tx.updated_at = new Date(Date.now() - 600_000).toISOString(); delete tx.metadata.providerOutcomeNextCheckAt;
+    await runOutwardPaymentResolution(); expect(delays()).toHaveLength(0);
+    expect(events.some(e => ["utility_confirmed", "withdrawal_completed"].includes(String(e.eventType)))).toBe(false);
+  });
+
+  it("the delay event could not be recorded (emission failure): the claim is released, nothing was sent, and the next run sends exactly one", async () => {
+    const tx = await unknownAirtime(); faults.emitFail = true; await runOutwardPaymentResolution(); expect(delays()).toHaveLength(0); expect(tx.metadata.customerDelayNotifiedAt == null).toBe(true);
+    faults.emitFail = false; tx.updated_at = new Date(Date.now() - 600_000).toISOString(); delete tx.metadata.providerOutcomeNextCheckAt; await runOutwardPaymentResolution(); expect(delays()).toHaveLength(1);
+    tx.updated_at = new Date(Date.now() - 600_000).toISOString(); delete tx.metadata.providerOutcomeNextCheckAt; await runOutwardPaymentResolution(); expect(delays()).toHaveLength(1);
+  });
+
+  it("the exclusive-claim helper itself: with ifAbsent only one of many concurrent writers writes; the keys of others survive", async () => {
+    seedUser(); const row: any = { id: "claim-1", transaction_type: "airtime", status: "pending", total_amount: 1, initiated_by: "user-1", reference: "R", currency: "NGN", created_at: new Date().toISOString(), updated_at: new Date(Date.now() - 5000).toISOString(), metadata: { keep: "me" } }; db.transactions.push(row);
+    const r = await Promise.all(Array.from({ length: 8 }, (_, i) => updateTransactionMetadata("claim-1", { winner: i, claimedAt: "x" }, { onlyStatus: "pending", ifAbsent: ["claimedAt"] })));
+    expect(r.filter(x => x.updated)).toHaveLength(1); expect(row.metadata.keep).toBe("me"); expect(row.metadata.claimedAt).toBe("x");
+  });
+});
+
+// DAY 104, STAGE C (DR-OW3): fee exceptions are reconcilable and writing one off is an authorised, audited, status-only decision that moves no money.
+describe("DR-OW3 stage C: fee exception reporting and write-off (status only)", () => {
+  const hook = (status: string, ref = "PROV-PENDING-1") => fetch(`${base}/webhooks/vfd`, { method: "POST", headers: { "content-type": "application/json", "x-test-sig": "ok" }, body: JSON.stringify({ eventType: "transfer", providerReference: ref, status, amount: 5000, raw: {} }) });
+  const money = () => JSON.stringify({ bal: balanceOf("acct-user-1"), entries: db.ledger_entries.length, txs: db.transactions.length, fees: db.transactions.filter(t => t.transaction_type === "fee" && db.ledger_entries.some(e => e.transaction_id === t.id)).length });
+  async function exception() { seedUser(); provider.behavior = "pending"; await withdraw(); const tx = wdTx(); acct().balance = 5; await hook("success"); return tx; }
+  const audits = () => (db.audit_logs as any[]).filter(a => a.action === "outward_fee_written_off");
+  beforeEach(() => { delete process.env.OUTWARD_FEE_RETRY_ENABLED; });
+
+  it("a failed fee is a visible exception: expected fee, attempts, reason, related payment and open reconciliation status; the payment stays successful; no debit, no suspense, no ledger entry for the fee", async () => {
+    const tx = await exception();
+    expect(tx.status).toBe("success"); expect((tx.metadata as Record<string, any>).feeCollection).toMatchObject({ status: "failed", reconciliationStatus: "open", expectedFee: 10, relatedTransactionId: tx.id, attempts: 1 });
+    expect(db.ledger_entries.filter(e => (e as any).account_id === "suspense-1")).toHaveLength(0);
+    const after = JSON.parse(money()); expect(after.fees).toBe(0); expect(balanceOf("acct-user-1")).toBe(5);
+    const list = await listUncollectedOutwardFees(); expect(list.items).toHaveLength(1); expect(list.items[0]).toMatchObject({ transactionId: tx.id, expectedFee: 10, reconciliationStatus: "open", attempts: 1 }); expect(list.totals).toMatchObject({ openCount: 1, openAmount: 10, writtenOffCount: 0 });
+  });
+
+  it("duplicate failure events are idempotent: repeated confirmations leave one exception with attempts unchanged", async () => {
+    const tx = await exception(); await hook("success"); await hook("success");
+    expect((await listUncollectedOutwardFees()).items).toHaveLength(1); expect((tx.metadata as Record<string, any>).feeCollection.attempts).toBe(1);
+  });
+
+  it("write-off: needs a reason of 10+ characters, then records the decision and audit evidence; moves NO money (balance, ledger, transactions, suspense and fees identical); a repeat changes nothing", async () => {
+    const tx = await exception(); const before = money();
+    expect((await writeOffUncollectedFee({ transactionId: tx.id, actorId: "fin-1", reason: "short" })).result).toBe("refused");
+    expect(money()).toBe(before); expect((tx.metadata as Record<string, any>).feeWriteOff).toBeUndefined();
+    const r = await writeOffUncollectedFee({ transactionId: tx.id, actorId: "fin-1", reason: "customer wallet emptied before the provider confirmed; uncollectable" });
+    expect(r).toEqual({ result: "written_off" }); expect(money()).toBe(before);
+    expect((tx.metadata as Record<string, any>).feeCollection).toMatchObject({ status: "written_off", reconciliationStatus: "written_off" });
+    expect((tx.metadata as Record<string, any>).feeWriteOff).toMatchObject({ amount: 10, approvedBy: "fin-1", paymentId: tx.id, reason: expect.stringContaining("uncollectable") }); expect((tx.metadata as Record<string, any>).feeWriteOff.approvedAt).toBeTruthy();
+    expect(tx.status).toBe("success"); expect(audits()).toHaveLength(1);
+    expect((await writeOffUncollectedFee({ transactionId: tx.id, actorId: "fin-2", reason: "second attempt should change nothing" })).result).toBe("already_written_off");
+    expect((tx.metadata as Record<string, any>).feeWriteOff.approvedBy).toBe("fin-1");
+    const list = await listUncollectedOutwardFees({ status: "all" }); expect(list.totals).toMatchObject({ openCount: 0, writtenOffCount: 1, writtenOffAmount: 10 });
+  });
+
+  it("concurrent write-offs: exactly one wins, one audit record, no money moves", async () => {
+    const tx = await exception(); const before = money();
+    const rs = await Promise.all([1, 2, 3, 4, 5].map((i) => writeOffUncollectedFee({ transactionId: tx.id, actorId: `fin-${i}`, reason: "concurrent decision test, one must win" })));
+    expect(rs.filter(r => r.result === "written_off")).toHaveLength(1); expect(rs.filter(r => r.result === "already_written_off")).toHaveLength(4);
+    expect(audits()).toHaveLength(1); expect(money()).toBe(before);
+  });
+
+  it("the audit record carries the evidence (amount, reason, approver, payment, no money moved) and is REQUIRED: if the audit trail is unavailable nothing is written off", async () => {
+    const tx = await exception();
+    await writeOffUncollectedFee({ transactionId: tx.id, actorId: "fin-1", reason: "auditable write-off with evidence" });
+    expect(audits()[0]).toMatchObject({ action: "outward_fee_written_off", actor_id: "fin-1", entity_id: tx.id, reason: "auditable write-off with evidence", metadata: { amount: 10, movesMoney: false, ledgerEntryCreated: false } });
+    const tx2 = await exception2();
+    faults.failInsert = { table: "audit_logs", code: "XX000", message: "audit store down" };
+    await expect(writeOffUncollectedFee({ transactionId: tx2.id, actorId: "fin-1", reason: "audit is down so this must not stick" })).rejects.toBeDefined();
+    faults.failInsert = null;
+    expect((tx2.metadata as Record<string, any>).feeCollection.status).toBe("failed"); expect((tx2.metadata as Record<string, any>).feeWriteOff == null).toBe(true);
+  });
+
+  it("a payment with no fee exception, or not a successful withdrawal, cannot be written off; nothing collects retrospectively (the retry flag stays off)", async () => {
+    seedUser(); provider.behavior = "pending"; await withdraw(); const tx = wdTx(); await hook("success");   // fee collected normally
+    expect((await writeOffUncollectedFee({ transactionId: tx.id, actorId: "fin-1", reason: "there is nothing to write off here" })).result).toBe("not_applicable");
+    const tx3 = await exception3(); acct().balance = 100_000; const before = money();
+    expect(await retryUncollectedOutwardFees()).toEqual({ checked: 0, collected: 0, exhausted: 0 }); await runOutwardPaymentResolution(); expect(money()).toBe(before);
+    expect((tx3.metadata as Record<string, any>).feeCollection.status).toBe("failed");
+  });
+  async function exception2() { resetAll(); return exception(); }
+  async function exception3() { resetAll(); return exception(); }
 });

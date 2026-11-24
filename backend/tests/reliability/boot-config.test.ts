@@ -20,7 +20,7 @@ let printed: string[];
 /** A complete, valid production environment made of placeholders; each test overrides one thing. */
 function productionEnv(over: Record<string, string | undefined> = {}) {
   const env: Record<string, string | undefined> = {
-    NODE_ENV: "production", APP_ENV: "production",
+    NODE_ENV: "production", APP_ENV: "production", CHIUBA_ORG_ID: "11111111-2222-4333-8444-555555555555",   // R-01 (Day 107): production now requires the organisation uuid
     SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "placeholder-not-a-key",
     VFD_MOCK_MODE: "false", VFD_BASE_URL: "https://vfd.example.test", VFD_CLIENT_ID: "placeholder", VFD_CLIENT_SECRET: "placeholder", VFD_WEBHOOK_SECRET: "placeholder",
     SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64, PIN_PEPPER_V1: HEX64, PIN_PEPPER_CURRENT: "1",

@@ -11,6 +11,8 @@ export const ESSENTIAL_JOBS: ReadonlySet<string> = new Set([
   "event_processing", "group_missed_contribution_detection",
   "evidence_divergence_check", "evidence_divergence_watchdog", "decision_snapshot_gap_check", "decision_snapshot_gap_watchdog", "group_money_outcome_reconciliation",
   "bookkeeping_failure_watch", "bookkeeping_failure_escalation",
+  "financial_integrity_monitor", "financial_integrity_monitor_watchdog",
+  "treasury_event_recovery",
 ]);
 
 export const JOB_ALERT_WINDOW_MS = 6 * 60 * 60 * 1000;

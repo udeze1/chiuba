@@ -208,9 +208,106 @@ export async function recordLiquidityEvent(params: {
   }
 }
 
-export function triggerLiquidityEvent(params: Parameters<typeof recordLiquidityEvent>[0]): void {
-  recordLiquidityEvent(params).catch(err =>
-    console.error("[TREASURY] Liquidity event failed:", (err as Error).message)
+// OW-90 / OW-85 (Day 17): treasury events are DURABLE. Every call site goes through here (triggerLiquidityEvent), so no call site changes.
+// With migration 20261119100000 present (probed, cached 60 s): (1) a durable INTENT row is written first (treasury_event_outbox, UNIQUE per event type and reference), (2) apply_treasury_event inserts the event AND moves the counter
+// in ONE database transaction and is idempotent, (3) the mfb_mirror entry is posted (idempotent through the ledger movement-key index), (4) only then is the intent marked done. Any failure leaves the intent open; the scheduled recovery job
+// (processTreasuryEventOutbox) re-drives it, so each step lands exactly once in effect. WITHOUT the migration (Chiuba-dev today) the previous behaviour is unchanged: recordLiquidityEvent, best-effort, logged.
+export type LiquidityEventParams = Parameters<typeof recordLiquidityEvent>[0] & { reversesEventId?: string | null };
+export const OUTBOX_MAX_ATTEMPTS = 10;
+let outboxProbe: { ok: boolean; at: number } | null = null;
+export function resetOutboxProbe(): void { outboxProbe = null; }
+export async function treasuryOutboxAvailable(): Promise<boolean> {
+  if (outboxProbe && Date.now() - outboxProbe.at < 60_000) return outboxProbe.ok;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { error } = await (supabase as any).from("treasury_event_outbox").select("id").limit(1);
+  outboxProbe = { ok: !error, at: Date.now() };
+  return outboxProbe.ok;
+}
+
+type OutboxRow = { id: string; event_type: string; amount: number; reference_id: string | null; reference_type: string; reverses_event_id: string | null; status: string; attempts: number };
+const OUTBOX_COLUMNS = "id, event_type, amount, reference_id, reference_type, reverses_event_id, status, attempts";
+
+async function postMirror(eventType: string, amount: number, referenceId: string, referenceType: string): Promise<void> {
+  const isCredit = CREDIT_EVENTS.has(eventType as LiquidityEventType); const isDebit = DEBIT_EVENTS.has(eventType as LiquidityEventType);
+  if (!(isCredit || isDebit) || NEUTRAL_EVENTS.has(eventType as LiquidityEventType)) return;
+  if (eventType === "reserve_funded" || eventType === "reserve_released" || eventType === "settlement_received" || eventType === "settlement_sent") return;   // only float events mirror the external balance
+  const mirror = await getMfbMirrorAccount(); if (!mirror) return;
+  const write = isCredit ? creditAccount : debitAccount;
+  try {
+    await write({ accountId: mirror.id, transactionId: referenceId, amount, description: `MFB balance mirror: ${eventType}`, referenceId, referenceType, metadata: { movement_key: `mfb_mirror:${eventType}:${referenceId}` } });
+  } catch (e) {
+    if (/ledger_entries_movement_key_uniq|duplicate key/i.test((e as Error).message)) return;   // already mirrored: done
+    throw e;
+  }
+}
+
+async function processIntent(row: OutboxRow): Promise<void> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db = supabase as any;
+  try {
+    const { data, error } = await db.rpc("apply_treasury_event", { p_event_type: row.event_type, p_amount: row.amount, p_reference_id: row.reference_id, p_reference_type: row.reference_type, p_reverses_event_id: row.reverses_event_id });
+    if (error) throw new Error(`apply_treasury_event: ${error.message}`);
+    const eventId = (Array.isArray(data) ? data[0] : data)?.event_id as string | undefined;
+    if (row.reference_id) await postMirror(row.event_type, Number(row.amount), row.reference_id, row.reference_type);
+    await db.from("treasury_event_outbox").update({ status: "done", event_id: eventId ?? null, attempts: row.attempts + 1, last_error: null, processed_at: new Date().toISOString() }).eq("id", row.id);
+  } catch (e) {
+    const attempts = row.attempts + 1;
+    await db.from("treasury_event_outbox").update({ status: attempts >= OUTBOX_MAX_ATTEMPTS ? "failed" : "pending", attempts, last_error: (e as Error).message.slice(0, 500) }).eq("id", row.id);
+    throw e;
+  }
+}
+
+export async function recordLiquidityEventDurable(params: LiquidityEventParams): Promise<{ mode: "outbox" | "legacy" }> {
+  if (!params.referenceId || !(await treasuryOutboxAvailable())) { await recordLiquidityEvent(params); return { mode: "legacy" }; }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db = supabase as any;
+  const ins = await db.from("treasury_event_outbox").insert({ event_type: params.eventType, amount: params.amount, reference_id: params.referenceId, reference_type: params.referenceType ?? "transaction", reverses_event_id: params.reversesEventId ?? null }).select(OUTBOX_COLUMNS).single();
+  let row = ins.data as OutboxRow | null;
+  if (ins.error) {
+    if (ins.error.code !== "23505") throw new Error(`treasury intent could not be recorded: ${ins.error.message}`);
+    const ex = await db.from("treasury_event_outbox").select(OUTBOX_COLUMNS).eq("event_type", params.eventType).eq("reference_id", params.referenceId).single();
+    row = ex.data as OutboxRow | null;
+  }
+  if (!row) throw new Error("treasury intent missing after insert");
+  if (row.status === "done") return { mode: "outbox" };
+  await processIntent(row);
+  return { mode: "outbox" };
+}
+
+/** Re-drives every open intent older than minAgeMs and reports ledger-success transactions that have neither an event nor an intent. Used by the scheduled recovery job. */
+export async function processTreasuryEventOutbox(opts: { limit?: number; minAgeMs?: number; gapDays?: number } = {}): Promise<{ available: boolean; processed: number; failedNow: number; stuckFailed: number; gaps: number; errors: string[] }> {
+  const out = { available: false, processed: 0, failedNow: 0, stuckFailed: 0, gaps: 0, errors: [] as string[] };
+  if (!(await treasuryOutboxAvailable())) return out;
+  out.available = true;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const db = supabase as any;
+  const cutoff = new Date(Date.now() - (opts.minAgeMs ?? 30_000)).toISOString();
+  const { data: open, error } = await db.from("treasury_event_outbox").select(OUTBOX_COLUMNS).eq("status", "pending").lt("created_at", cutoff).order("created_at").limit(opts.limit ?? 100);
+  if (error) { out.errors.push(`outbox read failed: ${error.message}`); return out; }
+  for (const row of (open ?? []) as OutboxRow[]) {
+    try { await processIntent(row); out.processed++; } catch (e) { out.failedNow++; out.errors.push(`intent ${row.event_type} ${row.reference_id}: ${(e as Error).message}`); }
+  }
+  const { count } = await db.from("treasury_event_outbox").select("id", { count: "exact", head: true }).eq("status", "failed");
+  out.stuckFailed = count ?? 0; if (out.stuckFailed > 0) out.errors.push(`${out.stuckFailed} treasury event intent(s) failed permanently after ${OUTBOX_MAX_ATTEMPTS} attempts and need a person`);
+  const gaps = await db.rpc("treasury_event_gaps", { p_since: new Date(Date.now() - (opts.gapDays ?? 30) * 86_400_000).toISOString() });
+  if (gaps.error) out.errors.push(`gap check failed: ${gaps.error.message}`);
+  else {
+    const rows = ((gaps.data ?? []) as Array<{ transaction_id: string; expected_event_type: string; amount: number; created_at: string }>).sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at)); out.gaps = rows.length;   // newest first
+    // ACTIONABLE: the exact transactions (first 10), the event each is missing and its amount. Recovery is deliberately NOT automatic: an event is immutable, so it must carry the amount the original writer would have used.
+    if (out.gaps > 0) out.errors.push(`${out.gaps} recent transaction(s) moved money in the ledger but have NO treasury event and no intent: ${rows.slice(0, 10).map(r => `${r.transaction_id} (${r.expected_event_type}, ${r.amount})`).join("; ")}${out.gaps > 10 ? "; ..." : ""}`);
+  }
+  return out;
+}
+
+/** The float event this transaction produced, but only when a reversal may legally point at it (same amount; file 8 refuses anything else). Null otherwise: an unlinked reversal is valid. */
+export async function findReversibleFloatEvent(transactionId: string, amount: number): Promise<string | null> {
+  const { data } = await supabase.from("liquidity_events").select("id, amount").eq("reference_id", transactionId).in("event_type", ["withdrawal_processed", "utility_payment_processed"]).order("created_at").limit(1).maybeSingle();
+  return data && Number(data.amount) === Number(amount) ? (data.id as string) : null;
+}
+
+export function triggerLiquidityEvent(params: LiquidityEventParams): void {
+  recordLiquidityEventDurable(params).catch(err =>
+    console.error("[TREASURY] Liquidity event failed (a durable intent remains for recovery when the outbox exists):", (err as Error).message)
   );
 }
 
@@ -245,13 +342,20 @@ export async function lockSettlementReserve(params: {
   return data.id;
 }
 
-export async function releaseSettlementReserve(reserveId: string, releaseReason: string): Promise<void> {
-  const { error } = await supabase
+// OW-82 (approved Day 14): a release is IMMUTABLE evidence. The update only applies to a reserve that is still locked, so a second release (a retry, a recovery path, a later failure branch)
+// can never overwrite the original reason or time. Returns true only when THIS call released the reserve; false when it was already released or does not exist (left exactly as it was, not an error:
+// every caller already treats a release as best-effort, so nothing throws). Locked totals and treasury events are untouched either way.
+export async function releaseSettlementReserve(reserveId: string, releaseReason: string): Promise<boolean> {
+  const { data, error } = await supabase
     .from("settlement_reserves")
     .update({ locked: false, released_at: new Date().toISOString(), release_reason: releaseReason })
-    .eq("id", reserveId);
+    .eq("id", reserveId)
+    .eq("locked", true)
+    .select("id");
 
-  if (error) console.error("[TREASURY] releaseSettlementReserve failed:", error.message);
+  if (error) { console.error("[TREASURY] releaseSettlementReserve failed:", error.message); return false; }
+  if (!data || data.length === 0) { console.warn("[TREASURY] releaseSettlementReserve: reserve already released or not found; original release evidence left unchanged", { reserveId }); return false; }
+  return true;
 }
 
 // Returns total amount currently locked in active, non-expired reserves.

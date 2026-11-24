@@ -24,8 +24,9 @@ export const MIGRATIONS = {
 export type MigKey = keyof typeof MIGRATIONS;
 export const ALL: MigKey[] = ["M1", "M1b", "M2a", "M2b", "M2bBaseline"];
 
-export const upSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "migrations", MIGRATIONS[k] + ".sql"), "utf8");
-export const downSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "proposed", MIGRATIONS[k] + ".down.sql"), "utf8");
+// R-01 (Day 107): SQL text is matched and mutated as MULTI-LINE text; a Windows checkout may hold CRLF, so line endings are normalised to LF when read (the files themselves are untouched).
+export const upSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "migrations", MIGRATIONS[k] + ".sql"), "utf8").replace(/\r\n/g, "\n");
+export const downSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "proposed", MIGRATIONS[k] + ".down.sql"), "utf8").replace(/\r\n/g, "\n");
 export type Mutator = (key: MigKey, sql: string) => string;
 
 /** Fixtures + API roles + Supabase-style default privileges, but no evidence migration yet. */

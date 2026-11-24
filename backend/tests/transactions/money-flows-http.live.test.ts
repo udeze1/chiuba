@@ -425,6 +425,36 @@ d("G-18: the documented VFD payout webhook settles an outward payment safely", (
     expect(fees(t.id)).toBe(f); expect(reversals(t.id)).toBe(0); expect(sys0 - inSystem()).toBe(900);
   });
 
+  it("COMPOSITE (R-01 Phase 1D): payment -> network timeout -> customer RETRIES the same request -> provider success reported LATE -> the webhook arrives TWICE -> reconciliation -> customer checks history: one operation, one debit, no refund, a truthful status", async () => {
+    const sys0 = inSystem(); const a0 = balance(ada.accountId); const m0 = metrics(report());
+    const transfer = vi.spyOn(paymentProvider, "transfer").mockRejectedValue(new Error("ETIMEDOUT waiting for the bank"));
+    const b = withdrawBody({ amount: 1_100 });
+    // 1. the customer's request reaches the provider call, which times out: outcome UNKNOWN (never assumed failed)
+    const r1 = await call(ada, "/wallet/withdraw", b, { [TRANSACTION_AUTH_HEADER]: await approve(ada, "withdraw", b) }); expect(r1.status).toBe(202);
+    const row = JSON.parse(sql(`select row_to_json(t)::text from (select id, reference, status from transactions where idempotency_key='${ada.user}:${b.idempotencyKey}') t`)) as { id: string; reference: string; status: string };
+    expect(outcomeOf(row.id)).toMatchObject({ outcome: "unknown" }); const afterFirst = a0 - balance(ada.accountId); expect(afterFirst).toBeGreaterThanOrEqual(1_100);
+    // 2. the customer, who saw a timeout, sends the SAME request again (same idempotency key): no second transaction, no second debit, the provider is NOT asked to pay again
+    const r2 = await call(ada, "/wallet/withdraw", b, { [TRANSACTION_AUTH_HEADER]: await approve(ada, "withdraw", b) });
+    expect([200, 202, 409]).toContain(r2.status);
+    expect(Number(sql(`select count(*) from transactions where idempotency_key='${ada.user}:${b.idempotencyKey}'`))).toBe(1);
+    expect(a0 - balance(ada.accountId)).toBe(afterFirst); expect(transfer).toHaveBeenCalledTimes(1);
+    // 3. the provider's success arrives late by webhook (matched by OUR reference), and 4. the same delivery arrives again
+    const w1 = await webhook(payout("payout.success", row.reference, { amount: "1100" })); expect(w1.status).toBe(200); expect(w1.body).toMatchObject({ matched: true, resolved: "success" });
+    const w2 = await webhook(payout("payout.success", row.reference, { amount: "1100" })); expect(w2.status).toBe(200);
+    // 5. reconciliation: the poller runs afterwards (the provider answers success again) and the integrity report is not worse than before
+    vi.spyOn(paymentProvider, "checkStatus").mockResolvedValue({ success: true, reference: "p", providerReference: "PR-LATE", status: "success", message: "paid" } as never);
+    const cur = JSON.parse(sql(`select row_to_json(t)::text from (select id, status, transaction_type, total_amount, initiated_by, reference, metadata, updated_at from transactions where id='${row.id}') t`));
+    expect(["already_resolved", "not_applicable"]).toContain((await verifyAndResolve({ ...cur, status: "pending" }, "poller")).result);
+    expect(metrics(report())).toEqual(m0);
+    // one financial result: no reversal, at most one fee, the money left the system exactly once, the provider was asked once, the ledger derives the balance
+    expect(reversals(row.id)).toBe(0); expect(fees(row.id)).toBeLessThanOrEqual(1); expect(sys0 - inSystem()).toBe(1_100); expect(transfer).toHaveBeenCalledTimes(1);
+    expect(outcomeOf(row.id)).toMatchObject({ outcome: "succeeded", anomalies: [] });
+    expect(Number(sql(`select a.balance - coalesce((select sum(case when entry_type='credit' then amount else -amount end) from ledger_entries where account_id=a.id),0) from accounts a where a.id='${ada.accountId}'`))).toBe(0);
+    // 6. the customer checks history: ONE row for the payment, truthfully successful (not failed, not pending)
+    const hist = await (await fetch(base + "/wallet/transactions?limit=100", { headers: { "x-user": ada.user, authorization: `Bearer ${fakeToken(ada.sid)}` } })).json() as Record<string, any>;
+    const rows = hist.transactions.filter((t: any) => t.id === row.id); expect(rows.length).toBe(1); expect(rows[0].status).toBe("success");
+  });
+
   it("payout.failed CONFIRMED by the status query: refunded exactly once (two simultaneous deliveries), balance restored; a LATE payout.success afterwards changes nothing (out of order)", async () => {
     const sys0 = inSystem(); const a0 = balance(ada.accountId); const t = await timedOutWithdrawal(800);
     vi.spyOn(paymentProvider, "checkStatus").mockResolvedValue({ success: false, reference: "p", providerReference: "", status: "failed", message: "not paid" } as never);

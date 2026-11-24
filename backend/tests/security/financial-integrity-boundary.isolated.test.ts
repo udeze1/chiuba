@@ -5,8 +5,8 @@ import path from "node:path";
 // ISOLATED: no database, no network. TEXT ANALYSIS of the privilege-boundary migration and its rollback: what they STATE. It does NOT show how PostgreSQL behaves once the migration is applied; that is
 // tests/security/financial-integrity-boundary.live.test.ts (disposable local database only), and it is NOT evidence that Chiuba-dev or production has the change.
 const ROOT = path.join(__dirname, "..", "..", "..");
-const SQL = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116120000_financial_integrity_privilege_boundary.sql"), "utf8");
-const DOWN = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116120000_financial_integrity_privilege_boundary.down.sql"), "utf8");
+const SQL = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116120000_financial_integrity_privilege_boundary.sql"), "utf8").replace(/\r\n/g, "\n");   // R-01 (Day 106): a clean git checkout on Windows converts text files to CRLF; the SQL is normalised to LF before the LF-based pattern checks.
+const DOWN = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116120000_financial_integrity_privilege_boundary.down.sql"), "utf8").replace(/\r\n/g, "\n");
 const code = (s: string) => s.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n").replace(/\s+/g, " ");
 const CODE = code(SQL), DCODE = code(DOWN);
 
@@ -88,7 +88,8 @@ describe("scope discipline and safety", () => {
     for (const f of walk(path.join(ROOT, "backend", "src")).filter((x) => x.endsWith(".ts"))) {
       for (const m of fs.readFileSync(f, "utf8").matchAll(/from\(["'](accounts|ledger_entries)["']\)\s*\.(update|insert|delete|upsert)\(([^)]*)\)/g)) direct.push({ file: `${path.basename(f)}:${m[1]}`, verb: m[2], arg: m[3] });
     }
-    expect(direct.map((d) => `${d.file}.${d.verb}`).sort()).toEqual(["admin.ts:accounts.update", "admin.ts:accounts.update"]);   // nothing writes ledger_entries directly; accounts only via these two
+    expect(direct.map((d) => `${d.file}.${d.verb}`).sort()).toEqual([]);   // R-01 (Day 106): D1 moved the two admin status changes into the set_account_status database function (one transaction with the audit row), so the backend now performs NO direct account mutation; a new direct write must still be a conscious decision.
+    // (previously the inventory was ["admin.ts:accounts.update", "admin.ts:accounts.update"]; ledger_entries is still never written directly)
     for (const d of direct) expect(d.arg).toMatch(/account_status/);
   });
 });

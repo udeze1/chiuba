@@ -2,6 +2,7 @@ import type { Request, Response, NextFunction } from "express";
 import { getBoundDevice } from "../lib/deviceBinding";
 import { sessionIdOf } from "../lib/pinService";
 import { canonicalPayment, paymentHash, consumeAuthorisationDetailed, type AuthPurpose } from "../lib/transactionAuth";
+import { isValidIdempotencyKey } from "../lib/strictIdempotencyKey";
 
 export const TRANSACTION_AUTH_HEADER = "X-Transaction-Authorisation";
 
@@ -20,7 +21,9 @@ export function requireTransactionAuthorisation(purpose: AuthPurpose) {
       if (!authId) { res.status(403).json({ error: "Please confirm this payment with your Transaction PIN.", code: "TRANSACTION_AUTH_REQUIRED" }); return; }
       const idempotencyKey = (req.body as { idempotencyKey?: unknown } | undefined)?.idempotencyKey;
       const payment = canonicalPayment(purpose, req.body);
-      if (typeof idempotencyKey !== "string" || !payment) { res.status(400).json({ error: "We couldn't read that payment. Please try again.", code: "TRANSACTION_AUTH_INVALID_REQUEST" }); return; }
+      // LR-057 / OW-83 (Day 15): the SAME strict rule as /groups/contribute and /wallet/deposit (lib/strictIdempotencyKey.ts): a missing, null, non-string, empty, whitespace-only, over-long or badly-formed key is refused here,
+      // never repaired, trimmed or replaced. The exact key is what paymentHash() binds, so nothing about it may change after this point.
+      if (!isValidIdempotencyKey(idempotencyKey) || !payment) { res.status(400).json({ error: "We couldn't read that payment. Please try again.", code: "TRANSACTION_AUTH_INVALID_REQUEST" }); return; }
       const sessionId = sessionIdOf(req.headers.authorization);
       const device = await getBoundDevice(req.userId!);
       if (!sessionId || !device) { res.status(403).json({ error: "This phone isn't set up yet.", code: "DEVICE_NOT_BOUND" }); return; }

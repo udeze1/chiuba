@@ -31,7 +31,8 @@ import { randomBytes } from "crypto";
 import { v4 as uuidv4 } from "uuid";
 import { supabase, createAuthClient } from "../supabase";
 import { developerToolsAllowed } from "../environmentIsolation";
-import { creditAccount, creditAccountsSplit, chargePlatformFee } from "../ledger";
+import { creditAccount, creditAccountsSplit } from "../ledger";
+import { atomicKeys, postFeeChargeResilient } from "../atomicPosting";
 import { insertIdempotentTransaction } from "../idempotency";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateGroupAccountNumber, EMERGENCY_FUND_CONTRIBUTION_RATE } from "../groupAccounts";
 import { getChiubaOperatingAccount } from "../platformAccounts";
@@ -45,6 +46,7 @@ import { triggerGroupHealth } from "../groupHealth";
 import { generateInviteCode } from "../../routes/groups";
 import { MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../../config/groupSavingsConfig";
 
+import { systemOrigin } from "../transactionOrigin";
 export const DEV_PREFIX = "DEV · ";
 export const DEV_MONEY_LABEL = "DEV TEST MONEY: not real money";
 /** A fresh random password for every simulated user (shown once on the Developer Edition page). Never a shared or fixed value. */
@@ -106,7 +108,7 @@ export async function fundWallet(userId: string, amount: number, note = "simulat
   if (!account) throw new Error("That user has no wallet account.");
   const transactionId = uuidv4();
   await insertIdempotentTransaction({
-    id: transactionId, reference: ref("FUND"), transaction_type: "deposit", status: "success",
+    id: transactionId, reference: ref("FUND"), transaction_type: "deposit", ...systemOrigin(), status: "success",
     total_amount: amount, currency: "NGN", initiated_by: userId, metadata: simMeta({ note }),
   });
   await creditAccount({ accountId: account.id, transactionId, amount, description: `${DEV_MONEY_LABEL} (${note})` });
@@ -204,7 +206,7 @@ export async function contribute(p: { groupId: string; userId: string; timing?: 
   const efAmount = Math.round(amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
   const transactionId = uuidv4();
   await insertIdempotentTransaction({
-    id: transactionId, reference: ref("CONTRIB"), transaction_type: "contribution", status: "pending", total_amount: amount, currency: "NGN",   // pending until the money moves: the ledger guard refuses a transaction that is already closed
+    id: transactionId, reference: ref("CONTRIB"), transaction_type: "contribution", ...systemOrigin(), status: "pending", total_amount: amount, currency: "NGN",   // pending until the money moves: the ledger guard refuses a transaction that is already closed
     initiated_by: p.userId, metadata: simMeta({ group_id: p.groupId, emergency_fund_amount: efAmount, cycle, timing }),
   });
   await creditAccountsSplit({
@@ -227,12 +229,13 @@ export async function contribute(p: { groupId: string; userId: string; timing?: 
 
   // The platform fee: a separate transaction, into chiuba_operating, exactly as the route posts it.
   if (fee.feeAmount > 0 && operating) {
-    const feeTx = uuidv4();
-    await supabase.from("transactions").insert({
-      id: feeTx, reference: ref("FEE"), transaction_type: "fee", status: "success", total_amount: fee.feeAmount, currency: "NGN", initiated_by: p.userId,
+    // W3 (OW-92): through the SAME atomic function the route uses (post_fee_charge, key contribution-fee-<contribution>): one database transaction, no "success" fee row inserted directly, so this development-only
+    // writer cannot bypass the final insert guard (20261120130000) and stays valid with it installed.
+    await postFeeChargeResilient({
+      payerAccountId: wallet.id, operatingAccountId: operating.id, userId: p.userId, amount: fee.feeAmount, key: atomicKeys.contributionFee(transactionId),
+      description: `${DEV_MONEY_LABEL} (platform fee)`,
       metadata: simMeta({ originalTransactionId: transactionId, feeRuleId: fee.ruleId, reason: "contribution_fee", group_id: p.groupId }),
     });
-    await chargePlatformFee({ payerAccountId: wallet.id, operatingAccountId: operating.id, transactionId: feeTx, amount: fee.feeAmount, description: `${DEV_MONEY_LABEL} (platform fee)` });
   }
   return { transactionId, cycle, amount, fee: fee.feeAmount, toppedUp };
 }
@@ -361,7 +364,7 @@ export async function seedEmergencyFundReserve(groupId: string, leaderUserId: st
   if (!ef) throw new Error("Emergency Fund account not found");
   const transactionId = uuidv4();
   await insertIdempotentTransaction({
-    id: transactionId, reference: ref("EFSEED"), transaction_type: "deposit", status: "success", total_amount: amount, currency: "NGN",
+    id: transactionId, reference: ref("EFSEED"), transaction_type: "deposit", ...systemOrigin(), status: "success", total_amount: amount, currency: "NGN",
     initiated_by: leaderUserId, metadata: simMeta({ note: "simulated pre-existing Emergency Fund reserve", group_id: groupId }),
   });
   await creditAccount({ accountId: ef.id, transactionId, amount, description: `${DEV_MONEY_LABEL} (Emergency Fund reserve)` });

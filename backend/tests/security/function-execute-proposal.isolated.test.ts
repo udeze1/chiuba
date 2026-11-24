@@ -4,7 +4,7 @@ import path from "node:path";
 import type { PGlite } from "@electric-sql/pglite";
 import { bootBase } from "../evidence/harness";
 
-// R-053 (PROPOSED, NOT APPLIED): supabase/proposed/20261031120000_restrict_function_execute.sql and its rollback, run on a real PostgreSQL engine (PGlite)
+// R-053 (APPLIED to Chiuba-dev 2026-10-31; the copy under supabase/proposed is the same body with a corrected header; status corrected 2026-11-17): supabase/proposed/20261031120000_restrict_function_execute.sql and its rollback, run on a real PostgreSQL engine (PGlite)
 // against functions that mimic the audited shapes. The same proposal was also applied to a full local copy of the Chiuba schema (76 functions) and the
 // whole live suite re-run against it; those results are in the design document (§18). Nothing here touches Chiuba-dev.
 
@@ -35,7 +35,7 @@ const matrix = async (db: PGlite) => (await db.query(`SELECT p.proname,
   FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace AND p.proname LIKE 'zz\\_%' ORDER BY 1`)).rows;
 const err = async (fn: () => Promise<unknown>) => { try { await fn(); return null; } catch (e) { return e as { message: string }; } };
 
-describe("R-053 proposal (not applied): behaviour on a real engine", () => {
+describe("R-053 (applied to Chiuba-dev; this runs the migration and its rollback on a real engine): behaviour", () => {
   it("before: anon and authenticated can run everything (the audited state)", async () => {
     const db = await world();
     for (const fn of ["zz_money()", "zz_pinned()", "zz_read()"]) { expect(await can(db, "anon", fn)).toBe(true); expect(await can(db, "authenticated", fn)).toBe(true); }

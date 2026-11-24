@@ -18,3 +18,5 @@ docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe
 docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day50_git_checkpoint/** -text
 docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day51_privacy_final_review/** -text
 docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day52_register_verification_and_commit/** -text
+# R-01 (Day 107): shell scripts are checked out with LF (a CRLF shebang line breaks them outside Git Bash)
+*.sh text eol=lf

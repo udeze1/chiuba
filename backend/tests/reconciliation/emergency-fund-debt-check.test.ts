@@ -4,6 +4,7 @@ import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
 import { runReconciliation } from "../../src/lib/reconciliation";
 import { postBackedDisbursement } from "../helpers/efBackedDisbursement";
+import { deleteTransactionsFixture } from "../helpers/financialFixtures";
 
 // 2026-08-14 EF reconciliation anomaly investigation found this file's
 // fixtures (up to 350 debt/contribution/disbursement rows per run, including
@@ -28,7 +29,7 @@ afterEach(async () => {
     await supabase.from("group_cycle_contributions").delete().in("id", createdContributionIds);
   }
   if (createdDisbursementTxIds.length > 0) {
-    await supabase.from("transactions").delete().in("id", createdDisbursementTxIds);
+    await deleteTransactionsFixture(createdDisbursementTxIds);   // owner-side cleanup of a disposable database (OW-60(d))
   }
   if (createdGroupIds.length > 0) {
     await supabase.from("group_members").delete().in("group_id", createdGroupIds);

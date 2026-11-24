@@ -11,6 +11,7 @@ import { recordOutcome } from "./outcomes";
 import { loadBackedDisbursements, keepProvenDebts, provenDisbursements } from "./efDisbursementEvidence";
 import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
 
+import { customerOrigin } from "./transactionOrigin";
 // ── Emergency Fund Debt Attribution & Recovery ────────────────────────────────
 // Centralizes everything specific to group_emergency_fund_debts /
 // group_emergency_fund_debt_repayments. group_cycles/group_cycle_contributions
@@ -295,7 +296,7 @@ export async function voluntarilyRepayDebt(params: {
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "emergency_fund_repayment",
+        transaction_type: "emergency_fund_repayment", ...customerOrigin(userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",

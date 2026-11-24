@@ -10,6 +10,7 @@ import { emitEvent } from "../lib/events";
 import { writeAuditLog } from "../lib/compliance";
 import { lockedMessage } from "../lib/attemptGuard";
 import { isTransactionPinShape } from "../lib/pinPolicy";
+import { isValidIdempotencyKey } from "../lib/strictIdempotencyKey";
 import { checkTransactionPin, getTransactionPinRecord, TransactionPinUnavailableError } from "../lib/transactionPin";
 import {
   canonicalPayment, paymentHash, newChallenge, signingMessage, beginAuthorisation, markAuthorised, getChallengeRow, getActiveBiometricKey, verifyBiometricSignature,
@@ -28,7 +29,8 @@ router.post("/begin", ...guards, async (req, res) => {
     const userId = req.userId!, sessionId = sessionIdOf(req.headers.authorization);
     const { purpose, details, idempotencyKey } = (req.body ?? {}) as { purpose?: unknown; details?: unknown; idempotencyKey?: unknown };
     const payment = typeof purpose === "string" ? canonicalPayment(purpose, details) : null;
-    if (!payment || typeof idempotencyKey !== "string" || idempotencyKey.length < 8 || idempotencyKey.length > 128) { res.status(400).json({ error: "We couldn't read that payment. Please try again.", code: "TRANSACTION_AUTH_INVALID_REQUEST" }); return; }
+    // Day 15: the shared strict key rule is applied here too (the existing 8-character minimum is kept, so nothing that was refused before is now accepted).
+    if (!payment || !isValidIdempotencyKey(idempotencyKey) || idempotencyKey.length < 8) { res.status(400).json({ error: "We couldn't read that payment. Please try again.", code: "TRANSACTION_AUTH_INVALID_REQUEST" }); return; }
     const device = await getBoundDevice(userId);
     if (!sessionId || !device) { res.status(403).json({ error: "This phone isn't set up yet.", code: "DEVICE_NOT_BOUND" }); return; }
     if (!(await getTransactionPinRecord(userId))) { res.status(403).json({ error: "Please create your Transaction PIN to continue.", code: "TRANSACTION_PIN_REQUIRED" }); return; }

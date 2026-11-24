@@ -14,7 +14,8 @@ const ALLOW = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "fixtures", 
   functions: string[]; helpersNotExecutableByAnyApiRole: string[]; triggerFunctionsNotExecutableByAnyApiRole: string[]; serviceRoleOnlyFunctions: string[]; mustNotBeExecutableBy: string[]; nameFamilyPattern: string;
 };
 /** Remove comments so a comment that merely MENTIONS a function name is not mistaken for a call. */
-const stripTsComments = (s: string) => s.replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((l) => l.replace(/(^|\s)\/\/.*$/, "")).join("\n");
+// R-01 (Day 107): in JavaScript "." does not match a carriage return, so on a CRLF checkout the line-comment pattern below stopped stripping; normalise line endings first.
+const stripTsComments = (s: string) => s.replace(/\r\n/g, "\n").replace(/\/\*[\s\S]*?\*\//g, "").split("\n").map((l) => l.replace(/(^|\s)\/\/.*$/, "")).join("\n");
 const nameOf = (sig: string) => sig.replace(/^public\./, "").replace(/\(.*$/, "");
 const DEV_FIXTURE = JSON.parse(fs.readFileSync(path.join(__dirname, "..", "fixtures", "security", "exposed_functions_chiuba_dev_2026-10-31.json"), "utf8")) as { functions: Array<{ name: string }> };
 const stripComments = (s: string) => s.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n");

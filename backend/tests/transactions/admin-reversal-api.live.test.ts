@@ -49,13 +49,13 @@ const entries = (txId: string) => Number(sql(`select count(*) from ledger_entrie
 const derivable = (accountId: string) => sql(`select (a.balance = coalesce((select sum(case when entry_type='credit' then amount else -amount end) from ledger_entries where account_id=a.id),0))::text from accounts a where a.id='${accountId}'`) === "true";
 
 // a customer who really paid out: wallet funded through the ledger function, then a successful external outflow of `amount` (debit posted, then the status moved to success)
-async function paidOut(type: string, amount: number) {
+async function paidOut(type: string, amount: number, leavePending = false) {   // leavePending: an in-flight outflow (debit posted, status still pending) built legitimately, not by moving a success back to pending (CG030, OW-67)
   const u = await createTestUser(`rev-${randomUUID().slice(0, 6)}`);
   const acct = sql(`select id from accounts where owner_id='${u.userId}' and account_type='user_main' limit 1`);
   sql(setBalanceViaLedgerSql(acct, amount));
   const tx = randomUUID();
   sql(`do $$ begin insert into transactions (id, transaction_type, status, total_amount, currency, initiated_by, reference) values ('${tx}', '${type}', 'pending', ${amount}, 'NGN', '${u.userId}', 'API-REV-${tx.slice(0, 8)}');
-        perform process_ledger_debit('${acct}'::uuid, '${tx}'::uuid, ${amount}, 'api journey outflow'); update transactions set status='success' where id='${tx}'; end $$`);
+        perform process_ledger_debit('${acct}'::uuid, '${tx}'::uuid, ${amount}, 'api journey outflow'); ${leavePending ? "" : `update transactions set status='success' where id='${tx}';`} end $$`);
   return { u: u.userId, acct, tx, amount };
 }
 
@@ -122,11 +122,57 @@ d("API journey: admin reversal of a completed external outflow (service_role aft
     expect(sql(`select status from transactions where id='${p.tx}'`)).toBe("success");
   });
 
+  it("REVERSAL OF A REVERSAL (OW-85 decision): reversing the reversal transaction itself is refused 400, nothing moves, and no further reversal row or treasury event appears", async () => {
+    const p = await paidOut("withdrawal", 800); expect((await reverse(p.tx)).status).toBe(200);
+    const revTx = sql(`select id from transactions where transaction_type='reversal' and metadata->>'originalTransactionId'='${p.tx}'`);
+    const bal1 = bal(p.acct); const op1 = bal(opAccount()); const rows1 = sql("select count(*) from transactions where transaction_type='reversal'"); const reversals1 = sql("select count(*) from transaction_reversals");
+    const r = await reverse(revTx);
+    expect(r.status).toBe(400);
+    expect(bal(p.acct)).toBe(bal1); expect(bal(opAccount())).toBe(op1);
+    expect(sql("select count(*) from transactions where transaction_type='reversal'")).toBe(rows1);
+    expect(sql("select count(*) from transaction_reversals")).toBe(reversals1);
+    expect(sql(`select status from transactions where id='${revTx}'`)).toBe("success");   // the reversal itself is untouched
+    expect(sql(`select status from transactions where id='${p.tx}'`)).toBe("reversed");   // and the original stays reversed (cannot be reversed again either)
+    expect([400, 409]).toContain((await reverse(p.tx)).status);
+  });
+
   it("a PENDING transaction cannot be reversed, and a reason is required: nothing moves", async () => {
-    const p = await paidOut("withdrawal", 400); sql(`update transactions set status='pending' where id='${p.tx}'`);
+    const p = await paidOut("withdrawal", 400, true);   // pending with its debit posted
     expect((await reverse(p.tx)).status).toBe(400);
     sql(`update transactions set status='success' where id='${p.tx}'`);
     expect((await reverse(p.tx, {})).status).toBe(400);
     expect(bal(p.acct)).toBe(0);
+  });
+});
+
+// Day 61, OW-84c: an original that was refunded through a chargeback must not ALSO be reversed by an administrator (double compensation), and the opposite order is refused by the chargeback function.
+// The authoritative guard is the database (process_chargeback_refund v2 claims the original in transaction_reversals; the reversal route's own claim then hits the unique constraint); the route also checks for an existing refund first.
+d("OW-84c: a chargeback refund and an administrator reversal never both compensate the same original", () => {
+  const openCase = (tx: string) => { const cs = randomUUID(); sql(`insert into chargeback_cases (id, org_id, transaction_id, amount, status) values ('${cs}', '${orgId}', '${tx}', (select total_amount from transactions where id='${tx}'), 'open')`); return cs; };
+  it("1 AFTER a chargeback refund the reversal is refused 409 and moves nothing (no reversal transaction, no second credit, no extra reversal row)", async () => {
+    const p = await paidOut("withdrawal", 400); const cs = openCase(p.tx);
+    sql(`select refund_transaction_id from process_chargeback_refund('${cs}'::uuid, '${admin}'::uuid, 'ow84c journey')`);
+    const b = bal(p.acct), op = bal(opAccount());
+    const r = await reverse(p.tx);
+    expect(r.status).toBe(409);
+    expect(bal(p.acct)).toBe(b); expect(bal(opAccount())).toBe(op);
+    expect(sql(`select count(*) from transactions where transaction_type='reversal' and metadata->>'originalTransactionId'='${p.tx}'`)).toBe("0");
+    expect(sql(`select count(*) from transaction_reversals where transaction_id='${p.tx}'`)).toBe("1");
+    expect(sql(`select reason from transaction_reversals where transaction_id='${p.tx}'`)).toBe("chargeback refund");
+  });
+  it("2 the route's own check ALSO catches a refund recorded without the claim (for example one made before the claim existed): 409, nothing moves", async () => {
+    const p = await paidOut("withdrawal", 300); const rt = randomUUID();
+    sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, metadata) values ('${rt}', 'REF-LEGACY-${rt.slice(0, 6)}', 'refund', 'success', 300, 'NGN', '${admin}', jsonb_build_object('originalTransactionId', '${p.tx}', 'chargebackCaseId', '${randomUUID()}'))`);
+    const b = bal(p.acct);
+    const r = await reverse(p.tx);
+    expect(r.status).toBe(409); expect(r.body.code).toBe("ALREADY_REFUNDED_BY_CHARGEBACK"); expect(bal(p.acct)).toBe(b);
+    expect(sql(`select count(*) from transaction_reversals where transaction_id='${p.tx}'`)).toBe("0");
+  });
+  it("3 the opposite order: after an administrator reversal the chargeback refund is refused by the database (CB006) and nothing more is credited", async () => {
+    const p = await paidOut("withdrawal", 250); expect((await reverse(p.tx)).status).toBe(200);
+    const cs = openCase(p.tx); const b = bal(p.acct); let message = "";
+    try { sql(`select refund_transaction_id from process_chargeback_refund('${cs}'::uuid, '${admin}'::uuid, 'ow84c opposite order')`); } catch (e) { message = String((e as { stderr?: Buffer | string }).stderr ?? e); }
+    expect(message).toMatch(/already been reversed or refunded/); expect(bal(p.acct)).toBe(b);
+    expect(sql(`select count(*) from transactions where transaction_type='refund' and metadata->>'chargebackCaseId'='${cs}'`)).toBe("0");
   });
 });

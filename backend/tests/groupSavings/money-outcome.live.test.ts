@@ -13,7 +13,8 @@ import type { Server } from "node:http";
 // out of scope). NOT stubbed: the database, the ledger functions, PostgREST, the claim logic, the route, the reconciliation job.
 
 const URL_ = process.env.SUPABASE_URL ?? "";
-const LOCAL = /^http:\/\/127\.0\.0\.1:54341/.test(URL_);
+// 54341 = the Stage 1 stack (evid_test). 54399 = the disposable stack of opfund_verify_v (W0-B, Day 73): a fresh-schema database that carries the test-origin marker column the OW-58 facts guard needs, so the fixture adaptation can be proved with OW-58 installed.
+const LOCAL = /^http:\/\/127\.0\.0\.1:(54341|54399)/.test(URL_);
 const d = describe.skipIf(!LOCAL);
 
 vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "evt" }) }));
@@ -91,7 +92,15 @@ const balances = (w: World) => ({ wallet: bal(w.wallet), pool: bal(w.pool), ef: 
 const txsOf = (w: World) => sql(`select id||'|'||status from transactions where transaction_type='contribution' and initiated_by='${w.u}' order by created_at`).split("\n").filter(Boolean).map(l => { const [id, status] = l.split("|"); return { id, status }; });
 const ledgerCount = (txId: string) => Number(sql(`select count(*) from ledger_entries where transaction_id='${txId}'`));
 const row = (w: World) => sql(`select status||'|'||coalesce(transaction_id::text,'') from group_cycle_contributions where id='${w.cycleRow}'`).split("|");
-const age = (txId: string, minutes: number) => sql(`update transactions set created_at = now() - interval '${minutes} minutes', updated_at = now() - interval '${minutes} minutes' where id='${txId}'`);
+// OW-58 (W0-B, Day 73): created_at is an immutable transaction fact once the proposed facts guard is installed, so this TEST-ONLY helper ages a row the way the proposal's own maintenance path allows: the database OWNER (this psql connection;
+// the application credential cannot) disables ONLY trg_transactions_facts_immutable, backdates, and re-enables it, inside ONE transaction (a DO block), so a failure leaves the guard enabled and no other session ever sees it disabled.
+// Where the guard is not installed the block simply backdates. No privilege is widened and no production code path is involved.
+const age = (txId: string, minutes: number) => sql(`do $age$ declare g boolean := exists (select 1 from pg_trigger where tgname = 'trg_transactions_facts_immutable' and tgrelid = 'public.transactions'::regclass);
+  begin
+    if g then alter table public.transactions disable trigger trg_transactions_facts_immutable; end if;
+    update public.transactions set created_at = now() - interval '${minutes} minutes', updated_at = now() - interval '${minutes} minutes' where id = '${txId}';
+    if g then alter table public.transactions enable trigger trg_transactions_facts_immutable; end if;
+  end $age$;`);
 // Roles' settings apply when a connection starts, so a new statement_timeout reaches PostgREST only after its pooled connections are replaced.
 const refreshPostgrestConnections = async () => {
   sql(`select pg_terminate_backend(pid) from pg_stat_activity where usename = 'authenticator' and datname = '${testDb("evid_test")}'`);   // only the sessions of THIS test's database

@@ -19,7 +19,7 @@ function formatNaira(value: number): string {
   return `NGN ${value.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 }
 
-const STATUS_LABEL: Record<string, string> = { successful: "Successful", pending: "Pending", failed: "Failed", reversed: "Reversed" };
+const STATUS_LABEL: Record<string, string> = { successful: "Completed", pending: "Processing", failed: "Failed", reversed: "Refunded" };
 
 export async function buildPdf(params: {
   accountNumber: string;

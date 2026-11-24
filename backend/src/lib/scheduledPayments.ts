@@ -9,6 +9,7 @@ import { getUserAccount } from "./groupAccounts";
 import { paymentProvider } from "./payments";
 import { executeUtilityPayment } from "../routes/utilities";
 
+import { customerOrigin } from "./transactionOrigin";
 // ── Scheduled Payments (MM-25/MM-26, Roadmap continuation Feature 6/9) ──────
 //
 // MVP scope: scheduled airtime top-ups only (payment_type is a single-value
@@ -204,7 +205,7 @@ async function executeOne(payment: {
     txInsert = await insertIdempotentTransaction({
       id: transactionId,
       reference,
-      transaction_type: "airtime",
+      transaction_type: "airtime", ...customerOrigin(payment.user_id),
       status: "pending",
       total_amount: payment.amount,
       currency: "NGN",

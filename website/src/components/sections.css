@@ -214,15 +214,7 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-}
-.roots__label {
-  position: absolute;
-  top: 42%;
-  right: 12%;
-  color: rgba(255, 255, 255, 0.92);
-  font-weight: 600;
-  letter-spacing: 0.3em;
-  font-size: 0.9rem;
+  object-position: 50% 55%;
 }
 .roots__fade {
   position: absolute;
@@ -262,9 +254,6 @@
       rgba(247, 246, 240, 0.96) 0%,
       rgba(247, 246, 240, 0.9) 100%
     );
-  }
-  .roots__label {
-    display: none;
   }
 }
 
@@ -341,7 +330,14 @@
   width: 100%;
   height: 100%;
   object-fit: cover;
-  opacity: 0.45;
+  object-position: 60% 62%;
+}
+/* The Photo component sets its own opacity once loaded, so the dark treatment is a real overlay, not image opacity. */
+.closing__photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(90deg, rgba(7, 30, 21, 0.94) 0%, rgba(7, 30, 21, 0.82) 45%, rgba(7, 30, 21, 0.66) 100%);
 }
 .closing__inner {
   display: flex;

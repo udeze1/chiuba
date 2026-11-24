@@ -154,7 +154,6 @@ export function LocalRoots() {
           src="/images/enugu-hills.jpg"
           alt="The hills and rooftops of Enugu at dusk"
         />
-        <span className="roots__label" aria-hidden="true">ENUGU</span>
       </div>
       <div className="roots__fade" aria-hidden="true" />
       <div className="container roots__inner">

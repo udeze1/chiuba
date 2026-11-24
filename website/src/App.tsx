@@ -1,9 +1,14 @@
 import { Header } from "./components/Header";
 import { Hero } from "./components/Hero";
-import { EverydayMoney } from "./components/EverydayMoney";
-import { GroupSavings } from "./components/GroupSavings";
-import { TheIdea } from "./components/TheIdea";
-import { Closing } from "./components/Closing";
+import {
+  Closing,
+  Community,
+  HowItWorks,
+  Journey,
+  LocalRoots,
+  MissionVision,
+  Principle,
+} from "./components/Sections";
 import { Footer } from "./components/Footer";
 
 export default function App() {
@@ -15,9 +20,12 @@ export default function App() {
       <Header />
       <main id="main-content">
         <Hero />
-        <EverydayMoney />
-        <GroupSavings />
-        <TheIdea />
+        <Principle />
+        <HowItWorks />
+        <Community />
+        <MissionVision />
+        <LocalRoots />
+        <Journey />
         <Closing />
       </main>
       <Footer />

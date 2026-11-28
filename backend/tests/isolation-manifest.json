@@ -370,10 +370,14 @@
     "tests/monitoring/financial-integrity-monitor.live.test.ts",
     "tests/treasury/treasury-event-durability.live.test.ts",
     "tests/treasury/treasury-outbox-atomicity.live.test.ts",
+    "tests/treasury/treasury-counter-ownership.live.test.ts",
+    "tests/treasury/treasury-drift-monitor.live.test.ts",
+    "tests/treasury/treasury-gap-coverage.live.test.ts",
     "tests/transactions/atomic-posting-functions.live.test.ts",
     "tests/security/frozen-account-guard-and-transactions-boundary.live.test.ts"
   ],
   "pristine_database_required": [
+    "tests/treasury/treasury-counter-ownership.live.test.ts",
     "tests/security/frozen-debit-w7-rollback.live.test.ts",
     "tests/security/ow66-frozen-closed-w0.live.test.ts",
     "tests/security/frozen-debit-requests.live.test.ts",

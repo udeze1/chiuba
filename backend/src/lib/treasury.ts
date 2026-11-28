@@ -143,18 +143,32 @@ export async function recordLiquidityEvent(params: {
     return;
   }
 
-  const { error: eventError } = await supabase.from("liquidity_events").insert({
-    treasury_account_id: account.id,
-    event_type:          eventType,
-    amount,
-    reference_id:        referenceId  ?? null,
-    reference_type:      referenceType ?? "transaction",
-    status:              "recorded",
-  });
-
-  if (eventError) {
-    console.error("[TREASURY] liquidity_events insert failed:", eventError.message);
+  // OW-70 counter ownership (Stage 3): the event and the counter move in ONE database transaction through apply_treasury_event, which is
+  // the single authoritative counter writer: it moves the counter itself while the phase-2 trigger is absent and leaves it to the trigger
+  // once phase 2 is installed, so an event can never be counted twice nor be left without its counter movement. The compare-and-set
+  // below (applyTreasuryDelta) remains ONLY for a database that does not carry that function (the pre-OW-90 state), where phase 2 cannot exist.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const atomic = await (supabase as any).rpc("apply_treasury_event", { p_event_type: eventType, p_amount: amount, p_reference_id: referenceId ?? null, p_reference_type: referenceType ?? "transaction", p_reverses_event_id: null });
+  const functionMissing = !!atomic.error && (atomic.error.code === "PGRST202" || atomic.error.code === "42883" || /could not find the function|does not exist/i.test(atomic.error.message ?? ""));
+  if (atomic.error && !functionMissing) {
+    console.error("[TREASURY] apply_treasury_event failed:", atomic.error.message);
     return;
+  }
+
+  if (functionMissing) {
+    const { error: eventError } = await supabase.from("liquidity_events").insert({
+      treasury_account_id: account.id,
+      event_type:          eventType,
+      amount,
+      reference_id:        referenceId  ?? null,
+      reference_type:      referenceType ?? "transaction",
+      status:              "recorded",
+    });
+
+    if (eventError) {
+      console.error("[TREASURY] liquidity_events insert failed:", eventError.message);
+      return;
+    }
   }
 
   if (NEUTRAL_EVENTS.has(eventType)) return; // recorded above for audit; no real cash moved
@@ -163,7 +177,7 @@ export async function recordLiquidityEvent(params: {
   const isDebit  = DEBIT_EVENTS.has(eventType);
   if (!isCredit && !isDebit) return; // unclassified — shouldn't happen, but never guess a direction
 
-  await applyTreasuryDelta(account.id, isCredit ? amount : -amount);
+  if (functionMissing) await applyTreasuryDelta(account.id, isCredit ? amount : -amount);
 
   // mfb_mirror — CHiUBA's internal, ledger-backed (hash-chained, immutable)
   // mirror of the real external balance at VFD, for reconciliation only (see
@@ -330,10 +344,15 @@ export async function processTreasuryEventOutbox(opts: { limit?: number; minAgeM
   if (out.stuckFailed > 0) out.errors.push(`${out.stuckFailed} treasury event intent(s) failed and need a person (inspect with treasury_outbox_stuck(), then reset_failed_treasury_intent with a reason)`);
   if (out.blocked > 0) out.errors.push(`${out.blocked} treasury event intent(s) are blocked because the mirror cannot cover them (insufficient liquidity): the treasury event and counter are applied, the mirror entry is retried when the mirror can cover it`);
   if (out.expiredClaims > 0) out.errors.push(`${out.expiredClaims} treasury event intent(s) hold an expired claim and will be re-claimed`);
-  const gaps = await db.rpc("treasury_event_gaps", { p_since: new Date(Date.now() - (opts.gapDays ?? 30) * 86_400_000).toISOString() });
+  const since = new Date(Date.now() - (opts.gapDays ?? 30) * 86_400_000).toISOString();
+  const gaps = await db.rpc("treasury_event_gaps", { p_since: since });
+  // OW-97: the read-only extension covers the suspense credit and the admin reversal. Where it is not installed the original five-flow detector is unchanged.
+  const more = await db.rpc("treasury_event_gaps_extended", { p_since: since });
+  const moreMissing = !!more.error && (more.error.code === "PGRST202" || more.error.code === "42883" || /could not find the function|does not exist/i.test(more.error.message ?? ""));
+  if (more.error && !moreMissing) out.errors.push(`extended gap check failed: ${more.error.message}`);
   if (gaps.error) out.errors.push(`gap check failed: ${gaps.error.message}`);
   else {
-    const rows = ((gaps.data ?? []) as Array<{ transaction_id: string; expected_event_type: string; amount: number; created_at: string }>).sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at)); out.gaps = rows.length;   // newest first
+    const rows = [...((gaps.data ?? []) as Array<{ transaction_id: string; expected_event_type: string; amount: number; created_at: string }>), ...((more.error ? [] : more.data ?? []) as Array<{ transaction_id: string; expected_event_type: string; amount: number; created_at: string }>)].sort((x, y) => Date.parse(y.created_at) - Date.parse(x.created_at)); out.gaps = rows.length;   // newest first
     // ACTIONABLE: the exact transactions (first 10), the event each is missing and its amount. Recovery is deliberately NOT automatic: an event is immutable, so it must carry the amount the original writer would have used.
     if (out.gaps > 0) out.errors.push(`${out.gaps} recent transaction(s) moved money in the ledger but have NO treasury event and no intent: ${rows.slice(0, 10).map(r => `${r.transaction_id} (${r.expected_event_type}, ${r.amount})`).join("; ")}${out.gaps > 10 ? "; ..." : ""}`);
   }

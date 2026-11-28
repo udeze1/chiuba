@@ -52,16 +52,18 @@ d("treasury and settlement writers against the file 7 + file 8 state (scheduled-
     expect(derived() - derived0, "the event-derived float moved by exactly the same amount as the counter").toBe(900);
   });
 
-  it("DOCUMENTS (gap G6, expected) and PROVES consistency: a duplicate (event type, reference) is rejected by the database, the counter does NOT move, and the ONLY trace of the rejection is a log line", async () => {
+  it("PROVES consistency: a duplicate (event type, reference) records ONE event, the counter moves ONCE; since Stage 3 (OW-70) the legacy writer goes through the atomic apply function, so the replay is RECOGNISED as an idempotent replay (the earlier gap G6, a rejection visible only as a console error, no longer exists whenever apply_treasury_event is installed)", async () => {
     const spy = vi.spyOn(console, "error").mockImplementation(() => undefined);
     const ref = randomUUID(); const c0 = floatCounter(); const e0 = eventCount();
     await recordLiquidityEvent({ eventType: "deposit_received", amount: 250, referenceId: ref, referenceType: "transaction" });
     await recordLiquidityEvent({ eventType: "deposit_received", amount: 250, referenceId: ref, referenceType: "transaction" });   // replay
-    const logged = spy.mock.calls.some(c => String(c[0]).includes("[TREASURY] liquidity_events insert failed"));
+    const rejectionLogged = spy.mock.calls.some(c => String(c[0]).includes("[TREASURY] liquidity_events insert failed"));
     spy.mockRestore();
     expect(eventCount() - e0, "one event, not two").toBe(1);
     expect(floatCounter() - c0, "counter moved once").toBe(250);
-    expect(logged, "the rejection is visible ONLY as a console error (no durable failure record): this is the documented silent-loss gap").toBe(true);
+    const hasApply = sql("select count(*) from pg_proc where proname='apply_treasury_event'") === "1";
+    expect(rejectionLogged, hasApply ? "the replay is acknowledged by the atomic function, not a rejected insert" : "without the atomic function the rejection stays visible only as a console error (legacy gap G6)").toBe(!hasApply);
+    if (hasApply) expect(sql(`select applied from public.apply_treasury_event('deposit_received', 250, '${ref}', 'transaction')`), "a further replay is reported as not applied").toBe("f");
   });
 
   it("PROVES (gap G1) reversal linkage: the backend's own unlinked reversal_credit is accepted (compatibility); a LINKED reversal must be full amount, same account, once", () => {

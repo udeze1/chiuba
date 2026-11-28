@@ -179,6 +179,7 @@ d("API journey: group contribution with the real platform fee (service_role afte
 
 d("API journey: group payout (real payout engine, real ledger)", () => {
   const PAYOUT = 2910;
+  const paidTx = (uid: string, g: string): string => sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, metadata) values (gen_random_uuid(), 'FX-' || gen_random_uuid()::text, 'contribution', 'success', 1000, 'NGN', '${uid}', jsonb_build_object('group_id', '${g}', 'cycle', 1)) returning id`).split("\n")[0];   // Pillar 3: a paid contribution row carries its transaction (fixture only: same type, member, group and cycle as the real writers record; the payout logic under test does not read it)
   async function paidWorld() {
     const w = await makeWorld({ balance: 0 });
     const mk = () => {
@@ -188,8 +189,8 @@ d("API journey: group payout (real payout engine, real ledger)", () => {
     };
     const b = mk(), c = mk();
     sql(`update groups set current_member_count = 3 where id='${w.g}'`);
-    sql(`update group_cycle_contributions set status='paid_on_time' where id='${w.cycleRow}'`);
-    for (const m of [b, c]) sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) values ('${w.g}', 1, '${m.mid}', '${m.uid}', 'paid_on_time')`);
+    sql(`update group_cycle_contributions set status='paid_on_time', transaction_id='${paidTx(w.u, w.g)}' where id='${w.cycleRow}'`);
+    for (const m of [b, c]) sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status, transaction_id) values ('${w.g}', 1, '${m.mid}', '${m.uid}', 'paid_on_time', '${paidTx(m.uid, w.g)}')`);
     sql(setBalanceViaLedgerSql(w.pool, PAYOUT));
     return w;
   }

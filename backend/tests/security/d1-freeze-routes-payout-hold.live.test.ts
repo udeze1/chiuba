@@ -147,7 +147,7 @@ d("INTEGRATED: route freeze, scheduled payout held, route unfreeze, payout relea
     const acct = (type: string) => first(`insert into accounts (account_number, owner_id, owner_type, account_type, account_status, balance) values ('ZZ${rnd()}${rnd()}', '${g}', 'group', '${type}', 'active', 0) returning id`);
     const pool = acct("group_pool"); const ef = acct("group_emergency_fund");
     sql(`insert into group_cycles (group_id, cycle_number, due_date, grace_ends_at, payout_recipient_user_id, payout_position, status) values ('${g}', 1, now() + interval '3 days', now() + interval '6 days', '${u}', 1, 'collecting')`);
-    members.forEach((m, i) => sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) values ('${g}', 1, '${mids[i]}', '${m}', 'paid_on_time')`));
+    members.forEach((m, i) => sql(`with t as (insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, metadata) values (gen_random_uuid(), 'FX-' || gen_random_uuid()::text, 'contribution', 'success', 1000, 'NGN', '${m}', jsonb_build_object('group_id', '${g}', 'cycle', 1)) returning id) insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status, transaction_id) select '${g}', 1, '${mids[i]}', '${m}', 'paid_on_time', id from t`)   /* Pillar 3: the paid row carries its own contribution transaction */);
     sql(setBalanceViaLedgerSql(pool, PAYOUT));
     return { u, g, wallet, pool, ef };
   }

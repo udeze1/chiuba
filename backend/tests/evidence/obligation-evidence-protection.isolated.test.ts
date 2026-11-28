@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll, beforeAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
 import fs from "node:fs";
 import path from "node:path";
-import { bootEvidence, bootBase, upSql, downSql, world, type Mutator } from "./harness";
+import { bootEvidence, bootBase, upSql, downSql, world, type Mutator, legacyContributionWrite } from "./harness";
 
 // Stage 1 / M1: protection, trigger modes, privileges, failure handling, baseline, rollback and mutation checks
 // (docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md §5.3, §8.7, §10.1-10.3, §11.2: R, F, I7 and the security requirements).
@@ -182,7 +182,7 @@ describe("M1: failure handling (capture-first policy)", () => {
     expect(Number(ev.seq)).toBe(Number(seq));
     const run = (await w2.one<{ r: string }>(`SELECT public.run_evidence_divergence_check() AS r`)).r;
     expect(await w2.count(`SELECT count(*) AS c FROM evidence_divergence_findings WHERE run_id = $1`, [run])).toBe(0);
-    await db2.query(`UPDATE group_cycle_contributions SET status = 'recovered' WHERE id = $1`, [ob]);
+    await legacyContributionWrite(db2, `UPDATE group_cycle_contributions SET status = 'recovered' WHERE id = $1`, [ob]);
     expect(Number((await w2.events(ob)).at(-1)!.recovers_seq)).toBe(Number(seq));
     await db2.close();
   });

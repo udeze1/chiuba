@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { bootEvidence, bootBase, upSql, downSql, world } from "./harness";
+import { bootEvidence, bootBase, upSql, downSql, world, legacyContributionWrite } from "./harness";
 
 // Stage 1 / M1: the append-only evidence log for group obligations (docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md §5, §8, §10, §11).
 // Real PostgreSQL engine (PGlite) running the tracked migration over a fixture mirrored from the live catalog.
@@ -50,12 +50,12 @@ describe("M1: transitions and classification", () => {
 
   it("validation flags are recorded, never blocking: no transaction, wrong user, wrong cycle, no ledger", async () => {
     const a = await fresh();
-    await db.query(`UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = $1`, [a.ob]);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = $1`, [a.ob]);
     expect((await w.events(a.ob)).at(-1)!.detail.validation).toEqual(["no_transaction"]);
 
     const b = await fresh();
     const tx = await w.pay(b.g, 2, b.m, "2026-02-01T10:00:00Z", { initiatedBy: await w.uuid() });   // wrong user and wrong cycle in metadata
-    await db.query(`UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now(), transaction_id = $1 WHERE id = $2`, [tx, b.ob]);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now(), transaction_id = $1 WHERE id = $2`, [tx, b.ob]);
     const v = (await w.events(b.ob)).at(-1)!.detail.validation as string[];
     expect(v).toEqual(expect.arrayContaining(["tx_wrong_user", "tx_mismatch"]));
 
@@ -94,7 +94,7 @@ describe("M1: transitions and classification", () => {
 
   it("missed -> recovered -> (bug) missed -> recovered links each recovery to ITS OWN miss; one miss can be recovered once", async () => {
     const { ob } = await fresh();
-    const upd = (s: string) => db.query(`UPDATE group_cycle_contributions SET status = $1 WHERE id = $2`, [s, ob]);
+    const upd = (s: string) => legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = $1 WHERE id = $2`, [s, ob]);
     await upd("missed"); await upd("recovered"); await upd("missed"); await upd("recovered");
     const ev = await w.events(ob);
     expect(ev.map(e => e.event_type)).toEqual(["opened", "missed", "recovered", "anomalous_transition", "recovered"]);
@@ -109,7 +109,7 @@ describe("M1: transitions and classification", () => {
 
   it("a recovery with no miss on record links nothing and says so", async () => {
     const { ob } = await fresh("missed");   // inserted already `missed`: its `opened` event has to_status = missed (an anchor)
-    await db.query(`UPDATE group_cycle_contributions SET status = 'recovered' WHERE id = $1`, [ob]);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'recovered' WHERE id = $1`, [ob]);
     const rec = (await w.events(ob)).at(-1)!;
     expect(Number(rec.recovers_seq)).toBe(Number((await w.events(ob))[0].seq));
     const g2 = await w.group(); const m2 = await w.member(g2);
@@ -117,14 +117,14 @@ describe("M1: transitions and classification", () => {
     await db.exec(`SET session_replication_role = replica`);       // an anomalous history: no miss was ever captured
     await db.query(`UPDATE group_cycle_contributions SET status = 'missed' WHERE id = $1`, [ob2]);
     await db.exec(`SET session_replication_role = origin`);
-    await db.query(`UPDATE group_cycle_contributions SET status = 'recovered' WHERE id = $1`, [ob2]);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'recovered' WHERE id = $1`, [ob2]);
     const r2 = (await w.events(ob2)).at(-1)!;
     expect(r2.event_type).toBe("recovered"); expect(r2.recovers_seq).toBeNull(); expect(r2.detail.no_unrecovered_miss).toBe(true);
   });
 
   it("anomalies are recorded, not blocked: paid -> pending, missed -> pending, claim value -> another value, paid_at-only change", async () => {
     const a = await fresh();
-    await db.query(`UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = $1`, [a.ob]);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = $1`, [a.ob]);
     await db.query(`UPDATE group_cycle_contributions SET status = 'pending' WHERE id = $1`, [a.ob]);
     expect((await w.events(a.ob)).at(-1)).toMatchObject({ event_type: "anomalous_transition", from_status: "paid_on_time", to_status: "pending" });
     const b = await fresh();
@@ -137,7 +137,7 @@ describe("M1: transitions and classification", () => {
     await db.query(`UPDATE group_cycle_contributions SET transaction_id = $1 WHERE id = $2`, [t2, c.ob]);
     expect((await w.events(c.ob)).at(-1).event_type).toBe("anomalous_transition");
     const d = await fresh();
-    await db.query(`UPDATE group_cycle_contributions SET status = 'paid_early', paid_at = '2026-01-30T09:00:00Z' WHERE id = $1`, [d.ob]);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'paid_early', paid_at = '2026-01-30T09:00:00Z' WHERE id = $1`, [d.ob]);
     await db.query(`UPDATE group_cycle_contributions SET paid_at = '2026-01-30T09:05:00Z' WHERE id = $1`, [d.ob]);
     expect((await w.events(d.ob)).at(-1).event_type).toBe("anomalous_transition");
   });
@@ -177,7 +177,7 @@ describe("M1: transitions and classification", () => {
     const g = await w.group(); await w.cycle(g, 1);
     const ms = [await w.member(g), await w.member(g), await w.member(g)];
     const existing = await w.obligation(g, 1, ms[0], "pending");
-    const paid = await w.obligation(g, 1, ms[1], "paid_on_time");
+    const paid = (await legacyContributionWrite(db, `INSERT INTO group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) VALUES ($1, 1, $2, $3, 'paid_on_time') RETURNING id`, [g, ms[1].id, ms[1].userId])).rows[0].id as string;   // a LEGACY paid row (no transaction), as the historical rows are
     const vals = ms.map((x, i) => `('${g}', 1, '${x.id}', '${x.userId}', 'pending')`).join(",");
     await db.query(`INSERT INTO group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) VALUES ${vals}
                     ON CONFLICT (group_id, cycle_number, member_id) DO UPDATE SET status = EXCLUDED.status`);

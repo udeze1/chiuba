@@ -373,6 +373,7 @@
     "tests/treasury/treasury-counter-ownership.live.test.ts",
     "tests/treasury/treasury-drift-monitor.live.test.ts",
     "tests/treasury/treasury-gap-coverage.live.test.ts",
+    "tests/groupSavings/contribution-paid-guard.live.test.ts",
     "tests/transactions/atomic-posting-functions.live.test.ts",
     "tests/security/frozen-account-guard-and-transactions-boundary.live.test.ts"
   ],

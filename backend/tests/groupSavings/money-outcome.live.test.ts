@@ -49,6 +49,7 @@ import { testDb } from "../helpers/targetDb";
 
 const PSQL = path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe");
 const sql = (q: string): string => execFileSync(PSQL, ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("evid_test"), "-At", "-v", "ON_ERROR_STOP=1", "-c", q], { encoding: "utf8" }).replace(/\r/g, "").trim();
+const paidTx = (uid: string, g: string): string => sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, metadata) values (gen_random_uuid(), 'FX-' || gen_random_uuid()::text, 'contribution', 'success', 1000, 'NGN', '${uid}', jsonb_build_object('group_id', '${g}', 'cycle', 1)) returning id`).split("\n")[0];   // Pillar 3: a paid contribution row carries its transaction (fixture only: same type, member, group and cycle as the real writers record; the payout logic under test does not read it)
 const fault = async (match: string, mode: "drop_request" | "drop_response", count = 1) =>
   fetch("http://127.0.0.1:54341/__fault", { method: "POST", body: JSON.stringify({ match, mode, count }) });
 const clearFaults = () => fetch("http://127.0.0.1:54341/__fault", { method: "DELETE" });
@@ -299,8 +300,8 @@ d("Emergency Fund coverage claim against real PostgreSQL", () => {
     };
     const b = mk(), c = mk();
     sql(`update groups set current_member_count = 3 where id='${w.g}'`);
-    sql(`update group_cycle_contributions set status='paid_on_time' where id='${w.cycleRow}'`);
-    sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) values ('${w.g}', 1, '${b.mid}', '${b.uid}', 'paid_on_time')`);
+    sql(`update group_cycle_contributions set status='paid_on_time', transaction_id='${paidTx(w.u, w.g)}' where id='${w.cycleRow}'`);
+    sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status, transaction_id) values ('${w.g}', 1, '${b.mid}', '${b.uid}', 'paid_on_time', '${paidTx(b.uid, w.g)}')`);
     const missed = sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) values ('${w.g}', 1, '${c.mid}', '${c.uid}', 'missed') returning id`).split("\n")[0];
     sql(setBalanceViaLedgerSql(w.pool, 1940)); sql(setBalanceViaLedgerSql(w.ef, 500));
     return { w, missed };
@@ -360,8 +361,8 @@ d("group payout against real PostgreSQL: crash windows", () => {
     };
     const b = mk(), c = mk();
     sql(`update groups set current_member_count = 3 where id='${w.g}'`);
-    sql(`update group_cycle_contributions set status='paid_on_time' where id='${w.cycleRow}'`);
-    for (const m of [b, c]) sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status) values ('${w.g}', 1, '${m.mid}', '${m.uid}', 'paid_on_time')`);
+    sql(`update group_cycle_contributions set status='paid_on_time', transaction_id='${paidTx(w.u, w.g)}' where id='${w.cycleRow}'`);
+    for (const m of [b, c]) sql(`insert into group_cycle_contributions (group_id, cycle_number, member_id, user_id, status, transaction_id) values ('${w.g}', 1, '${m.mid}', '${m.uid}', 'paid_on_time', '${paidTx(m.uid, w.g)}')`);
     sql(setBalanceViaLedgerSql(w.pool, PAYOUT));
     return w;
   }

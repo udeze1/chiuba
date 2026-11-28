@@ -1,9 +1,11 @@
+import os from "node:os";
 import { supabase } from "./supabase";
 import { writeAuditLog } from "./compliance";
 import { creditAccount, debitAccount } from "./ledger";
 import { getMfbMirrorAccount } from "./platformAccounts";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { alertOpsAdmins } from "./opsAlerts";
+import { reportBookkeepingFailure } from "./bookkeeping";
 
 // ── Layer 12 — Treasury & Liquidity Engine ────────────────────────────────────
 //
@@ -204,55 +206,82 @@ export async function recordLiquidityEvent(params: {
         return;
       }
       console.error("[TREASURY] mfb_mirror update failed:", (mirrorErr as Error).message, { eventType, amount });
+      // OW-90: a swallowed mirror failure left the shadow balance silently behind the counter. Without the outbox there is no row to hold it, so it is at least reported as a durable high-severity system event.
+      reportBookkeepingFailure({ operation: "treasury.mirror_post_failed_legacy", moneyMoved: "unknown", next: "needs_reconciliation", detail: `${eventType} ${amount}: ${(mirrorErr as Error).message}`, entityType: "transactions", entityId: referenceId, transactionId: referenceId });
     }
   }
 }
 
-// OW-90 / OW-85 (Day 17): treasury events are DURABLE. Every call site goes through here (triggerLiquidityEvent), so no call site changes.
-// With migration 20261119100000 present (probed, cached 60 s): (1) a durable INTENT row is written first (treasury_event_outbox, UNIQUE per event type and reference), (2) apply_treasury_event inserts the event AND moves the counter
-// in ONE database transaction and is idempotent, (3) the mfb_mirror entry is posted (idempotent through the ledger movement-key index), (4) only then is the intent marked done. Any failure leaves the intent open; the scheduled recovery job
-// (processTreasuryEventOutbox) re-drives it, so each step lands exactly once in effect. WITHOUT the migration (Chiuba-dev today) the previous behaviour is unchanged: recordLiquidityEvent, best-effort, logged.
+// OW-90 (Stage 4, 2026-11-27): treasury events are ATOMIC with the guarded status transition and processed by a CLAIMED, FENCED worker protocol.
+// With migrations 20261119100000 and 20261127100000 present (probed, cached 60 s): (0) a database trigger writes the intent in the SAME transaction as the transition of the transaction to success (covered families), so a committed
+// success always has a durable intent; (1) the application may still request the event at once: it inserts the same intent key (a conflict returns the existing row) and CLAIMS it; (2) apply_treasury_event inserts the event AND moves the
+// counter in ONE database transaction and is idempotent; (3) the mfb_mirror entry is posted (idempotent through the ledger movement-key index); an under-funded mirror BLOCKS the intent (event and counter stay applied once, nothing is faked,
+// the intent stays visible and is retried when the mirror can cover it); (4) only then the claim holder completes the intent, and only with its fencing token. Any failure leaves the intent open and classified; the recovery function
+// (processTreasuryEventOutbox) or an operator re-drives it, so each step lands exactly once in effect. WITHOUT the migrations the previous behaviour is unchanged: recordLiquidityEvent, best-effort, now reported as a bookkeeping failure.
 export type LiquidityEventParams = Parameters<typeof recordLiquidityEvent>[0] & { reversesEventId?: string | null };
 export const OUTBOX_MAX_ATTEMPTS = 10;
+const OUTBOX_LEASE_SECONDS = 120;
+const OUTBOX_BLOCKED_RETRY_SECONDS = 300;
+const OUTBOX_WORKER = `${os.hostname()}:${process.pid}`;
 let outboxProbe: { ok: boolean; at: number } | null = null;
 export function resetOutboxProbe(): void { outboxProbe = null; }
 export async function treasuryOutboxAvailable(): Promise<boolean> {
   if (outboxProbe && Date.now() - outboxProbe.at < 60_000) return outboxProbe.ok;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { error } = await (supabase as any).from("treasury_event_outbox").select("id").limit(1);
-  outboxProbe = { ok: !error, at: Date.now() };
+  const db = supabase as any;
+  const table = await db.from("treasury_event_outbox").select("id").limit(1);
+  // the worker protocol (20261127100000) must be present as well: without it the application keeps the earlier behaviour
+  const protocol = table.error ? { error: table.error } : await db.rpc("treasury_outbox_health");
+  outboxProbe = { ok: !table.error && !protocol.error, at: Date.now() };
   return outboxProbe.ok;
 }
 
 type OutboxRow = { id: string; event_type: string; amount: number; reference_id: string | null; reference_type: string; reverses_event_id: string | null; status: string; attempts: number };
+type ClaimedRow = { id: string; event_type: string; amount: number; reference_id: string | null; reference_type: string; reverses_event_id: string | null; attempts: number; claim_token: string; mirror_state: string };
 const OUTBOX_COLUMNS = "id, event_type, amount, reference_id, reference_type, reverses_event_id, status, attempts";
+type MirrorResult = "posted" | "not_applicable" | "insufficient_liquidity";
 
-async function postMirror(eventType: string, amount: number, referenceId: string, referenceType: string): Promise<void> {
+async function postMirror(eventType: string, amount: number, referenceId: string, referenceType: string): Promise<MirrorResult> {
   const isCredit = CREDIT_EVENTS.has(eventType as LiquidityEventType); const isDebit = DEBIT_EVENTS.has(eventType as LiquidityEventType);
-  if (!(isCredit || isDebit) || NEUTRAL_EVENTS.has(eventType as LiquidityEventType)) return;
-  if (eventType === "reserve_funded" || eventType === "reserve_released" || eventType === "settlement_received" || eventType === "settlement_sent") return;   // only float events mirror the external balance
-  const mirror = await getMfbMirrorAccount(); if (!mirror) return;
+  if (!(isCredit || isDebit) || NEUTRAL_EVENTS.has(eventType as LiquidityEventType)) return "not_applicable";
+  if (eventType === "reserve_funded" || eventType === "reserve_released" || eventType === "settlement_received" || eventType === "settlement_sent") return "not_applicable";   // only float events mirror the external balance
+  const mirror = await getMfbMirrorAccount(); if (!mirror) return "not_applicable";
   const write = isCredit ? creditAccount : debitAccount;
   try {
     await write({ accountId: mirror.id, transactionId: referenceId, amount, description: `MFB balance mirror: ${eventType}`, referenceId, referenceType, metadata: { movement_key: `mfb_mirror:${eventType}:${referenceId}` } });
+    return "posted";
   } catch (e) {
-    if (/ledger_entries_movement_key_uniq|duplicate key/i.test((e as Error).message)) return;   // already mirrored: done
+    const message = (e as Error).message ?? "";
+    if (/ledger_entries_movement_key_uniq|duplicate key/i.test(message)) return "posted";   // already mirrored: done
+    if (/insufficient funds/i.test(message)) return "insufficient_liquidity";                // the mirror cannot cover this debit: a condition to surface, never a reason to lose the intent
     throw e;
   }
 }
 
-async function processIntent(row: OutboxRow): Promise<void> {
+/** Runs the steps for a CLAIMED intent. Completion, blocking and failure are accepted by the database only with this claim's fencing token. */
+async function processClaimed(row: ClaimedRow): Promise<"done" | "blocked" | "stale"> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = supabase as any;
   try {
-    const { data, error } = await db.rpc("apply_treasury_event", { p_event_type: row.event_type, p_amount: row.amount, p_reference_id: row.reference_id, p_reference_type: row.reference_type, p_reverses_event_id: row.reverses_event_id });
-    if (error) throw new Error(`apply_treasury_event: ${error.message}`);
-    const eventId = (Array.isArray(data) ? data[0] : data)?.event_id as string | undefined;
-    if (row.reference_id) await postMirror(row.event_type, Number(row.amount), row.reference_id, row.reference_type);
-    await db.from("treasury_event_outbox").update({ status: "done", event_id: eventId ?? null, attempts: row.attempts + 1, last_error: null, processed_at: new Date().toISOString() }).eq("id", row.id);
+    const applyOnce = () => db.rpc("apply_treasury_event", { p_event_type: row.event_type, p_amount: row.amount, p_reference_id: row.reference_id, p_reference_type: row.reference_type, p_reverses_event_id: row.reverses_event_id });
+    let { data, error } = await applyOnce();
+    // The earlier writer lazily created a missing float, reserve or settlement account (and dropped that first event). Preserved: create it once, then retry the same idempotent apply; only a second refusal is permanent.
+    if (error && error.code === "22023" && /no active treasury account/i.test(error.message ?? "")) { await ensureTreasuryAccounts(); ({ data, error } = await applyOnce()); }
+    if (error) { const err = new Error(`apply_treasury_event: ${error.message}`) as Error & { code?: string }; err.code = error.code; throw err; }
+    const eventId = ((Array.isArray(data) ? data[0] : data)?.event_id as string | undefined) ?? null;
+    const mirror: MirrorResult = row.reference_id ? await postMirror(row.event_type, Number(row.amount), row.reference_id, row.reference_type) : "not_applicable";
+    if (mirror === "insufficient_liquidity") {
+      const blocked = await db.rpc("block_treasury_intent", { p_id: row.id, p_token: row.claim_token, p_class: "insufficient_liquidity", p_error: "the mfb_mirror account cannot cover this debit: the treasury event and counter are applied; the mirror entry waits for liquidity", p_retry_after_seconds: OUTBOX_BLOCKED_RETRY_SECONDS, p_event_id: eventId });
+      if (blocked.error) throw new Error(`block_treasury_intent: ${blocked.error.message}`);
+      return blocked.data === true ? "blocked" : "stale";
+    }
+    const done = await db.rpc("complete_treasury_intent", { p_id: row.id, p_token: row.claim_token, p_event_id: eventId, p_mirror_state: mirror });
+    if (done.error) throw new Error(`complete_treasury_intent: ${done.error.message}`);
+    return done.data === true ? "done" : "stale";   // false = another worker owns the intent now (our lease expired): nothing of ours is recorded
   } catch (e) {
-    const attempts = row.attempts + 1;
-    await db.from("treasury_event_outbox").update({ status: attempts >= OUTBOX_MAX_ATTEMPTS ? "failed" : "pending", attempts, last_error: (e as Error).message.slice(0, 500) }).eq("id", row.id);
+    const code = (e as { code?: string }).code;
+    // 22023 = the database refused the request itself (no active treasury account, invalid amount): permanent. Everything else (network, lock timeout, injected fault, mirror ledger error) is transient and retried with back-off.
+    await db.rpc("fail_treasury_intent", { p_id: row.id, p_token: row.claim_token, p_class: code === "22023" ? "permanent" : "transient", p_error: (e as Error).message }).then(() => undefined, () => undefined);   // best effort: the lease expiring is the backstop
     throw e;
   }
 }
@@ -265,30 +294,42 @@ export async function recordLiquidityEventDurable(params: LiquidityEventParams):
   let row = ins.data as OutboxRow | null;
   if (ins.error) {
     if (ins.error.code !== "23505") throw new Error(`treasury intent could not be recorded: ${ins.error.message}`);
-    const ex = await db.from("treasury_event_outbox").select(OUTBOX_COLUMNS).eq("event_type", params.eventType).eq("reference_id", params.referenceId).single();
+    const ex = await db.from("treasury_event_outbox").select(OUTBOX_COLUMNS).eq("event_type", params.eventType).eq("reference_id", params.referenceId).single();   // the trigger (or another caller) already created it
     row = ex.data as OutboxRow | null;
   }
   if (!row) throw new Error("treasury intent missing after insert");
   if (row.status === "done") return { mode: "outbox" };
-  await processIntent(row);
+  const claim = await db.rpc("claim_treasury_intent", { p_event_type: params.eventType, p_reference_id: params.referenceId, p_worker: OUTBOX_WORKER, p_lease_seconds: OUTBOX_LEASE_SECONDS });
+  if (claim.error) throw new Error(`claim_treasury_intent: ${claim.error.message}`);
+  const claimed = (Array.isArray(claim.data) ? claim.data[0] : claim.data) as ClaimedRow | undefined;
+  if (!claimed) return { mode: "outbox" };   // another worker holds it, or it waits for its back-off: it stays durable and the recovery function or that worker finishes it
+  await processClaimed(claimed);
   return { mode: "outbox" };
 }
 
-/** Re-drives every open intent older than minAgeMs and reports ledger-success transactions that have neither an event nor an intent. Used by the scheduled recovery job. */
-export async function processTreasuryEventOutbox(opts: { limit?: number; minAgeMs?: number; gapDays?: number } = {}): Promise<{ available: boolean; processed: number; failedNow: number; stuckFailed: number; gaps: number; errors: string[] }> {
-  const out = { available: false, processed: 0, failedNow: 0, stuckFailed: 0, gaps: 0, errors: [] as string[] };
+/** Claims and re-drives open intents (pending, blocked whose back-off ended, claimed with an expired lease) and reports blocked, failed and expired intents and ledger-success transactions with neither an event nor an intent.
+ * It can be run by the scheduler or directly by an operator: nothing depends on the scheduler for an intent to stay durable and visible. */
+export async function processTreasuryEventOutbox(opts: { limit?: number; minAgeMs?: number; gapDays?: number } = {}): Promise<{ available: boolean; processed: number; failedNow: number; stuckFailed: number; blocked: number; expiredClaims: number; gaps: number; errors: string[] }> {
+  const out = { available: false, processed: 0, failedNow: 0, stuckFailed: 0, blocked: 0, expiredClaims: 0, gaps: 0, errors: [] as string[] };
   if (!(await treasuryOutboxAvailable())) return out;
   out.available = true;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const db = supabase as any;
-  const cutoff = new Date(Date.now() - (opts.minAgeMs ?? 30_000)).toISOString();
-  const { data: open, error } = await db.from("treasury_event_outbox").select(OUTBOX_COLUMNS).eq("status", "pending").lt("created_at", cutoff).order("created_at").limit(opts.limit ?? 100);
-  if (error) { out.errors.push(`outbox read failed: ${error.message}`); return out; }
-  for (const row of (open ?? []) as OutboxRow[]) {
-    try { await processIntent(row); out.processed++; } catch (e) { out.failedNow++; out.errors.push(`intent ${row.event_type} ${row.reference_id}: ${(e as Error).message}`); }
+  const claim = await db.rpc("claim_treasury_intents", { p_worker: OUTBOX_WORKER, p_limit: opts.limit ?? 100, p_lease_seconds: OUTBOX_LEASE_SECONDS, p_min_age_seconds: Math.floor((opts.minAgeMs ?? 30_000) / 1000) });
+  if (claim.error) { out.errors.push(`outbox claim failed: ${claim.error.message}`); return out; }
+  for (const row of (claim.data ?? []) as ClaimedRow[]) {
+    try { const r = await processClaimed(row); if (r === "done") out.processed++; } catch (e) { out.failedNow++; out.errors.push(`intent ${row.event_type} ${row.reference_id}: ${(e as Error).message}`); }
   }
-  const { count } = await db.from("treasury_event_outbox").select("id", { count: "exact", head: true }).eq("status", "failed");
-  out.stuckFailed = count ?? 0; if (out.stuckFailed > 0) out.errors.push(`${out.stuckFailed} treasury event intent(s) failed permanently after ${OUTBOX_MAX_ATTEMPTS} attempts and need a person`);
+  const health = await db.rpc("treasury_outbox_health");
+  if (health.error) out.errors.push(`outbox health failed: ${health.error.message}`);
+  else for (const h of (health.data ?? []) as Array<{ status: string; n: number | string; expired_claims: number | string }>) {
+    if (h.status === "failed") out.stuckFailed += Number(h.n);
+    if (h.status === "blocked") out.blocked += Number(h.n);
+    out.expiredClaims += Number(h.expired_claims);
+  }
+  if (out.stuckFailed > 0) out.errors.push(`${out.stuckFailed} treasury event intent(s) failed and need a person (inspect with treasury_outbox_stuck(), then reset_failed_treasury_intent with a reason)`);
+  if (out.blocked > 0) out.errors.push(`${out.blocked} treasury event intent(s) are blocked because the mirror cannot cover them (insufficient liquidity): the treasury event and counter are applied, the mirror entry is retried when the mirror can cover it`);
+  if (out.expiredClaims > 0) out.errors.push(`${out.expiredClaims} treasury event intent(s) hold an expired claim and will be re-claimed`);
   const gaps = await db.rpc("treasury_event_gaps", { p_since: new Date(Date.now() - (opts.gapDays ?? 30) * 86_400_000).toISOString() });
   if (gaps.error) out.errors.push(`gap check failed: ${gaps.error.message}`);
   else {

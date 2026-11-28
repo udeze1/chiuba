@@ -369,6 +369,7 @@
     "tests/support/chargeback-original-lock.live.test.ts",
     "tests/monitoring/financial-integrity-monitor.live.test.ts",
     "tests/treasury/treasury-event-durability.live.test.ts",
+    "tests/treasury/treasury-outbox-atomicity.live.test.ts",
     "tests/transactions/atomic-posting-functions.live.test.ts",
     "tests/security/frozen-account-guard-and-transactions-boundary.live.test.ts"
   ],

@@ -14,6 +14,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { generateIdempotencyKey } from "../../lib/idempotency";
+import { describeContributionOutcome, describeContributionError, contributionReceipt, mayRenewIdempotencyKey, type ContributionResponse } from "../../lib/contributionOutcome";
 
 type MyGroup = {
   groupId: string;
@@ -41,6 +42,7 @@ export function AddMoneyGroupScreen({
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [platformFee, setPlatformFee] = useState(0);
   const idempotencyKey = useRef(generateIdempotencyKey());
+  const lastResult = useRef<"none" | "success" | "processing" | "failed-definite" | "unknown">("none");
 
   const loadData = useCallback(async () => {
     setLoading(true);
@@ -81,19 +83,34 @@ export function AddMoneyGroupScreen({
   const isBalanceLow = walletBalance < totalCharge;
 
   async function submitContribution() {
-    if (!group) return;
+    if (!group || submitting) return;   // a second tap while a request is in flight never sends a second request
     setSubmitting(true);
     try {
-      await apiRequest("/groups/contribute", {
+      // FI-040: the screen says "successful" only when the answer explicitly says so; a 202 "processing" answer, a replayed failure
+      // and an unrecognised answer are not success (see lib/contributionOutcome.ts for the server's response contract).
+      const response = await apiRequest<ContributionResponse>("/groups/contribute", {
         method: "POST",
         body: { groupId: group.groupId, amount: contributionAmount, idempotencyKey: idempotencyKey.current },
       });
-      Alert.alert("Contribution Successful", `₦${contributionAmount.toLocaleString()} has been added to ${group.name}'s pool.`, [
-        { text: "OK", onPress: () => navigation.goBack() },
-      ]);
+      const outcome = describeContributionOutcome(response);
+      if (outcome.kind === "success") {
+        lastResult.current = "success";
+        Alert.alert("Contribution Successful", contributionReceipt({ amount: contributionAmount, groupName: group.name, cycle: group.currentCycle, reference: outcome.reference }), [
+          { text: "OK", onPress: () => navigation.goBack() },
+        ]);
+      } else if (outcome.kind === "processing") {
+        lastResult.current = "processing";   // unknown outcome: a retry keeps the SAME idempotency key
+        Alert.alert("Contribution Being Verified", [outcome.message, `Cycle: ${group.currentCycle}`, outcome.reference ? `Reference: ${outcome.reference}` : ""].filter(Boolean).join("\n"), [
+          { text: "OK", onPress: () => navigation.goBack() },
+        ]);
+      } else {
+        lastResult.current = "failed-definite";
+        Alert.alert("Contribution Not Completed", [outcome.message, outcome.reference ? `Reference: ${outcome.reference}` : ""].filter(Boolean).join("\n"));
+      }
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this contribution. Check your connection and try again.";
-      Alert.alert("Contribution Failed", message);
+      const outcome = describeContributionError(err, err instanceof ApiError, err instanceof ApiError ? err.message : undefined);
+      lastResult.current = outcome.definite ? "failed-definite" : "unknown";
+      Alert.alert(outcome.kind === "failed" ? "Contribution Not Completed" : "Contribution Not Confirmed", outcome.message);
     } finally {
       setSubmitting(false);
     }
@@ -114,7 +131,7 @@ export function AddMoneyGroupScreen({
       );
       return;
     }
-    idempotencyKey.current = generateIdempotencyKey();
+    if (mayRenewIdempotencyKey(lastResult.current)) idempotencyKey.current = generateIdempotencyKey();   // after an unknown outcome the SAME key is kept so a retry cannot become a second contribution
     Alert.alert(
       "Confirm Contribution",
       platformFee > 0

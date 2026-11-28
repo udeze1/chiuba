@@ -140,6 +140,7 @@
     "tests/security/authorised-routes-missing-key.isolated.test.ts",
     "tests/security/function-execute-proposal.isolated.test.ts",
     "tests/support/customer-app-logic.test.ts",
+    "tests/groupSavings/contribution-outcome.test.ts",
     "tests/transactions/ef-debt-integrity.proposed.test.ts",
     "tests/transactions/funds-segregation.isolated.test.ts",
     "tests/transactions/group-savings-core.test.ts",

@@ -239,6 +239,45 @@ d("audit integrity: no payment without its audit record; evidence cannot be edit
     expect(Number(kept)).toBeGreaterThanOrEqual(1);
   });
 
+  // ── OW-94 option B: the restricted wrapper record_audit_write_failure ──────────────────────────────────────────────────────────────────────────────────────────────────────────
+  it("OW-94 B: a failed best-effort audit write keeps EXACTLY ONE immutable, redacted failure record through the wrapper (fixed source audit_logs / INSERT), and the money-path caller is not blocked", async () => {
+    const marker = "audit-b-" + randomUUID();
+    await settled(); await FAULT({ match: "audit_logs", mode: "drop_request", count: 1 });
+    const ok = await recordAudit({ action: "test_best_effort_b", entityType: "test", entityId: randomUUID(), metadata: { marker, pin: "4829", transactionPin: "3917", password: "hunter2hunter2", token: "tok_live_abcdef123456" } });
+    expect(ok).toBe(false);
+    await eventually(() => sql(`select count(*) from evidence_capture_failures where attempted_event::text like '%${marker}%'`), v => v !== "0");
+    await new Promise(r => setTimeout(r, 1500));   // a second, duplicate record would have appeared by now
+    expect(sql(`select count(*) from evidence_capture_failures where attempted_event::text like '%${marker}%'`)).toBe("1");
+    expect(sql(`select source_table || '/' || operation from evidence_capture_failures where attempted_event::text like '%${marker}%'`)).toBe("audit_logs/INSERT");
+    const stored = sql(`select attempted_event::text from evidence_capture_failures where attempted_event::text like '%${marker}%'`);
+    expect(stored).toContain("test_best_effort_b");
+    for (const secret of ["4829", "3917", "hunter2", "tok_live"]) expect(stored, secret).not.toContain(secret);
+    const id = sql(`select id from evidence_capture_failures where attempted_event::text like '%${marker}%'`);
+    expect(sqlFails(`update evidence_capture_failures set error_message='x' where id=${id}`)).toMatch(/audit_append_only|evidence|immutable|append-only|cannot/i);
+    expect(sqlFails(`delete from evidence_capture_failures where id=${id}`)).toMatch(/audit_append_only|evidence|immutable|append-only|cannot/i);
+  });
+
+  it("OW-94 B: authorization boundary: only service_role can call the wrapper; the generic evidence_record_failure is NOT executable by service_role, anon or authenticated; direct writes to the ledger are refused", async () => {
+    const call = "select public.record_audit_write_failure('pk', 'm', '{\"action\":\"x\"}'::jsonb)";
+    expect(sqlFails(`set role anon; ${call}`)).toMatch(/permission denied/i);
+    expect(sqlFails(`set role authenticated; ${call}`)).toMatch(/permission denied/i);
+    expect(sqlFails(`set role service_role; select public.evidence_record_failure('payments','TX-FAKE','UPDATE',null,'fabricated','{}'::jsonb,false)`)).toMatch(/permission denied/i);
+    expect(sqlFails(`set role service_role; insert into evidence_capture_failures(source_table, source_pk, operation) values ('x','y','INSERT')`)).toMatch(/permission denied/i);
+    expect(sql("select has_function_privilege('anon','public.record_audit_write_failure(text,text,jsonb)','execute')::text || has_function_privilege('authenticated','public.record_audit_write_failure(text,text,jsonb)','execute')::text || has_function_privilege('service_role','public.evidence_record_failure(text,text,text,text,text,jsonb,boolean)','execute')::text")).toBe("falsefalsefalse");
+    expect(sql("select has_function_privilege('service_role','public.record_audit_write_failure(text,text,jsonb)','execute')::text")).toBe("true");
+  });
+
+  it("OW-94 B: the wrapper can only describe a failed audit_logs INSERT: bounded and shape-checked (no other source table or operation is expressible; malformed, NULL, non-object and oversize input refused with 22023; long identifiers truncated)", async () => {
+    const before = Number(sql("select count(*) from evidence_capture_failures"));
+    for (const bad of ["null", "'[]'::jsonb", "'\"text\"'::jsonb", "'{}'::jsonb", "'{\"action\":5}'::jsonb", `jsonb_build_object('action','x','pad',repeat('a',70000))`])
+      expect(sqlFails(`set role service_role; select public.record_audit_write_failure('pk','m',${bad})`), bad).toMatch(/22023|attempted audit row/i);
+    expect(Number(sql("select count(*) from evidence_capture_failures"))).toBe(before);   // every refusal wrote nothing
+    const long = "p".repeat(500), msg = "m".repeat(2000), mark = "wrap-" + randomUUID();
+    sql(`set role service_role; select public.record_audit_write_failure('${long}', '${msg}', jsonb_build_object('action','test_wrapper','marker','${mark}'))`);
+    expect(sql(`select length(source_pk) || ',' || length(error_message) || ',' || source_table || ',' || operation from evidence_capture_failures where attempted_event::text like '%${mark}%'`)).toBe("120,500,audit_logs,INSERT");
+    expect(Number(sql("select count(*) from evidence_capture_failures"))).toBe(before + 1);
+  });
+
   it("APPEND-ONLY: audit_logs and admin_actions reject UPDATE, DELETE and TRUNCATE for every role, including the database superuser; events reject DELETE and any change beyond status / processed_at", async () => {
     const id = sql(`select id from audit_logs limit 1`), aid = sql(`select id from admin_actions limit 1`), eid = sql(`select id from events limit 1`);
     for (const q of [`update audit_logs set action='tampered' where id='${id}'`, `delete from audit_logs where id='${id}'`, `truncate audit_logs`, `update admin_actions set reason='x' where id='${aid}'`, `delete from admin_actions where id='${aid}'`, `truncate admin_actions`, `delete from events where id='${eid}'`, `update events set payload='{}'::jsonb where id='${eid}'`, `update events set hash='x' where id='${eid}'`, `truncate events`])

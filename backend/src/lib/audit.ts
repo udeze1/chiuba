@@ -94,10 +94,16 @@ export async function recordAudit(input: AuditInput, opts: { required?: boolean 
   return false;
 }
 
-/** The audit insert itself failed: keep a trace of THAT failure in the existing evidence_capture_failures table so the gap is itself visible (and logged either way). */
+/** The audit insert itself failed: keep a trace of THAT failure in the evidence_capture_failures ledger so the gap is itself visible (and logged either way).
+ *  OW-94 option B: the ledger is SELECT-only for every API role by design, so it is written only through the restricted SECURITY DEFINER wrapper record_audit_write_failure
+ *  (fixed source table audit_logs and operation INSERT, bounded sizes, attempted row must be an object carrying a string action). The generic evidence_record_failure is NOT
+ *  granted to service_role. `row` is already redacted (recordAudit redacts metadata and states before building it), so nothing secret reaches the ledger.
+ *  If the wrapper is not installed the call is refused and logged exactly as before: this never blocks or fails the caller. */
 async function keepFailureRecord(action: string, row: Record<string, unknown>, message: string): Promise<void> {
   try {
-    const { error } = await supabase.from("evidence_capture_failures").insert({ source_table: "audit_logs", source_pk: String(row.transaction_id ?? row.entity_id ?? action).slice(0, 120), operation: "INSERT", failed_at: new Date().toISOString(), sqlstate: null, error_message: message.slice(0, 500), attempted_event: row });
+    const { error } = await supabase.rpc("record_audit_write_failure", {
+      p_pk: String(row.transaction_id ?? row.entity_id ?? action).slice(0, 120), p_message: message.slice(0, 500), p_attempted: row,
+    });
     if (error) logger.error("[AUDIT FAILURE] failure record could not be kept either", { action, error: error.message });
   } catch (e) { logger.error("[AUDIT FAILURE] failure record could not be kept either", { action, error: (e as Error).message }); }
 }

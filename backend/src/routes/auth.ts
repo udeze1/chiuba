@@ -16,7 +16,9 @@ import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/ref
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
 import { normalizeNigerianMobile, parseNigerianMobile, phoneRejectionMessage, toBareInternational, legacyPhoneForms } from "../lib/phone";
-import { checkLock, recordFailure, recordSuccess, lockedMessage } from "../lib/attemptGuard";
+import { checkLock, recordFailure, recordSuccess, lockedMessage, consumeAllowance } from "../lib/attemptGuard";
+import { normaliseEmail, requestEmailChange, verifyEmailChangeCode } from "../lib/emailChange";
+import { bearerToken } from "../lib/forwardedUserRpc";
 import { livenessJsonParser } from "../lib/bodyParsers";
 import { loadOnboardingState } from "../lib/onboardingState";
 import { sessionIdOf, sessionPinState, getPinRecord, createAccountPin, checkAccountPin, markPinVerified, recordOtpProof, attachDeviceToProof, peppersOrNull } from "../lib/pinService";
@@ -1453,48 +1455,88 @@ router.delete("/devices/:deviceId", authMiddleware, async (req, res) => {
   }
 });
 
-// POST /auth/change-email
-// Authenticated, immediate (no separate double-opt-in confirmation link —
-// this app has no real email-sending infrastructure yet, same "mock-mode
-// today, real provider later" position already taken for SMS/push/WhatsApp;
-// see notificationProviders.ts). Security control is the app's existing
-// re-enter-your-PIN gate, enforced client-side before this is ever called
-// (same pattern DeleteAccountScreen already uses for its own destructive
-// action) — this endpoint trusts the authenticated session, exactly like
-// every other authenticated mutation in this file.
-router.post("/change-email", authMiddleware, async (req, res) => {
-  const { newEmail } = req.body as { newEmail?: string };
-  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-    res.status(400).json({ error: "A valid email address is required" });
-    return;
-  }
+// POST /auth/change-email  and  POST /auth/change-email/confirm
+// Day 60: an email address is changed ONLY after the customer proves they hold the NEW address. The previous version called the Auth admin API with email_confirm: true, so any
+// signed-in session could claim any unused address as a CONFIRMED one with no proof (and an address that is not yet registered could be taken over before its real owner signed up).
+//   1. /change-email   (signed in) forwards the customer's own token to Auth, which records the new address as PENDING and sends a code to it. Nothing in Auth or the users table
+//      changes. An address that already belongs to another account gets the SAME answer as a free one and no code is sent (no account enumeration).
+//   2. /change-email/confirm   (signed in) Auth verifies the code; only when Auth itself then reports this account's address equal to the new one AND confirmed is the users table
+//      updated. A wrong, expired or reused code is one stable answer; a retry after success is idempotent.
+// The service-role client is used only to READ the account back from Auth and to copy the verified address into the users table. It never sets or confirms an address.
+// In development mock-OTP mode only (the triple-gated isMockOtpEnabled), the code 000000 is accepted so the flow can be exercised without an email provider; that path is impossible
+// in any other environment. Known follow-up: a server-checked PIN (requirePinVerified) is not yet required on this route (the PIN gate is still client-side).
+const EMAIL_CHANGE_GENERIC = { success: true, pending: true, message: "If that address can be used, we have sent a code to it. Enter the code to finish changing your email." };
+const EMAIL_CODE_BAD = { error: "That code didn't work or has expired. Please request a new one.", code: "EMAIL_CODE_INVALID" };
 
+async function emailInUseByAnother(email: string, userId: string): Promise<boolean> {
+  const { data } = await supabase.from("users").select("id").ilike("email", email.replace(/[\\%_]/g, "\\$&")).neq("id", userId).limit(1).maybeSingle();
+  return !!data;
+}
+
+router.post("/change-email", authMiddleware, async (req, res) => {
+  const newEmail = normaliseEmail((req.body as { newEmail?: unknown } | undefined)?.newEmail);
+  if (!newEmail) { res.status(400).json({ error: "A valid email address is required" }); return; }
   try {
-    const { data: existing } = await supabase
-      .from("users").select("id").eq("email", newEmail).neq("id", req.userId).maybeSingle();
-    if (existing) {
-      res.status(409).json({ error: "This email address is already in use" });
-      return;
+    const { data: me } = await supabase.from("users").select("email").eq("id", req.userId!).maybeSingle();
+    if (((me as { email?: string } | null)?.email ?? "").toLowerCase() === newEmail) { res.status(400).json({ error: "That is already your email address.", code: "EMAIL_UNCHANGED" }); return; }
+
+    const perUser = await consumeAllowance(`emailchange-req-user:${req.userId}`, 3600_000, 5);
+    const perAddress = await consumeAllowance(`emailchange-req-addr:${newEmail}`, 3600_000, 3);
+    if (!perUser.allowed || !perAddress.allowed) {
+      const retry = Math.max(perUser.retryAfterSeconds, perAddress.retryAfterSeconds); res.setHeader("Retry-After", String(retry));
+      res.status(429).json({ error: "Too many attempts. Please try again later.", code: "EMAIL_CHANGE_RATE_LIMITED", retryAfterSeconds: retry }); return;
     }
 
-    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
-      email: newEmail,
-      email_confirm: true,
-    });
-    if (authErr) throw authErr;
+    if (await emailInUseByAnother(newEmail, req.userId!)) { res.json(EMAIL_CHANGE_GENERIC); return; }     // same answer as a free address; nothing is sent
 
-    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId);
+    if (isMockOtpEnabled()) { res.json({ ...EMAIL_CHANGE_GENERIC, mockOtp: MOCK_OTP_CODE }); return; }     // development only; no address is stored or changed
+
+    const r = await requestEmailChange(bearerToken(req), newEmail);
+    if (!r.ok) {
+      if (r.kind === "already_registered") { res.json(EMAIL_CHANGE_GENERIC); return; }                   // Auth holds the address for another account: same answer, nothing sent
+      res.status(r.httpStatus).json({ error: "We couldn't start the email change. Please try again.", code: r.code }); return;
+    }
+    res.json(EMAIL_CHANGE_GENERIC);
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to start the email change") });
+  }
+});
+
+router.post("/change-email/confirm", authMiddleware, async (req, res) => {
+  const body = (req.body ?? {}) as { newEmail?: unknown; otp?: unknown };
+  const newEmail = normaliseEmail(body.newEmail);
+  if (!newEmail) { res.status(400).json({ error: "A valid email address is required" }); return; }
+  if (typeof body.otp !== "string" || !OTP_CODE_REGEX.test(body.otp)) { res.status(400).json({ error: "A valid 6-digit code is required" }); return; }
+  try {
+    const attempts = await consumeAllowance(`emailchange-confirm-user:${req.userId}`, 15 * 60_000, 8);
+    if (!attempts.allowed) { res.setHeader("Retry-After", String(attempts.retryAfterSeconds)); res.status(429).json({ error: "Too many attempts. Please try again later.", code: "EMAIL_CHANGE_RATE_LIMITED", retryAfterSeconds: attempts.retryAfterSeconds }); return; }
+
+    { const { data: me } = await supabase.from("users").select("email").eq("id", req.userId!).maybeSingle();       // a retry after success (lost response) is idempotent: the address is already this customer's own
+      if (((me as { email?: string } | null)?.email ?? "").toLowerCase() === newEmail) { res.json({ success: true, email: newEmail }); return; } }
+
+    if (!isMockOtpEnabled()) {
+      const v = await verifyEmailChangeCode(newEmail, body.otp);
+      if (!v.ok) { res.status(v.httpStatus).json(v.kind === "invalid_code" ? EMAIL_CODE_BAD : { error: "We couldn't confirm the change. Please try again.", code: v.code }); return; }
+    } else if (body.otp !== MOCK_OTP_CODE) { res.status(400).json(EMAIL_CODE_BAD); return; }
+
+    // The proof is Auth's own record, not this request: copy the address only if Auth now shows THIS account with the new address, confirmed, and nothing still pending.
+    if (!isMockOtpEnabled()) {
+      const { data: au } = await supabase.auth.admin.getUserById(req.userId!);
+      const u = au?.user as { email?: string | null; email_confirmed_at?: string | null; new_email?: string | null } | undefined;
+      if ((u?.email ?? "").toLowerCase() !== newEmail || !u?.email_confirmed_at) {
+        res.status(202).json({ success: false, pending: true, message: "Your new address is confirmed but the change is not complete yet. Check your current email for a second confirmation.", code: "EMAIL_CHANGE_PENDING_SECOND_CONFIRMATION" }); return;
+      }
+    }
+    if (await emailInUseByAnother(newEmail, req.userId!)) { res.status(409).json({ error: "This email address can't be used.", code: "EMAIL_CHANGE_NOT_POSSIBLE" }); return; }
+
+    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId!);
     if (userErr) throw userErr;
 
-    // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-22.
-    // This route previously wrote nothing to any audit trail on success — a
-    // real, confirmed gap (unlike change-pin, which already emits
-    // pin_changed). Fire-and-forget, matches pin_changed's exact convention.
     emitEvent({
       eventType: "email_changed",
       aggregateId: req.userId!,
       aggregateType: "user",
-      payload: {},
+      payload: { verified: true },
       initiatedBy: req.userId!,
       source: "auth",
     }).catch(err => console.error("[EVENTS] email_changed failed:", (err as Error).message));

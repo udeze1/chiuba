@@ -138,6 +138,7 @@
     "tests/reliability/shutdown-drain.test.ts",
     "tests/security/device-key-protection.test.ts",
     "tests/security/authorised-routes-missing-key.isolated.test.ts",
+    "tests/security/change-email-verified.isolated.test.ts",
     "tests/security/function-execute-proposal.isolated.test.ts",
     "tests/support/customer-app-logic.test.ts",
     "tests/groupSavings/contribution-outcome.test.ts",

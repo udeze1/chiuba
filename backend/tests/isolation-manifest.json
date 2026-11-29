@@ -243,6 +243,8 @@
     "tests/transactions/suspense-refund-lifecycle.live.test.ts",
     "tests/groupSavings/payout-hold.live.test.ts",
     "tests/groupSavings/payout-freeze-transitions.live.test.ts",
+    "tests/groupSavings/default-handling-repro.live.test.ts",
+    "tests/groupSavings/member-removal-atomic.live.test.ts",
     "tests/transactions/reversal-treasury-deadlock-probe.live.test.ts",
     "tests/security/d1-freeze-routes-payout-hold.live.test.ts",
     "tests/transactions/atomic-posting-v2.live.test.ts",

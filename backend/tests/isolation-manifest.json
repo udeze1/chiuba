@@ -141,6 +141,7 @@
     "tests/security/function-execute-proposal.isolated.test.ts",
     "tests/support/customer-app-logic.test.ts",
     "tests/groupSavings/contribution-outcome.test.ts",
+    "tests/groupSavings/payout-backlog.test.ts",
     "tests/transactions/ef-debt-integrity.proposed.test.ts",
     "tests/transactions/funds-segregation.isolated.test.ts",
     "tests/transactions/group-savings-core.test.ts",
@@ -241,6 +242,7 @@
   "live": [
     "tests/transactions/suspense-refund-lifecycle.live.test.ts",
     "tests/groupSavings/payout-hold.live.test.ts",
+    "tests/groupSavings/payout-freeze-transitions.live.test.ts",
     "tests/transactions/reversal-treasury-deadlock-probe.live.test.ts",
     "tests/security/d1-freeze-routes-payout-hold.live.test.ts",
     "tests/transactions/atomic-posting-v2.live.test.ts",

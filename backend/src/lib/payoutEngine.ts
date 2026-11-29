@@ -522,6 +522,13 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
     const recipientAccount = await getUserAccount(recipientUserId);
     if (!recipientAccount) {
+      // Pillar 4 / OW-73: the wallet can be restricted AFTER the hold check above and before this lookup (which only returns an ACTIVE wallet). Looking again, and
+      // holding if it is restricted, keeps that payout visible and tied to its cycle (durable hold, one notification) instead of answering "wallet not found" with no record.
+      // A wallet that does not exist is still "not found". Skipped when the money has already moved, exactly like the first check.
+      if (!moneyAlreadyMoved) {
+        const again = await evaluatePayoutHold({ groupId, groupName: group.name, cycle: currentCycle, recipientUserId });
+        if (again.held) return { ok: false, httpStatus: 423, error: PAYOUT_HELD_MESSAGE, held: true };
+      }
       return { ok: false, httpStatus: 404, error: "Recipient wallet not found" };
     }
 

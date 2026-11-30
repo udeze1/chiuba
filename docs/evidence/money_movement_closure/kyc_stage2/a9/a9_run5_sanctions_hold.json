@@ -1,0 +1,142 @@
+{
+ "id": "S17-19",
+ "desc": "sanctions hold via real route (manufactured pre-state: decision absent, stored name on mock watchlist)",
+ "http": 201,
+ "body": {
+  "success": true,
+  "userId": "71ad03d8-b70c-467d-bfcb-2c974d588404",
+  "accountNumber": "9050945762",
+  "referralCode": "CHB-MDFDFD5K",
+  "verifiedFullName": "MOCK SANCTIONED PERSON",
+  "message": "Identity verified and account created"
+ },
+ "before": {
+  "profile": {
+   "t": 0,
+   "s": "pending"
+  },
+  "record": {
+   "t": 0,
+   "s": "not_started"
+  },
+  "actions": [
+   {
+    "a": "verify_cleared",
+    "tb": 0,
+    "ta": 1,
+    "sb": "pending",
+    "sa": "tier1_verified",
+    "has_actor": false,
+    "notes": ""
+   }
+  ],
+  "events": {
+   "account_created": 1,
+   "kyc_submitted": 1,
+   "identity_verification_completed": 1
+  },
+  "claims": 1,
+  "bvn_checks": 1,
+  "ledger": 0
+ },
+ "after": {
+  "profile": {
+   "t": 0,
+   "s": "sanctions_review"
+  },
+  "record": {
+   "t": 0,
+   "s": "sanctions_review"
+  },
+  "actions": [
+   {
+    "a": "verify_cleared",
+    "tb": 0,
+    "ta": 1,
+    "sb": "pending",
+    "sa": "tier1_verified",
+    "has_actor": false,
+    "notes": ""
+   },
+   {
+    "a": "sanctions_hold",
+    "tb": 0,
+    "ta": 0,
+    "sb": "pending",
+    "sa": "sanctions_review",
+    "has_actor": false,
+    "notes": ""
+   }
+  ],
+  "events": {
+   "account_created": 2,
+   "kyc_submitted": 1,
+   "identity_verification_completed": 1
+  },
+  "claims": 1,
+  "bvn_checks": 1,
+  "ledger": 0
+ },
+ "sanctions_checks": [
+  {
+   "result": "match",
+   "n": 1
+  },
+  {
+   "result": "no_match",
+   "n": 1
+  }
+ ],
+ "risk_profile": [
+  {
+   "risk_state": "restricted"
+  }
+ ],
+ "repeat": {
+  "http": 200,
+  "body": {
+   "success": true,
+   "alreadyVerified": true,
+   "stage": "liveness",
+   "message": "Identity already verified for this account"
+  },
+  "db": {
+   "profile": {
+    "t": 0,
+    "s": "sanctions_review"
+   },
+   "record": {
+    "t": 0,
+    "s": "sanctions_review"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "sanctions_hold",
+     "tb": 0,
+     "ta": 0,
+     "sb": "pending",
+     "sa": "sanctions_review",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 2,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  }
+ }
+}

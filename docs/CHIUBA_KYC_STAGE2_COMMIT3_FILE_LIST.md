@@ -1,0 +1,39 @@
+# KYC Stage 2 — third local commit: exact inventory (2026-11-30)
+Scope: backend code, tests, fixtures and script changes (integration worktree, in place) plus the KYC documents, evidence and the two KYC-28 migration files that are new or changed since commit 2 (copied from the main tree to the same relative paths). The main tree is not staged or modified. Excluded: everything unrelated (the ow60 reports, `docs/RECOMMENDATIONS.md`, the status register, `.env`, backups). This list file itself is added to the commit and is not hashed inside itself.
+
+| # | Path | Status | Type | SHA-256 |
+|---|---|---|---|---|
+| 1 | `backend/scripts/phase8_dry_run.ts` | modified | script | `a2dec189243d619c3180f3bd52cbb7bb763cc8eb39555b7f12b9c0467bf40a02` |
+| 2 | `backend/src/lib/kycDecision.ts` | modified | code | `0344fe0160195291931a3c020294335af0094cb097e2fd6623593594e072b86c` |
+| 3 | `backend/src/routes/auth.ts` | modified | code | `d52684e50e7d2c7bd23384c68f51a51acfe20c45d17fe58783ec9ad5cdf25071` |
+| 4 | `backend/tests/auth/kyc-admin-decision.isolated.test.ts` | modified | test | `41100416afdf864ba1a1ee96a9ef89f191bf408f6f13e30977bffbdf945de587` |
+| 5 | `backend/tests/auth/onboarding-state.isolated.test.ts` | modified | test | `2435597cb033514327d8ec6aa8354ba5efd9bc247cf5d47e5e8af1022aebc405` |
+| 6 | `backend/tests/migration/checkpoint-lifecycle.test.ts` | modified | test | `5454e7568c62f1baaf535e8530636f093210593a9eeb40835e56381eaf87cd26` |
+| 7 | `backend/tests/migration/hardening.test.ts` | modified | test | `c0edca4c9e321ad580d1f66933e98d55b2ff070ce123f3b3e5e81043aa7c1918` |
+| 8 | `backend/tests/migration/notifications.test.ts` | modified | test | `bf782be81ce91dbe0339b37f7f8e0f1182d9b55bc403d27542daba3c3d9f9ae7` |
+| 9 | `backend/tests/helpers/kycFixtures.ts` | new | test | `c1311db12d4662cbac5df125f57304043854727c93deb54b67d5ef8b44f3930f` |
+| 10 | `docs/CHIUBA_KYC_STAGE1_FINDINGS_REGISTER.md` | modified | document | `813c65b1f2127266a6d45cb0df07b926548485e08ed5c894e1727cae3fb465f8` |
+| 11 | `docs/CHIUBA_KYC_STAGE2_A1_INSTALLATION_EVIDENCE.md` | new | document | `149765cece9452e9bffc3c8e8a61c50cc9b5395a2c304e44cecdbc23e2e23246` |
+| 12 | `docs/CHIUBA_KYC_STAGE2_A9_ROUTE_VERIFICATION_EVIDENCE.md` | new | document | `b44d80c20f32f005d5487af865d29208d0017b76d6783cdeef4e0afa89b8828c` |
+| 13 | `docs/CHIUBA_KYC_STAGE2_APPROVAL_AND_DECISION_REGISTER.md` | modified | document | `7b3d6243a9b58d4e907cfd29a137d830c6adc6c85c3aa68d8d57c2c60d376038` |
+| 14 | `docs/CHIUBA_KYC_STAGE2_FINAL_CLOSURE_REPORT.md` | new | document | `89cde058296f829dc17c95b3b72a2606419bf612eaa9ff2b880bbaff2afa2fa6` |
+| 15 | `docs/CHIUBA_KYC_STAGE2_FOUNDER_DECISIONS_CONSOLIDATED.md` | new | document | `e7a0f88ce8e915b17e8fc62d610114b782f65809edd0b278e48c7955638730b1` |
+| 16 | `docs/CHIUBA_KYC_STAGE2_MIGRATION_AND_INSTALLATION_INVENTORY.md` | modified | document | `bb2c4db3a4802483635f5dbcbe9ef539f72665c6c4fdf3f9eb5984465b9b27d5` |
+| 17 | `docs/CHIUBA_KYC_STAGE2_PACKAGES_3_TO_9_RECORD.md` | new | document | `7a319054d2f435d682528a747507aedd81a4def7f53d5c8e8810e1cd30d3dad7` |
+| 18 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_final_audit_and_id_manifest.json` | new | evidence | `f94f40730b55abcfe37c39ca5701523abedfc2ec497b5df6040d2ee8b49e52b4` |
+| 19 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run1b_concurrent_after_fix.json` | new | evidence | `c2ae79d6b6eb55f49afef9ffeb78b3cea1701bcf188b89f328221dab055e2de9` |
+| 20 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run1_self_service.json` | new | evidence | `a4fc3407023d63e4af0985095de26990746193232979ca51a48bb2b2cda261d2` |
+| 21 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run2_admin.json` | new | evidence | `c159dcbd1e4213e8298459d93471fdf44c8c918497ff3eddb9a38f4b00472bf3` |
+| 22 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run3_admin_corrected.json` | new | evidence | `d39a1d3256ec5e163ca417317216dc52f2eee6de0dc8f2c0a3c7aa9cf5edaa4b` |
+| 23 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run4b_referral.json` | new | evidence | `49f9fb514310fd26eab316033197c2c1b5b152a94c508a8bf42f38e0fe9f8734` |
+| 24 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run4_referral.json` | new | evidence | `51cce3a39cd90532df95941e806228b01e2a2f751197fcc9c998df9f975560d3` |
+| 25 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run5_sanctions_hold.json` | new | evidence | `07452106da1f87efe55c82ab7df657a579dbb7143b3887f9562aea1413b09eca` |
+| 26 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run6_sanctions_hold_after_fix.json` | new | evidence | `21dcdb9acfed65e5eeea1fe551ee19033846ad81c4e86b86ca284819aab81df0` |
+| 27 | `docs/evidence/money_movement_closure/kyc_stage2/a9/a9_run7_hosted_concurrency_after_kyc28.json` | new | evidence | `fe61056b192e6159f9b149ad2dce73cb88eec4487dce4f0c8952377d90958ea9` |
+| 28 | `docs/evidence/money_movement_closure/kyc_stage2/a9/claim_identity_same_user_race_local.txt` | new | evidence | `eadb6c140fb2aa73605bfd8fd47874f86159b55a57b6ac2d1859dea41080ef5f` |
+| 29 | `docs/evidence/money_movement_closure/kyc_stage2/a9/claim_identity_same_user_race_statistics_local.txt` | new | evidence | `c1c20d3644de058a911102dec50faf526bfbebae02863eb0376e6ccd0695b37d` |
+| 30 | `docs/evidence/money_movement_closure/kyc_stage2/a9/ow69_fresh_restore.err` | new | evidence | `081eb07473dcaf82727799f745f2d3966eebcea6b341df3228a12af5c5d445e4` |
+| 31 | `docs/evidence/money_movement_closure/ow60_followup_2026-11-17/ow69_kyc_atomic_tests_FRESH_RESTORE.sh` | new | evidence | `6faffc552e8cf2161eba96d0fe1e2d515646eb94769b7a502a3ad70188b8d609` |
+| 32 | `docs/evidence/money_movement_closure/ow60_followup_2026-11-17/ow69_kyc_atomic_tests_FRESH_RESTORE_result.txt` | new | evidence | `8bc9ca0743da17474ec39c5fc249cf332a6052b8889a029c1e6092cd8cf126a1` |
+| 33 | `supabase/proposed/20261202110000_claim_identity_same_user_race.down.sql` | new | migration | `4466fc156dd17e512a464e9372898d0151f539b064ad452407f44de9f9c61182` |
+| 34 | `supabase/proposed/20261202110000_claim_identity_same_user_race.sql` | new | migration | `bfbf40241cc158a9571050325831ca821449d4a17029b78dce61d81ddf516e18` |

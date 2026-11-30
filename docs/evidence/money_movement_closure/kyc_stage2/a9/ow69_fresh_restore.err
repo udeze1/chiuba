@@ -1,0 +1,209 @@
+pg_restore: error: could not execute query: ERROR:  schema "public" already exists
+Command was: CREATE SCHEMA public;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "behavioral_metrics" violates foreign key constraint "behavioral_metrics_user_id_fkey"
+DETAIL:  Key (user_id)=(001a8758-c6d2-42aa-a29c-6fc8771b0f96) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."behavioral_metrics"
+    ADD CONSTRAINT "behavioral_metrics_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "behavioral_signals" violates foreign key constraint "behavioral_signals_user_id_fkey"
+DETAIL:  Key (user_id)=(001a8758-c6d2-42aa-a29c-6fc8771b0f96) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."behavioral_signals"
+    ADD CONSTRAINT "behavioral_signals_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "capacity_metrics" violates foreign key constraint "capacity_metrics_user_id_fkey"
+DETAIL:  Key (user_id)=(001a8758-c6d2-42aa-a29c-6fc8771b0f96) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."capacity_metrics"
+    ADD CONSTRAINT "capacity_metrics_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "capital_deployments" violates foreign key constraint "capital_deployments_user_id_fkey"
+DETAIL:  Key (user_id)=(55feb7cf-9768-4ad7-8dbe-2f7fb5e38557) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."capital_deployments"
+    ADD CONSTRAINT "capital_deployments_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "capital_lots" violates foreign key constraint "capital_lots_user_id_fkey"
+DETAIL:  Key (user_id)=(ab4a424b-b2d0-41a5-b75e-54d3a9deda6e) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."capital_lots"
+    ADD CONSTRAINT "capital_lots_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "capital_retention_metrics" violates foreign key constraint "capital_retention_metrics_user_id_fkey"
+DETAIL:  Key (user_id)=(fef9421a-d3eb-4daf-ba5b-9d56d50197a9) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."capital_retention_metrics"
+    ADD CONSTRAINT "capital_retention_metrics_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "cross_account_signals" violates foreign key constraint "cross_account_signals_primary_user_id_fkey"
+DETAIL:  Key (primary_user_id)=(4f4852c2-3cca-499b-af4e-5d01ff388f7f) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."cross_account_signals"
+    ADD CONSTRAINT "cross_account_signals_primary_user_id_fkey" FOREIGN KEY ("primary_user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "device_tokens" violates foreign key constraint "device_tokens_user_id_fkey"
+DETAIL:  Key (user_id)=(1aadc1f3-fe39-4676-a384-f760b6a77ee6) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."device_tokens"
+    ADD CONSTRAINT "device_tokens_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "events" violates foreign key constraint "events_initiated_by_fkey"
+DETAIL:  Key (initiated_by)=(d4443b62-0e1a-4bf7-992d-3ff6ae789f78) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."events"
+    ADD CONSTRAINT "events_initiated_by_fkey" FOREIGN KEY ("initiated_by") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "financial_identities" violates foreign key constraint "financial_identities_user_id_fkey"
+DETAIL:  Key (user_id)=(7806e0e5-bc00-4161-8ac0-ba55a310f567) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."financial_identities"
+    ADD CONSTRAINT "financial_identities_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "financial_identity_evidence" violates foreign key constraint "financial_identity_evidence_user_id_fkey"
+DETAIL:  Key (user_id)=(7806e0e5-bc00-4161-8ac0-ba55a310f567) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."financial_identity_evidence"
+    ADD CONSTRAINT "financial_identity_evidence_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "financial_identity_history" violates foreign key constraint "financial_identity_history_user_id_fkey"
+DETAIL:  Key (user_id)=(e3ac07df-c818-42d5-9dd0-d1ba35a87e34) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."financial_identity_history"
+    ADD CONSTRAINT "financial_identity_history_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "financial_identity_snapshots" violates foreign key constraint "financial_identity_snapshots_user_id_fkey"
+DETAIL:  Key (user_id)=(e3ac07df-c818-42d5-9dd0-d1ba35a87e34) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."financial_identity_snapshots"
+    ADD CONSTRAINT "financial_identity_snapshots_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "financial_identity_traits" violates foreign key constraint "financial_identity_traits_user_id_fkey"
+DETAIL:  Key (user_id)=(7806e0e5-bc00-4161-8ac0-ba55a310f567) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."financial_identity_traits"
+    ADD CONSTRAINT "financial_identity_traits_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_behavior_metrics" violates foreign key constraint "group_behavior_metrics_user_id_fkey"
+DETAIL:  Key (user_id)=(8c866af2-9d13-449c-ad33-397ae0b80b83) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_behavior_metrics"
+    ADD CONSTRAINT "group_behavior_metrics_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_cycle_contributions" violates foreign key constraint "group_cycle_contributions_user_id_fkey"
+DETAIL:  Key (user_id)=(509a5523-4ac1-42c1-ae0a-238ba83288e7) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_cycle_contributions"
+    ADD CONSTRAINT "group_cycle_contributions_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_cycles" violates foreign key constraint "group_cycles_payout_recipient_user_id_fkey"
+DETAIL:  Key (payout_recipient_user_id)=(56c0722d-6408-448b-a7e0-2d2afc4e0505) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_cycles"
+    ADD CONSTRAINT "group_cycles_payout_recipient_user_id_fkey" FOREIGN KEY ("payout_recipient_user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_emergency_fund_debts" violates foreign key constraint "group_emergency_fund_debts_user_id_fkey"
+DETAIL:  Key (user_id)=(03713f47-6393-4996-a2a0-789d6799070c) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_emergency_fund_debts"
+    ADD CONSTRAINT "group_emergency_fund_debts_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_members" violates foreign key constraint "group_members_user_id_fkey"
+DETAIL:  Key (user_id)=(f1ca40af-8b40-4727-a47f-01e49cb069ea) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_members"
+    ADD CONSTRAINT "group_members_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_migration_checkpoints" violates foreign key constraint "group_migration_checkpoints_designated_leader_user_id_fkey"
+DETAIL:  Key (designated_leader_user_id)=(06a5c624-16d7-4c0d-8bfb-5f00190f3c6d) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_migration_checkpoints"
+    ADD CONSTRAINT "group_migration_checkpoints_designated_leader_user_id_fkey" FOREIGN KEY ("designated_leader_user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_migration_checkpoints" violates foreign key constraint "group_migration_checkpoints_initiated_by_admin_id_fkey"
+DETAIL:  Key (initiated_by_admin_id)=(06a5c624-16d7-4c0d-8bfb-5f00190f3c6d) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_migration_checkpoints"
+    ADD CONSTRAINT "group_migration_checkpoints_initiated_by_admin_id_fkey" FOREIGN KEY ("initiated_by_admin_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_migration_members" violates foreign key constraint "group_migration_members_user_id_fkey"
+DETAIL:  Key (user_id)=(009fd490-ca1d-407b-890e-4ee4a275cb72) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_migration_members"
+    ADD CONSTRAINT "group_migration_members_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "group_milestones" violates foreign key constraint "group_milestones_user_id_fkey"
+DETAIL:  Key (user_id)=(627ece11-abab-48c0-9db1-6805171c5a1e) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."group_milestones"
+    ADD CONSTRAINT "group_milestones_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "groups" violates foreign key constraint "groups_created_by_fkey"
+DETAIL:  Key (created_by)=(f1ca40af-8b40-4727-a47f-01e49cb069ea) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."groups"
+    ADD CONSTRAINT "groups_created_by_fkey" FOREIGN KEY ("created_by") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "identity_claims" violates foreign key constraint "identity_claims_user_id_fkey"
+DETAIL:  Key (user_id)=(8cfbd65c-2384-488d-ab0d-4e33950ea01b) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."identity_claims"
+    ADD CONSTRAINT "identity_claims_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "inferred_recurring_obligations" violates foreign key constraint "inferred_recurring_obligations_user_id_fkey"
+DETAIL:  Key (user_id)=(5bea5203-55e4-4fd7-88ab-2be494a93deb) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."inferred_recurring_obligations"
+    ADD CONSTRAINT "inferred_recurring_obligations_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "notification_preferences" violates foreign key constraint "notification_preferences_user_id_fkey"
+DETAIL:  Key (user_id)=(9e82e41f-3098-4e01-a6ed-f8fafd6e2c96) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."notification_preferences"
+    ADD CONSTRAINT "notification_preferences_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "notification_suppressions" violates foreign key constraint "notification_suppressions_user_id_fkey"
+DETAIL:  Key (user_id)=(42093baf-dc34-4645-b25e-23b301db3a14) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."notification_suppressions"
+    ADD CONSTRAINT "notification_suppressions_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "notifications" violates foreign key constraint "notifications_user_id_fkey"
+DETAIL:  Key (user_id)=(6767bca8-dc97-469d-949a-0fb6ef7fc9f8) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."notifications"
+    ADD CONSTRAINT "notifications_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id") ON DELETE CASCADE;
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "operational_outcomes" violates foreign key constraint "operational_outcomes_resolved_by_fkey"
+DETAIL:  Key (resolved_by)=(a6aa07e2-509a-4066-80f7-f2ccf77b8015) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."operational_outcomes"
+    ADD CONSTRAINT "operational_outcomes_resolved_by_fkey" FOREIGN KEY ("resolved_by") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "profiles" violates foreign key constraint "profiles_referred_by_fkey"
+DETAIL:  Key (referred_by)=(f1652145-034d-40bf-9d69-63bcb0848da9) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."profiles"
+    ADD CONSTRAINT "profiles_referred_by_fkey" FOREIGN KEY ("referred_by") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "rule_execution_log" violates foreign key constraint "rule_execution_log_user_id_fkey"
+DETAIL:  Key (user_id)=(34f439c6-f908-4368-af78-803a97664828) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."rule_execution_log"
+    ADD CONSTRAINT "rule_execution_log_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "system_state" violates foreign key constraint "system_state_changed_by_fkey"
+DETAIL:  Key (changed_by)=(81dd9da9-e3c8-4ecc-9d2e-867679237cf5) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."system_state"
+    ADD CONSTRAINT "system_state_changed_by_fkey" FOREIGN KEY ("changed_by") REFERENCES "auth"."users"("id");
+
+
+pg_restore: error: could not execute query: ERROR:  insert or update on table "trust_engine" violates foreign key constraint "trust_engine_user_id_fkey"
+DETAIL:  Key (user_id)=(41acda63-879f-49ce-808f-8c0b69bcfcb1) is not present in table "users".
+Command was: ALTER TABLE ONLY "public"."trust_engine"
+    ADD CONSTRAINT "trust_engine_user_id_fkey" FOREIGN KEY ("user_id") REFERENCES "auth"."users"("id");
+
+
+pg_restore: warning: errors ignored on restore: 35

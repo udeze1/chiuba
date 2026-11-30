@@ -1,0 +1,78 @@
+[
+ {
+  "id": "S20-23",
+  "desc": "referred user A9_11 verifies; policy first_contribution only",
+  "before": {
+   "referral": [],
+   "policy": [
+    {
+     "active": 1,
+     "trig": "first_contribution"
+    }
+   ],
+   "referrer_ledger": 0
+  },
+  "after": {
+   "http": 201,
+   "body": {
+    "success": true,
+    "userId": "54e01faa-b740-472b-a35f-cb60cbc193be",
+    "accountNumber": "9050818695",
+    "referralCode": "CHB-XD679DAY",
+    "verifiedFullName": "MOCK VERIFIED USER",
+    "message": "Identity verified and account created"
+   },
+   "referral": [],
+   "policy": [
+    {
+     "active": 1,
+     "trig": "first_contribution"
+    }
+   ],
+   "kyc_verified_active": [
+    {
+     "n": 0
+    }
+   ],
+   "referred": {
+    "profile": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "record": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "actions": [
+     {
+      "a": "verify_cleared",
+      "tb": 0,
+      "ta": 1,
+      "sb": "pending",
+      "sa": "tier1_verified",
+      "has_actor": false,
+      "notes": ""
+     }
+    ],
+    "events": {
+     "account_created": 1,
+     "kyc_submitted": 1,
+     "identity_verification_completed": 1
+    },
+    "claims": 1,
+    "bvn_checks": 1,
+    "ledger": 0
+   },
+   "referrer_ledger": 0,
+   "repeat": {
+    "http": 200,
+    "referral": [],
+    "events": {
+     "account_created": 1,
+     "kyc_submitted": 1,
+     "identity_verification_completed": 1
+    }
+   }
+  }
+ }
+]

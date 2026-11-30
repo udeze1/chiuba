@@ -1,0 +1,252 @@
+{
+ "manifest": {
+  "A9_01": "c64c0c89-11da-4c2a-8a8a-c304e1bf718c",
+  "A9_02": "c2dd6442-730c-4274-bf6d-4e939ae4e535",
+  "A9_03": "3ae68bc0-ea8b-4425-8a6f-11fb4d36bb24",
+  "A9_04": "85c89e28-154e-48e0-b0c1-f743ce286af9",
+  "A9_05": "0fec0a8f-318b-4ced-83d1-2f9d2ba7d778",
+  "A9_06": "c7930133-3b3c-480e-9ee9-afec4d9bcb6f",
+  "A9_07": "e1ec152b-33e6-47b6-a2fc-8dc25aa6da61",
+  "A9_08": "2b978c11-cbef-4f91-bb77-10455832e308",
+  "A9_09": "269a0525-b399-43b3-ad85-02521c48b343",
+  "A9_10": "02a449a0-628e-4adb-86ed-baf57974b2da",
+  "A9_ADMIN": "2ea249a6-d202-4d57-9030-753e39887ee5",
+  "A9_11": "54e01faa-b740-472b-a35f-cb60cbc193be",
+  "A9_12": "0c4ff6d6-22c5-4d59-8aa1-62a271295b32",
+  "A9_13": "71ad03d8-b70c-467d-bfcb-2c974d588404",
+  "A9_14": "b05d0aa1-7e70-4073-b4f4-dd6f89d01c18"
+ },
+ "accounts": [
+  {
+   "user_id": "c64c0c89-11da-4c2a-8a8a-c304e1bf718c",
+   "full_name": "ZZ_TEST_KYC_A9_01",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "c2dd6442-730c-4274-bf6d-4e939ae4e535",
+   "full_name": "ZZ_TEST_KYC_A9_02",
+   "pt": 3,
+   "ps": "approved",
+   "kt": 3,
+   "ks": "approved",
+   "actions": 6,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "3ae68bc0-ea8b-4425-8a6f-11fb4d36bb24",
+   "full_name": "ZZ_TEST_KYC_A9_03",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "85c89e28-154e-48e0-b0c1-f743ce286af9",
+   "full_name": "ZZ_TEST_KYC_A9_04",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "0fec0a8f-318b-4ced-83d1-2f9d2ba7d778",
+   "full_name": "ZZ_TEST_KYC_A9_05",
+   "pt": 1,
+   "ps": "approved",
+   "kt": 1,
+   "ks": "approved",
+   "actions": 3,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "c7930133-3b3c-480e-9ee9-afec4d9bcb6f",
+   "full_name": "ZZ_TEST_KYC_A9_06",
+   "pt": 1,
+   "ps": "rejected",
+   "kt": 1,
+   "ks": "rejected",
+   "actions": 3,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "e1ec152b-33e6-47b6-a2fc-8dc25aa6da61",
+   "full_name": "ZZ_TEST_KYC_A9_07",
+   "pt": 1,
+   "ps": "rejected",
+   "kt": 1,
+   "ks": "rejected",
+   "actions": 2,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "2b978c11-cbef-4f91-bb77-10455832e308",
+   "full_name": "ZZ_TEST_KYC_A9_08",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "269a0525-b399-43b3-ad85-02521c48b343",
+   "full_name": "ZZ_TEST_KYC_A9_09",
+   "pt": 1,
+   "ps": "rejected",
+   "kt": 1,
+   "ks": "rejected",
+   "actions": 2,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "02a449a0-628e-4adb-86ed-baf57974b2da",
+   "full_name": "ZZ_TEST_KYC_A9_10",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "54e01faa-b740-472b-a35f-cb60cbc193be",
+   "full_name": "ZZ_TEST_KYC_A9_11",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "0c4ff6d6-22c5-4d59-8aa1-62a271295b32",
+   "full_name": "ZZ_TEST_KYC_A9_12",
+   "pt": 1,
+   "ps": "tier1_verified",
+   "kt": 1,
+   "ks": "tier1_verified",
+   "actions": 1,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "71ad03d8-b70c-467d-bfcb-2c974d588404",
+   "full_name": "ZZ_TEST_KYC_A9_13",
+   "pt": 0,
+   "ps": "sanctions_review",
+   "kt": 0,
+   "ks": "sanctions_review",
+   "actions": 2,
+   "ledger": 0,
+   "balance": "0"
+  },
+  {
+   "user_id": "b05d0aa1-7e70-4073-b4f4-dd6f89d01c18",
+   "full_name": "ZZ_TEST_KYC_A9_14",
+   "pt": 0,
+   "ps": "sanctions_review",
+   "kt": 0,
+   "ks": "sanctions_review",
+   "actions": 2,
+   "ledger": 0,
+   "balance": "0"
+  }
+ ],
+ "duplicate_identity_or_account_events": [
+  {
+   "aggregate_id": "71ad03d8-b70c-467d-bfcb-2c974d588404",
+   "event_type": "account_created",
+   "n": 2
+  }
+ ],
+ "transactions_touching_a9_accounts": [
+  {
+   "n": "query n/a: query failed 400: {\"message\":\"Failed to run sql query: ERROR"
+  }
+ ],
+ "conflict_cases_for_a9_accounts": [
+  {
+   "kind": "second_identifier_for_account",
+   "status": "open",
+   "claimant_user_id": "2b978c11-cbef-4f91-bb77-10455832e308"
+  }
+ ],
+ "d_k13_eligibility": [
+  [
+   "A9_01",
+   true
+  ],
+  [
+   "A9_02",
+   true
+  ],
+  [
+   "A9_03",
+   true
+  ],
+  [
+   "A9_04",
+   true
+  ],
+  [
+   "A9_05",
+   true
+  ],
+  [
+   "A9_06",
+   false
+  ],
+  [
+   "A9_07",
+   false
+  ],
+  [
+   "A9_08",
+   true
+  ],
+  [
+   "A9_09",
+   false
+  ],
+  [
+   "A9_10",
+   true
+  ],
+  [
+   "A9_11",
+   true
+  ],
+  [
+   "A9_12",
+   true
+  ],
+  [
+   "A9_13",
+   false
+  ],
+  [
+   "A9_14",
+   false
+  ]
+ ]
+}

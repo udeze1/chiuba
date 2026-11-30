@@ -31,3 +31,28 @@ BKP-2026-11-30-02: staged at `C:\Users\DELL\chiuba-backups-staging\2026-11-30_pr
 
 ## 5. Related records
 Findings: FI-013, FI-026 (migrations 1 and 2), OW-69 and the lock (migration 3); decisions D-S2-1, D-K13; approvals A-1, A-5, A-6, A-7, A-9, A-10, A-11 in the approval register.
+
+## Update 2026-11-30 (execution)
+| Order | Migration | Hosted state now | Evidence |
+|---|---|---|---|
+| 1 | `20261118100000_kyc_atomic_decision.sql` (sha `b2533add…cbc62`) | **INSTALLED and history recorded** (history 256, one row) | `CHIUBA_KYC_STAGE2_A1_INSTALLATION_EVIDENCE.md` |
+| 2 | `20261202100000_identity_event_once.sql` | ABSENT, ready, awaiting its own approval (D-A10) | `CHIUBA_KYC_STAGE2_PACKAGES_3_TO_9_RECORD.md` |
+| 3 | `20261118100500_kyc_direct_write_lock.sql` | ABSENT, deferred recommendation (D-A7) | same |
+
+## Update 2026-11-30 (sequential execution)
+| Order | Migration | sha256 | Hosted state |
+|---|---|---|---|
+| 1 | `20261118100000_kyc_atomic_decision.sql` | `b2533add…cbc62` | INSTALLED, history recorded |
+| 2 | `20261202100000_identity_event_once.sql` | `d65a75e71c5a4e506730137eec4926003a6413d9ad12504a1cfd838f93b8d9fc` | **INSTALLED**, history recorded once; rollback `b8d2e9f3…171c7` not executed |
+| 3 | `20261202110000_claim_identity_same_user_race.sql` (NEW, A-9 finding KYC-28) | `bfbf40241cc158a9571050325831ca821449d4a17029b78dce61d81ddf516e18` (rollback `4466fc15…1182`) | ABSENT; tested on the local restore; awaiting D-A12 |
+| 4 | `20261118100500_kyc_direct_write_lock.sql` | `7232f0554a20fde7836f7a9338b2ffc39c631e3992ccbd6f266f0ad63c7d2b49` | ABSENT; deferred (D-A7) |
+Hosted history now 257 rows (255 at the A-1 backup, +A-1, +A-10). Backup BKP-2026-11-30-02 row counts equalled live before A-10 (195 tables, 351,482 rows).
+
+## Update 2026-11-30 (final defect correction)
+| Order | Migration | Hosted state |
+|---|---|---|
+| 1 | `20261118100000_kyc_atomic_decision.sql` | INSTALLED (history recorded) |
+| 2 | `20261202100000_identity_event_once.sql` | INSTALLED (history recorded) |
+| 3 | `20261202110000_claim_identity_same_user_race.sql` sha256 `bfbf40241cc158a9571050325831ca821449d4a17029b78dce61d81ddf516e18`, rollback sha256 `4466fc156dd17e512a464e9372898d0151f539b064ad452407f44de9f9c61182` | **INSTALLED** (history recorded once); rollback not executed |
+| 4 | `20261118100500_kyc_direct_write_lock.sql` | ABSENT, deferred (D-A7) |
+Hosted history: 255 at the A-1 backup; 256 after A-1; 257 after A-10; 258 after KYC-28. Latest backup BKP-2026-11-30-03.

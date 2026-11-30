@@ -5,11 +5,11 @@ import type { Server } from "node:http";
 
 // ISOLATED (no network, no database): the REAL admin router (routes/admin.ts) over HTTP with a recording stub database. Stage 2 (FI-013, FI-026, OW-69), sites S3 and S4:
 // admin approve and reject make ONE atomic decision through apply_kyc_decision (key, actor, tier and notes checked), never write kyc_profiles / profiles / kyc_actions directly
-// when the function is installed, return an error without announcing anything when the decision fails, and replay without a second event. When the function is not installed yet the
-// CHECKED fallback runs: each write's error is read and a failure is returned.
+// when the function is installed, return an error without announcing anything when the decision fails, and replay without a second event. When the function is unavailable the decision
+// fails closed (A-11: the development fallback was removed).
 // What it does NOT prove: the database function itself (see the disposable-database suite), real JWTs, or the staff guard (covered elsewhere).
 process.env.CHIUBA_ORG_ID = "00000000-0000-4000-8000-0000000000aa";
-process.env.APP_ENV = "development";   // the checked fallback exists only in an explicit development environment (decision D-S2-1)
+process.env.APP_ENV = "development";
 
 const rec = vi.hoisted(() => ({
   rpcs: [] as Array<{ fn: string; args: Record<string, unknown> }>,
@@ -124,30 +124,15 @@ describe("S4 admin reject: one atomic decision with written notes", () => {
   it("a missing reason is refused before any call", async () => { expect((await post(`/admin/kyc/${USER}/reject`, {})).status).toBe(400); expect(rec.rpcs).toHaveLength(0); });
 });
 
-describe("fallback while the database function is not installed (checked, sequential)", () => {
-  it("approve performs the writes with every error read: kyc_profiles, profiles, then the audit row", async () => {
-    rec.rpcMode = "missing";
-    const r = await post(`/admin/kyc/${USER}/approve`, { newTier: 2, notes: "ok" });
-    expect(r.status).toBe(200);
-    expect(direct().map(w => w.table)).toEqual(["kyc_profiles", "profiles", "kyc_actions"]);
-    expect(rec.events).toEqual(["kyc_approved", "tier_upgraded"]);
-  });
-  it("a failed write in the fallback is a 500 with nothing announced (no misleading success)", async () => {
-    rec.rpcMode = "missing"; rec.failWriteOn = "profiles";
-    const r = await post(`/admin/kyc/${USER}/approve`, { newTier: 2, notes: "ok" });
-    expect(r.status).toBe(500); expect(rec.events).toEqual([]);
-  });
-});
-
-describe("decision D-S2-1: no non-atomic fallback outside development (admin routes)", () => {
-  it("function missing and APP_ENV=production: 500 and no direct write", async () => {
-    const before = process.env.APP_ENV; process.env.APP_ENV = "production";
-    try { rec.rpcMode = "missing"; const r = await post(`/admin/kyc/${USER}/approve`, { newTier: 2, notes: "ok" }); expect(r.status).toBe(500); expect(direct()).toEqual([]); expect(rec.events).toEqual([]); }
-    finally { process.env.APP_ENV = before; }
-  });
-  it("function missing and APP_ENV unset: refused as well (fail closed)", async () => {
-    const before = process.env.APP_ENV; delete process.env.APP_ENV;
-    try { rec.rpcMode = "missing"; const r = await post(`/admin/kyc/${USER}/reject`, { reason: "photo unreadable" }); expect(r.status).toBe(500); expect(direct()).toEqual([]); }
-    finally { if (before === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = before; }
+describe("A-11: no fallback write path exists; a missing database function fails closed in every environment (admin routes)", () => {
+  for (const env of ["development", "production", "staging", undefined] as const) {
+    it(`APP_ENV=${String(env)}: approve with the function missing is a 500 with no direct write and nothing announced`, async () => {
+      const before = process.env.APP_ENV; if (env === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = env;
+      try { rec.rpcMode = "missing"; const r = await post(`/admin/kyc/${USER}/approve`, { newTier: 2, notes: "ok" }); expect(r.status).toBe(500); expect(direct()).toEqual([]); expect(rec.events).toEqual([]); }
+      finally { if (before === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = before; }
+    });
+  }
+  it("reject with the function missing is refused the same way", async () => {
+    rec.rpcMode = "missing"; const r = await post(`/admin/kyc/${USER}/reject`, { reason: "photo unreadable" }); expect(r.status).toBe(500); expect(direct()).toEqual([]); expect(rec.events).toEqual([]);
   });
 });

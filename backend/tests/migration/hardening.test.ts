@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { verifyTestUserKyc, holdTestUserKyc } from "../helpers/kycFixtures";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
@@ -22,8 +23,7 @@ import {
 // (3) real admin_actions audit rows for every privileged migration action.
 
 async function verifyTestUser(userId: string) {
-  await supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", userId);
-  await supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_tier: 1, kyc_status: "tier1_verified" }, { onConflict: "user_id" });
+  await verifyTestUserKyc(userId);
 }
 
 describe("Existing-Group Migration — hardening (Phase 7)", () => {

@@ -22,3 +22,6 @@ Backup BKP-2026-11-30-02 exists and verifies; it is evidence for A-1, not approv
 - **A-4: scope extended** to two lines (the admin test and the new eligibility test); still unapplied.
 - **A-11 (what it is):** delete the development-only fallback `legacyDecision` and `nonAtomicFallbackAllowed()` from `lib/kycDecision.ts` and the fallback-mode tests, so a missing function fails closed in every environment. Risk: low, code only; effect: removes the last non-atomic path; dependency: A-1 installed and A-9 passed; separate approval; not executed.
 - All other rows unchanged: nothing is approved except D-S2-1, D-K13 and the A-6 shape.
+
+## Update 2026-11-30 (execution)
+A-2/A-3: EXECUTED (two local commits, not pushed). A-4: EXECUTED (in Commit 1). A-1: EXECUTED and VERIFIED. D-S2-1, D-K13: in force. A-10, A-9, A-5, A-6 writes, A-7, A-8, A-11, rollback, OW-69 fresh restore: NOT approved; their exact records are in `CHIUBA_KYC_STAGE2_PACKAGES_3_TO_9_RECORD.md` and the final report.

@@ -1,0 +1,250 @@
+[
+ {
+  "id": "R0",
+  "desc": "A9_10 verify (referrer account creation)",
+  "expect": "201",
+  "http": 201,
+  "body": {
+   "success": true,
+   "userId": "02a449a0-628e-4adb-86ed-baf57974b2da",
+   "accountNumber": "9050164385",
+   "referralCode": "CHB-95S8VZRD",
+   "verifiedFullName": "MOCK VERIFIED USER",
+   "message": "Identity verified and account created"
+  },
+  "ms": 14600
+ },
+ {
+  "id": "S0",
+  "desc": "state before A9_01",
+  "expect": ".",
+  "db": {
+   "actions": [],
+   "events": {},
+   "claims": 0,
+   "bvn_checks": 0,
+   "ledger": 0
+  },
+  "ms": 11118
+ },
+ {
+  "id": "S1",
+  "desc": "A9_01 first verification (referred user; active reward policy is first_contribution)",
+  "expect": "201 tier1, 1 action, 1 submitted, 1 completed, no reward",
+  "http": 201,
+  "body": {
+   "success": true,
+   "userId": "c64c0c89-11da-4c2a-8a8a-c304e1bf718c",
+   "accountNumber": "9050188903",
+   "referralCode": "CHB-L4K55G6C",
+   "verifiedFullName": "MOCK VERIFIED USER",
+   "message": "Identity verified and account created"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 23274
+ },
+ {
+  "id": "S2",
+  "desc": "A9_01 repeat (existing verified customer)",
+  "expect": "200 alreadyVerified, no new rows",
+  "http": 200,
+  "body": {
+   "success": true,
+   "alreadyVerified": true,
+   "stage": "liveness",
+   "message": "Identity already verified for this account"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 13419
+ },
+ {
+  "id": "S4",
+  "desc": "A9_03 five simultaneous verify-identity requests",
+  "expect": "one decision, one of each event, no duplicate",
+  "http": [
+   201,
+   500,
+   500,
+   500,
+   500
+  ],
+  "bodies": [
+   "Identity verified and account created",
+   "Onboarding failed: duplicate key value violates unique constraint \"users_pkey\"",
+   "Onboarding failed: duplicate key value violates unique constraint \"users_pkey\"",
+   "Onboarding failed: duplicate key value violates unique constraint \"users_pkey\"",
+   "Onboarding failed: duplicate key value violates unique constraint \"users_pkey\""
+  ],
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 22618
+ },
+ {
+  "id": "S5a",
+  "desc": "A9_04 invalid BVN value",
+  "expect": "400, nothing created",
+  "http": 400,
+  "body": {
+   "error": "BVN must be exactly 11 digits"
+  },
+  "db": {
+   "actions": [],
+   "events": {},
+   "claims": 0,
+   "bvn_checks": 0,
+   "ledger": 0
+  },
+  "ms": 11470
+ },
+ {
+  "id": "S5b",
+  "desc": "A9_04 invalid type",
+  "expect": "400, nothing created",
+  "http": 400,
+  "body": {
+   "error": "type ('BVN' or 'NIN') is required"
+  },
+  "db": {
+   "actions": [],
+   "events": {},
+   "claims": 0,
+   "bvn_checks": 0,
+   "ledger": 0
+  },
+  "ms": 12315
+ },
+ {
+  "id": "S5c",
+  "desc": "A9_04 no consent",
+  "expect": "400, nothing created",
+  "http": 201,
+  "body": {
+   "success": true,
+   "userId": "85c89e28-154e-48e0-b0c1-f743ce286af9",
+   "accountNumber": "9050280297",
+   "referralCode": "CHB-MYCH2TTG",
+   "verifiedFullName": "MOCK VERIFIED USER",
+   "message": "Identity verified and account created"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 39719
+ },
+ {
+  "id": "S5d",
+  "desc": "no token",
+  "expect": "401",
+  "http": 401,
+  "ms": 23
+ }
+]

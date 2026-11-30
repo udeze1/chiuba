@@ -128,6 +128,12 @@ async function provisionChiubaAccount(input: {
   });
 
   if (rpcError) {
+    // A second simultaneous first-time request for the same customer loses the race on the account's primary key (Postgres rolled its attempt back, nothing was
+    // half-written, and the winning request is finishing the verification). Say that, instead of exposing the database's constraint name; the customer's retry
+    // takes the normal "already verified" path.
+    if ((rpcError as { code?: string }).code === "23505") {
+      return { success: false, statusCode: 409, error: "Your account is already being set up. Please wait a moment and try again." };
+    }
     return { success: false, statusCode: 500, error: `Onboarding failed: ${rpcError.message}` };
   }
 
@@ -191,7 +197,7 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
         if (step.tier >= 1 && await emitEventOnce(userId, "identity_verification_completed", { type }, userId, "onboarding")) {
           creditReferralRewardIfEligible(userId, "kyc_verified").catch(err => console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message));
         }
-        res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: "Identity already verified for this account" });
+        res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: step.tier >= 1 ? "Identity already verified for this account" : "Your details have been received. We will confirm your verification shortly." });
         return;
       }
       const [ivRow, profRow] = await Promise.all([
@@ -358,14 +364,8 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     // where the frontend could navigate into an authenticated-only screen
     // (LivenessCheck) with no session, if this re-sign-in silently failed —
     // there is no re-sign-in left to fail.
-    await emitEvent({
-      eventType: "account_created",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { userId, accountNumber, phone: phoneNumber, referralCode },
-      initiatedBy: userId,
-      source: "onboarding",
-    });
+    // Once per customer: a resumed verification (the account was created by an earlier attempt) must not announce a second account creation.
+    await emitEventOnce(userId, "account_created", { userId, accountNumber, phone: phoneNumber, referralCode }, userId, "onboarding");
 
     await writeAuditLog({
       action:     "kyc_verified",
@@ -375,13 +375,14 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       metadata:   { type, provider: "vfd", providerReference: result.providerReference, ip: req.ip ?? null },
     });
 
+    // A customer held for screening is never told they are verified, and is not told why either (no tip-off): the response stays a success for the app's flow, with neutral wording.
     res.status(201).json({
       success:          true,
       userId,
       accountNumber,
       referralCode,
-      verifiedFullName: result.verifiedFullName,
-      message:          "Identity verified and account created",
+      verifiedFullName: cleared ? result.verifiedFullName : null,
+      message:          cleared ? "Identity verified and account created" : "Your details have been received. We will confirm your verification shortly.",
     });
   } catch (err: unknown) {
     // A provider outage or an unexpected failure: log the detail for operators, tell the customer something safe. (The raw message used to be returned, which could expose provider or

@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { verifyTestUserKyc, holdTestUserKyc } from "../helpers/kycFixtures";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
@@ -15,8 +16,7 @@ import {
 // docs/MIGRATION_PAYOUT_SCHEDULING.md require.
 
 async function verifyTestUser(userId: string) {
-  await supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", userId);
-  await supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_tier: 1, kyc_status: "tier1_verified" }, { onConflict: "user_id" });
+  await verifyTestUserKyc(userId);
 }
 
 describe("Existing-Group Migration — checkpoint lifecycle (Phase 2)", () => {
@@ -105,7 +105,7 @@ describe("Existing-Group Migration — checkpoint lifecycle (Phase 2)", () => {
     expect(submitResult.ok).toBe(true);
 
     // Cannot resolve leader without KYC — verified by unverifying, checking the block, then re-verifying.
-    await supabase.from("profiles").update({ kyc_status: "unverified" }).eq("user_id", leader.userId);
+    await holdTestUserKyc(leader.userId);
     const blockedLeader = await resolveLeader(checkpointId, leader.userId, leader.userId);
     expect(blockedLeader.ok).toBe(false);
     await verifyTestUser(leader.userId);

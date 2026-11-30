@@ -15,6 +15,7 @@ process.env.CHIUBA_ORG_ID = "00000000-0000-4000-8000-0000000000aa"; process.env.
 type Profile = { user_id: string; pin_set: boolean; onboarding_completed: boolean; referral_code: string };
 type Iv = { bvn_verified: boolean; nin_verified: boolean; selfie_verified: boolean };
 const db = vi.hoisted(() => ({
+  createDuplicate: false,
   eventsLookupFails: false,
   emitDuplicate: false,
   kyc: null as null | { kyc_tier: number; kyc_status: string }, decisionKeys: new Map<string, { changed: boolean }>(), decisionMode: "function" as "function" | "missing" | "fail" | "diverged", decisionCalls: 0, kycWriteFails: false, evidenceFails: false, emitted: [] as string[], rewardCalls: 0, hashWrites: 0,
@@ -88,6 +89,7 @@ vi.mock("../../src/lib/supabase", () => {
           db.decisionKeys.set(p.p_idempotency_key, { changed: true });
           return { data: { replayed: false, changed: true, outcome: "applied", action: p.p_action, tier_after: db.kyc.kyc_tier, status_after: db.kyc.kyc_status }, error: null };
         }
+        if (fn === "create_user_onboarding" && db.createDuplicate) return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "users_pkey"' } };
         if (fn === "create_user_onboarding") { db.rpcCreate++; db.profile = { user_id: USER, pin_set: false, onboarding_completed: false, referral_code: "CHB-TEST1" }; db.iv = { bvn_verified: false, nin_verified: false, selfie_verified: false }; } return { data: null, error: null }; },
       auth: { admin: {
         getUserById: async () => ({ data: { user: { id: USER, phone: "2348031230009", email: "2348031230009@chiuba.local" } }, error: null }),
@@ -122,7 +124,7 @@ let server: Server; let port = 0;
 beforeAll(async () => { const app = express(); installGlobalJsonParser(app); app.use("/auth", authRouter); app.use(globalErrorHandler); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); port = (server.address() as AddressInfo).port; });
 afterAll(() => new Promise<void>(r => server.close(() => r())));
 let caller = 0;   // a different caller id per test: the per-user liveness rate limit (5 per window) is real and would otherwise count across tests
-beforeEach(() => { caller++; db.emitDuplicate = false; db.eventsLookupFails = false; kyc.calls = 0; screen.cleared = true; process.env.CHIUBA_ORG_ID = "00000000-0000-4000-8000-0000000000aa"; db.kyc = null; db.decisionKeys = new Map(); db.decisionMode = "function"; db.decisionCalls = 0; db.kycWriteFails = false; db.evidenceFails = false; db.emitted = []; db.rewardCalls = 0; db.hashWrites = 0; kyc.mode = "ok"; db.profile = null; db.iv = null; db.pin = null; db.claims = new Map(); db.claimMode = "real"; db.openConflicts = []; db.rpcCreate = 0; db.ivUpsertFails = false; db.passwords = []; db.consentRecorded = 0; });
+beforeEach(() => { caller++; db.emitDuplicate = false; db.eventsLookupFails = false; db.createDuplicate = false; kyc.calls = 0; screen.cleared = true; process.env.CHIUBA_ORG_ID = "00000000-0000-4000-8000-0000000000aa"; db.kyc = null; db.decisionKeys = new Map(); db.decisionMode = "function"; db.decisionCalls = 0; db.kycWriteFails = false; db.evidenceFails = false; db.emitted = []; db.rewardCalls = 0; db.hashWrites = 0; kyc.mode = "ok"; db.profile = null; db.iv = null; db.pin = null; db.claims = new Map(); db.claimMode = "real"; db.openConflicts = []; db.rpcCreate = 0; db.ivUpsertFails = false; db.passwords = []; db.consentRecorded = 0; });
 
 function call(method: string, path: string, body?: unknown, user: string | null = `caller-${caller}`) {
   return new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
@@ -386,13 +388,10 @@ describe("Stage 2: atomic KYC decision at the self-serve route (sites S1 and S2)
     expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
     await verifyIdentity(); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
   });
-  it("while the database function is pending the checked fallback grants the tier; a failed write there is a 500 and announces nothing", async () => {
-    db.decisionMode = "missing"; const ok = await verifyIdentity();
-    expect(ok.status).toBe(201); expect(db.kyc?.kyc_tier).toBe(1); expect(count("identity_verification_completed")).toBe(1);
-  });
-  it("fallback write failure: 500, no completed event, no reward, tier not granted", async () => {
-    db.decisionMode = "missing"; db.kycWriteFails = true; const r = await verifyIdentity();
-    expect(r.status).toBe(500); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0); expect(db.kyc?.kyc_tier ?? 0).toBe(0);
+  it("A-11: with the database function unavailable there is no fallback write: 500, no tier, no event, no reward, no direct table write", async () => {
+    db.decisionMode = "missing"; const r = await verifyIdentity();
+    expect(r.status).toBe(500); expect(r.body.code).toBe("KYC_DECISION_FAILED");
+    expect(db.kyc).toBeNull(); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
   });
   it("an organisation id that is not a uuid is a loud failure and nothing is granted", async () => {
     process.env.CHIUBA_ORG_ID = "chiuba-main"; const r = await verifyIdentity();
@@ -405,15 +404,15 @@ describe("Stage 2: atomic KYC decision at the self-serve route (sites S1 and S2)
   });
 });
 
-describe("Stage 2 decision D-S2-1: the non-atomic fallback exists only in an explicit development environment", () => {
-  for (const env of ["production", "staging", undefined] as const) {
-    it(`APP_ENV=${String(env)} with the database function missing: a loud 500, no decision, no event, no reward`, async () => {
+describe("A-11 (supersedes D-S2-1's development exception): no non-atomic path exists in ANY environment", () => {
+  for (const env of ["development", "production", "staging", undefined] as const) {
+    it(`APP_ENV=${String(env)} with the database function missing: a loud 500, no decision, no event, no reward, nothing written`, async () => {
       const before = process.env.APP_ENV; if (env === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = env;
       try {
         db.decisionMode = "missing"; const r = await verifyIdentity();
         expect(r.status).toBe(500); expect(r.body.code).toBe("KYC_DECISION_FAILED");
-        expect(db.kyc?.kyc_tier ?? 0).toBe(0); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
-      } finally { process.env.APP_ENV = before; }
+        expect(db.kyc).toBeNull(); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+      } finally { if (before === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = before; }
     });
   }
   it("NODE_ENV=production overrides even APP_ENV=development", async () => {
@@ -446,5 +445,40 @@ describe("Stage 2 completion: event lookup unavailable, and the sanctions-hold r
     screen.cleared = false; const r1 = await verifyIdentity(); expect(r1.status).toBe(201);
     const r2 = await verifyIdentity(); expect(r2.status).toBe(200); expect(r2.body.alreadyVerified).toBe(true);
     expect(db.kyc).toEqual({ kyc_tier: 0, kyc_status: "sanctions_review" }); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+});
+
+describe("A-9 finding: a simultaneous first-time request that loses the account-creation race", () => {
+  it("answers 409 with a plain retry message (no database constraint name), writes no decision, emits no event, starts no reward", async () => {
+    db.createDuplicate = true; const r = await verifyIdentity();
+    expect(r.status).toBe(409); expect(JSON.stringify(r.body)).not.toMatch(/users_pkey|duplicate key|constraint/i);
+    expect(db.kyc).toBeNull(); expect(count("kyc_submitted")).toBe(0); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+    db.createDuplicate = false; const r2 = await verifyIdentity(); expect(r2.status).toBe(201);
+  });
+});
+
+describe("A-9 findings: held customers are not told they are verified; account_created is once per customer", () => {
+  it("a sanctions-held first verification answers with neutral wording, no verified name, no identity event and no reward", async () => {
+    screen.cleared = false; const r = await verifyIdentity();
+    expect(r.status).toBe(201); expect(r.body.success).toBe(true);
+    expect(String(r.body.message)).not.toMatch(/verified/i); expect(r.body.verifiedFullName).toBeNull();
+    expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+  it("a cleared first verification keeps the normal wording", async () => {
+    const r = await verifyIdentity(); expect(r.status).toBe(201); expect(r.body.message).toBe("Identity verified and account created"); expect(count("account_created")).toBe(1);
+  });
+  it("a second completed call (resume or repeat) does not emit a second account_created", async () => {
+    await verifyIdentity(); await verifyIdentity(); expect(count("account_created")).toBe(1);
+  });
+});
+
+describe("A-9 finding: a repeat call from a held customer is not told 'already verified'", () => {
+  it("answers 200 with neutral wording while the hold stands", async () => {
+    screen.cleared = false; await verifyIdentity(); const r = await verifyIdentity();
+    expect(r.status).toBe(200); expect(String(r.body.message)).not.toMatch(/verified/i);
+    expect(db.kyc).toEqual({ kyc_tier: 0, kyc_status: "sanctions_review" }); expect(db.rewardCalls).toBe(0);
+  });
+  it("a verified customer's repeat keeps the existing wording", async () => {
+    await verifyIdentity(); const r = await verifyIdentity(); expect(r.body.message).toBe("Identity already verified for this account");
   });
 });

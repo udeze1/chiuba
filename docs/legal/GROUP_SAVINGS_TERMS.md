@@ -52,8 +52,14 @@ of your contribution, and the app shows you the contribution, the fee and the
 total before you confirm. The fee is not part of the group's money and is not
 paid to other members.
 
-You can stop contributing by leaving the group. Contributions you have already
-made are not returned automatically when you leave.
+**If you owe your group any contributions, you still owe them, whether you stay
+in the group, leave it, or are removed. Leaving or being removed does not cancel
+what you owe.** Chiuba will remind you and help you settle it through the app.
+
+**Leaving a group.** If you leave before you have been paid, you get your own
+contributions back, minus fees already charged, at the end of the group's
+rotation, after the other members have been paid. If you leave after you have
+been paid, you still owe your remaining contributions.
 
 ---
 
@@ -83,7 +89,12 @@ automatically; you cannot request it.
   contributions back, minus fees already charged (including the ₦100
   contribution fees). This happens at the end of the group's rotation, after
   the other members have been paid.
-- **If you are removed after you have been paid,** you keep your payout.
+- **If you are removed after you have been paid,** you keep your payout, and you
+  still owe your remaining contributions for the rest of the rotation.
+- **What you owe stays owed.** If you owe your group any contributions, you
+  still owe them, whether you stay in the group, leave it, or are removed.
+  Leaving or being removed does not cancel what you owe. Chiuba will remind you
+  and help you settle it through the app.
 - **If the leader is removed or leaves,** an eligible active member is chosen
   automatically to take over, and if none is eligible the group has no leader.
 

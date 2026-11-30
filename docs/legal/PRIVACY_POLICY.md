@@ -43,8 +43,9 @@ confirm you do not already have an account, without holding the number itself.
 **Profile picture (avatar)**: if you add one. A profile picture is visible to
 members of your groups and to anyone who has its link.
 
-**Account and device data**: your account number, your PIN (stored only as a
-cryptographic hash), and a device identifier. If you turn on biometric unlock,
+**Account and device data**: your account number, your PINs (never stored in
+plain text: our systems keep only a one-way hash, and your phone keeps a salted
+hash in its secure storage), and a device identifier. If you turn on biometric unlock,
 your fingerprint or face never leaves your device; Chiuba only learns that your
 device confirmed it was you.
 
@@ -60,9 +61,10 @@ automated systems (Section 7).
 **Support and communications data**: what you tell us through support or
 feedback, and records of notifications we send you.
 
-**What we do not collect**: your real-time location, your contacts list, or your
-SMS and call log. We do not access your photo library except when you choose a
-picture.
+**What we do not collect**: your location, your contacts list, or your SMS and
+call log. We do not access your photo library except when you choose a picture.
+If you tap the contacts button to pick a recipient, the app reads only the
+contact you choose, and we receive only that phone number.
 
 ---
 

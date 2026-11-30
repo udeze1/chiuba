@@ -7,6 +7,7 @@ import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { getKYCProvider } from "../lib/kyc";
 import { claimIdentity, IDENTITY_REVIEW_MESSAGE } from "../lib/identityClaims";
+import { applyKycDecision, emitEventOnce, recordIdentityEvidence, kycStepComplete, kycAlert } from "../lib/kycDecision";
 import { runSanctionsScreening } from "../lib/sanctionsScreening";
 import { paymentProvider } from "../lib/payments";
 import { otpProvider } from "../lib/otpProvider";
@@ -179,9 +180,26 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     // "Already done" means the records SAY the identity was verified (a verified BVN/NIN), not merely that a profile row exists. The account is created before the
     // verification flags are written, so a profile without them is a half-finished earlier attempt: it must be completed, never reported as verified.
     const onboarding = await loadOnboardingState(userId);
+    // Stage 2 (FI-013): "verified" also means the KYC decision and the identity evidence were actually recorded. A customer whose verification flag was written but whose tier decision or
+    // evidence write failed is FINISHED here (no second provider call: that check was already paid for), never reported as verified over a missing decision.
+    let storedVerification: { verifiedFullName: string | null; providerReference: string } | null = null;
     if (onboarding.profileExists && onboarding.identityVerified) {
-      res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: "Identity already verified for this account" });
-      return;
+      const step = await kycStepComplete(userId);
+      if (step === null) { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+      if (step.complete) {
+        // crash-gap repair: the decision committed but the process stopped before the event. A LATER request emits it (once); a replay never emits twice.
+        if (step.tier >= 1 && await emitEventOnce(userId, "identity_verification_completed", { type }, userId, "onboarding")) {
+          creditReferralRewardIfEligible(userId, "kyc_verified").catch(err => console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message));
+        }
+        res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: "Identity already verified for this account" });
+        return;
+      }
+      const [ivRow, profRow] = await Promise.all([
+        supabase.from("identity_verification").select("provider_reference").eq("user_id", userId).maybeSingle(),
+        supabase.from("profiles").select("full_name").eq("user_id", userId).maybeSingle(),
+      ]);
+      if (ivRow.error || profRow.error) { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+      storedVerification = { verifiedFullName: (profRow.data as { full_name?: string | null } | null)?.full_name ?? null, providerReference: (ivRow.data as { provider_reference?: string | null } | null)?.provider_reference ?? "" };
     }
     const resumingPartial = onboarding.profileExists;
 
@@ -198,7 +216,9 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     const email = authUserData.user.email ?? `${toBareInternational(phoneNumber)}@chiuba.local`;
 
     const provider = getKYCProvider();
-    const result = type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value);
+    const result: { success: boolean; verifiedFullName: string | null; providerReference: string; matchScore?: number; message?: string } = storedVerification
+      ? { success: true, ...storedVerification }
+      : (type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value));
 
     if (!result.success) {
       res.status(422).json({ error: result.message ?? "We couldn't verify your identity. Please check your details and try again." });
@@ -274,6 +294,14 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       );
     }
 
+    // Stage 2 (FI-013, FI-026): evidence first (checked, idempotent), then the verification marker, then ONE atomic KYC decision. Nothing after a failed step reports success, emits an
+    // identity event or starts a reward; the customer retries and the step is finished from where it stopped (no second provider check, no duplicate rows).
+    const evidence = await recordIdentityEvidence({ userId, type: type as "BVN" | "NIN", valueHash, matchScore: result.matchScore ?? null });
+    if (!evidence.ok) {
+      kycAlert("identity evidence could not be recorded", { userId, type, message: evidence.message });
+      res.status(500).json({ error: "We couldn't save your verification just now. Please try again.", code: "IDENTITY_NOT_SAVED" });
+      return;
+    }
     // The verification record is what every later step relies on, so a failure to write it is a failure of this request (the customer retries and the step completes),
     // never silently ignored.
     const { error: ivError } = await supabase.from("identity_verification").upsert({
@@ -292,91 +320,36 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       return;
     }
 
-    const checksTable = type === "BVN" ? "bvn_checks" : "nin_checks";
-    const hashColumn = type === "BVN" ? "bvn_hash" : "nin_hash";
-    await supabase.from(checksTable).insert({
-      user_id:      userId,
-      [hashColumn]: valueHash,
-      match_score:  result.matchScore ?? null,
-      provider:     "vfd",
-      status:       "verified",
-    });
+    // IG-01 - KYC submitted: the provider confirmed the BVN/NIN and the verification record exists. Emitted once per customer (a retry never repeats it).
+    await emitEventOnce(userId, "kyc_submitted", { type }, userId, "onboarding");
 
-    await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
-
-    // IG-01 — KYC submitted. This is the real submission moment: the
-    // provider has confirmed the BVN/NIN and identity_verification just got
-    // its row. Fires regardless of whether sanctions screening below clears
-    // or holds — "submitted" describes this step, not the outcome.
-    await emitEvent({
-      eventType: "kyc_submitted",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { type },
-      initiatedBy: userId,
-      source: "onboarding",
-    }).catch(err => console.error("[EVENTS] kyc_submitted failed:", (err as Error).message));
-
-    // Sanctions/watchlist screening — must run before any tier is granted,
-    // on the provider-verified legal name (never a user-typed one). A match
-    // does NOT fail the request or reveal anything to the user (never tip
-    // off a screening subject) — it simply withholds the tier grant below
-    // and, via recomputeRiskProfile inside runSanctionsScreening, pushes
-    // risk_state to "restricted", which enforceRules() already blocks all
-    // money-moving actions for. The account and session still proceed
-    // normally from the user's point of view.
+    // Sanctions/watchlist screening runs on the provider-verified legal name before any tier is granted. A match never fails the request or tips off the customer: it withholds the tier.
     const screening = await runSanctionsScreening(userId, result.verifiedFullName ?? "");
 
-    // Successful BVN/NIN verification is CBN Tier 1 — never downgrades an
-    // already-higher tier (e.g. admin-approved Tier 2/3 via POST /admin/kyc/:id/approve).
-    const { data: existingKyc } = await supabase
-      .from("kyc_profiles")
-      .select("kyc_tier")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (screening.cleared && (!existingKyc || (existingKyc.kyc_tier ?? 0) < 1)) {
-      // profiles.kyc_tier/kyc_status is a denormalized copy the admin dashboard
-      // reads directly (admin.ts's GET /admin/kyc list and the approve/reject
-      // routes keep both tables in sync) — this self-serve path must too, or
-      // the dashboard shows a stale "unverified" user who is actually Tier 1.
-      await Promise.all([
-        supabase.from("kyc_profiles").upsert({
-          user_id:     userId,
-          kyc_tier:    1,
-          kyc_status:  "tier1_verified",
-          submitted_at: new Date().toISOString(),
-          approved_at:  new Date().toISOString(),
-        }),
-        supabase.from("profiles").update({ kyc_tier: 1, kyc_status: "tier1_verified" }).eq("user_id", userId),
-      ]);
-
-      // IG-06 — Identity verification completed. Only here, inside the
-      // genuinely-cleared branch — the sanctions-review-held branch below is
-      // explicitly NOT complete, it's pending, so it must not also fire this.
-      await emitEvent({
-        eventType: "identity_verification_completed",
-        aggregateId: userId,
-        aggregateType: "user",
-        payload: { type },
-        initiatedBy: userId,
-        source: "onboarding",
-      }).catch(err => console.error("[EVENTS] identity_verification_completed failed:", (err as Error).message));
-
-      // RW-05/RL-07/RW-07 — kyc_verified is one of the possible reward
-      // triggers (see referralRewardPolicy.ts). No-ops unless the active
-      // policy is configured for this exact trigger.
-      creditReferralRewardIfEligible(userId, "kyc_verified").catch(err =>
-        console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
-      );
-    } else if (!screening.cleared) {
-      // Held for compliance review — kyc_tier deliberately left untouched
-      // (never silently granted, never silently downgraded). Visible to
-      // compliance via kyc_profiles/profiles; invisible to the user, who
-      // still gets a normal-looking session below.
-      await Promise.all([
-        supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_status: "sanctions_review", submitted_at: new Date().toISOString() }),
-        supabase.from("profiles").update({ kyc_status: "sanctions_review" }).eq("user_id", userId),
-      ]);
+    // THE decision: one transaction for kyc_profiles, the profiles copy and the audit row (function installed) or a checked fallback (function pending). Idempotent by key.
+    const cleared = screening.cleared;
+    const decision = await applyKycDecision({
+      userId, action: cleared ? "verify_cleared" : "sanctions_hold", tier: cleared ? 1 : null, actor: null, notes: null,
+      key: cleared ? `kyc-verify:${userId}:${type}` : `kyc-hold:${userId}:${result.providerReference || type}`,
+    });
+    if (decision.kind === "error") {
+      res.status(500).json({ error: "We couldn't finish verifying your account right now. Please try again in a moment.", code: "KYC_DECISION_FAILED" });
+      return;
+    }
+    if (decision.kind === "diverged") {
+      res.status(409).json({ error: IDENTITY_REVIEW_MESSAGE, code: "IDENTITY_UNDER_REVIEW" });
+      return;
+    }
+    if (cleared && decision.changed && (decision.tierAfter ?? 0) >= 1) {
+      // IG-06 - identity verification completed. Only when the decision is recorded; once per customer (the event lookup is the source of truth, so a crash between commit and emit is
+      // repaired by the retry and a replay never emits twice). The referral reward follows only a NEW event; its own deterministic claim still protects the payment. The active policy
+      // trigger is first_contribution, so this call is a no-op today and nothing here activates the kyc_verified policy.
+      const emitted = await emitEventOnce(userId, "identity_verification_completed", { type }, userId, "onboarding");
+      if (emitted) {
+        creditReferralRewardIfEligible(userId, "kyc_verified").catch(err =>
+          console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
+        );
+      }
     }
 
     // No new session is issued here — the caller already authenticated at

@@ -19,6 +19,7 @@ import { sanitizeSearchTerm } from "../lib/opsSearch";
 import { checkApproval, consumeApproval } from "../lib/adminApprovals";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
+import { applyKycDecision } from "../lib/kycDecision";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
 import { getEmergencyFundDebtSummary } from "../lib/analytics";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
@@ -492,24 +493,12 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
 
     const beforeState = { kyc_status: existing.kyc_status, kyc_tier: existing.kyc_tier };
 
-    await Promise.all([
-      supabase.from("kyc_profiles").update({
-        kyc_status:  "approved",
-        kyc_tier:    newTier,
-        approved_at: new Date().toISOString(),
-      }).eq("user_id", kycUserId),
-      supabase.from("profiles").update({
-        kyc_status: "approved",
-        kyc_tier:   newTier,
-      }).eq("user_id", kycUserId),
-      supabase.from("kyc_actions").insert({
-        kyc_id:      kycUserId,
-        org_id:      ORG_ID,
-        action_type: "approved",
-        actor_id:    req.userId,
-        notes:       notes ?? null,
-      }),
-    ]);
+    // Stage 2 (FI-013): ONE atomic decision (both tables and the audit row), idempotent by request id. A client-supplied requestId makes a double click or a retry replay; without one the key
+    // is stable for the same administrator, customer and tier within one minute. A failure is returned, never swallowed, and nothing is announced.
+    const requestId = typeof (req.body as { requestId?: unknown }).requestId === "string" && (req.body as { requestId: string }).requestId.length >= 8 ? (req.body as { requestId: string }).requestId : `${req.userId}:${newTier}:${Math.floor(Date.now() / 60000)}`;
+    const decision = await applyKycDecision({ userId: kycUserId, action: "approve", tier: newTier, actor: req.userId, notes: notes ?? null, key: `kyc-approve:${kycUserId}:${requestId}` });
+    if (decision.kind === "error") { res.status(500).json({ error: "The KYC decision could not be recorded. Nothing was changed.", code: "KYC_DECISION_FAILED" }); return; }
+    if (decision.kind === "diverged") { res.status(409).json({ error: "The verification record and the profile copy disagree. Repair them before another decision.", code: "KYC_RECORDS_DIVERGED" }); return; }
 
     await logAdminAction({
       actorId:          req.userId,
@@ -527,7 +516,7 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
     // same "only fire on the actual crossing" pattern already used for
     // GS-14/IG-08 — no event if the tier didn't actually change (e.g. an
     // admin re-approving the same tier after updating notes).
-    const approvedEvent = await emitEvent({
+    const approvedEvent = decision.replayed ? null : await emitEvent({
       eventType: "kyc_approved",
       aggregateId: kycUserId,
       aggregateType: "user",
@@ -544,7 +533,7 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
     // things; this closes the former without touching the latter.
     // Stage 3 / Phase 3: A KYC approval is an identity fact, not behaviour (D-S3-04). Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
 
-    if (newTier !== existing.kyc_tier) {
+    if (!decision.replayed && newTier !== existing.kyc_tier) {
       await emitEvent({
         eventType: newTier > (existing.kyc_tier ?? 0) ? "tier_upgraded" : "tier_downgraded",
         aggregateId: kycUserId,
@@ -587,21 +576,11 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
       return;
     }
 
-    await Promise.all([
-      supabase.from("kyc_profiles").update({
-        kyc_status:        "rejected",
-        rejected_at:       new Date().toISOString(),
-        rejection_reason:  reason,
-      }).eq("user_id", kycUserId),
-      supabase.from("profiles").update({ kyc_status: "rejected" }).eq("user_id", kycUserId),
-      supabase.from("kyc_actions").insert({
-        kyc_id:      kycUserId,
-        org_id:      ORG_ID,
-        action_type: "rejected",
-        actor_id:    req.userId,
-        notes:       reason,
-      }),
-    ]);
+    // Stage 2 (FI-013): one atomic, idempotent decision with written notes (see approve above).
+    const requestId = typeof (req.body as { requestId?: unknown }).requestId === "string" && (req.body as { requestId: string }).requestId.length >= 8 ? (req.body as { requestId: string }).requestId : `${req.userId}:reject:${Math.floor(Date.now() / 60000)}`;
+    const decision = await applyKycDecision({ userId: kycUserId, action: "reject", tier: null, actor: req.userId, notes: reason, key: `kyc-reject:${kycUserId}:${requestId}` });
+    if (decision.kind === "error") { res.status(500).json({ error: "The KYC decision could not be recorded. Nothing was changed.", code: "KYC_DECISION_FAILED" }); return; }
+    if (decision.kind === "diverged") { res.status(409).json({ error: "The verification record and the profile copy disagree. Repair them before another decision.", code: "KYC_RECORDS_DIVERGED" }); return; }
 
     await logAdminAction({
       actorId:          req.userId,
@@ -618,7 +597,7 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
     // shipping a copy stub). logAdminAction() above is the compliance audit
     // trail; this is the separate events-table write eventProcessor.ts
     // consumes for user-facing notifications.
-    const rejectedEvent = await emitEvent({
+    const rejectedEvent = decision.replayed ? null : await emitEvent({
       eventType: "kyc_rejected",
       aggregateId: kycUserId,
       aggregateType: "user",

@@ -23,6 +23,7 @@ import {
 
 async function verifyTestUser(userId: string) {
   await supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", userId);
+  await supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_tier: 1, kyc_status: "tier1_verified" }, { onConflict: "user_id" });
 }
 
 describe("Existing-Group Migration — hardening (Phase 7)", () => {

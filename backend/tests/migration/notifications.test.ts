@@ -98,6 +98,8 @@ describe("Existing-Group Migration — notifications (Phase 6)", () => {
     await Promise.all([
       supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", leader.userId),
       supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", member.userId),
+      supabase.from("kyc_profiles").upsert({ user_id: leader.userId, kyc_tier: 1, kyc_status: "tier1_verified" }, { onConflict: "user_id" }),
+      supabase.from("kyc_profiles").upsert({ user_id: member.userId, kyc_tier: 1, kyc_status: "tier1_verified" }, { onConflict: "user_id" }),
     ]);
 
     const cp = await createCheckpoint({

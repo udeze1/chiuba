@@ -172,6 +172,8 @@
     "tests/auth/liveness-upload.isolated.test.ts",
     "tests/auth/resume-onboarding.isolated.test.ts",
     "tests/auth/onboarding-state.isolated.test.ts",
+    "tests/auth/kyc-admin-decision.isolated.test.ts",
+    "tests/migration/kyc-link-eligibility.isolated.test.ts",
     "tests/auth/pin-storage.isolated.test.ts",
     "tests/auth/onboarding-routes.isolated.test.ts",
     "tests/auth/rate-limits.isolated.test.ts",

@@ -1,6 +1,6 @@
 # Chiuba Consent Language
 
-**Effective Date:** [insert launch date] · **Version:** 1.0.0
+**Effective Date:** December 2026 · **Version:** 1.0.0
 
 This document is not a customer-facing legal document — it's the exact wording
 and structure for every consent checkbox, toggle, and confirmation screen in
@@ -63,7 +63,7 @@ to even see what they're agreeing to):**
 - I understand Chiuba will verify my identity using my BVN or NIN, as required
   by Nigerian banking regulation.
 - I understand Chiuba will process my financial data — including my
-  transactions, group activity, and behavior on the platform — to run my
+  transactions, group activity, and account activity — to run my
   account, detect fraud, and meet legal requirements, including the
   automated systems described in the Privacy Policy.
 - I agree to receive service-related messages from Chiuba — including one-time

@@ -16,6 +16,7 @@ vi.mock("../../src/lib/supabase", () => {
   });
   return { supabase: { from: () => chain, rpc: async (fn: string, args: Record<string, unknown>) => { rec.rpcs.push({ fn, args }); return rec.rpcError ? { data: null, error: rec.rpcError } : { data: rec.rpcData, error: null }; } } };
 });
+vi.mock("../../src/lib/forwardedUserRpc", () => ({ callAsSignedInUser: async (_req: unknown, fn: string, args: Record<string, unknown>) => { rec.rpcs.push({ fn, args }); const code = rec.rpcError?.code; if (rec.rpcError) return code === "23514" ? { ok: false, kind: "rejected", httpStatus: 400, code: "STAFF_ADMIN_REQUEST_REJECTED" } : { ok: false, kind: "error", httpStatus: 500, code: "STAFF_IDENTITY_UNAVAILABLE" }; return { ok: true, data: rec.rpcData }; } }));
 vi.mock("../../src/lib/audit", () => ({ recordAudit: async () => undefined, AuditUnavailableError: class extends Error {} }));
 
 import staffRouter from "../../src/routes/adminStaff";
@@ -57,21 +58,19 @@ describe("PUT /admin/staff/roles/:id/permissions", () => {
   it("accepts Boolean wildcard keys and explicit permissions (reaches the RPC unchanged)", async () => {
     for (const p of [{ "*": false, manage_support: true }, { manage_support: true }, { all: false }]) {
       rec.rpcs.length = 0; const r = await put(p);
-      expect(r.status).toBe(200); expect(rec.rpcs).toHaveLength(1); expect(rec.rpcs[0].fn).toBe("update_role_permissions"); expect(rec.rpcs[0].args.p_permissions).toEqual(p);
+      expect(r.status).toBe(200); expect(rec.rpcs).toHaveLength(1); expect(rec.rpcs[0].fn).toBe("staff_update_role_permissions"); expect(rec.rpcs[0].args.p_permissions).toEqual(p);
     }
   });
-  it("actor identity / ownership arguments are exactly as before (not changed by Day 31)", async () => {
+  it("Day 58: only role, permissions and reason are sent; the actor and owner status are derived by the database from the verified token", async () => {
     await put({ manage_support: true });
-    expect(rec.rpcs[0].args).toMatchObject({ p_role_id: ROLE, p_actor: "actor-1", p_actor_is_owner: false, p_actor_permissions: { manage_admins: true, manage_support: true } });
+    expect(Object.keys(rec.rpcs[0].args).sort()).toEqual(["p_permissions", "p_reason", "p_role_id"]); expect(rec.rpcs[0].args).toMatchObject({ p_role_id: ROLE });
   });
-  it("the database constraint's refusal (SQLSTATE 23514) is mapped to the same clear 400, not a 500", async () => {
+  it("a database check refusal (SQLSTATE 23514) that gets past the route pre-check is a stable 400 with no database text, not a 500", async () => {
     rec.rpcError = { code: "23514", message: 'new row for relation "admin_roles" violates check constraint "admin_roles_wildcard_keys_boolean"' };
     const r = await put({ manage_support: true }); const b = await r.json() as Record<string, unknown>;
-    expect(r.status).toBe(400); expect(b.code).toBe("INVALID_WILDCARD_VALUE");
+    expect(r.status).toBe(400); expect(b.code).toBe("STAFF_ADMIN_REQUEST_REJECTED"); expect(JSON.stringify(b)).not.toMatch(/check constraint|admin_roles/);
   });
   it("any other database error is still a 500 (not swallowed)", async () => {
-    rec.rpcError = { code: "23514", message: 'violates check constraint "some_other_constraint"' };
-    expect((await put({ manage_support: true })).status).toBe(500);
     rec.rpcError = { message: "boom" }; expect((await put({ manage_support: true })).status).toBe(500);
   });
 });

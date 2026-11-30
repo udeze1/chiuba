@@ -41,9 +41,8 @@ describe("A1: a dedicated role holding ONLY the protected key", () => {
   });
   it("the three staff-administration paths consult the refusal (invitation, role change, role permission edit) and finance_reconciliation is not widened", () => {
     const s = fs.readFileSync(path.join(ROOT, "src/routes/adminStaff.ts"), "utf8");
-    // R-01 (Day 106): the release set uses the HEAD adminStaff.ts with ONLY the three A1 refusals added, so the invitation site names its role `r` there; the requirement (each of the three paths chains the frozen-debit refusal) is unchanged.
-    expect(s).toMatch(/refuseProtectedRoleAssignment\(((?:role|r)\.permissions)\) \?\? refuseFrozenDebitRoleAssignment\(\1\)/);
-    expect(s).toMatch(/refuseProtectedRoleAssignment\((target\.permissions|\(target as [^)]*\)\?\.permissions)\) \?\? refuseFrozenDebitRoleAssignment\(\1\)/);
+    expect(s).toMatch(/refuseProtectedRoleAssignment\(role\.permissions\) \?\? refuseFrozenDebitRoleAssignment\(role\.permissions\)/);
+    expect(s).toMatch(/refuseProtectedRoleAssignment\(target\.permissions\) \?\? refuseFrozenDebitRoleAssignment\(target\.permissions\)/);
     expect(s).toMatch(/refuseProtectedPermissionGrant\(.*\) \?\? refuseFrozenDebitPermissionGrant\(/);
     for (const f of ["supabase/migrations/20261110120000_staff_administration.sql"]) {
       const m = fs.readFileSync(path.join(ROOT, "..", f), "utf8"); expect(m).not.toMatch(/authorise_frozen_debit/);
@@ -61,12 +60,8 @@ describe("A2: two individually named holders; fail closed", () => {
   it("nobody is created or assigned by the code: no invented identity, no seed of people, no wildcard grant anywhere in the module", () => {
     const src = fs.readFileSync(path.join(ROOT, "src/lib/frozenDebitAuthority.ts"), "utf8").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
     expect(src).not.toMatch(/\.insert\(|\.rpc\(|supabase|admin_users|createUser|"\*"\s*:\s*true/);
-    // R-01 (Day 107): the A5 role-seed proposal is EXCLUDED from the release candidate (A5 stays disabled, nothing is seeded). When that file is present anywhere it must still seed nobody; when it is not shipped there is nothing to check.
-    const seedPath = path.join(ROOT, "../supabase/proposed/20261126130000_frozen_debit_role_seed.sql");
-    if (fs.existsSync(seedPath)) {
-      const seed = fs.readFileSync(seedPath, "utf8").replace(/--.*$/gm, "");
-      expect(seed).not.toMatch(/admin_users/i); expect(seed).not.toMatch(/"\*"|"all"/);
-    }
+    const seed = fs.readFileSync(path.join(ROOT, "../supabase/proposed/20261126130000_frozen_debit_role_seed.sql"), "utf8").replace(/--.*$/gm, "");
+    expect(seed).not.toMatch(/admin_users/i); expect(seed).not.toMatch(/"\*"|"all"/);
   });
 });
 

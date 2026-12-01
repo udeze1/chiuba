@@ -80,6 +80,7 @@
     "tests/evidence/contribution-claim-failure-paths.isolated.test.ts",
     "tests/groupSavings/contribution-claim-classification.isolated.test.ts",
     "tests/groupSavings/contribute-route.isolated.test.ts",
+    "tests/groupSavings/member-cycle-status.isolated.test.ts",
     "tests/groupSavings/business-state-error-handling.isolated.test.ts",
     "tests/groupSavings/ef-repayment-outcome.isolated.test.ts",
     "tests/groupSavings/money-outcome.isolated.test.ts",

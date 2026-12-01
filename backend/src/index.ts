@@ -59,6 +59,7 @@ import transactionPinRoutes from "./routes/transactionPin";
 import transactionAuthRoutes from "./routes/transactionAuth";
 import walletRoutes from "./routes/wallet";
 import groupRoutes from "./routes/groups";
+import groupCycleStatusRoutes from "./routes/groupCycleStatus";
 import invitePublicRoutes from "./routes/invitePublic";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
@@ -1453,6 +1454,7 @@ app.use("/auth/tx-auth", transactionAuthRoutes);        // authorising one payme
 app.use("/auth/lost-number", lostNumberRoutes);      // unauthenticated by design (the customer cannot sign in); stays under the blanket per-IP authLimiter and has its own allowances
 app.use("/auth", authRoutes);
 app.use("/wallet", walletRoutes);
+app.use("/groups", groupCycleStatusRoutes);   // GET /groups/:groupId/my-cycle-status (read-only); auth is on the route itself
 app.use("/groups", groupRoutes);
 app.use("/utilities", utilitiesRoutes);
 app.use("/product-analytics", productAnalyticsRoutes);

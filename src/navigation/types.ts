@@ -69,7 +69,7 @@ export type RootStackParamList = {
   GroupSettings: { groupId: string };
   GroupInvites: undefined;
   EmergencyFund: { groupId: string };
-  AddMoneyGroup: undefined;
+  AddMoneyGroup: { groupId: string };
   NotificationInbox: undefined;
   Receipt: {
     transactionType: string;

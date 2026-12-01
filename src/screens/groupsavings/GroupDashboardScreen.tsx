@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect } from "react";
+import { useState, useCallback, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -45,6 +45,8 @@ type GroupMember = {
   user_id: string;
   role: "leader" | "member";
   status: string;
+  // Already returned by GET /groups/:id (members select) — used only to order the list for display.
+  payout_position: number | null;
   fullName: string;
   avatarUrl: string | null;
   total_contributions_made: number;
@@ -74,7 +76,6 @@ function BalanceCard({ balance, poolBalance, onAdd, onHistory, tokens }: { balan
       <View className="flex-row mt-6 justify-around">
         {[
           { icon: "add" as const, label: "Add", onPress: onAdd },
-          { icon: "send" as const, label: "Send", onPress: () => {} },
           { icon: "time" as const, label: "History", onPress: onHistory },
         ].map((action) => (
           <TouchableOpacity key={action.label} className="items-center" activeOpacity={0.7} onPress={action.onPress}>
@@ -222,15 +223,9 @@ function MyReputationCard({ groupId, tokens }: { groupId: string; tokens: ThemeT
 function QuickActionsSection({ isLeader, onEmergencyFund, onLeaderTools, tokens }: {
   isLeader: boolean; onEmergencyFund: () => void; onLeaderTools: () => void; tokens: ThemeTokens;
 }) {
-  const firstAction = isLeader
-    ? { icon: "flag-outline" as const, label: "Follow\nUps", onPress: onLeaderTools }
-    : { icon: "phone-portrait-outline" as const, label: "Airtime" };
-
   const actions: { icon: keyof typeof Ionicons.glyphMap; label: string; onPress?: () => void }[] = [
-    firstAction,
+    ...(isLeader ? [{ icon: "flag-outline" as const, label: "Follow\nUps", onPress: onLeaderTools }] : []),
     { icon: "shield-checkmark-outline", label: "Emergency\nFund", onPress: onEmergencyFund },
-    { icon: "swap-horizontal-outline", label: "Transfer" },
-    { icon: "wallet-outline", label: "Save" },
   ];
 
   return (
@@ -318,8 +313,24 @@ function statusLabel(status: string, payoutCollected: boolean, contributionsMade
   return `${contributionsMade} contribution${contributionsMade === 1 ? "" : "s"}`;
 }
 
+// Display order only: leader first, then payout position (members without one last), then name, then id so the order never changes between loads.
+function compareMembersForDisplay(a: GroupMember, b: GroupMember): number {
+  if ((a.role === "leader") !== (b.role === "leader")) return a.role === "leader" ? -1 : 1;
+  const pa = a.payout_position ?? Number.POSITIVE_INFINITY;
+  const pb = b.payout_position ?? Number.POSITIVE_INFINITY;
+  if (pa !== pb) return pa < pb ? -1 : 1;
+  const byName = a.fullName.localeCompare(b.fullName);
+  if (byName !== 0) return byName;
+  return a.user_id < b.user_id ? -1 : a.user_id > b.user_id ? 1 : 0;
+}
+
+const MEMBERS_COLLAPSED_COUNT = 4;
+
 function MembersSection({ members, maxMembers, tokens }: { members: GroupMember[]; maxMembers: number; tokens: ThemeTokens }) {
-  const displayMembers = members.slice(0, 4);
+  const [expanded, setExpanded] = useState(false);
+  const sortedMembers = [...members].sort(compareMembersForDisplay);
+  const displayMembers = expanded ? sortedMembers : sortedMembers.slice(0, MEMBERS_COLLAPSED_COUNT);
+  const hiddenCount = sortedMembers.length - MEMBERS_COLLAPSED_COUNT;
 
   return (
     <View className="mt-6 rounded-2xl p-5" style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}>
@@ -343,6 +354,15 @@ function MembersSection({ members, maxMembers, tokens }: { members: GroupMember[
           </Text>
         </View>
       ))}
+
+      {hiddenCount > 0 && (
+        <TouchableOpacity className="flex-row items-center justify-center py-3 mt-1" onPress={() => setExpanded(v => !v)}>
+          <Ionicons name={expanded ? "chevron-up" : "chevron-down"} size={18} color={tokens.primary} />
+          <Text style={[typography.cardTitle, { marginLeft: 4, color: tokens.primary }]}>
+            {expanded ? "Show less" : `Show ${hiddenCount} more`}
+          </Text>
+        </TouchableOpacity>
+      )}
     </View>
   );
 }
@@ -383,6 +403,9 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
   const [schedule, setSchedule] = useState<ScheduleEntry[]>([]);
   const [members, setMembers] = useState<GroupMember[]>([]);
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  // A first load that failed. A failed pull-to-refresh after a good load is NOT an error: what is on screen stays.
+  const [loadError, setLoadError] = useState(false);
+  const hasLoadedOnce = useRef(false);
 
   const loadData = useCallback(async () => {
     try {
@@ -390,7 +413,6 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
         apiRequest<{ balance: number }>("/wallet/balance"),
         apiRequest<{ groups: MyGroup[] }>("/groups/mine"),
       ]);
-      setWalletBalance(balanceRes.balance);
       // Prefer whatever group was actually navigated to (e.g. right after
       // creating or joining one) — falls back to "first active, else first"
       // only when no specific group was requested (e.g. a bare tab-bar entry).
@@ -399,22 +421,35 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
         groupsRes.groups.find(g => g.status === "active") ??
         groupsRes.groups[0] ??
         null;
-      setGroup(activeGroup);
 
+      let detailRes: { group: { poolBalance: number }; members: GroupMember[] } | null = null;
+      let scheduleRes: { schedule: ScheduleEntry[] } | null = null;
+      let statementRes: { entries: ActivityEntry[] } | null = null;
       if (activeGroup) {
         const now = new Date();
-        const [detailRes, scheduleRes, statementRes] = await Promise.all([
+        [detailRes, scheduleRes, statementRes] = await Promise.all([
           apiRequest<{ group: { poolBalance: number }; members: GroupMember[] }>(`/groups/${activeGroup.groupId}`),
           apiRequest<{ schedule: ScheduleEntry[] }>(`/groups/${activeGroup.groupId}/schedule`),
           apiRequest<{ entries: ActivityEntry[] }>(`/wallet/statement?category=group_savings&month=${now.getMonth() + 1}&year=${now.getFullYear()}`),
         ]);
+      }
+
+      // Nothing is shown until every request has succeeded, so a group is never drawn half-filled
+      // (empty schedule, "Members (0/10)", wallet and pool at ₦0).
+      setWalletBalance(balanceRes.balance);
+      setGroup(activeGroup);
+      if (detailRes && scheduleRes && statementRes) {
         setPoolBalance(detailRes.group.poolBalance);
         setMembers(detailRes.members);
         setSchedule(scheduleRes.schedule);
         setActivity(statementRes.entries.slice(0, 5));
       }
+      hasLoadedOnce.current = true;
+      setLoadError(false);
     } catch {
-      // Leave defaults — the empty state below handles no-group gracefully.
+      // The first load failing is its own state ("Couldn't load your group"), never "not in a group yet".
+      // After a good load, a failed pull-to-refresh leaves what is already on screen.
+      if (!hasLoadedOnce.current) setLoadError(true);
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -427,6 +462,13 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
 
   const onRefresh = useCallback(() => {
     setRefreshing(true);
+    loadData();
+  }, [loadData]);
+
+  // "Try again" on the error state: same full-screen loading as the first open.
+  const onRetry = useCallback(() => {
+    setLoadError(false);
+    setLoading(true);
     loadData();
   }, [loadData]);
 
@@ -461,15 +503,31 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
         refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={tokens.primary} colors={[tokens.primary]} />}
       >
         <View className="px-5 pt-4">
+          {!loadError && (
           <BalanceCard
             balance={walletBalance}
             poolBalance={poolBalance}
-            onAdd={() => navigation.navigate("AddMoneyGroup")}
+            onAdd={() => { if (group) navigation.navigate("AddMoneyGroup", { groupId: group.groupId }); }}
             onHistory={() => navigation.navigate("MainTabs", { screen: "Activity", params: { initialFilter: "group_savings" } })}
             tokens={tokens}
           />
+          )}
 
-          {!group ? (
+          {loadError ? (
+            <View style={{ alignItems: "center", paddingTop: 60 }}>
+              <Ionicons name="cloud-offline-outline" size={48} color={tokens.textSecondary} />
+              <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
+                Couldn't load your group. Check your connection and try again.
+              </Text>
+              <TouchableOpacity
+                onPress={onRetry}
+                activeOpacity={0.8}
+                style={{ marginTop: 16, backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 24 }}
+              >
+                <Text style={[typography.button, { color: tokens.onPrimary }]}>Try again</Text>
+              </TouchableOpacity>
+            </View>
+          ) : !group ? (
             <View style={{ alignItems: "center", paddingTop: 60 }}>
               <Ionicons name="people-outline" size={48} color={tokens.textSecondary} />
               <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
@@ -484,7 +542,7 @@ export function GroupDashboardScreen({ navigation, route }: RootStackScreenProps
             </View>
           ) : (
             <>
-              <ContributionBanner group={group} myScheduleEntry={myScheduleEntry} walletBalance={walletBalance} onAddMoney={() => navigation.navigate("AddMoneyGroup")} tokens={tokens} />
+              <ContributionBanner group={group} myScheduleEntry={myScheduleEntry} walletBalance={walletBalance} onAddMoney={() => navigation.navigate("AddMoneyGroup", { groupId: group.groupId })} tokens={tokens} />
               <MyGroupCard group={group} myScheduleEntry={myScheduleEntry} tokens={tokens} />
               <MyReputationCard groupId={group.groupId} tokens={tokens} />
               <QuickActionsSection

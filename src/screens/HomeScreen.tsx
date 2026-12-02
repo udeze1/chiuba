@@ -6,6 +6,7 @@ import { useNavigation, useFocusEffect } from "@react-navigation/native";
 import type { NativeStackNavigationProp } from "@react-navigation/native-stack";
 import type { RootStackParamList } from "../navigation/types";
 import { BalanceCard } from "../components/BalanceCard";
+import { HomeGroupCard } from "../components/HomeGroupCard";
 import { QuickActions } from "../components/QuickActions";
 import { PayAndBuy } from "../components/PayAndBuy";
 import { TransactionItem } from "../components/TransactionItem";
@@ -182,6 +183,11 @@ export function HomeScreen() {
             ))}
           </View>
         )}
+
+        {/* Invite cards already leave space below themselves, so the top margin is only needed without them. */}
+        <View className={pendingInvites.length > 0 ? "px-6" : "px-6 mt-4"}>
+          <HomeGroupCard />
+        </View>
 
         <View className="px-6 mt-6">
           <QuickActions />

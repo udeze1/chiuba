@@ -31,13 +31,6 @@ export function QuickActions() {
       iconColor: "#F59E0B",
       onPress: () => navigation.navigate("OtherBankTransfer", {}),
     },
-    {
-      icon: "people-outline",
-      label: "Group Savings",
-      sublabel: "Rosca",
-      iconColor: "#7C3AED",
-      onPress: () => navigation.navigate("SavingPurpose"),
-    },
   ];
 
   return (

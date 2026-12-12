@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { getBoundDevice } from "./deviceBinding";
 import { getProof } from "./pinService";
+import { approvalStillUsable, recordCompetingRequest } from "./recoveryPolicy";
 
 // ── Controlled account recovery ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
 // Founder-approved rule: a phone code alone must never reset the PIN of an account whose device was established by THAT SAME phone code (a SIM-swapper's new phone looks exactly like that).
@@ -22,7 +23,17 @@ export async function deviceEstablishedBySession(userId: string, sessionId: stri
   if (!bound) return { established: true, deviceId: null };
   const proof = sessionId ? await getProof(sessionId) : null;
   const created = proof && proof.user_id === userId ? proof.created_at : null;
-  return { established: wasDeviceEstablishedInSession(bound.activated_at, created), deviceId: bound.device_id };
+  if (wasDeviceEstablishedInSession(bound.activated_at, created)) return { established: true, deviceId: bound.device_id };
+  // FG-36 (2026-12-03): age is not trust. A SIM-swapper who signed in once could sign in AGAIN with a second code, and the same new phone then looked "established".
+  // A device keeps the code-confirmed reset only if the customer's Login PIN has been proven on it; otherwise it is still treated as newly established (recovery review).
+  return { established: !(await loginPinProvenOnDevice(userId, bound.device_id)), deviceId: bound.device_id };
+}
+
+/** True only if some session of this customer has a server-side Login PIN proof tied to this exact device. Any lookup error answers false (fail closed). */
+export async function loginPinProvenOnDevice(userId: string, deviceId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("auth_session_proofs").select("pin_verified_at").eq("user_id", userId).eq("device_id", deviceId);
+  if (error) return false;
+  return ((data ?? []) as { pin_verified_at: string | null }[]).some(r => !!r.pin_verified_at);
 }
 
 export type RecoveryOpenOutcome = { outcome: "opened" | "existing"; caseId: string; status: string } | { outcome: "recently_rejected" } | { outcome: "error" };
@@ -32,6 +43,8 @@ export async function openRecoveryCase(p: { userId: string; kind: "forgot_pin" |
   const { data, error } = await (supabase as any).rpc("open_account_recovery_case", { p_user_id: p.userId, p_kind: p.kind, p_session_id: p.sessionId, p_device_id: p.deviceId, p_established: p.established, p_admin: p.adminUserId ?? null });
   if (error || !data) return { outcome: "error" };
   const d = data as { outcome: string; case_id?: string; status?: string };
+  // The database keeps ONE open case per customer and kind. A second phone asking is recorded on that case, which blocks its approval: asking first never decides who gets access.
+  if (d.outcome === "existing" && !p.adminUserId && !(await recordCompetingRequest(String(d.case_id), p.deviceId))) return { outcome: "error" };
   if (d.outcome === "opened" || d.outcome === "existing") return { outcome: d.outcome, caseId: String(d.case_id), status: String(d.status) };
   if (d.outcome === "recently_rejected") return { outcome: "recently_rejected" };
   return { outcome: "error" };
@@ -45,8 +58,10 @@ export async function findApprovedCase(userId: string, kind: "forgot_pin" | "los
   return { id: row.id, deviceId: row.device_id };
 }
 
-export type RecoveryCompleteOutcome = "completed" | "already_completed" | "not_found" | "not_approved" | "expired" | "wrong_device" | "error";
+export type RecoveryCompleteOutcome = "completed" | "already_completed" | "not_found" | "not_approved" | "expired" | "wrong_device" | "verification_incomplete" | "error";
 export async function completeRecoveryCase(caseId: string, userId: string, deviceId: string | null): Promise<RecoveryCompleteOutcome> {
+  const usable = await approvalStillUsable(caseId);                       // recovery policy: evidence recorded and no competing phone, re-checked at the moment of use
+  if (usable !== "usable") return usable;
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data, error } = await (supabase as any).rpc("complete_account_recovery_case", { p_case_id: caseId, p_user_id: userId, p_device_id: deviceId });
   if (error || !data) return "error";

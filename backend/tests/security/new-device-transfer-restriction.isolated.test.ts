@@ -76,11 +76,12 @@ describe("rule engine: the cap applies to external payments AND Chiuba-to-Chiuba
 
 describe("the database trigger and the TypeScript list cannot drift apart, and contributions are in neither", () => {
   const root = path.join(__dirname, "..", "..", "..");
-  const sql = fs.readFileSync(path.join(root, "supabase", "migrations", "20261108120000_new_device_cap_internal_transfers.sql"), "utf8");
+  // FG-41: the LATEST migration that defines the function (the trailing-window one) carries the function; the trigger WHEN clause is still defined by 20261108120000. Both must name the same five types.
+  const sql = [["migrations", "20261108120000_new_device_cap_internal_transfers.sql"], ["proposed", "20261210100000_new_device_cap_trailing_window.sql"]].map(([d, f]) => fs.readFileSync(path.join(root, "supabase", d, f), "utf8")).join("\n");
   const ts = fs.readFileSync(path.join(root, "backend", "src", "lib", "deviceBinding.ts"), "utf8");
   const sqlLists = [...sql.matchAll(/transaction_type IN \(([^)]*)\)/g)].map(m => m[1].replace(/['\s]/g, "").split(",").sort());
   it("the trigger's WHEN clause and its SUM name the same five types, in the same order of meaning as deviceBinding.ts", () => {
-    expect(sqlLists).toHaveLength(2);
+    expect(sqlLists).toHaveLength(6);                                  // 20261108120000: trigger WHEN and SUM; proposed 20261210100000: SUM, confirmed-outflow loop, insert WHEN and update WHEN
     for (const l of sqlLists) expect(l).toEqual(["airtime", "bill", "data", "transfer", "withdrawal"]);
     expect(ts).toMatch(/EXTERNAL_OUTFLOW_TRANSACTION_TYPES = \["withdrawal", "airtime", "data", "bill"\]/);
     expect(ts).toMatch(/INTERNAL_TRANSFER_TRANSACTION_TYPES = \["transfer"\]/);

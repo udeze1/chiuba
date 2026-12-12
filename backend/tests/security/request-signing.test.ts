@@ -305,10 +305,23 @@ describe("Coverage: every device-gated route is signed, and the client's policy 
     return out.sort();
   }
 
-  it("all nine device-gated routes also require the request signature", () => {
+  it("all device-gated POST routes also require the request signature (the nine money routes plus the FG-35/FG-40 sensitive group actions)", () => {
     expect(gatedRoutes()).toEqual([
+      "/groups/:groupId/activate",
+      "/groups/:groupId/dissolve",
+      "/groups/:groupId/early-access/mark-paid",
       "/groups/:groupId/emergency-fund/repay",
+      "/groups/:groupId/invitation-links",
+      "/groups/:groupId/invite-link/regenerate",
+      "/groups/:groupId/leave",
+      "/groups/:groupId/renew",
+      "/groups/:groupId/transfer-leadership",
       "/groups/contribute",
+      "/groups/create",
+      "/groups/invites/:memberId/accept",
+      "/groups/join",
+      "/groups/join-request",
+      "/groups/join-requests/:memberId/approve",
       "/utilities/airtime",
       "/utilities/airtime/schedule",
       "/utilities/bill",
@@ -321,12 +334,12 @@ describe("Coverage: every device-gated route is signed, and the client's policy 
 
   it("the app's signing policy covers exactly the routes the server gates (no drift)", () => {
     for (const route of gatedRoutes()) {
-      const concrete = route.replace(":groupId", "abc123");
+      const concrete = route.replace(":groupId", "abc123").replace(":memberId", "m1");
       expect(requiresDeviceSignature("POST", concrete), concrete).toBe(true);
       expect(requiresDeviceSignature("POST", `${concrete}?x=1`), concrete).toBe(true);
       expect(requiresDeviceSignature("GET", concrete), `GET ${concrete}`).toBe(false);
     }
-    for (const unsigned of ["/wallet/balance", "/wallet/transactions", "/wallet/statement/download-request", "/groups/create", "/groups/abc/leave", "/utilities/recent-numbers"]) {   // (/utilities/airtime/schedule is now device-signed and moved to the gated list above)
+    for (const unsigned of ["/wallet/balance", "/wallet/transactions", "/wallet/statement/download-request", "/groups/abc/invitation-links/revoke", "/groups/join-requests/m1/reject", "/utilities/recent-numbers"]) {   // (/utilities/airtime/schedule is now device-signed and moved to the gated list above)
       expect(requiresDeviceSignature("POST", unsigned), unsigned).toBe(false);
     }
   });

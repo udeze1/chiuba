@@ -4,6 +4,7 @@ import { authMiddleware } from "../middleware/auth";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { requirePinVerified } from "../middleware/requirePinVerified";
+import { requireRecentPin } from "../middleware/requireRecentPin";
 import { emitEvent } from "../lib/events";
 import { writeAuditLog } from "../lib/compliance";
 import { getBoundDevice } from "../lib/deviceBinding";
@@ -11,6 +12,7 @@ import { loadPeppers } from "../lib/pinVerifier";
 import { isLoginPinShape, isTransactionPinShape, isAcceptableNewTransactionPin, weakPinReason, transactionPinConflictsWithLoginPin } from "../lib/pinPolicy";
 import { sessionIdOf, sessionPinState, checkAccountPin } from "../lib/pinService";
 import { deviceEstablishedBySession, openRecoveryCase, findApprovedCase, completeRecoveryCase, reopenCompletedCase } from "../lib/accountRecovery";
+import { pinResetSafeguard } from "../lib/recoveryPolicy";
 import {
   checkTransactionPin, createTransactionPin, replaceTransactionPin, getTransactionPinRecord, currentTransactionLock, TransactionPinUnavailableError, type TxCheckOutcome,
 } from "../lib/transactionPin";
@@ -86,7 +88,7 @@ router.get("/status", ...baseGuards, async (req, res) => {
 // Login PIN again here; the signed-in session, the bound device, the device signature and the Login-PIN proof for this session (requirePinVerified) are what protect it. The rule that the new PIN may not equal
 // or sit inside the Login PIN is enforced without the Login PIN being retyped: see lib/loginPinGuard.ts. Refuses a weak PIN; never overwrites an existing Transaction PIN (changing one is /change, which needs
 // the Login PIN).
-router.post("/create", ...signedGuards, async (req, res) => {
+router.post("/create", ...signedGuards, requireRecentPin, async (req, res) => {
   try {
     const userId = req.userId!, sid = sessionIdOf(req.headers.authorization);
     const { pin } = (req.body ?? {}) as { pin?: unknown };
@@ -97,6 +99,7 @@ router.post("/create", ...signedGuards, async (req, res) => {
     const allowance = await consumeAllowance(`txpin-create:${userId}`, 10 * 60_000, 15);
     if (!allowance.allowed) { res.setHeader("Retry-After", String(allowance.retryAfterSeconds)); res.status(429).json({ error: "Too many attempts. Please wait a moment.", code: "TOO_MANY_REQUESTS" }); return; }
     const verdict = await checkTransactionPinAgainstLoginPin(sid, userId, pin);
+    if (verdict === "lookup_failed" || verdict === "key_missing") { res.status(503).json(UNAVAILABLE); return; }
     if (verdict === "no_guard") { res.status(403).json({ error: "For your security, please enter your Login PIN to continue.", code: "PIN_VERIFICATION_REQUIRED" }); return; }
     if (verdict === "conflict") { res.status(400).json(SAME_AS_LOGIN); return; }
     const version = await createTransactionPin(userId, pin);
@@ -147,14 +150,14 @@ router.post("/reset", ...signedGuards, async (req, res) => {
 
     const dev = await deviceEstablishedBySession(userId, sid);
     let caseId: string | null = null;
-    if (dev.established) {
+    if (pinResetSafeguard.reviewOnly || dev.established) {
       const approved = await findApprovedCase(userId, "forgot_transaction_pin");
       if (!approved) {
-        const opened = await openRecoveryCase({ userId, kind: "forgot_transaction_pin", sessionId: sid, deviceId: dev.deviceId, established: true });
+        const opened = await openRecoveryCase({ userId, kind: "forgot_transaction_pin", sessionId: sid, deviceId: dev.deviceId, established: dev.established });
         if (opened.outcome === "recently_rejected") { res.status(403).json({ error: "We couldn't approve your request. Please contact Chiuba support.", code: "RECOVERY_REJECTED" }); return; }
         if (opened.outcome === "error") { res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "RECOVERY_UNAVAILABLE" }); return; }
         res.status(202).json({ success: false, code: "RECOVERY_PENDING", status: opened.status, caseId: opened.caseId,
-          message: "For your security, resetting your Transaction PIN on a new phone needs a quick review by the Chiuba team. Your money is safe. Please try again later or contact support." });
+          message: "For your security, a forgotten Transaction PIN can't be reset in the app yet. Nothing has changed and your money is safe. Please contact Chiuba support." });
         return;
       }
       const consumed = await completeRecoveryCase(approved.id, userId, dev.deviceId);
@@ -190,7 +193,7 @@ router.post("/biometric/challenge", ...baseGuards, async (req, res) => {
   res.json({ success: true, challenge: `${exp}.${nonce}.${mac}`, expiresAt: new Date(exp).toISOString() });
 });
 
-router.post("/biometric/enable", ...signedGuards, async (req, res) => {
+router.post("/biometric/enable", ...signedGuards, requireRecentPin, async (req, res) => {
   try {
     const userId = req.userId!; const deviceId = await boundDeviceId(userId);
     const { publicKey, platform, challenge, signature, pin } = (req.body ?? {}) as { publicKey?: unknown; platform?: unknown; challenge?: unknown; signature?: unknown; pin?: unknown };

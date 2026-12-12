@@ -53,7 +53,9 @@ vi.mock("../../src/lib/supabase", () => {
   return { supabase, createAuthClient: () => ({ auth: {} }) };
 });
 vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: { userId?: string }, _res: unknown, next: () => void) => { req.userId = "user-1"; next(); } }));
-vi.mock("../../src/lib/events", () => ({ emitEvent: async (e: Record<string, unknown>) => { st.events.push(e); } }));
+// E1 (9 December 2026): the stand-in now answers like the real emitEvent (an event WITH an id); the route checks that answer
+vi.mock("../../src/lib/events", () => ({ emitEvent: async (e: Record<string, unknown>) => { st.events.push(e); return { id: "ev-" + st.events.length }; } }));
+vi.mock("../../src/middleware/requirePinVerified", () => ({ requirePinVerified: (_q: unknown, _s: unknown, next: () => void) => next() }));   // the gate itself is tested elsewhere; its presence on both routes is guarded below
 vi.mock("../../src/lib/emailChange", async (orig) => {
   const real = await orig<typeof import("../../src/lib/emailChange")>();
   const fakeFetch = (async (url: string, init: { method: string; headers: Record<string, string>; body: string }) => {
@@ -247,5 +249,12 @@ describe("source guards on routes/auth.ts", () => {
     const files = walk(root).filter((f) => f.endsWith(".ts") && /email_confirm\s*[:=]/.test(stripComments(fs.readFileSync(f, "utf8")))).map((f) => path.relative(root, f).replace(/\\/g, "/")).sort();
     expect(files).toEqual(["lib/devEdition/simulation.ts", "routes/auth.ts", "routes/lostNumber.ts", "routes/phoneChange.ts"]);
     for (const f of ["routes/lostNumber.ts", "routes/phoneChange.ts"]) expect(fs.readFileSync(path.join(root, f), "utf8")).toMatch(/@chiuba\.local/);
+  });
+});
+
+describe("SOURCE GUARD: the address can help recover an account, so a session alone cannot change it", () => {
+  it("both steps require the server-checked Login PIN", async () => {
+    const src = (await import("node:fs")).readFileSync((await import("node:path")).resolve(__dirname, "../../src/routes/auth.ts"), "utf8");
+    for (const route of ["/change-email", "/change-email/confirm"]) expect(src).toContain(`router.post("${route}", authMiddleware, requirePinVerified, async`);
   });
 });

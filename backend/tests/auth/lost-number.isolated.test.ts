@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
 import express from "express";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -41,12 +42,20 @@ vi.mock("../../src/middleware/rateLimiter", () => ({ otpRequestLimiter: [], otpV
 
 import lostNumber, { SUBMIT_ANSWER } from "../../src/routes/lostNumber";
 import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+import { signDeviceProof, publicKeyHexFromPrivate } from "../../../src/lib/deviceProof";
+import { issueDeviceChallenge, deviceFingerprintOf } from "../../src/lib/deviceBinding";
 
 let server: Server; let base = "";
 beforeAll(async () => { const app = express(); app.use(express.json()); app.use("/auth/lost-number", lostNumber); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
 afterAll(() => new Promise<void>(r => server.close(() => r())));
 
 const U = "11111111-aaaa-bbbb-cccc-000000000001", OLD = "+2348031230001", NEW = "+2348031230002", BVN = "12345678901";
+// Wave 10: the replacement phone signs a device proof with the app's own code; only the phone that asked can finish.
+process.env.SUPABASE_SERVICE_ROLE_KEY ??= "test-only-challenge-secret";
+const PHONE = "1".repeat(64), OTHER_PHONE = "2".repeat(64);
+const proofFrom = (key: string, replacement = NEW) => signDeviceProof(key, issueDeviceChallenge().challenge, `lostnumber:${replacement}`);
+const idOf = (key: string) => { const h = crypto.createHash("sha256").update(`chiuba-lostnumber-device:${deviceFingerprintOf(publicKeyHexFromPrivate(key))}`).digest("hex"); return `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-8${h.slice(17, 20)}-${h.slice(20, 32)}`; };
+const PHONE_ID = idOf(PHONE);
 beforeEach(() => {
   mem.db.reset(); __resetAttemptGuardMemory(); h.calls = []; h.rpcAnswers = {}; h.openArgs = []; h.authUsers = new Map([[U, { email: "2348031230001@chiuba.local" }]]); h.authUpdates = []; h.deleted = []; h.authFails = false; h.strayId = null; h.finishFails = 0; h.notes = []; h.notifyThrows = false;
   process.env.OTP_MOCK_MODE = "true";
@@ -55,8 +64,8 @@ beforeEach(() => {
 });
 const post = async (p: string, body: unknown) => { const r = await fetch(base + "/auth/lost-number" + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, unknown> }; };
 const submit = (o: Record<string, unknown> = {}) => post("/submit", { oldPhone: OLD, replacementPhone: NEW, otp: "000000", identityType: "BVN", identityNumber: BVN, ...o });
-const approvedCase = (o: Record<string, unknown> = {}) => mem.db.rows("account_recovery_cases").push({ id: "case-1", user_id: U, kind: "lost_number", status: "approved", replacement_phone: NEW, approval_valid_until: new Date(Date.now() + 3600_000).toISOString(), opened_at: "2026-11-08T10:00:00Z", ...o });
-const complete = (o: Record<string, unknown> = {}) => post("/complete", { oldPhone: OLD, replacementPhone: NEW, otp: "000000", ...o });
+const approvedCase = (o: Record<string, unknown> = {}) => mem.db.rows("account_recovery_cases").push({ id: "case-1", user_id: U, kind: "lost_number", status: "approved", replacement_phone: NEW, approval_valid_until: new Date(Date.now() + 3600_000).toISOString(), opened_at: "2026-11-08T10:00:00Z", ...o }) && verifiedUnderPolicy(mem.db.rows("account_recovery_cases").at(-1)!, PHONE_ID);     // as a policy-compliant approval would be (today none can be made)
+const complete = (o: Record<string, unknown> = {}) => post("/complete", { oldPhone: OLD, replacementPhone: NEW, otp: "000000", deviceProof: proofFrom(PHONE), ...o });
 
 describe("only available in development mock mode", () => {
   it("every endpoint answers 503 when mock codes are off (real SMS codes are not wired for this journey)", async () => {
@@ -189,4 +198,28 @@ describe("what this journey can never touch (source guards)", () => {
     expect([...mig.matchAll(/UPDATE\s+public\.(\w+)/g)].map(m => m[1]).sort().filter((v, i, a) => a.indexOf(v) === i)).toEqual(["account_recovery_cases", "auth_session_proofs", "phone_change_requests", "profiles", "users"]);
   });
   it("completion requires two approvals inside the database function itself, not only in the UI", () => { expect(mig).toMatch(/jsonb_array_length\(r\.approvals\) < 2 OR r\.required_approvals < 2/); });
+});
+
+describe("the requesting phone (Wave 10)", () => {
+  const seed = (o: Record<string, unknown> = {}) => mem.db.rows("account_recovery_cases").push({ id: "case-1", user_id: U, kind: "lost_number", status: "pending", device_id: null, opened_by_admin: null, checks: {}, ...o });
+  const row = () => mem.db.rows("account_recovery_cases")[0] as any;
+  it("records the verified phone and shows its reference, the same whether or not an account matched", async () => {
+    seed(); const r = await submit({ deviceProof: proofFrom(PHONE) }); expect(r.body.phoneReference).toBe(PHONE_ID.slice(0, 8)); expect(row().device_id).toBe(PHONE_ID);
+    const unknown = await submit({ oldPhone: "+2348031239999", deviceProof: proofFrom(PHONE) }); expect(unknown.body).toEqual(r.body);
+  });
+  it("a proof signed for another number, or tampered with, is refused", async () => {
+    seed(); expect((await submit({ deviceProof: proofFrom(PHONE, "+2348031230099") })).body.code).toBe("DEVICE_PROOF_INVALID");
+    expect((await submit({ deviceProof: { ...proofFrom(PHONE), signature: "0".repeat(128) } })).body.code).toBe("DEVICE_PROOF_INVALID"); expect(row().device_id).toBeNull();
+  });
+  it.each([["another phone", () => ({ deviceProof: proofFrom(OTHER_PHONE) })], ["an unidentified phone", () => ({})]])("%s asking again is recorded as competing and does not replace the first", async (_n, extra) => {
+    seed({ device_id: PHONE_ID }); h.rpcAnswers.open_lost_number_request = { outcome: "existing", case_id: "case-1" };
+    await submit(extra()); expect(row().device_id).toBe(PHONE_ID); expect(row().checks.competing_requests).toHaveLength(1);
+  });
+  it("only the phone that asked can finish", async () => {
+    for (const o of [{ deviceProof: proofFrom(OTHER_PHONE) }, { deviceProof: undefined }]) { mem.db.rows("account_recovery_cases").length = 0; approvedCase(); expect((await complete(o)).body.code).toBe("NOT_READY"); }
+    expect(h.calls).toEqual([]);
+  });
+  it("is refused if the account has been used with its PIN since the request", async () => {
+    approvedCase(); mem.db.rows("auth_session_proofs").push({ user_id: U, pin_verified_at: new Date().toISOString() }); expect((await complete()).body.code).toBe("NOT_READY"); expect(h.calls).toEqual([]);
+  });
 });

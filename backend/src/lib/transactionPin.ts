@@ -1,12 +1,13 @@
 import { supabase } from "./supabase";
+import { invalidateLostNumberRequests } from "./lostNumberInvalidation";
 import { hashPin, verifyPin, dummyVerify, loadPeppers } from "./pinVerifier";
-import { isTransactionPinShape, loginPinWindows } from "./pinPolicy";
-import { checkLock, recordFailure, recordSuccess, reserveAttempt, type LockState } from "./attemptGuard";
+import { isTransactionPinShape } from "./pinPolicy";
+import { checkLock, recordSuccess, reserveAttempt, type LockState } from "./attemptGuard";
 
 // ── The Transaction PIN: a 4-digit credential that is completely separate from the Login PIN ─────────────────────────────────────────────────────────────
 // Own table (account_transaction_pins), own verifier hashed in its own domain, own pin_version, own lockout counters (key "txpin:<user>", shared across sessions and devices exactly like the
-// Login PIN's but never mixed with it). It is never copied from, derived from or compared with the Login PIN here; the only comparison is the one at creation, made from the Login PIN the
-// customer just typed (see routes/transactionPin.ts). A locked Transaction PIN does not lock login, and a locked Login PIN does not lock this.
+// Login PIN's but never mixed with it). It is never copied from or derived from the Login PIN, and nothing on a Login PIN route consults it (FG-39).
+// The two are compared only where the caller has just typed one of them: at creation or change (routes/transactionPin.ts) and at payment confirmation (routes/transactionAuth.ts).
 const lockKey = (userId: string) => `txpin:${userId}`;
 const MISSING_TABLE = ["42P01", "PGRST205"];                // the transaction-authorisation migration (20261109110000) has not been applied to this database
 export class TransactionPinUnavailableError extends Error { constructor() { super("TRANSACTION_AUTH_MIGRATION_REQUIRED"); this.name = "TransactionPinUnavailableError"; } }
@@ -43,6 +44,7 @@ export async function checkTransactionPin(userId: string, pin: string): Promise<
   const res = await verifyPin(pin, rec.verifier, rec.pepper_version, peppers, "transaction");
   if (!res.ok) return { kind: "wrong", lock: rsv.lock, justLocked: rsv.lockedNow };
   await recordSuccess(lockKey(userId));
+  await invalidateLostNumberRequests(userId);
   if (res.needsRehash) {
     const fresh = await hashPin(pin, peppers, "transaction");
     await supabase.from("account_transaction_pins").update({ verifier: fresh.verifier, pepper_version: fresh.pepperVersion, updated_at: new Date().toISOString() }).eq("user_id", userId).eq("pin_version", rec.pin_version);
@@ -75,24 +77,4 @@ export async function replaceTransactionPin(userId: string, newPin: string, curr
   if (!data || data.length !== 1) throw new Error("Transaction PIN changed concurrently; try again");
   await recordSuccess(lockKey(userId));
   return next;
-}
-
-export type LoginPinOverlap = { kind: "ok" } | { kind: "overlap"; lock: LockState } | { kind: "locked"; lock: LockState };
-/**
- * Reverse direction of "the Transaction PIN may not be part of the Login PIN": a NEW Login PIN (change, upgrade, reset) must not contain this customer's existing Transaction PIN.
- * Checks each contiguous 4-digit portion of the new Login PIN against the stored Transaction PIN verifier (at most three one-way checks). Because this is a yes/no question about the Transaction
- * PIN, it must not be a free guessing oracle: while the Transaction PIN is locked it is not answered, and every "yes" counts as a wrong Transaction PIN attempt against the same lockout.
- */
-export async function checkNewLoginPinAgainstTransactionPin(userId: string, newLoginPin: string): Promise<LoginPinOverlap> {
-  const peppers = loadPeppers(); if (!peppers) return { kind: "ok" };
-  let rec: TransactionPinRecord | null;
-  try { rec = await getTransactionPinRecord(userId); } catch { return { kind: "ok" }; }
-  if (!rec) return { kind: "ok" };
-  const lock = await checkLock(lockKey(userId)); if (lock.locked) return { kind: "locked", lock };
-  for (const w of loginPinWindows(newLoginPin)) {
-    if (isTransactionPinShape(w) && (await verifyPin(w, rec.verifier, rec.pepper_version, peppers, "transaction")).ok) {
-      await recordFailure(lockKey(userId)); return { kind: "overlap", lock: await checkLock(lockKey(userId)) };
-    }
-  }
-  return { kind: "ok" };
 }

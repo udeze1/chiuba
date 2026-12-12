@@ -4,6 +4,7 @@ import { getBoundDevice } from "./deviceBinding";
 import { hashPin, verifyPin, loadPeppers, dummyVerify, type Peppers } from "./pinVerifier";
 import { isLoginPinShape } from "./pinPolicy";
 import { buildLoginPinGuard } from "./loginPinGuard";
+import { invalidateLostNumberRequests } from "./lostNumberInvalidation";
 import { checkLock, recordFailure, recordSuccess, reserveAttempt, type LockState } from "./attemptGuard";
 
 // Server-side account PIN: records, per-session proofs, and the attempt limits. Routes and middleware use this; nothing else touches account_pins / auth_session_proofs.
@@ -39,6 +40,31 @@ export async function getProof(sessionId: string): Promise<Proof | null> {
   return (data as Proof | null) ?? null;
 }
 
+// A session that began with a password is marked, so it can never claim an account's first device. For a brand-new customer the account row does not exist when the code is accepted and this table
+// requires it, so the phone-code record is written when /auth/verify-identity creates the account (FG-33, 9 December 2026). Absence of a record is therefore NOT proof of safe onboarding.
+const NO_SUCH_ACCOUNT = "23503";
+export async function recordPasswordSession(userId: string, sessionId: string | null): Promise<void> {
+  if (!sessionId) return;                                      // a token with no session id is refused at binding anyway (see below)
+  const { error } = await supabase.from("auth_session_proofs").insert({ session_id: sessionId, user_id: userId, otp_verified_at: null, pin_verified_at: null, pin_version: null, device_id: null, updated_at: new Date().toISOString() });
+  const code = (error as { code?: string } | null)?.code;
+  if (error && code !== NO_SUCH_ACCOUNT && code !== "23505") throw new Error(error.message);      // no account row: there is nothing a device could be bound to
+}
+/** True when this customer's session is on record WITHOUT a phone code. A lookup failure throws, so the caller refuses. */
+export async function sessionRecordedWithoutPhoneCode(userId: string, sessionId: string | null): Promise<boolean> {
+  if (!sessionId) return true;
+  const { data, error } = await supabase.from("auth_session_proofs").select("otp_verified_at").eq("session_id", sessionId).eq("user_id", userId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return !!data && !(data as { otp_verified_at: string | null }).otp_verified_at;
+}
+
+/** True only when this customer's session is on record WITH an accepted phone code (no time limit: used for an unfinished account). No record, or a password record, is false. A lookup failure throws, so the caller refuses. */
+export async function sessionHasPhoneCodeRecord(userId: string, sessionId: string | null): Promise<boolean> {
+  if (!sessionId) return false;
+  const { data, error } = await supabase.from("auth_session_proofs").select("otp_verified_at").eq("session_id", sessionId).eq("user_id", userId).maybeSingle();
+  if (error) throw new Error(error.message);
+  return !!(data as { otp_verified_at: string | null } | null)?.otp_verified_at;
+}
+
 /** The phone code was just accepted for this session. */
 export async function recordOtpProof(sessionId: string | null, userId: string): Promise<void> {
   if (!sessionId) return;
@@ -49,6 +75,7 @@ export async function recordOtpProof(sessionId: string | null, userId: string): 
 /** The PIN was verified (or set) on the server for THIS session, for this PIN version and the device bound right now (null before the first device is bound). */
 export async function markPinVerified(sessionId: string | null, userId: string, pinVersion: number, loginPin?: string): Promise<void> {
   if (!sessionId) return;
+  await invalidateLostNumberRequests(userId);                 // covers a PIN set or reset, where nothing was "checked"
   const bound = await getBoundDevice(userId);
   const now = new Date().toISOString();
   const row = { session_id: sessionId, user_id: userId, pin_verified_at: now, pin_version: pinVersion, device_id: bound?.device_id ?? null, updated_at: now };
@@ -113,10 +140,37 @@ export async function checkAccountPin(userId: string, pin: string): Promise<Chec
   const res = await verifyPin(pin, rec.verifier, rec.pepper_version, peppers);
   if (!res.ok) return { kind: "wrong", lock: rsv.lock, justLocked: rsv.lockedNow };
   await recordSuccess(lockKey(userId));
+  await invalidateLostNumberRequests(userId);
   if (res.needsRehash) {
     const fresh = await hashPin(pin, peppers);
     await supabase.from("account_pins").update({ verifier: fresh.verifier, pepper_version: fresh.pepperVersion, updated_at: new Date().toISOString() }).eq("user_id", userId).eq("pin_version", rec.pin_version);
   }
+  return { kind: "ok", record: rec };
+}
+
+/**
+ * The same PIN check, with its attempts counted on the GIVEN keys instead of the account's normal PIN lock (G1, founder-approved 9 December 2026). Used for a phone that is trying to REPLACE the bound
+ * phone: its wrong guesses must never lock the owner's own phone out, so they are charged to a per-claimant-phone key and a per-account ceiling key (the ceiling stops a free new device key from
+ * giving unlimited guesses). Every key uses the existing reserve-then-judge allowance (5 wrong in 15 minutes, 15 in 24 hours): no new mechanism and no new numbers. The first key that is exhausted
+ * refuses; a correct PIN clears every key it was charged to, and (like any correct PIN) cancels pending lost-number requests. The account's normal lock is neither read nor changed.
+ */
+export async function checkAccountPinScoped(userId: string, pin: string, keys: string[]): Promise<CheckOutcome> {
+  const peppers = peppersOrNull();
+  if (!peppers || keys.length === 0) return { kind: "unavailable" };
+  const rec = await getPinRecord(userId);
+  if (!rec) return { kind: "not_enrolled" };
+  let lock: LockState = { locked: false, retryAfterSeconds: 0 }; let lockedNow = false;
+  for (const key of keys) {
+    const rsv = await reserveAttempt(key);
+    if (!rsv.allowed) return { kind: "locked", lock: rsv.lock };
+    if (rsv.lock.retryAfterSeconds > lock.retryAfterSeconds) lock = rsv.lock;
+    lockedNow = lockedNow || rsv.lockedNow;
+  }
+  if (!isLoginPinShape(pin) || pin.length !== rec.pin_length) { await dummyVerify("0000", peppers); return { kind: "wrong", lock, justLocked: lockedNow }; }
+  const res = await verifyPin(pin, rec.verifier, rec.pepper_version, peppers);
+  if (!res.ok) return { kind: "wrong", lock, justLocked: lockedNow };
+  for (const key of keys) await recordSuccess(key);
+  await invalidateLostNumberRequests(userId);
   return { kind: "ok", record: rec };
 }
 

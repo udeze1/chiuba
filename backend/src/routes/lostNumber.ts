@@ -1,11 +1,15 @@
 import { Router } from "express";
 import crypto from "node:crypto";
+import { candidateIdentityHashes } from "../lib/identityHash";
 import { supabase } from "../lib/supabase";
 import { parseNigerianMobile, phoneRejectionMessage, toBareInternational, legacyPhoneForms } from "../lib/phone";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
 import { consumeAllowance } from "../lib/attemptGuard";
+import { approvalStillUsable, recordCompetingRequest } from "../lib/recoveryPolicy";
+import { parseDeviceProof, verifyDeviceProof } from "../lib/deviceBinding";
 import { notifyRecoveryEvent } from "../lib/recoveryNotifications";
 import { writeAuditLog } from "../lib/compliance";
+import { claimantPhoneId } from "../lib/claimantPhone";
 import { otpRequestLimiter, otpVerifyLimiter } from "../middleware/rateLimiter";
 
 // ── Lost-number recovery: the customer's side (/auth/lost-number/*) ───────────────────────────────────────────────────────────────────────────────────────
@@ -23,7 +27,7 @@ const UNAVAILABLE = { error: "This isn't available right now. Please try again l
 const BAD_CODE = { error: "That code didn't work or has expired. Please request a new one.", code: "CODE_INVALID" };
 export const SUBMIT_ANSWER = { success: true, message: "Thank you. If your details match an account, the Chiuba team will review your request. This can take a little time. You can check how it is going at any time with the same details. Your account and money stay safe in the meantime." };
 
-const hashId = (v: string) => crypto.createHash("sha256").update(v).digest("hex");
+// Stage 3 (Batch 5): a stored claim may hold the legacy hash (version 1) or a keyed hash of any configured version; the legacy path is permanent.
 const eq = (a: string, b: string) => a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
 
 function codeOk(otp: unknown): boolean { return typeof otp === "string" && /^\d{6}$/.test(otp) && isMockOtpEnabled() && otp === MOCK_OTP_CODE; }
@@ -31,6 +35,27 @@ function phones(body: Record<string, unknown>, ...keys: string[]) {
   const out: Record<string, string> = {};
   for (const k of keys) { const p = parseNigerianMobile(body[k]); if (!p.ok) return { error: { error: phoneRejectionMessage(p.reason), code: "PHONE_INVALID", field: k, reason: p.reason } as const }; out[k] = p.e164; }
   return { ok: out };
+}
+
+// The requesting phone: the same signed device proof the app uses at sign-in, pinned to this request. The id is derived from the phone's PUBLIC KEY (it is not a signed-in device). null = none sent.
+function requestingPhone(raw: unknown, replacement: string): string | null | "invalid" {
+  const proof = parseDeviceProof(raw);
+  if (proof === null) return null;
+  if (proof === "invalid") return "invalid";
+  const v = verifyDeviceProof(proof, `lostnumber:${replacement}`);
+  if (!v.ok) return "invalid";
+  return claimantPhoneId(v.fingerprint);          // the derivation now lives in lib/claimantPhone.ts, unchanged
+}
+const BAD_PHONE_PROOF = { error: "We couldn't verify this phone. Please try again.", code: "DEVICE_PROOF_INVALID" };
+
+// A case keeps the FIRST phone that asked. Any other (or an unidentified one) is recorded as competing, which blocks approval. A failed write leaves no phone on the case, which also blocks it.
+async function recordRequestingPhone(caseId: string, outcome: string, phoneId: string | null): Promise<void> {
+  const { data } = await supabase.from("account_recovery_cases").select("device_id, opened_by_admin").eq("id", caseId).maybeSingle();
+  const c = data as { device_id: string | null; opened_by_admin: string | null } | null;
+  if (phoneId && !c?.device_id && (outcome === "opened" || c?.opened_by_admin)) {
+    const { error } = await supabase.from("account_recovery_cases").update({ device_id: phoneId }).eq("id", caseId).is("device_id", null);
+    if (error) console.error("[LOST_NUMBER] requesting phone not recorded:", error.message);
+  } else if (outcome === "existing" && !(await recordCompetingRequest(caseId, phoneId))) console.error("[LOST_NUMBER] competing request not recorded", { caseId });
 }
 
 async function findUserIdByPhone(e164: string): Promise<string | null> {
@@ -42,7 +67,8 @@ async function identityMatches(userId: string, type: unknown, number: unknown): 
   if ((type !== "BVN" && type !== "NIN") || typeof number !== "string" || !/^\d{11}$/.test(number)) return false;
   const { data } = await supabase.from("identity_claims").select("identifier_hash").eq("user_id", userId).eq("identifier_type", type).eq("status", "active").maybeSingle();
   const stored = (data as { identifier_hash?: string } | null)?.identifier_hash;
-  return !!stored && eq(stored, hashId(number));
+  if (!stored) return false;
+  try { return candidateIdentityHashes(type, number).some(h => eq(stored, h)); } catch { return false; }   // a misconfigured key ring never matches (fail closed), it does not fall back to a weaker comparison
 }
 
 router.use((_req, res, next) => { if (!isMockOtpEnabled()) { res.status(503).json(UNAVAILABLE); return; } next(); });
@@ -66,6 +92,9 @@ router.post("/submit", ...otpVerifyLimiter, async (req, res) => {
     const { oldPhone, replacementPhone } = p.ok!;
     if (oldPhone === replacementPhone) { res.status(400).json({ error: "Your new number must be different from your old one.", code: "SAME_NUMBER" }); return; }
 
+    const phoneId = requestingPhone(body.deviceProof, replacementPhone);
+    if (phoneId === "invalid") { res.status(400).json(BAD_PHONE_PROOF); return; }
+
     const perOld = await consumeAllowance(`lostnumber-old:${oldPhone}`, 24 * 3600_000, 3);          // bounds how often anyone can raise a request (and an alert) for one account
     const perNew = await consumeAllowance(`lostnumber-new:${replacementPhone}`, 3600_000, 3);
     if (!perOld.allowed || !perNew.allowed) { res.status(429).json({ error: "Too many requests. Please try again later.", code: "TOO_MANY_REQUESTS" }); return; }
@@ -76,6 +105,8 @@ router.post("/submit", ...otpVerifyLimiter, async (req, res) => {
       const { data, error } = await (supabase as any).rpc("open_lost_number_request", { p_user_id: userId, p_replacement: replacementPhone, p_identity_match: true });
       const outcome = (data as { outcome?: string } | null)?.outcome;
       if (error) console.error("[LOST_NUMBER] request failed:", error.message);
+      const caseId = (data as { case_id?: string } | null)?.case_id;
+      if (caseId && (outcome === "opened" || outcome === "existing")) await recordRequestingPhone(caseId, outcome, phoneId);
       if (outcome === "opened") {
         await writeAuditLog({ action: "lost_number_request_received", userId, entityId: (data as { case_id?: string }).case_id, entityType: "account_recovery_case", metadata: { ip: req.ip ?? null } }).catch(() => undefined);
         // warn the account's own channels (current number + the phone already bound to it). Never changes the case; failures are recorded, not hidden.
@@ -84,7 +115,7 @@ router.post("/submit", ...otpVerifyLimiter, async (req, res) => {
     }
     // the same short acknowledgement goes to the verified new number in EVERY case, so the message itself reveals nothing about any account
     await notifyRecoveryEvent({ event: "request_ack", userId: null, caseId: null, replacementPhone }).catch(() => undefined);
-    res.json(SUBMIT_ANSWER);
+    res.json({ ...SUBMIT_ANSWER, ...(phoneId ? { phoneReference: phoneId.slice(0, 8) } : {}) });     // derived from the phone alone: reveals nothing about any account
   } catch (err) { console.error("[LOST_NUMBER] submit failed:", err instanceof Error ? err.message : err); res.status(500).json({ error: "We couldn't take your request just now. Please try again.", code: "LOST_NUMBER_ERROR" }); }
 });
 
@@ -118,6 +149,13 @@ router.post("/status", ...otpVerifyLimiter, async (req, res) => {
   } catch (err) { console.error("[LOST_NUMBER] status failed:", err instanceof Error ? err.message : err); res.status(500).json({ error: "We couldn't check just now. Please try again.", code: "LOST_NUMBER_ERROR" }); }
 });
 
+// Only a PIN use closes a request after it was approved and claimed. Throws on a lookup error (fail closed).
+async function closedByPinUse(caseId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("account_recovery_cases").select("status").eq("id", caseId).maybeSingle();
+  if (error) throw new Error(`case lookup failed: ${error.message}`);
+  return (data as { status?: string } | null)?.status === "expired";
+}
+
 router.post("/complete", ...otpVerifyLimiter, async (req, res) => {
   const body = (req.body ?? {}) as Record<string, unknown>;
   const p = phones(body, "oldPhone", "replacementPhone");
@@ -126,12 +164,17 @@ router.post("/complete", ...otpVerifyLimiter, async (req, res) => {
   const { oldPhone, replacementPhone } = p.ok!;
   const NOT_READY = { error: "Your request isn't ready yet. Please check its status or contact Chiuba support.", code: "NOT_READY" };
   let claimed: { caseId: string; userId: string } | null = null;
+  let authMoved: { userId: string; back: { phone: string; phone_confirm: boolean; email?: string; email_confirm?: boolean } } | null = null;
   try {
     const userId = await findUserIdByPhone(oldPhone);
     if (!userId) { res.status(409).json(NOT_READY); return; }
-    const { data: rows } = await supabase.from("account_recovery_cases").select("id, replacement_phone, status").eq("user_id", userId).eq("kind", "lost_number").in("status", ["approved", "completed"]).order("opened_at", { ascending: false }).limit(1);
-    const c = ((rows ?? []) as { id: string; replacement_phone: string | null; status: string }[])[0];
+    const { data: rows } = await supabase.from("account_recovery_cases").select("id, replacement_phone, status, device_id").eq("user_id", userId).eq("kind", "lost_number").in("status", ["approved", "completed"]).order("opened_at", { ascending: false }).limit(1);
+    const c = ((rows ?? []) as { id: string; replacement_phone: string | null; status: string; device_id: string | null }[])[0];
     if (!c || (c.replacement_phone && c.replacement_phone !== replacementPhone)) { res.status(409).json(NOT_READY); return; }
+
+    // only the phone that asked (and was checked in person) can finish
+    if (c.status === "approved" && requestingPhone(body.deviceProof, replacementPhone) !== c.device_id) { res.status(409).json(NOT_READY); return; }
+    if (c.status === "approved" && (await approvalStillUsable(c.id)) !== "usable") { res.status(409).json(NOT_READY); return; }       // recovery policy, re-checked at the moment of use
 
     // 1. claim the case (database): refuses replay, concurrent claim, stale case, expired approval, a number that now belongs to someone else
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -154,8 +197,11 @@ router.post("/complete", ...otpVerifyLimiter, async (req, res) => {
     const { data: current } = await supabase.auth.admin.getUserById(userId);
     const update: { phone: string; phone_confirm: boolean; email?: string; email_confirm?: boolean } = { phone: bare, phone_confirm: true };
     if (current?.user?.email?.endsWith("@chiuba.local")) { update.email = `${bare}@chiuba.local`; update.email_confirm = true; }
+    // a PIN may have been used since the claim: look again before moving the sign-in number
+    if (await closedByPinUse(c.id)) { claimed = null; res.status(409).json(NOT_READY); return; }
     const { error: authErr } = await supabase.auth.admin.updateUserById(userId, update);
     if (authErr) throw new Error(`auth update failed: ${authErr.message}`);
+    authMoved = { userId, back: { phone: toBareInternational(oldPhone), phone_confirm: true, ...(update.email ? { email: current!.user!.email!, email_confirm: true } : {}) } };
 
     // 3. finish (database, one transaction)
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -171,6 +217,15 @@ router.post("/complete", ...otpVerifyLimiter, async (req, res) => {
     res.json({ success: true, completed: true, message: "Your number has been changed. Sign in with your new number and your existing PIN." });
   } catch (err) {
     console.error("[LOST_NUMBER] completion failed:", err instanceof Error ? err.message : err);
+    // closed by a PIN use while finishing: the account keeps its old number, so the sign-in number is put back
+    if (authMoved && await closedByPinUse(String(claimed?.caseId)).catch(() => false)) {
+      const { error: backErr } = await supabase.auth.admin.updateUserById(authMoved.userId, authMoved.back);
+      if (backErr) {
+        console.error("[LOST_NUMBER] SIGN-IN NUMBER NOT RESTORED, needs staff action:", backErr.message);
+        await writeAuditLog({ action: "lost_number_auth_restore_failed", userId: authMoved.userId, entityId: claimed!.caseId, entityType: "account_recovery_case", metadata: {} }).catch(() => undefined);
+      }
+      res.status(409).json(NOT_READY); return;
+    }
     // release the claim so the same approval can be retried; if the account number already moved, finish is retried by the next attempt
     if (claimed) {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any

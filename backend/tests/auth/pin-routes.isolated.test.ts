@@ -1,4 +1,8 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { pinResetSafeguard } from "../../src/lib/recoveryPolicy";
+// The temporary review-only safeguard (FG-37) is switched OFF here so the retained self-service logic keeps being tested. Its live behaviour is tested in pin-takeover-chain ("TEMPORARY SAFEGUARD").
+beforeEach(() => { pinResetSafeguard.reviewOnly = false; });
+import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
 import express from "express";
 import type { Server } from "http";
 import type { AddressInfo } from "net";
@@ -69,6 +73,10 @@ const call = async (path: string, body: unknown, sid = S1, user = "u1") => {
   return { status: r.status, retry: r.headers.get("retry-after"), body: await r.json().catch(() => ({})) as Record<string, unknown> };
 };
 const money = (sid = S1, user = "u1") => call("/money", {}, sid, user);
+/** The recovery case is approved for the phone that asked (stands in for the staff decision). */
+const approveRecovery = () => { const c = mem.db.rows("account_recovery_cases")[0]; Object.assign(c, { status: "approved", approval_valid_until: new Date(Date.now() + 3_600_000).toISOString() }); verifiedUnderPolicy(c, "dev-1"); };
+/** This phone has had the customer's Login PIN proven on it before (what makes it "theirs" for a code-confirmed reset). */
+const provenBefore = async () => { await recordOtpProof("sess-earlier", "u1"); await markPinVerified("sess-earlier", "u1", 1); };
 const enrol = async (pin = "1234") => { await createAccountPin("u1", pin); };
 
 describe("the gate fails closed (every money route is chained to it)", () => {
@@ -106,11 +114,14 @@ describe("the gate fails closed (every money route is chained to it)", () => {
 });
 
 describe("legacy migration (controlled)", () => {
-  it("an existing customer's PIN is enrolled from the trusted device, once, and never overwritten", async () => {
+  it("FG-34: an older account with no server PIN is NOT enrolled from a device alone; after an approved recovery it is enrolled once and never overwritten", async () => {
     await recordOtpProof(S1, "u1");
+    const first = await call("/auth/pin/enroll", { pin: "2468" }); expect([first.status, first.body.code]).toEqual([403, "RECOVERY_PENDING"]);
+    expect((await money()).body.code).toBe("PIN_ENROLMENT_REQUIRED");
+    approveRecovery();
     expect((await call("/auth/pin/enroll", { pin: "2468" })).status).toBe(200);
-    expect(h.audits.map(a => a.action)).toContain("pin_enrolled_from_trusted_device");
-    expect((await money()).body.moved).toBe(true);                                          // enrolment also verifies this session
+    expect(h.audits.map(a => a.action)).toContain("pin_enrolled_after_recovery");
+    expect((await money()).body.moved).toBe(true);
     const again = await call("/auth/pin/enroll", { pin: "9999" }); expect([again.status, again.body.code]).toEqual([409, "PIN_ALREADY_ENROLLED"]);
     expect((await call("/auth/pin/verify", { pin: "2468" }, S1)).status).toBe(200);          // still the original PIN
     expect((await call("/auth/pin/verify", { pin: "9999" }, S1)).status).toBe(401);
@@ -181,8 +192,8 @@ describe("lockout: atomic, per account, shared across sessions and devices", () 
     for (let i = 0; i < 5; i++) await call("/auth/pin/verify", { pin: "0000" });
     expect((await call("/auth/pin/verify", { pin: "5678" }, "sess-u2", "u2")).status).toBe(200);
   });
-  it("a locked account can still recover by itself: a fresh phone code allows a reset, which also clears the lock (automatic cooldown + secure recovery, no manual unlock)", async () => {
-    await enrol(); await recordOtpProof(S1, "u1");
+  it("a locked account can still recover by itself on its own phone: a fresh phone code allows a reset, which also clears the lock", async () => {
+    await enrol(); await provenBefore(); await recordOtpProof(S1, "u1");
     for (let i = 0; i < 5; i++) await call("/auth/pin/verify", { pin: "0000" });
     expect((await call("/auth/pin/verify", { pin: "1234" })).status).toBe(429);
     await recordOtpProof(S2, "u1");
@@ -204,8 +215,10 @@ describe("forgotten PIN (reset) needs a fresh phone code on this session", () =>
     expect((await money(S2)).body.code).toBe("PIN_VERIFICATION_REQUIRED"); expect((await money(S1)).body.moved).toBe(true);
     expect(h.audits.map(a => a.action)).toContain("pin_reset"); expect(h.events.map(e => e.eventType)).toContain("pin_changed");
   });
-  it("also works for a legacy account that had no server PIN (this is the authorised recovery path when the old PIN cannot be recovered)", async () => {
+  it("a legacy account with no server PIN goes through the recovery review; a phone code alone does not set a PIN", async () => {
     await recordOtpProof(S1, "u1");
+    expect((await call("/auth/pin/reset", { newPin: "739150" })).body.code).toBe("RECOVERY_PENDING");
+    approveRecovery();
     expect((await call("/auth/pin/reset", { newPin: "739150" })).status).toBe(200);
     expect((await call("/auth/pin/verify", { pin: "739150" })).status).toBe(200);
   });
@@ -213,7 +226,7 @@ describe("forgotten PIN (reset) needs a fresh phone code on this session", () =>
 
 describe("forgotten PIN on a device created by THIS phone code needs approval (no OTP-only takeover)", () => {
   const establish = () => { h.device = { device_id: "dev-1", activated_at: new Date().toISOString() }; };           // the bound device was created/replaced by this sign-in
-  const approve = (valid = true) => { const c = mem.db.rows("account_recovery_cases")[0]; c.status = "approved"; c.approval_valid_until = new Date(Date.now() + (valid ? 3600_000 : -1000)).toISOString(); return c; };
+  const approve = (valid = true) => { const c = mem.db.rows("account_recovery_cases")[0]; c.status = "approved"; c.approval_valid_until = new Date(Date.now() + (valid ? 3600_000 : -1000)).toISOString(); verifiedUnderPolicy(c, String(c.device_id ?? "dev-1")); return c; };
   it("OTP alone does NOT reset the PIN: the answer is 202 RECOVERY_PENDING, a case is opened, the old PIN still works and the new one does not", async () => {
     await enrol("1234"); establish(); await recordOtpProof(S1, "u1");
     const r = await call("/auth/pin/reset", { newPin: "739150" }); expect([r.status, r.body.code]).toEqual([202, "RECOVERY_PENDING"]);
@@ -245,7 +258,7 @@ describe("forgotten PIN on a device created by THIS phone code needs approval (n
     approve(false); const late = await call("/auth/pin/reset", { newPin: "739150" }); expect(late.body.code).toBe("RECOVERY_PENDING");       // lapsed approval -> a new pending case, no reset
     expect((await call("/auth/pin/verify", { pin: "1234" })).status).toBe(200);
     mem.db.reset(); mem.db.rows("profiles").push({ user_id: "u1", pin_set: true }); await enrol("1234"); await recordOtpProof(S1, "u1");
-    establish(); await call("/auth/pin/reset", { newPin: "739150" }); approve(); mem.db.rows("account_recovery_cases")[0].device_id = "some-other-device";
+    establish(); await call("/auth/pin/reset", { newPin: "739150" }); approve(); verifiedUnderPolicy(mem.db.rows("account_recovery_cases")[0], "some-other-device");
     const wrong = await call("/auth/pin/reset", { newPin: "739150" }); expect([wrong.status, wrong.body.code]).toEqual([403, "RECOVERY_NOT_USABLE"]); expect(wrong.body.reason).toBe("wrong_device");
     expect((await call("/auth/pin/verify", { pin: "1234" })).status).toBe(200);
   });
@@ -254,9 +267,14 @@ describe("forgotten PIN on a device created by THIS phone code needs approval (n
     const c = mem.db.rows("account_recovery_cases")[0]; c.status = "rejected"; c.decided_at = new Date().toISOString();
     const r = await call("/auth/pin/reset", { newPin: "739150" }); expect([r.status, r.body.code]).toEqual([403, "RECOVERY_REJECTED"]);
   });
-  it("a device bound BEFORE this sign-in (the customer's own phone) keeps the normal OTP reset, and a stale approval is not needed", async () => {
-    await enrol("1234"); await recordOtpProof(S1, "u1");                                                                   // default test device was activated long before this session
+  it("a phone on which the PIN has been proven before keeps the normal code-confirmed reset", async () => {
+    await enrol("1234"); await provenBefore(); await recordOtpProof(S1, "u1");
     expect((await call("/auth/pin/reset", { newPin: "739150" })).status).toBe(200); expect(mem.db.rows("account_recovery_cases")).toHaveLength(0);
+  });
+  it("FG-36: an OLD binding on which the PIN was never proven is not trusted (a second code on a new phone)", async () => {
+    await enrol("1234"); await recordOtpProof(S1, "u1");                                                                   // the test device was activated long before this session
+    expect((await call("/auth/pin/reset", { newPin: "739150" })).body.code).toBe("RECOVERY_PENDING");
+    expect((await call("/auth/pin/verify", { pin: "1234" })).status).toBe(200);
   });
   it("an unrecognisable device age fails closed (treated as new), and the boundary of the tolerance is exact", () => {
     const now = Date.now(), iso = (t: number) => new Date(t).toISOString();
@@ -349,9 +367,11 @@ describe("Login PIN: 6 digits for new PINs, legacy 4-digit PINs keep working and
     const fifth = await call("/auth/pin/upgrade", { currentPin: "0000", newPin: "482915" }); expect([fifth.status, fifth.body.code]).toEqual([429, "PIN_LOCKED"]);
     expect((await call("/auth/pin/upgrade", { currentPin: "1234", newPin: "482915" })).status).toBe(429);
   });
-  it("enrolling a legacy 4-digit PIN from a trusted phone is still allowed and is offered the upgrade; enrolling a fresh 6-digit PIN records length 6", async () => {
+  it("a legacy 4-digit PIN enrolled after an approved recovery is offered the upgrade; a fresh 6-digit PIN records length 6", async () => {
+    await recordOtpProof(S1, "u1"); await call("/auth/pin/enroll", { pin: "2468" }); approveRecovery();
     const r = await call("/auth/pin/enroll", { pin: "2468" }); expect([r.status, r.body.pinLength, r.body.upgradeRequired]).toEqual([200, 4, true]);
     mem.db.reset(); mem.db.rows("profiles").push({ user_id: "u1", pin_set: true });
+    await recordOtpProof(S1, "u1"); await call("/auth/pin/enroll", { pin: "482915" }); approveRecovery();
     const r6 = await call("/auth/pin/enroll", { pin: "482915" }); expect([r6.status, r6.body.pinLength, r6.body.upgradeRequired]).toEqual([200, 6, false]);
   });
   it("a forgotten-PIN reset and a PIN change both require a 6-digit new PIN", async () => {

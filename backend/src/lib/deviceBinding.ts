@@ -1,5 +1,6 @@
 import crypto from "crypto";
 import { supabase } from "./supabase";
+import { sumConfirmedReversedOutflow } from "./confirmedOutflow";
 import { emitEvent } from "./events";
 import { runInBackground } from "./backgroundTask";
 import { geoLocationProvider } from "./geoLocation";
@@ -249,16 +250,18 @@ export async function getNewDeviceRestriction(userId: string, now: number = Date
 // Cumulative external outflow since the window opened. pending counts (a held or
 // in-flight payment will leave CHiUBA); failed/reversed do not (the money came
 // back). Throws on a query error so the rule engine fails safe.
+// FG-30/FG-41 (founder-approved 10 December 2026): pending, processing and success are the in-flight-or-complete states counted by BOTH the daily limit (rules.ts) and this cap; failed and reversed are not.
 export async function getExternalOutflowSince(userId: string, sinceIso: string): Promise<number> {
   const { data, error } = await supabase
     .from("transactions")
     .select("total_amount")
     .eq("initiated_by", userId)
     .in("transaction_type", [...EXTERNAL_OUTFLOW_TRANSACTION_TYPES])
-    .in("status", ["pending", "success"])
+    .in("status", ["pending", "processing", "success"])
     .gte("created_at", sinceIso);
   if (error) throw new Error(`external outflow lookup failed: ${error.message}`);
-  return (data ?? []).reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0);
+  const confirmedReversed = await sumConfirmedReversedOutflow(userId, EXTERNAL_OUTFLOW_TRANSACTION_TYPES, sinceIso);   // founder decision 11 December 2026: a provider-confirmed outflow of a payment that stayed reversed counts
+  return (data ?? []).reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0) + confirmedReversed;
 }
 
 // Everything counted against the new-device cap since the window opened: external payments AND Chiuba-to-Chiuba transfers (never group contributions). Same rules as above:
@@ -269,10 +272,11 @@ export async function getRestrictedOutflowSince(userId: string, sinceIso: string
     .select("total_amount")
     .eq("initiated_by", userId)
     .in("transaction_type", [...NEW_DEVICE_CAPPED_TRANSACTION_TYPES])
-    .in("status", ["pending", "success"])
+    .in("status", ["pending", "processing", "success"])
     .gte("created_at", sinceIso);
   if (error) throw new Error(`restricted outflow lookup failed: ${error.message}`);
-  return (data ?? []).reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0);
+  const confirmedReversed = await sumConfirmedReversedOutflow(userId, NEW_DEVICE_CAPPED_TRANSACTION_TYPES, sinceIso);        // founder decision 11 December 2026: a provider-confirmed outflow of a payment that stayed reversed counts
+  return (data ?? []).reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0) + confirmedReversed;
 }
 
 // CBN device binding — shared by the paths that mint a session (verify-otp,
@@ -293,8 +297,11 @@ export async function bindDeviceOnSessionIssue(params: {
   // verify-otp: a brand-new signup has no `users` row yet (created later at
   // /verify-identity), so there is nothing to bind and no proof is required.
   skipIfNoUserRow: boolean;
+  // G1 (Option B, switch off by default): when replacement is NOT allowed and the proof is of a different phone, answer ok with activation "replacement_pending" instead of refusing, so the
+  // caller keeps an UNBOUND session that can complete the replacement by proving the Login PIN. Nothing is bound, revoked or changed in that case.
+  pendingInsteadOfRefusal?: boolean;
 }): Promise<DeviceBindingResult> {
-  const { userId, rawProof, context, allowReplacement, accessToken, ip, sessionExpiresAt, skipIfNoUserRow } = params;
+  const { userId, rawProof, context, allowReplacement, accessToken, ip, sessionExpiresAt, skipIfNoUserRow, pendingInsteadOfRefusal } = params;
 
   if (skipIfNoUserRow) {
     const { data: userRow } = await supabase.from("users").select("id").eq("id", userId).maybeSingle();
@@ -322,6 +329,7 @@ export async function bindDeviceOnSessionIssue(params: {
     userId, proof: proof as DeviceProof, fingerprint: verification.fingerprint,
     allowReplacement, accessToken, ip, sessionExpiresAt,
   });
+  if (activation.outcome === "verification_required" && pendingInsteadOfRefusal) return { ok: true, activation: "replacement_pending" };
   if (activation.outcome === "verification_required") {
     return { ok: false, status: 403, code: "NEW_DEVICE_VERIFICATION_REQUIRED", error: "This looks like a new device. Please verify with a code sent to your phone to continue." };
   }

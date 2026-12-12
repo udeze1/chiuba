@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { acceptTestChannel, evidenceFor } from "../helpers/recoveryEvidence";
 import express from "express";
 import type { Server } from "http";
 import type { AddressInfo } from "net";
@@ -17,6 +18,10 @@ vi.mock("../../src/lib/supabase", async () => {
 });
 vi.mock("../../src/lib/recoveryNotifications", () => ({ notifyRecoveryEvent: async (i: Record<string, unknown>) => { h.notes.push(i); if (h.notifyThrows) throw new Error("sms down"); return []; }, retryFailedRecoveryNotifications: async () => 2 }));
 vi.mock("../../src/lib/security", async (orig) => ({ ...(await orig<typeof import("../../src/lib/security")>()), logAdminAction: async (a: Record<string, unknown>) => { h.actions.push(a); } }));
+vi.mock("../../src/lib/auditReliable", () => ({
+  auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined, auditAsync: () => undefined, newAuditKey: () => "adm:test-key",
+  auditBestEffort: async (a: Record<string, unknown>) => { h.actions.push(a); },
+}));
 
 import router, { RECOVERY_PERMISSION, IDENTITY_PERMISSION, REQUIRED_APPROVAL_CHECKS } from "../../src/routes/adminRecovery";
 
@@ -32,13 +37,15 @@ beforeAll(async () => {
   await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
 afterAll(() => new Promise<void>(r => server.close(() => r())));
-beforeEach(() => { mem.db.reset(); h.notes = []; h.notifyThrows = false; h.rpcCalls = []; h.actions = []; h.rpcAnswer = { outcome: "approved" }; });
+beforeEach(() => { mem.db.reset(); h.notes = []; h.notifyThrows = false; h.rpcCalls = []; h.actions = []; h.rpcAnswer = { outcome: "approved" }; acceptTestChannel(); });     // stand-in channel: see helpers/recoveryEvidence.ts
 const req = async (method: string, p: string, perms: string, body?: unknown, user = "admin-1") => {
+  const b = body as { decision?: string; evidence?: unknown } | undefined;
+  if (b?.decision === "approve" && !("evidence" in b)) body = { ...b, evidence: evidenceFor("dev-req") };     // approvals in this file carry policy evidence unless a test says otherwise
   const r = await fetch(base + "/admin/review" + p, { method, headers: { "content-type": "application/json", "x-perms": perms, "x-user": user }, body: body === undefined || method === "GET" ? undefined : JSON.stringify(body) });
   return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, unknown> };
 };
-const GOOD = { forgot_pin: { identity_details_match: true, selfie_compared: true }, lost_number: { identity_details_match: true, selfie_compared: true, ownership_proof: true } };
-const seedCase = (kind: "forgot_pin" | "lost_number" = "forgot_pin") => { mem.db.rows("account_recovery_cases").push({ id: "case-1", kind, user_id: "11111111-aaaa-bbbb-cccc-000000000001", status: "pending", opened_at: "2026-11-08T10:00:00Z", expires_at: "2026-11-15T10:00:00Z", device_established_in_session: true, required_approvals: kind === "lost_number" ? 2 : 1, approvals: [], approval_valid_until: null, completion_state: null, applied_at: null, replacement_phone: null, checks: {} }); mem.db.rows("users").push({ id: "11111111-aaaa-bbbb-cccc-000000000001", phone_number: "+2348031234567" }); };
+const GOOD = { forgot_pin: { identity_details_match: true }, lost_number: { identity_details_match: true, ownership_proof: true } };     // recovery policy: no photo comparison
+const seedCase = (kind: "forgot_pin" | "lost_number" = "forgot_pin") => { mem.db.rows("account_recovery_cases").push({ id: "case-1", device_id: "dev-req", kind, user_id: "11111111-aaaa-bbbb-cccc-000000000001", status: "pending", opened_at: "2026-11-08T10:00:00Z", expires_at: "2026-11-15T10:00:00Z", device_established_in_session: true, required_approvals: kind === "lost_number" ? 2 : 1, approvals: [], approval_valid_until: null, completion_state: null, applied_at: null, replacement_phone: null, checks: {} }); mem.db.rows("users").push({ id: "11111111-aaaa-bbbb-cccc-000000000001", phone_number: "+2348031234567" }); };
 
 describe("permissions: two narrow keys, nothing else grants access", () => {
   it.each([["GET", "/recovery-cases"], ["POST", "/recovery-cases/case-1/decision"], ["POST", "/recovery-cases"], ["GET", "/identity-conflicts"], ["POST", "/identity-conflicts/c1/resolve"]])("%s %s without the permission is refused and reaches nothing", async (m, p) => {
@@ -63,8 +70,8 @@ describe("a decision must be justified and attested before it reaches the databa
   });
   it("an approval without every verification check confirmed is refused and names what is missing (rejection needs only a reason)", async () => {
     seedCase();
-    const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "looks fine to me okay", checks: { identity_details_match: true } });
-    expect(r.status).toBe(400); expect(r.body.missing).toEqual(["selfie_compared"]); expect(h.rpcCalls).toEqual([]);
+    const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "looks fine to me okay", checks: {} });
+    expect(r.status).toBe(400); expect(r.body.missing).toEqual(["identity_details_match"]); expect(h.rpcCalls).toEqual([]);
     h.rpcAnswer = { outcome: "rejected" };
     expect((await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "reject", reason: "could not verify the caller" })).status).toBe(200);
   });
@@ -78,7 +85,7 @@ describe("a decision must be justified and attested before it reaches the databa
     seedCase();
     const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "identity confirmed by call-back", checks: { ...GOOD.forgot_pin, junk: "x", "BAD KEY": true } }, "reviewer-9");
     expect([r.status, r.body.outcome]).toEqual([200, "approved"]);
-    expect(h.rpcCalls[0]).toEqual({ fn: "decide_account_recovery_case", args: { p_case_id: "case-1", p_reviewer: "reviewer-9", p_decision: "approve", p_reason: "identity confirmed by call-back", p_checks: GOOD.forgot_pin } });   // only well-formed booleans survive
+    expect(h.rpcCalls[0]).toEqual({ fn: "decide_account_recovery_case", args: { p_case_id: "case-1", p_reviewer: "reviewer-9", p_decision: "approve", p_reason: "identity confirmed by call-back", p_checks: { ...GOOD.forgot_pin, policy_evidence: expect.objectContaining({ reviewer: "reviewer-9", receivingDeviceId: "dev-req", identityMethod: "in_person_original_id" }), "evidence_by_reviewer-9": expect.objectContaining({ reviewer: "reviewer-9", receivingDeviceId: "dev-req", identityMethod: "in_person_original_id" }) } } });   // only well-formed booleans and the server-written evidence
     expect(h.actions).toHaveLength(1); expect(h.actions[0]).toMatchObject({ actorId: "reviewer-9", actionType: "account_recovery_approve", targetEntityType: "account_recovery_case", targetEntityId: "case-1" });
   });
   it.each([
@@ -87,6 +94,29 @@ describe("a decision must be justified and attested before it reaches the databa
     seedCase(); h.rpcAnswer = { outcome };
     const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "identity confirmed by call-back", checks: GOOD.forgot_pin });
     expect([r.status, r.body.success]).toEqual([status, false]);
+  });
+  it("two reviewers: reviewer B's approval and evidence cannot erase, overwrite or replace reviewer A's evidence", async () => {
+    // The route sends each approval's checks to the decision function, which keeps the case's stored checks and adds the new ones (SQL: `checks = checks || p_checks`, migration 20261108130000, line 109).
+    // That merge is applied here to the recorded calls exactly as the database documents it: a key sent again replaces its value, every other key survives. SIMULATED: the real merge was verified in PostgreSQL earlier; it is not exercised here.
+    seedCase("lost_number"); h.rpcAnswer = { outcome: "approved_partial" };
+    const A = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "documents checked in person", checks: GOOD.lost_number, evidence: { ...evidenceFor("dev-req"), identityNotes: "A sighted the original identity document" } }, "reviewer-9");
+    expect([A.status, A.body.outcome]).toEqual([200, "approved_partial"]);
+    // B tries to tamper: a forged evidence_by key for A in the checks, and evidence that names A as the reviewer.
+    const B = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "second review done independently", checks: { ...GOOD.lost_number, "evidence_by_reviewer-9": true, policy_evidence: true }, evidence: { ...evidenceFor("dev-req"), reviewer: "reviewer-9", identityNotes: "B compared the document with the caller" } }, "reviewer-8");
+    expect([B.status, B.body.outcome]).toEqual([200, "approved_partial"]);
+    expect(h.rpcCalls).toHaveLength(2);
+    const [callA, callB] = h.rpcCalls.map(c => c.args);
+    expect([callA.p_reviewer, callB.p_reviewer]).toEqual(["reviewer-9", "reviewer-8"]);
+    const sentA = callA.p_checks as Record<string, any>, sentB = callB.p_checks as Record<string, any>;
+    expect(Object.keys(sentA).filter(k => k.startsWith("evidence_by_"))).toEqual(["evidence_by_reviewer-9"]);
+    expect(Object.keys(sentB).filter(k => k.startsWith("evidence_by_"))).toEqual(["evidence_by_reviewer-8"]);     // B's call carries only B's own key: nothing addressed to A's entry
+    expect(sentB["evidence_by_reviewer-8"].reviewer).toBe("reviewer-8"); expect(sentB.policy_evidence.reviewer).toBe("reviewer-8");     // the reviewer is the signed-in staff member, whatever the body claimed
+    const stored = { ...sentA, ...sentB };                                                                       // what the database holds after both approvals
+    expect(stored["evidence_by_reviewer-9"]).toEqual(sentA["evidence_by_reviewer-9"]);                         // A's evidence survives, unchanged
+    expect(stored["evidence_by_reviewer-9"]).toMatchObject({ reviewer: "reviewer-9", identityNotes: "A sighted the original identity document", receivingDeviceId: "dev-req", identityMethod: "in_person_original_id" });
+    expect(stored["evidence_by_reviewer-8"]).toMatchObject({ reviewer: "reviewer-8", identityNotes: "B compared the document with the caller" });
+    expect(stored.policy_evidence.reviewer).toBe("reviewer-8");                                                  // policy_evidence is the latest approval, by design; A's own entry is what is kept
+    expect(stored["evidence_by_reviewer-9"]).not.toEqual(stored["evidence_by_reviewer-8"]);
   });
   it("a first of two approvals is reported as partial, not as approved", async () => {
     seedCase("lost_number"); h.rpcAnswer = { outcome: "approved_partial" };
@@ -130,7 +160,7 @@ describe("what a reviewer can see", () => {
     const rec = await req("GET", "/recovery-cases", RECOVERY_PERMISSION), idc = await req("GET", "/identity-conflicts", IDENTITY_PERMISSION);
     const all = JSON.stringify([rec.body, idc.body]);
     expect(all).toMatch(/\+234•+4567/); expect(all).not.toContain("+2348031234567"); expect(all).not.toMatch(/f{20}|hash|bvn_hash|nin_hash|existing_user|holder|other_account/i);
-    expect(Object.keys((rec.body.cases as Record<string, unknown>[])[0]).sort()).toEqual(["appliedAt", "approvalValidUntil", "approvals", "completionState", "customerPhone", "customerRef", "deviceEstablishedInSession", "expiresAt", "id", "identityNumberMatches", "kind", "numberChangeApplied", "openedAt", "replacementPhone", "requiredApprovals", "status"]);
+    expect(Object.keys((rec.body.cases as Record<string, unknown>[])[0]).sort()).toEqual(["appliedAt", "approvalBlocks", "approvalValidUntil", "approvals", "competingRequests", "completionState", "customerPhone", "customerRef", "decidedAt", "decisionReason", "deviceEstablishedInSession", "evidence", "expiresAt", "id", "identityNumberMatches", "kind", "numberChangeApplied", "openedAt", "replacementPhone", "requestingDevice", "requiredApprovals", "status"]);
     expect(Object.keys((idc.body.cases as Record<string, unknown>[])[0]).sort()).toEqual(["customerPhone", "customerRef", "id", "identifierType", "kind", "openedAt"]);
   });
 });
@@ -166,8 +196,11 @@ describe("identity-conflict resolution", () => {
     expect((await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "merge_accounts", reason: "a perfectly good reason" })).status).toBe(400);
     expect((await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "keep_existing", reason: "no" })).status).toBe(400);
     h.rpcAnswer = { outcome: "resolved" };
-    const ok = await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "assign_held_to_claimant", reason: "legacy duplicate verified in person" }, "rev-2");
-    expect([ok.status, ok.body.outcome]).toEqual([200, "resolved"]); expect(h.rpcCalls[0]).toEqual({ fn: "resolve_identity_conflict", args: { p_case_id: "k1", p_reviewer: "rev-2", p_outcome: "assign_held_to_claimant", p_reason: "legacy duplicate verified in person" } });
+    // Stage 3 (Batch 2): assigning a disputed identity is disabled until an independent reviewer exists: refused in the route, and the database refuses it too.
+    const assign = await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "assign_held_to_claimant", reason: "legacy duplicate verified in person" }, "rev-2");
+    expect([assign.status, assign.body.code]).toEqual([403, "independent_review_required"]); expect(h.rpcCalls).toHaveLength(0);
+    const ok = await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "keep_existing", reason: "legacy duplicate reviewed, no reassignment" }, "rev-2");
+    expect([ok.status, ok.body.outcome]).toEqual([200, "resolved"]); expect(h.rpcCalls[0]).toMatchObject({ fn: "resolve_identity_conflict", args: { p_case_id: "k1", p_reviewer: "rev-2", p_outcome: "keep_existing" } });
     h.rpcAnswer = { outcome: "already_resolved" }; expect((await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "keep_existing", reason: "replayed resolution attempt" })).status).toBe(409);
     h.rpcAnswer = { outcome: "self_review_forbidden" }; expect((await req("POST", "/identity-conflicts/k1/resolve", IDENTITY_PERMISSION, { outcome: "keep_existing", reason: "reviewing my own case" })).status).toBe(403);
   });
@@ -178,7 +211,9 @@ describe("recovery permissions cannot touch customer funds (source guards)", () 
   it("the two permission keys are used only in routes/adminRecovery.ts", () => {
     const hits: string[] = [];
     const walk = (dir: string) => { for (const e of fs.readdirSync(dir, { withFileTypes: true })) { const p = path.join(dir, e.name); if (e.isDirectory()) walk(p); else if (p.endsWith(".ts") && /review_account_recovery|review_identity_conflicts/.test(fs.readFileSync(p, "utf8"))) hits.push(path.relative(path.join(__dirname, "..", "..", "src"), p).replace(/\\/g, "/")); } };
-    walk(path.join(__dirname, "..", "..", "src")); expect(hits).toEqual(["routes/adminRecovery.ts"]);
+    walk(path.join(__dirname, "..", "..", "src"));
+    // Stage 3 Batch 2: the role CATALOG lists the permission names (a definition, not an enforcement point); enforcement must still be only in routes/adminRecovery.ts.
+    expect(hits.filter(h => h !== "config/adminRoleCatalog.ts")).toEqual(["routes/adminRecovery.ts"]);
   });
   it("the review router imports no ledger, wallet, payment, treasury or transaction code and calls no money function", () => {
     const s = src("routes", "adminRecovery.ts");

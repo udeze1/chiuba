@@ -20,7 +20,7 @@ type Audience = "requester_sms" | "holder_sms" | "holder_push";
 
 // Draft wording, in plain language. NOT yet reviewed by compliance/legal (listed in the ledger); no message contains an amount, a name, an identity number or a link.
 export const RECOVERY_COPY: Record<string, string> = {
-  "request_ack:requester_sms": "Chiuba: we received your request. If your details match an account, our team will review it. You can check progress in the app.",
+  "request_ack:requester_sms": "Chiuba: we received your request. Your account is unchanged. For help, please contact Chiuba support.",
   "request_received:holder_sms": "Chiuba: someone asked to move your Chiuba account to a new phone number. Nothing has changed. If this was not you, call Chiuba support now.",
   "request_received:holder_push": "Someone asked to move your account to a new phone number. Nothing has changed. If this wasn't you, contact Chiuba support now.",
   "approved:requester_sms": "Chiuba: your request was approved. Open the app, choose Check my request, and finish within 24 hours. Your number has not changed yet.",
@@ -30,6 +30,19 @@ export const RECOVERY_COPY: Record<string, string> = {
   "completed:requester_sms": "Chiuba: your account now uses this number. Sign in with it and your existing PIN.",
   "completed:holder_sms": "Chiuba: the phone number on your account was changed. If this was not you, call Chiuba support immediately.",
   "completed:holder_push": "The phone number on your account was changed. If this wasn't you, contact Chiuba support immediately.",
+};
+
+// B2 (9 December 2026, built with the switch off): the owner's messages for a forgotten-PIN request FILED from a phone that is not bound. Only the three EXISTING events are used (the database restricts the
+// event names, and a new name would need a migration), with their own wording; only the holder audiences matter (the claimant gives no number, so the requester audience is recorded as skipped). Nothing in a
+// message names the claimant phone, an identity, a PIN or a link. Draft wording, NOT yet reviewed by compliance or legal.
+export type RecoveryKind = "lost_number" | "forgot_pin";
+export const FORGOT_PIN_COPY: Record<string, string> = {
+  "request_received:holder_sms": "Chiuba: someone asked to reset the PIN on your Chiuba account from a new phone. Nothing has changed. If this was not you, call Chiuba support now.",
+  "request_received:holder_push": "Someone asked to reset the PIN on your account from a new phone. Nothing has changed. If this wasn't you, contact Chiuba support now.",
+  "approved:holder_sms": "Chiuba: a request to reset your PIN from a new phone was approved. If this was not you, call Chiuba support now.",
+  "approved:holder_push": "A request to reset your PIN from a new phone was approved. If this wasn't you, contact Chiuba support now.",
+  "completed:holder_sms": "Chiuba: your PIN was reset and a new phone was set up on your account. If this was not you, call Chiuba support immediately.",
+  "completed:holder_push": "Your PIN was reset and a new phone was set up on your account. If this wasn't you, contact Chiuba support immediately.",
 };
 
 const AUDIENCES: Record<RecoveryEvent, Audience[]> = {
@@ -49,6 +62,7 @@ export type NotifyInput = {
   userId: string | null;
   replacementPhone?: string | null;        // the verified replacement number (requester audience)
   holderPhone?: string | null;             // the account's number (holder audience); defaults to the account's current number
+  kind?: RecoveryKind;                     // which wording to use; defaults to lost_number (every existing caller)
 };
 
 export type DeliveryOutcome = { audience: Audience; outcome: "sent" | "failed" | "skipped" | "duplicate" };
@@ -71,7 +85,7 @@ export async function notifyRecoveryEvent(input: NotifyInput): Promise<DeliveryO
   const results: DeliveryOutcome[] = [];
   for (const audience of AUDIENCES[input.event]) {
     try {
-      const copy = RECOVERY_COPY[`${input.event}:${audience}`];
+      const copy = (input.kind === "forgot_pin" ? FORGOT_PIN_COPY : RECOVERY_COPY)[`${input.event}:${audience}`];
       if (!copy) { results.push({ audience, outcome: "skipped" }); continue; }
       const { target, masked } = await destinationFor(audience, input);
       // request_ack has no case: it is limited to one per number per hour, so it cannot be used to spam a number
@@ -104,12 +118,12 @@ export async function retryFailedRecoveryNotifications(): Promise<number> {
   const rows = (data ?? []) as { case_id: string | null; event: RecoveryEvent }[];
   let n = 0;
   for (const caseId of [...new Set(rows.filter(r => r.case_id).map(r => r.case_id as string))]) {
-    const { data: c } = await supabase.from("account_recovery_cases").select("user_id, replacement_phone, phone_at_open").eq("id", caseId).maybeSingle();
-    const cs = c as { user_id: string; replacement_phone: string | null; phone_at_open: string | null } | null;
+    const { data: c } = await supabase.from("account_recovery_cases").select("user_id, replacement_phone, phone_at_open, kind").eq("id", caseId).maybeSingle();
+    const cs = c as { user_id: string; replacement_phone: string | null; phone_at_open: string | null; kind?: string } | null;
     if (!cs) continue;
     for (const ev of new Set(rows.filter(r => r.case_id === caseId).map(r => r.event))) {
       if (ev === "request_ack") continue;
-      const out = await notifyRecoveryEvent({ event: ev, caseId, userId: cs.user_id, replacementPhone: cs.replacement_phone, holderPhone: ev === "completed" ? cs.phone_at_open : null });
+      const out = await notifyRecoveryEvent({ event: ev, caseId, userId: cs.user_id, replacementPhone: cs.replacement_phone, holderPhone: ev === "completed" && cs.kind !== "forgot_pin" ? cs.phone_at_open : null, kind: cs.kind === "forgot_pin" ? "forgot_pin" : "lost_number" });
       n += out.filter(o => o.outcome !== "duplicate").length;
     }
   }

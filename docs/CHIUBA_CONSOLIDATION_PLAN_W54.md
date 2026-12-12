@@ -501,7 +501,7 @@ W66 used `supabase migration list`, which silently SKIPS every file whose name d
 | **Verification/report scripts, not migrations (3)** | `counter_drift_report`, `stage1_protection_verification`, `stage2_snapshot_verification` (run, never installed) |
 | **F1-F9: ELIGIBLE, unapplied (9)** | listed in the sequence below |
 | **F10 and F11: unversioned (2)** | `fg04_record_protection`, `emergency_account_freeze` |
-Total 5 + 5 + 1 + 3 + 9 + 2 = 25 minus one double-count of the seed's collision with the 24 row count = the 24 listed in the register (the seed is counted once). The seven retired and five deferred decisions are preserved unchanged.
+Count check: 5 retired + 5 deferred + 3 scripts + 9 F-series + 2 unversioned (F10, F11) = 24 files with no hosted row; plus the seed with the version collision = 25 forward files not applied. The seven retired and five deferred decisions are preserved unchanged.
 
 ## 4. Exact execution sequence (NOT EXECUTED; full SHA-256 of the LF form of each file; rollback = the paired `.down.sql`, reverse order only)
 Preconditions for EVERY step: backup gate passed (section 7), project reference re-checked equal to `pjvspgmciblnmmulkena`, file checksum equal to the value below, written founder approval for hosted writes. Per step: (a) `supabase db query --linked -f supabase/proposed/<file>.sql` (single transaction inside the file; no `db push`); (b) check the marker comment and objects (marker listed); (c) `supabase migration repair --status applied <version> --linked` only if (b) passed; (d) record evidence; a failed or partial step gets no history row and stops the sequence.

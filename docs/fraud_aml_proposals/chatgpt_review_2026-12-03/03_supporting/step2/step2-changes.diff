@@ -1,0 +1,1181 @@
+--- a/backend/src/routes/authPin.ts
++++ b/backend/src/routes/authPin.ts
+@@ -7,8 +7,7 @@
+ import { writeAuditLog } from "../lib/compliance";
+ import { isLoginPinShape, isAcceptableNewLoginPin, LEGACY_LOGIN_PIN_LENGTH } from "../lib/pinPolicy";
+ import { invalidateTransactionAuthorisations } from "../lib/transactionAuth";
+-import { checkNewLoginPinAgainstTransactionPin } from "../lib/transactionPin";
+-import { lockedMessage } from "../lib/attemptGuard";
++import { lockedMessage, consumeAllowance } from "../lib/attemptGuard";
+ import {
+   PinLengthMigrationRequiredError, peppersOrNull, sessionIdOf, sessionPinState, getPinRecord, checkAccountPin, createAccountPin, replaceAccountPin, markPinVerified, invalidateOtherSessions,
+ } from "../lib/pinService";
+@@ -22,14 +21,19 @@
+ 
+ const UNAVAILABLE = { error: "This isn't available right now. Please try again shortly.", code: "PIN_UNAVAILABLE" };
+ const BAD_FORMAT = { error: "Your PIN must be 4 or 6 digits.", code: "PIN_FORMAT" };
+-/** A new Login PIN may not contain the customer's Transaction PIN (see lib/transactionPin.ts). Answers the request and returns true when it must stop. */
+-async function refuseOverlapWithTransactionPin(res: import("express").Response, userId: string, newPin: string): Promise<boolean> {
+-  const out = await checkNewLoginPinAgainstTransactionPin(userId, newPin);
+-  if (out.kind === "ok") return false;
+-  if (out.kind === "locked") { res.setHeader("Retry-After", String(out.lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(out.lock), code: "TX_PIN_LOCKED", retryAfterSeconds: out.lock.retryAfterSeconds }); return true; }
+-  res.status(400).json({ error: "Choose a Login PIN that is different from your Transaction PIN and doesn't contain it.", code: "PIN_CONTAINS_TRANSACTION_PIN" });
+-  return true;
++// FG-39 (founder, 3 December 2026): the Login PIN routes NEVER consult the Transaction PIN. Any answer that depended on it (a refusal, a different code, a lock state, a counted attempt) told the
++// caller something about it. The rule "the Transaction PIN is not part of the Login PIN" is applied instead where the caller has just PROVED the Transaction PIN (routes/transactionAuth.ts).
++// Replacing a Login PIN is also limited per account, whatever the route, so credential changes cannot be repeated without end.
++export const LOGIN_PIN_REPLACEMENTS_PER_DAY = 5;
++export const LOGIN_PIN_RESET_REQUESTS_PER_HOUR = 20;
++async function withinAllowance(res: import("express").Response, key: string, windowMs: number, max: number): Promise<boolean> {
++  const a = await consumeAllowance(key, windowMs, max);
++  if (a.allowed) return true;
++  res.setHeader("Retry-After", String(a.retryAfterSeconds));
++  res.status(429).json({ error: "You've changed or reset your PIN too many times. Please try again later.", code: "PIN_CHANGE_LIMIT", retryAfterSeconds: a.retryAfterSeconds });
++  return false;
+ }
++const replacementAllowed = (res: import("express").Response, userId: string) => withinAllowance(res, `loginpin-replace:${userId}`, 24 * 3600_000, LOGIN_PIN_REPLACEMENTS_PER_DAY);
+ const BAD_NEW_FORMAT ={ error: "Your new PIN must be 6 digits and not an easy guess (like 123456 or 111111).", code: "PIN_FORMAT_NEW" };
+ const MIGRATION_PENDING = { error: "This isn't available right now. Please try again shortly.", code: "PIN_UNAVAILABLE" };
+ 
+@@ -113,7 +117,7 @@
+     if (currentPin === newPin) { res.status(400).json({ error: "Choose a different PIN from your current one.", code: "PIN_UNCHANGED" }); return; }
+     const userId = req.userId!;
+     const rec = await respondToCheck(req, res, userId, currentPin); if (!rec) return;
+-    if (await refuseOverlapWithTransactionPin(res, userId, newPin)) return;
++    if (!(await replacementAllowed(res, userId))) return;
+     const version = await replaceAccountPin(userId, newPin, rec.pin_version);
+     const sid = sessionIdOf(req.headers.authorization);
+     await invalidateOtherSessions(userId, sid);
+@@ -136,7 +140,7 @@
+     const existing = await getPinRecord(userId);
+     if (existing && existing.pin_length !== LEGACY_LOGIN_PIN_LENGTH) { res.status(409).json({ error: "Your PIN is already 6 digits.", code: "PIN_ALREADY_SIX_DIGITS" }); return; }
+     const rec = await respondToCheck(req, res, userId, currentPin); if (!rec) return;
+-    if (await refuseOverlapWithTransactionPin(res, userId, newPin)) return;
++    if (!(await replacementAllowed(res, userId))) return;
+     const version = await replaceAccountPin(userId, newPin, rec.pin_version);
+     const sid = sessionIdOf(req.headers.authorization);
+     await invalidateOtherSessions(userId, sid);
+@@ -163,8 +167,8 @@
+     if (!state.otpFresh) { res.status(403).json({ error: "For your security, please confirm your phone number with a code first.", code: "FRESH_OTP_REQUIRED" }); return; }
+     const { data: prof } = await supabase.from("profiles").select("pin_set").eq("user_id", userId).maybeSingle();
+     if (!prof || prof.pin_set !== true) { res.status(409).json({ error: "Please finish setting up your account first.", code: "ONBOARDING_INCOMPLETE" }); return; }
++    if (!(await withinAllowance(res, `loginpin-reset-try:${userId}`, 3600_000, LOGIN_PIN_RESET_REQUESTS_PER_HOUR))) return;
+     const rec = await getPinRecord(userId);
+-    if (await refuseOverlapWithTransactionPin(res, userId, newPin)) return;
+ 
+     // OTP ALONE IS NOT ENOUGH when the bound device was created by THIS sign-in's phone code (that is exactly what a SIM-swapper's new phone looks like). That request becomes a recovery
+     // case that an authorised, different person must approve; without approval there is no PIN reset, and there is no OTP-only fallback. A device bound before this sign-in keeps the
+@@ -181,12 +185,13 @@
+           message: "For your security, resetting your PIN on a new phone needs a quick review by the Chiuba team. We'll keep your account safe in the meantime. Please try again later or contact support." });
+         return;
+       }
++      if (!(await replacementAllowed(res, userId))) return;                    // before the approval is consumed
+       const consumed = await completeRecoveryCase(approved.id, userId, dev.deviceId);
+       if (consumed !== "completed" && consumed !== "already_completed") {
+         res.status(403).json({ error: "This recovery approval can't be used. Please start again or contact Chiuba support.", code: "RECOVERY_NOT_USABLE", reason: consumed }); return;
+       }
+       recoveryCaseId = approved.id;
+-    }
++    } else if (!(await replacementAllowed(res, userId))) return;
+ 
+     let version: number;
+     try { version = await replaceAccountPin(userId, newPin, rec ? rec.pin_version : null); }
+--- a/backend/src/routes/transactionAuth.ts
++++ b/backend/src/routes/transactionAuth.ts
+@@ -6,6 +6,7 @@
+ import { getBoundDevice } from "../lib/deviceBinding";
+ import { sessionIdOf } from "../lib/pinService";
+ import { consumeAllowance } from "../lib/attemptGuard";
++import { checkTransactionPinAgainstLoginPin } from "../lib/loginPinGuard";
+ import { emitEvent } from "../lib/events";
+ import { writeAuditLog } from "../lib/compliance";
+ import { lockedMessage } from "../lib/attemptGuard";
+@@ -72,6 +73,11 @@
+         res.setHeader("Retry-After", String(out.lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(out.lock), code: "TX_PIN_LOCKED", retryAfterSeconds: out.lock.retryAfterSeconds }); return;
+       }
+       if (out.kind === "wrong") { res.status(401).json({ error: "That Transaction PIN isn't right.", code: "TX_PIN_INCORRECT" }); return; }
++      // FG-39: "the Transaction PIN is not part of the Login PIN" is applied HERE, only to someone who has just entered the correct Transaction PIN, so the answer tells them nothing new about it.
++      // It can only be judged while this session holds the keyed record of its Login PIN (lib/loginPinGuard.ts); without one the payment proceeds.
++      if ((await checkTransactionPinAgainstLoginPin(sessionId, userId, pin, { ignoreExpiry: true })) === "conflict") {
++        res.status(403).json({ error: "For your security, choose a new Transaction PIN before paying. It must not be part of your Login PIN (Settings, Change Transaction PIN).", code: "TX_PIN_UPDATE_REQUIRED" }); return;
++      }
+       method = "pin"; txPinVersion = out.record.pin_version;
+     } else {
+       const allowance = await consumeAllowance(`txauth-sig:${userId}`, 60_000, 30);
+--- a/backend/src/routes/auth.ts
++++ b/backend/src/routes/auth.ts
+@@ -26,7 +26,7 @@
+ import { bearerToken } from "../lib/forwardedUserRpc";
+ import { livenessJsonParser } from "../lib/bodyParsers";
+ import { loadOnboardingState } from "../lib/onboardingState";
+-import { sessionIdOf, sessionPinState, getPinRecord, createAccountPin, checkAccountPin, markPinVerified, recordOtpProof, attachDeviceToProof, peppersOrNull } from "../lib/pinService";
++import { sessionIdOf, sessionPinState, recordPasswordSession, sessionRecordedWithoutPhoneCode, getPinRecord, createAccountPin, checkAccountPin, markPinVerified, recordOtpProof, attachDeviceToProof, peppersOrNull } from "../lib/pinService";
+ import { isAcceptableNewLoginPin } from "../lib/pinPolicy";
+ import { checkSelfieBase64 } from "../lib/selfieImage";
+ import { safeClientMessage } from "../lib/customerErrors";
+@@ -678,7 +678,10 @@
+     // Accounts with no bound device and no proof behave exactly as before.
+     const loginProofRaw = (req.body as { device?: unknown }).device;
+     const alreadyBound = await getBoundDevice(data.user.id);
+-    const bindingApplies = loginProofRaw !== undefined || alreadyBound !== null;
++    // FG-33 (Step 2.2): a password sign-in never claims an account's FIRST device. It only passes through activation when a device is already bound, or the account has had one before (the database
++    // then refuses a different device without a phone code). A never-bound account gets its session with no device; money routes refuse it until a code-verified binding.
++    const bindingApplies = alreadyBound !== null || (loginProofRaw !== undefined && await hasEverBoundDevice(data.user.id));
++    if (!bindingApplies) await recordPasswordSession(data.user.id, decodeSupabaseSessionId(data.session.access_token) ?? null);      // never bound: remember this session started with a password
+     if (bindingApplies) {
+       const sessionExpiresIso = data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null;
+       // Keep the session row + new-location detection (SR-16) the existing
+@@ -1477,10 +1480,13 @@
+ 
+     // FG-33 (2026-12-03): a LATE first binding (the account already finished onboarding and has never had a device) needs a phone code accepted on this session in the last 10 minutes,
+     // so a session token alone cannot claim the account's first device. The code only shows control of the number; money still needs the Login PIN and per-payment approval.
++    // Step 2.2: an account still in onboarding may bind without a fresh code, but never from a session recorded as having started with a password.
+     if (!(await hasEverBoundDevice(req.userId))) {
+       const { data: prof, error: profError } = await supabase.from("profiles").select("pin_set").eq("user_id", req.userId).maybeSingle();
+       if (profError) throw new Error(profError.message);
+-      if ((prof as { pin_set?: boolean } | null)?.pin_set === true && !(await sessionPinState(req.userId, sessionIdOf(req.headers.authorization))).otpFresh) {
++      const sid = sessionIdOf(req.headers.authorization);
++      const proven = (prof as { pin_set?: boolean } | null)?.pin_set === true ? (await sessionPinState(req.userId, sid)).otpFresh : !(await sessionRecordedWithoutPhoneCode(req.userId, sid));
++      if (!proven) {
+         res.status(403).json({ error: "Please verify with a code sent to your phone to set up this device.", code: "NEW_DEVICE_VERIFICATION_REQUIRED" });
+         return;
+       }
+--- a/backend/src/routes/adminRecovery.ts
++++ b/backend/src/routes/adminRecovery.ts
+@@ -4,6 +4,7 @@
+ import { hasPermission } from "../lib/security";
+ import { tierAIntent } from "../middleware/auditIntent";
+ import { notifyRecoveryEvent, retryFailedRecoveryNotifications } from "../lib/recoveryNotifications";
++import { APPROVED_CONTACT_CHANNELS, APPROVED_IDENTITY_METHODS, REQUIRED_APPROVAL_CHECKS, RESERVED_CHECK_KEYS, POLICY_CASE_COLUMNS, recordedCompetitors, standingBlocks, validateEvidence, type PolicyCase } from "../lib/recoveryPolicy";
+ 
+ // Staff review of (1) account-recovery cases and (2) BVN/NIN conflicts. Mounted at /admin/review, so the admin guard (authMiddleware + requireAdmin + MFA + limiter, applied to every
+ // /admin path) covers it. Two NARROW permissions, held by no role by default (a super-admin wildcard role has them): review_account_recovery, review_identity_conflicts. They are
+@@ -17,12 +18,7 @@
+ export const IDENTITY_PERMISSION = "review_identity_conflicts";
+ const maskPhone = (p: string | null | undefined) => (p ? `${p.slice(0, 4)}${"•".repeat(Math.max(0, p.length - 8))}${p.slice(-4)}` : "—");
+ 
+-/** What a reviewer must attest before an APPROVAL is accepted. (Rejection needs only a reason.) */
+-export const REQUIRED_APPROVAL_CHECKS: Record<"forgot_pin" | "lost_number" | "forgot_transaction_pin", string[]> = {
+-  forgot_pin: ["identity_details_match", "selfie_compared"],
+-  forgot_transaction_pin: ["identity_details_match", "selfie_compared"],
+-  lost_number: ["identity_details_match", "selfie_compared", "ownership_proof"],
+-};
++export { REQUIRED_APPROVAL_CHECKS };
+ 
+ const HTTP_FOR_OUTCOME: Record<string, number> = {
+   approved: 200, approved_partial: 200, rejected: 200, resolved: 200,
+@@ -30,6 +26,8 @@
+   self_review_forbidden: 403, opener_cannot_review: 403, duplicate_review: 409,
+   reason_required: 400, invalid_decision: 400, invalid_outcome: 400, reviewer_required: 400, not_held: 409, claimant_already_has_one: 409,
+   independent_review_required: 403,
++  device_unidentified: 409, competing_request: 409, no_approved_channel: 409,
++  identity_evidence_required: 400, contact_confirmation_required: 400, device_confirmation_required: 400,
+ };
+ 
+ // ── account recovery ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+@@ -38,14 +36,25 @@
+   try {
+     const status = typeof req.query.status === "string" && ["pending", "approved", "rejected", "completed", "expired"].includes(req.query.status) ? req.query.status : "pending";
+     const { data, error } = await supabase.from("account_recovery_cases")
+-      .select("id, user_id, kind, status, opened_at, expires_at, device_established_in_session, required_approvals, approvals, approval_valid_until, completion_state, applied_at, replacement_phone, checks")
++      .select("id, user_id, kind, status, opened_at, expires_at, device_established_in_session, required_approvals, approvals, approval_valid_until, completion_state, applied_at, replacement_phone, checks, device_id, decided_at, decision_reason")
+       .eq("status", status).order("opened_at", { ascending: true }).limit(100);
+     if (error) throw error;
+-    const rows = (data ?? []) as { id: string; user_id: string; kind: string; status: string; opened_at: string; expires_at: string; device_established_in_session: boolean; required_approvals: number; approvals: unknown[]; approval_valid_until: string | null; completion_state: string | null; applied_at: string | null; replacement_phone: string | null; checks: Record<string, unknown> | null }[];
++    const rows = (data ?? []) as { id: string; user_id: string; kind: string; status: string; opened_at: string; expires_at: string; device_established_in_session: boolean; required_approvals: number; approvals: unknown[]; approval_valid_until: string | null; completion_state: string | null; applied_at: string | null; replacement_phone: string | null; device_id: string | null; decided_at: string | null; decision_reason: string | null; checks: Record<string, unknown> | null }[];
+     const ids = [...new Set(rows.map(r => r.user_id))];
+     const { data: users } = ids.length ? await supabase.from("users").select("id, phone_number").in("id", ids) : { data: [] };
+     const phone = new Map(((users ?? []) as { id: string; phone_number: string }[]).map(u => [u.id, u.phone_number]));
+-    res.json({ success: true, cases: rows.map(r => ({
++    // The phones involved: the one that asked (and is the only one that can use an approval) and any others that asked for the same account.
++    const deviceIds = [...new Set(rows.flatMap(r => [r.device_id, ...recordedCompetitors({ checks: r.checks as Record<string, unknown> | null, device_id: r.device_id }).map(x => x.device_id)]).filter((x): x is string => !!x))];
++    const { data: devs, error: devError } = deviceIds.length ? await supabase.from("devices").select("device_id, device_type, os_version, activated_at, activation_kind, is_bound").in("device_id", deviceIds) : { data: [], error: null };
++    if (devError) throw devError;
++    const device = new Map(((devs ?? []) as { device_id: string; device_type: string | null; os_version: string | null; activated_at: string | null; activation_kind: string | null; is_bound: boolean | null }[]).map(d => [d.device_id, d]));
++    const describe = (id: string | null) => { if (!id) return null; const d = device.get(id); return { deviceId: id, type: d?.device_type ?? null, osVersion: d?.os_version ?? null, activatedAt: d?.activated_at ?? null, activationKind: d?.activation_kind ?? null, currentlySignedIn: d?.is_bound === true }; };
++    const policy = new Map(await Promise.all(rows.map(async r => {
++      const c = { id: r.id, user_id: r.user_id, kind: r.kind, status: r.status, device_id: r.device_id, opened_at: r.opened_at, checks: r.checks as Record<string, unknown> | null } as PolicyCase;
++      return [r.id, { blocks: r.status === "pending" ? await standingBlocks(c) : [], competing: recordedCompetitors(c).map(x => ({ device: describe(x.device_id), at: x.at })), evidence: (c.checks as { policy_evidence?: unknown } | null)?.policy_evidence ?? null }] as const;
++    })));
++    res.json({ success: true, policy: { identityMethods: APPROVED_IDENTITY_METHODS, contactChannels: APPROVED_CONTACT_CHANNELS }, cases: rows.map(r => ({
++      requestingDevice: describe(r.device_id), competingRequests: policy.get(r.id)!.competing, approvalBlocks: policy.get(r.id)!.blocks, evidence: policy.get(r.id)!.evidence, decidedAt: r.decided_at ?? null, decisionReason: r.decision_reason ?? null,
+       id: r.id, kind: r.kind, status: r.status, openedAt: r.opened_at, expiresAt: r.expires_at, deviceEstablishedInSession: r.device_established_in_session,
+       approvals: Array.isArray(r.approvals) ? r.approvals.length : 0, requiredApprovals: r.required_approvals, approvalValidUntil: r.approval_valid_until,
+       customerRef: r.user_id.slice(0, 8), customerPhone: maskPhone(phone.get(r.user_id)),
+@@ -58,24 +67,35 @@
+ router.post("/recovery-cases/:id/decision", tierAIntent("account_recovery_decision", { targetType: "recovery_case" }), async (req, res) => {
+   if (!hasPermission(req.adminRole, RECOVERY_PERMISSION)) { res.status(403).json({ error: `Missing permission: ${RECOVERY_PERMISSION}` }); return; }
+   const id = String(req.params.id);
+-  const { decision, reason, checks } = (req.body ?? {}) as { decision?: unknown; reason?: unknown; checks?: unknown };
++  const { decision, reason, checks, evidence } = (req.body ?? {}) as { decision?: unknown; reason?: unknown; checks?: unknown; evidence?: unknown };
+   if (decision !== "approve" && decision !== "reject") { res.status(400).json({ error: "decision must be 'approve' or 'reject'", code: "invalid_decision" }); return; }
+   if (typeof reason !== "string" || reason.trim().length < 10) { res.status(400).json({ error: "A reason of at least 10 characters is required", code: "reason_required" }); return; }
+   const attested: Record<string, boolean> = {};
+-  if (checks && typeof checks === "object") for (const [k, v] of Object.entries(checks as Record<string, unknown>)) if (typeof v === "boolean" && /^[a-z_]{3,40}$/.test(k)) attested[k] = v;
++  if (checks && typeof checks === "object") for (const [k, v] of Object.entries(checks as Record<string, unknown>)) if (typeof v === "boolean" && /^[a-z_]{3,40}$/.test(k) && !RESERVED_CHECK_KEYS.includes(k)) attested[k] = v;
+   try {
+-    const { data: row } = await supabase.from("account_recovery_cases").select("id, kind, user_id").eq("id", id).maybeSingle();     // (user_id is used only to address the notification)
+-    const c = row as { id: string; kind: "forgot_pin" | "lost_number" | "forgot_transaction_pin"; user_id: string } | null;
++    const { data: row, error: rowError } = await supabase.from("account_recovery_cases").select(POLICY_CASE_COLUMNS).eq("id", id).maybeSingle();     // (user_id is used to check competing phones and to address the notification)
++    if (rowError) throw rowError;
++    const c = row as PolicyCase | null;
+     if (!c) { res.status(404).json({ error: "Case not found", code: "not_found" }); return; }
++    let recorded: Record<string, unknown> = { ...(c.checks ?? {}), ...attested };          // a rejection REPLACES the stored checks in the database, so what was already recorded is carried over
+     if (decision === "approve") {
+       const missing = REQUIRED_APPROVAL_CHECKS[c.kind].filter(k => attested[k] !== true);
+       if (missing.length > 0) { res.status(400).json({ error: "Approval requires every verification check to be confirmed", code: "checks_required", missing }); return; }
++      const standing = await standingBlocks(c);
++      const checked = standing.length === 0 ? validateEvidence(c, evidence) : null;
++      const block = standing[0] ?? (checked && !checked.ok ? checked.block : null);
++      if (block || !checked || !checked.ok) {
++        await auditBestEffort({ key: newAuditKey(), actorId: req.userId, actionType: "account_recovery_approval_blocked", targetEntityType: "account_recovery_case", targetEntityId: id, reason: reason.trim(), metadata: { code: block?.code, kind: c.kind, deviceId: c.device_id } })
++          .catch(e => console.error("[RECOVERY] admin action log failed:", (e as Error).message));
++        res.status(HTTP_FOR_OUTCOME[block!.code] ?? 409).json({ success: false, error: block!.message, code: block!.code, blocks: standing }); return;
++      }
++      recorded = { ...attested, policy_evidence: { ...checked.evidence, reviewer: req.userId, recordedAt: new Date().toISOString() } };   // merged by the database; competing requests are left untouched
+     }
+     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+-    const { data, error } = await (supabase as any).rpc("decide_account_recovery_case", { p_case_id: id, p_reviewer: req.userId, p_decision: decision, p_reason: reason.trim(), p_checks: attested });
++    const { data, error } = await (supabase as any).rpc("decide_account_recovery_case", { p_case_id: id, p_reviewer: req.userId, p_decision: decision, p_reason: reason.trim(), p_checks: recorded });
+     if (error) throw new Error(error.message);
+     const outcome = String((data as { outcome?: string })?.outcome);
+-    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: `account_recovery_${decision}`, targetEntityType: "account_recovery_case", targetEntityId: id, reason: reason.trim(), metadata: { outcome, kind: c.kind } })
++    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: `account_recovery_${decision}`, targetEntityType: "account_recovery_case", targetEntityId: id, reason: reason.trim(), metadata: { outcome, kind: c.kind, deviceId: c.device_id, evidence: decision === "approve" ? recorded.policy_evidence : null, competingRequests: recordedCompetitors(c).length } })
+       .catch(e => console.error("[RECOVERY] admin action log failed:", (e as Error).message));
+     // Tell the people concerned (lost-number cases only; a forgot-PIN case has no new number to tell). Delivery is recorded and can never change the decision.
+     if (c.kind === "lost_number" && (outcome === "approved" || outcome === "rejected")) {
+--- a/backend/src/routes/lostNumber.ts
++++ b/backend/src/routes/lostNumber.ts
+@@ -5,6 +5,7 @@
+ import { parseNigerianMobile, phoneRejectionMessage, toBareInternational, legacyPhoneForms } from "../lib/phone";
+ import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
+ import { consumeAllowance } from "../lib/attemptGuard";
++import { approvalStillUsable } from "../lib/recoveryPolicy";
+ import { notifyRecoveryEvent } from "../lib/recoveryNotifications";
+ import { writeAuditLog } from "../lib/compliance";
+ import { otpRequestLimiter, otpVerifyLimiter } from "../middleware/rateLimiter";
+@@ -135,6 +136,8 @@
+     const c = ((rows ?? []) as { id: string; replacement_phone: string | null; status: string }[])[0];
+     if (!c || (c.replacement_phone && c.replacement_phone !== replacementPhone)) { res.status(409).json(NOT_READY); return; }
+ 
++    if (c.status === "approved" && (await approvalStillUsable(c.id)) !== "usable") { res.status(409).json(NOT_READY); return; }       // recovery policy, re-checked at the moment of use
++
+     // 1. claim the case (database): refuses replay, concurrent claim, stale case, expired approval, a number that now belongs to someone else
+     // eslint-disable-next-line @typescript-eslint/no-explicit-any
+     const { data: begin, error: beginErr } = await (supabase as any).rpc("begin_lost_number_completion", { p_case_id: c.id, p_user_id: userId, p_replacement: replacementPhone });
+--- a/backend/src/lib/transactionPin.ts
++++ b/backend/src/lib/transactionPin.ts
+@@ -1,12 +1,12 @@
+ import { supabase } from "./supabase";
+ import { hashPin, verifyPin, dummyVerify, loadPeppers } from "./pinVerifier";
+-import { isTransactionPinShape, loginPinWindows } from "./pinPolicy";
+-import { checkLock, recordFailure, recordSuccess, reserveAttempt, type LockState } from "./attemptGuard";
++import { isTransactionPinShape } from "./pinPolicy";
++import { checkLock, recordSuccess, reserveAttempt, type LockState } from "./attemptGuard";
+ 
+ // ── The Transaction PIN: a 4-digit credential that is completely separate from the Login PIN ─────────────────────────────────────────────────────────────
+ // Own table (account_transaction_pins), own verifier hashed in its own domain, own pin_version, own lockout counters (key "txpin:<user>", shared across sessions and devices exactly like the
+-// Login PIN's but never mixed with it). It is never copied from, derived from or compared with the Login PIN here; the only comparison is the one at creation, made from the Login PIN the
+-// customer just typed (see routes/transactionPin.ts). A locked Transaction PIN does not lock login, and a locked Login PIN does not lock this.
++// Login PIN's but never mixed with it). It is never copied from or derived from the Login PIN, and nothing on a Login PIN route consults it (FG-39).
++// The two are compared only where the caller has just typed one of them: at creation or change (routes/transactionPin.ts) and at payment confirmation (routes/transactionAuth.ts).
+ const lockKey = (userId: string) => `txpin:${userId}`;
+ const MISSING_TABLE = ["42P01", "PGRST205"];                // the transaction-authorisation migration (20261109110000) has not been applied to this database
+ export class TransactionPinUnavailableError extends Error { constructor() { super("TRANSACTION_AUTH_MIGRATION_REQUIRED"); this.name = "TransactionPinUnavailableError"; } }
+@@ -76,23 +76,3 @@
+   await recordSuccess(lockKey(userId));
+   return next;
+ }
+-
+-export type LoginPinOverlap = { kind: "ok" } | { kind: "overlap"; lock: LockState } | { kind: "locked"; lock: LockState };
+-/**
+- * Reverse direction of "the Transaction PIN may not be part of the Login PIN": a NEW Login PIN (change, upgrade, reset) must not contain this customer's existing Transaction PIN.
+- * Checks each contiguous 4-digit portion of the new Login PIN against the stored Transaction PIN verifier (at most three one-way checks). Because this is a yes/no question about the Transaction
+- * PIN, it must not be a free guessing oracle: while the Transaction PIN is locked it is not answered, and every "yes" counts as a wrong Transaction PIN attempt against the same lockout.
+- */
+-export async function checkNewLoginPinAgainstTransactionPin(userId: string, newLoginPin: string): Promise<LoginPinOverlap> {
+-  const peppers = loadPeppers(); if (!peppers) return { kind: "ok" };
+-  let rec: TransactionPinRecord | null;
+-  try { rec = await getTransactionPinRecord(userId); } catch { return { kind: "ok" }; }
+-  if (!rec) return { kind: "ok" };
+-  const lock = await checkLock(lockKey(userId)); if (lock.locked) return { kind: "locked", lock };
+-  for (const w of loginPinWindows(newLoginPin)) {
+-    if (isTransactionPinShape(w) && (await verifyPin(w, rec.verifier, rec.pepper_version, peppers, "transaction")).ok) {
+-      await recordFailure(lockKey(userId)); return { kind: "overlap", lock: await checkLock(lockKey(userId)) };
+-    }
+-  }
+-  return { kind: "ok" };
+-}
+--- a/backend/src/lib/loginPinGuard.ts
++++ b/backend/src/lib/loginPinGuard.ts
+@@ -29,12 +29,12 @@
+  * Is this candidate Transaction PIN equal to, or contained in, the Login PIN proven in THIS session?
+  * "no_guard" = the session has no (or an expired) record, so the comparison cannot be made: the caller must refuse and ask for the normal Login PIN sign-in check (never skip the comparison).
+  */
+-export async function checkTransactionPinAgainstLoginPin(sessionId: string | null, userId: string, candidate: string): Promise<GuardVerdict> {
++export async function checkTransactionPinAgainstLoginPin(sessionId: string | null, userId: string, candidate: string, opts: { ignoreExpiry?: boolean } = {}): Promise<GuardVerdict> {
+   if (!sessionId) return "no_guard";
+   const { data, error } = await supabase.from("auth_session_proofs").select("login_pin_guard").eq("session_id", sessionId).eq("user_id", userId).maybeSingle();
+   if (error) return "no_guard";                                              // includes the column not existing yet: fail closed
+   const g = (data as { login_pin_guard?: Guard | null } | null)?.login_pin_guard;
+-  if (!g || !Array.isArray(g.h) || Date.now() - new Date(g.at).getTime() > TTL_MS) return "no_guard";
++  if (!g || !Array.isArray(g.h) || (!opts.ignoreExpiry && Date.now() - new Date(g.at).getTime() > TTL_MS)) return "no_guard";   // expiry limits CREATING a PIN; detecting a conflict may use an older record of this session
+   const peppers = loadPeppers(); const secret = peppers?.secrets.get(g.v);
+   if (!secret) return "no_guard";
+   const probe = mac(secret, sessionId, userId, candidate);
+--- a/backend/src/lib/pinService.ts
++++ b/backend/src/lib/pinService.ts
+@@ -39,6 +39,23 @@
+   return (data as Proof | null) ?? null;
+ }
+ 
++// A session that began with a password is marked, so it can never claim an account's first device. (A phone-code session CANNOT be marked the other way round: for a brand-new customer the
++// account row does not exist when the code is accepted, and this table requires it, so "no record" must stay acceptable for onboarding.)
++const NO_SUCH_ACCOUNT = "23503";
++export async function recordPasswordSession(userId: string, sessionId: string | null): Promise<void> {
++  if (!sessionId) return;                                      // a token with no session id is refused at binding anyway (see below)
++  const { error } = await supabase.from("auth_session_proofs").insert({ session_id: sessionId, user_id: userId, otp_verified_at: null, pin_verified_at: null, pin_version: null, device_id: null, updated_at: new Date().toISOString() });
++  const code = (error as { code?: string } | null)?.code;
++  if (error && code !== NO_SUCH_ACCOUNT && code !== "23505") throw new Error(error.message);      // no account row: there is nothing a device could be bound to
++}
++/** True when this customer's session is on record WITHOUT a phone code. A lookup failure throws, so the caller refuses. */
++export async function sessionRecordedWithoutPhoneCode(userId: string, sessionId: string | null): Promise<boolean> {
++  if (!sessionId) return true;
++  const { data, error } = await supabase.from("auth_session_proofs").select("otp_verified_at").eq("session_id", sessionId).eq("user_id", userId).maybeSingle();
++  if (error) throw new Error(error.message);
++  return !!data && !(data as { otp_verified_at: string | null }).otp_verified_at;
++}
++
+ /** The phone code was just accepted for this session. */
+ export async function recordOtpProof(sessionId: string | null, userId: string): Promise<void> {
+   if (!sessionId) return;
+--- a/backend/src/lib/accountRecovery.ts
++++ b/backend/src/lib/accountRecovery.ts
+@@ -1,6 +1,7 @@
+ import { supabase } from "./supabase";
+ import { getBoundDevice } from "./deviceBinding";
+ import { getProof } from "./pinService";
++import { approvalStillUsable, recordCompetingRequest } from "./recoveryPolicy";
+ 
+ // ── Controlled account recovery ─────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ // Founder-approved rule: a phone code alone must never reset the PIN of an account whose device was established by THAT SAME phone code (a SIM-swapper's new phone looks exactly like that).
+@@ -42,6 +43,8 @@
+   const { data, error } = await (supabase as any).rpc("open_account_recovery_case", { p_user_id: p.userId, p_kind: p.kind, p_session_id: p.sessionId, p_device_id: p.deviceId, p_established: p.established, p_admin: p.adminUserId ?? null });
+   if (error || !data) return { outcome: "error" };
+   const d = data as { outcome: string; case_id?: string; status?: string };
++  // The database keeps ONE open case per customer and kind. A second phone asking is recorded on that case, which blocks its approval: asking first never decides who gets access.
++  if (d.outcome === "existing" && !p.adminUserId && !(await recordCompetingRequest(String(d.case_id), p.deviceId))) return { outcome: "error" };
+   if (d.outcome === "opened" || d.outcome === "existing") return { outcome: d.outcome, caseId: String(d.case_id), status: String(d.status) };
+   if (d.outcome === "recently_rejected") return { outcome: "recently_rejected" };
+   return { outcome: "error" };
+@@ -55,8 +58,10 @@
+   return { id: row.id, deviceId: row.device_id };
+ }
+ 
+-export type RecoveryCompleteOutcome = "completed" | "already_completed" | "not_found" | "not_approved" | "expired" | "wrong_device" | "error";
++export type RecoveryCompleteOutcome = "completed" | "already_completed" | "not_found" | "not_approved" | "expired" | "wrong_device" | "verification_incomplete" | "error";
+ export async function completeRecoveryCase(caseId: string, userId: string, deviceId: string | null): Promise<RecoveryCompleteOutcome> {
++  const usable = await approvalStillUsable(caseId);                       // recovery policy: evidence recorded and no competing phone, re-checked at the moment of use
++  if (usable !== "usable") return usable;
+   // eslint-disable-next-line @typescript-eslint/no-explicit-any
+   const { data, error } = await (supabase as any).rpc("complete_account_recovery_case", { p_case_id: caseId, p_user_id: userId, p_device_id: deviceId });
+   if (error || !data) return "error";
+--- a/ops-dashboard/src/pages/RecoveryReviewPage.tsx
++++ b/ops-dashboard/src/pages/RecoveryReviewPage.tsx
+@@ -10,22 +10,22 @@
+   id: string; kind: "forgot_pin" | "forgot_transaction_pin" | "lost_number"; status: string; openedAt: string; expiresAt: string; deviceEstablishedInSession: boolean;
+   approvals: number; requiredApprovals: number; approvalValidUntil: string | null; customerRef: string; customerPhone: string;
+   numberChangeApplied: boolean; completionState: string | null; appliedAt: string | null; replacementPhone: string; identityNumberMatches: boolean;
++  requestingDevice: Device | null; competingRequests: { device: Device | null; at: string }[]; approvalBlocks: { code: string; message: string }[];
++  evidence: Record<string, string> | null; decidedAt: string | null; decisionReason: string | null;
+ };
++type Device = { deviceId: string; type: string | null; osVersion: string | null; activatedAt: string | null; activationKind: string | null; currentlySignedIn: boolean };
++type Policy = { identityMethods: string[]; contactChannels: string[] };
++const describeDevice = (d: Device | null) => (d ? `${d.type ?? "unknown phone"} ${d.osVersion ?? ""} · ref ${d.deviceId.slice(0, 8)}` : "phone not identified");
++const NO_EVIDENCE = { identityMethod: "", identityNotes: "", contactChannel: "", contactNotes: "", contactedAt: "" };
++const field = "w-full mb-2 rounded-lg border border-chiuba-green-border bg-chiuba-green-light px-3 py-2 text-sm";
+ 
+ // Which checks a reviewer must have really performed before approving (the server refuses an approval without them).
+ const CHECKS: Record<Case["kind"], { key: string; label: string }[]> = {
+-  forgot_pin: [
+-    { key: "identity_details_match", label: "The caller's details match the verified identity on file" },
+-    { key: "selfie_compared", label: "I compared the caller (photo / video) with the photo on file" },
+-  ],
+-  forgot_transaction_pin: [
+-    { key: "identity_details_match", label: "The caller's details match the verified identity on file" },
+-    { key: "selfie_compared", label: "I compared the caller (photo / video) with the photo on file" },
+-  ],
++  forgot_pin: [{ key: "identity_details_match", label: "The person's details match the verified identity on file" }],
++  forgot_transaction_pin: [{ key: "identity_details_match", label: "The person's details match the verified identity on file" }],
+   lost_number: [
+-    { key: "identity_details_match", label: "The caller's details match the verified identity on file" },
+-    { key: "selfie_compared", label: "I compared the caller (photo / video) with the photo on file" },
+-    { key: "ownership_proof", label: "I saw additional proof that the account is theirs (call-back to a contact held BEFORE this request, or documents)" },
++    { key: "identity_details_match", label: "The person's details match the verified identity on file" },
++    { key: "ownership_proof", label: "I saw additional proof that the account is theirs, held BEFORE this request" },
+   ],
+ };
+ const KIND_LABEL: Record<Case["kind"], string> = { forgot_pin: "Forgot PIN on a new phone", forgot_transaction_pin: "Forgot Transaction PIN", lost_number: "Lost phone number" };
+@@ -36,24 +36,29 @@
+ export function RecoveryReviewPage() {
+   const { can } = usePermissions();
+   const [status, setStatus] = useState<(typeof STATUSES)[number]>("pending");
+-  const { data, loading, error, reload } = useLoad(() => apiRequest<{ cases: Case[] }>(`/admin/review/recovery-cases?status=${status}`), [status]);
++  const { data, loading, error, reload } = useLoad(() => apiRequest<{ cases: Case[]; policy: Policy }>(`/admin/review/recovery-cases?status=${status}`), [status]);
+   const [acting, setActing] = useState<null | { c: Case; decision: "approve" | "reject" }>(null);
+   const [reason, setReason] = useState("");
+   const [checks, setChecks] = useState<Record<string, boolean>>({});
++  const [evidence, setEvidence] = useState(NO_EVIDENCE);
++  const [deviceConfirmed, setDeviceConfirmed] = useState(false);
+   const [busy, setBusy] = useState(false);
+   const [formError, setFormError] = useState<string | null>(null);
+   const [notice, setNotice] = useState<string | null>(null);
+   const allowed = can("review_account_recovery");
+ 
+-  function open(c: Case, decision: "approve" | "reject") { setActing({ c, decision }); setReason(""); setChecks({}); setFormError(null); }
++  function open(c: Case, decision: "approve" | "reject") { setActing({ c, decision }); setReason(""); setChecks({}); setEvidence(NO_EVIDENCE); setDeviceConfirmed(false); setFormError(null); }
+   const needed = acting && acting.decision === "approve" ? CHECKS[acting.c.kind] : [];
+-  const ready = !!acting && reason.trim().length >= 10 && needed.every(k => checks[k.key]);
++  const approving = acting?.decision === "approve";
++  const blocked = approving && acting!.c.approvalBlocks.length > 0;
++  const evidenceComplete = !approving || (Object.values(evidence).every(v => v.trim() !== "") && deviceConfirmed);
++  const ready = !!acting && !blocked && reason.trim().length >= 10 && needed.every(k => checks[k.key]) && evidenceComplete;
+ 
+   async function submit() {
+     if (!acting || !ready) return;
+     setBusy(true); setFormError(null);
+     try {
+-      const r = await apiRequest<{ outcome: string }>(`/admin/review/recovery-cases/${acting.c.id}/decision`, { method: "POST", body: { decision: acting.decision, reason: reason.trim(), checks } });
++      const r = await apiRequest<{ outcome: string }>(`/admin/review/recovery-cases/${acting.c.id}/decision`, { method: "POST", body: { decision: acting.decision, reason: reason.trim(), checks, ...(approving ? { evidence: { ...evidence, contactedAt: new Date(evidence.contactedAt).toISOString(), receivingDeviceId: acting.c.requestingDevice?.deviceId } } : {}) } });
+       setNotice(r.outcome === "approved_partial" ? "Your approval is recorded. A second, different reviewer must also approve." : r.outcome === "approved" ? "Approved. The customer can now finish." : "Rejected.");
+       setActing(null); reload();
+     } catch (e) { setFormError(e instanceof Error ? e.message : "Could not record the decision."); } finally { setBusy(false); }
+@@ -70,13 +75,19 @@
+       <Card title={`${status[0].toUpperCase() + status.slice(1)} cases (${data?.cases.length ?? 0})`}>
+         {loading && !data ? <Loading /> : !data || data.cases.length === 0 ? <Empty text={`No ${status} cases.`} /> : (
+           <table className="w-full text-sm">
+-            <thead><tr><th className={th}>Case</th><th className={th}>Type</th><th className={th}>Customer</th><th className={th}>Opened</th><th className={th}>Approvals</th><th className={th}>Number changed</th><th className={th}></th></tr></thead>
++            <thead><tr><th className={th}>Case</th><th className={th}>Type</th><th className={th}>Customer</th><th className={th}>Phone that asked and would get access</th><th className={th}>Opened</th><th className={th}>Approvals</th><th className={th}>Number changed</th><th className={th}></th></tr></thead>
+             <tbody>
+               {data.cases.map(c => (
+                 <tr key={c.id} className="border-t border-gray-50 align-top">
+                   <td className={`${td} font-mono text-xs`}>{c.id.slice(0, 8)}</td>
+                   <td className={td}>{KIND_LABEL[c.kind]}{c.kind === "forgot_pin" && c.deviceEstablishedInSession && <div className="text-xs text-chiuba-text-secondary">Phone set up with this same code</div>}</td>
+                   <td className={td}>{c.customerPhone}<div className="text-xs text-chiuba-text-secondary">ref {c.customerRef}</div>{c.kind === "lost_number" && <div className="text-xs text-chiuba-text-secondary">new number {c.replacementPhone} · BVN/NIN {c.identityNumberMatches ? "matched" : "not checked"}</div>}</td>
++                  <td className={td}>{describeDevice(c.requestingDevice)}
++                    {c.requestingDevice && <div className="text-xs text-chiuba-text-secondary">{c.requestingDevice.currentlySignedIn ? "signed in now" : "not the signed-in phone"}{c.requestingDevice.activatedAt ? ` · set up ${when(c.requestingDevice.activatedAt)}` : ""}</div>}
++                    {c.competingRequests.map((x, i) => <div key={i} className="text-xs font-semibold text-chiuba-red">Also asked: {describeDevice(x.device)} · {when(x.at)}</div>)}
++                    {c.decisionReason && <div className="text-xs text-chiuba-text-secondary">Decision: {c.decisionReason}{c.decidedAt ? ` (${when(c.decidedAt)})` : ""}</div>}
++                    {c.evidence && <div className="text-xs text-chiuba-text-secondary">Identity: {c.evidence.identityNotes} · Confirmed via {c.evidence.contactChannel}: {c.evidence.contactNotes}</div>}
++                  </td>
+                   <td className={td}>{when(c.openedAt)}<div className="text-xs text-chiuba-text-secondary">{ago(c.openedAt)}</div></td>
+                   <td className={td}>{c.approvals} of {c.requiredApprovals}{c.approvalValidUntil && c.status === "approved" && <div className="text-xs text-chiuba-text-secondary">valid until {when(c.approvalValidUntil)}</div>}</td>
+                   <td className={td}>{c.kind === "lost_number" ? (c.numberChangeApplied ? <span className="font-semibold text-chiuba-green-dark">Yes · {c.appliedAt ? when(c.appliedAt) : ""}</span> : c.completionState === "completing" ? "In progress" : "No") : "n/a"}</td>
+@@ -99,7 +110,21 @@
+           <div className="bg-white rounded-2xl w-full max-w-lg p-6">
+             <h2 className="text-lg font-bold text-chiuba-text mb-1">{acting.decision === "approve" ? "Approve" : "Reject"} · {KIND_LABEL[acting.c.kind]}</h2>
+             <p className="text-sm text-chiuba-text-secondary mb-4">Case {acting.c.id.slice(0, 8)} · {acting.c.customerPhone}. {acting.decision === "approve" && acting.c.kind === "lost_number" ? "This is approval " + (acting.c.approvals + 1) + " of " + acting.c.requiredApprovals + ". It does not change the number by itself." : ""}</p>
+-            {needed.map(k => (
++            {approving && (
++              <div className="mb-3 text-sm text-chiuba-text">
++                <div className="mb-2 font-semibold">Access would go to: {describeDevice(acting.c.requestingDevice)}</div>
++                {acting.c.approvalBlocks.map((b, i) => <div key={i} className="mb-2 rounded-lg bg-chiuba-red-light border border-red-200 px-3 py-2 text-xs text-chiuba-red font-medium">{b.message}</div>)}
++                {!blocked && <>
++                  <select className={field} value={evidence.identityMethod} onChange={e => setEvidence({ ...evidence, identityMethod: e.target.value })}><option value="">How was identity verified?</option>{data?.policy.identityMethods.map(m => <option key={m} value={m}>{m.replace(/_/g, " ")}</option>)}</select>
++                  <textarea className={field} rows={2} placeholder="What was checked (no identity or phone numbers)" value={evidence.identityNotes} onChange={e => setEvidence({ ...evidence, identityNotes: e.target.value })} />
++                  <select className={field} value={evidence.contactChannel} onChange={e => setEvidence({ ...evidence, contactChannel: e.target.value })}><option value="">Separate contact channel used</option>{data?.policy.contactChannels.map(m => <option key={m} value={m}>{m.replace(/_/g, " ")}</option>)}</select>
++                  <textarea className={field} rows={2} placeholder="How the customer confirmed they started this request" value={evidence.contactNotes} onChange={e => setEvidence({ ...evidence, contactNotes: e.target.value })} />
++                  <input className={field} type="datetime-local" value={evidence.contactedAt} onChange={e => setEvidence({ ...evidence, contactedAt: e.target.value })} />
++                  <label className="flex items-start gap-2"><input type="checkbox" className="mt-1" checked={deviceConfirmed} onChange={e => setDeviceConfirmed(e.target.checked)} /> <span>The customer confirmed that this is the phone that should get access</span></label>
++                </>}
++              </div>
++            )}
++            {!blocked && needed.map(k => (
+               <label key={k.key} className="flex items-start gap-2 mb-2 text-sm text-chiuba-text">
+                 <input type="checkbox" className="mt-1" checked={!!checks[k.key]} onChange={e => setChecks({ ...checks, [k.key]: e.target.checked })} /> <span>{k.label}</span>
+               </label>
+--- a/backend/tests/helpers/memDb.ts
++++ b/backend/tests/helpers/memDb.ts
+@@ -48,6 +48,7 @@
+     b.is = (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; };
+     b.lt = (c: string, v: unknown) => { filters.push(r => Number(r[c]) < Number(v)); return b; };
+     b.gt = (c: string, v: unknown) => { filters.push(r => Number(r[c]) > Number(v)); return b; };
++    b.not = (c: string, op: string, v: unknown) => { if (op !== "is") throw new Error("memDb.not supports only is"); filters.push(r => (r[c] ?? null) !== v); return b; };
+     b.in = (c: string, vs: unknown[]) => { filters.push(r => vs.includes(r[c])); return b; };
+     b.order = (col: string, o?: { ascending?: boolean }) => { order = { col, asc: o?.ascending !== false }; return b; };
+     b.limit = (n: number) => { lim = n; return b; };
+--- a/backend/tests/security/admin-recovery-review.isolated.test.ts
++++ b/backend/tests/security/admin-recovery-review.isolated.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { acceptTestChannel, evidenceFor } from "../helpers/recoveryEvidence";
+ import express from "express";
+ import type { Server } from "http";
+ import type { AddressInfo } from "net";
+@@ -36,13 +37,15 @@
+   await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+ });
+ afterAll(() => new Promise<void>(r => server.close(() => r())));
+-beforeEach(() => { mem.db.reset(); h.notes = []; h.notifyThrows = false; h.rpcCalls = []; h.actions = []; h.rpcAnswer = { outcome: "approved" }; });
++beforeEach(() => { mem.db.reset(); h.notes = []; h.notifyThrows = false; h.rpcCalls = []; h.actions = []; h.rpcAnswer = { outcome: "approved" }; acceptTestChannel(); });     // stand-in channel: see helpers/recoveryEvidence.ts
+ const req = async (method: string, p: string, perms: string, body?: unknown, user = "admin-1") => {
++  const b = body as { decision?: string; evidence?: unknown } | undefined;
++  if (b?.decision === "approve" && !("evidence" in b)) body = { ...b, evidence: evidenceFor("dev-req") };     // approvals in this file carry policy evidence unless a test says otherwise
+   const r = await fetch(base + "/admin/review" + p, { method, headers: { "content-type": "application/json", "x-perms": perms, "x-user": user }, body: body === undefined || method === "GET" ? undefined : JSON.stringify(body) });
+   return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, unknown> };
+ };
+-const GOOD = { forgot_pin: { identity_details_match: true, selfie_compared: true }, lost_number: { identity_details_match: true, selfie_compared: true, ownership_proof: true } };
+-const seedCase = (kind: "forgot_pin" | "lost_number" = "forgot_pin") => { mem.db.rows("account_recovery_cases").push({ id: "case-1", kind, user_id: "11111111-aaaa-bbbb-cccc-000000000001", status: "pending", opened_at: "2026-11-08T10:00:00Z", expires_at: "2026-11-15T10:00:00Z", device_established_in_session: true, required_approvals: kind === "lost_number" ? 2 : 1, approvals: [], approval_valid_until: null, completion_state: null, applied_at: null, replacement_phone: null, checks: {} }); mem.db.rows("users").push({ id: "11111111-aaaa-bbbb-cccc-000000000001", phone_number: "+2348031234567" }); };
++const GOOD = { forgot_pin: { identity_details_match: true }, lost_number: { identity_details_match: true, ownership_proof: true } };     // recovery policy: no photo comparison
++const seedCase = (kind: "forgot_pin" | "lost_number" = "forgot_pin") => { mem.db.rows("account_recovery_cases").push({ id: "case-1", device_id: "dev-req", kind, user_id: "11111111-aaaa-bbbb-cccc-000000000001", status: "pending", opened_at: "2026-11-08T10:00:00Z", expires_at: "2026-11-15T10:00:00Z", device_established_in_session: true, required_approvals: kind === "lost_number" ? 2 : 1, approvals: [], approval_valid_until: null, completion_state: null, applied_at: null, replacement_phone: null, checks: {} }); mem.db.rows("users").push({ id: "11111111-aaaa-bbbb-cccc-000000000001", phone_number: "+2348031234567" }); };
+ 
+ describe("permissions: two narrow keys, nothing else grants access", () => {
+   it.each([["GET", "/recovery-cases"], ["POST", "/recovery-cases/case-1/decision"], ["POST", "/recovery-cases"], ["GET", "/identity-conflicts"], ["POST", "/identity-conflicts/c1/resolve"]])("%s %s without the permission is refused and reaches nothing", async (m, p) => {
+@@ -67,8 +70,8 @@
+   });
+   it("an approval without every verification check confirmed is refused and names what is missing (rejection needs only a reason)", async () => {
+     seedCase();
+-    const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "looks fine to me okay", checks: { identity_details_match: true } });
+-    expect(r.status).toBe(400); expect(r.body.missing).toEqual(["selfie_compared"]); expect(h.rpcCalls).toEqual([]);
++    const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "looks fine to me okay", checks: {} });
++    expect(r.status).toBe(400); expect(r.body.missing).toEqual(["identity_details_match"]); expect(h.rpcCalls).toEqual([]);
+     h.rpcAnswer = { outcome: "rejected" };
+     expect((await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "reject", reason: "could not verify the caller" })).status).toBe(200);
+   });
+@@ -82,7 +85,7 @@
+     seedCase();
+     const r = await req("POST", "/recovery-cases/case-1/decision", RECOVERY_PERMISSION, { decision: "approve", reason: "identity confirmed by call-back", checks: { ...GOOD.forgot_pin, junk: "x", "BAD KEY": true } }, "reviewer-9");
+     expect([r.status, r.body.outcome]).toEqual([200, "approved"]);
+-    expect(h.rpcCalls[0]).toEqual({ fn: "decide_account_recovery_case", args: { p_case_id: "case-1", p_reviewer: "reviewer-9", p_decision: "approve", p_reason: "identity confirmed by call-back", p_checks: GOOD.forgot_pin } });   // only well-formed booleans survive
++    expect(h.rpcCalls[0]).toEqual({ fn: "decide_account_recovery_case", args: { p_case_id: "case-1", p_reviewer: "reviewer-9", p_decision: "approve", p_reason: "identity confirmed by call-back", p_checks: { ...GOOD.forgot_pin, policy_evidence: expect.objectContaining({ reviewer: "reviewer-9", receivingDeviceId: "dev-req", identityMethod: "in_person_original_id" }) } } });   // only well-formed booleans and the server-written evidence
+     expect(h.actions).toHaveLength(1); expect(h.actions[0]).toMatchObject({ actorId: "reviewer-9", actionType: "account_recovery_approve", targetEntityType: "account_recovery_case", targetEntityId: "case-1" });
+   });
+   it.each([
+@@ -134,7 +137,7 @@
+     const rec = await req("GET", "/recovery-cases", RECOVERY_PERMISSION), idc = await req("GET", "/identity-conflicts", IDENTITY_PERMISSION);
+     const all = JSON.stringify([rec.body, idc.body]);
+     expect(all).toMatch(/\+234•+4567/); expect(all).not.toContain("+2348031234567"); expect(all).not.toMatch(/f{20}|hash|bvn_hash|nin_hash|existing_user|holder|other_account/i);
+-    expect(Object.keys((rec.body.cases as Record<string, unknown>[])[0]).sort()).toEqual(["appliedAt", "approvalValidUntil", "approvals", "completionState", "customerPhone", "customerRef", "deviceEstablishedInSession", "expiresAt", "id", "identityNumberMatches", "kind", "numberChangeApplied", "openedAt", "replacementPhone", "requiredApprovals", "status"]);
++    expect(Object.keys((rec.body.cases as Record<string, unknown>[])[0]).sort()).toEqual(["appliedAt", "approvalBlocks", "approvalValidUntil", "approvals", "competingRequests", "completionState", "customerPhone", "customerRef", "decidedAt", "decisionReason", "deviceEstablishedInSession", "evidence", "expiresAt", "id", "identityNumberMatches", "kind", "numberChangeApplied", "openedAt", "replacementPhone", "requestingDevice", "requiredApprovals", "status"]);
+     expect(Object.keys((idc.body.cases as Record<string, unknown>[])[0]).sort()).toEqual(["customerPhone", "customerRef", "id", "identifierType", "kind", "openedAt"]);
+   });
+ });
+--- a/backend/tests/auth/lost-number.isolated.test.ts
++++ b/backend/tests/auth/lost-number.isolated.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
+ import express from "express";
+ import crypto from "node:crypto";
+ import fs from "node:fs";
+@@ -55,7 +56,7 @@
+ });
+ const post = async (p: string, body: unknown) => { const r = await fetch(base + "/auth/lost-number" + p, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, unknown> }; };
+ const submit = (o: Record<string, unknown> = {}) => post("/submit", { oldPhone: OLD, replacementPhone: NEW, otp: "000000", identityType: "BVN", identityNumber: BVN, ...o });
+-const approvedCase = (o: Record<string, unknown> = {}) => mem.db.rows("account_recovery_cases").push({ id: "case-1", user_id: U, kind: "lost_number", status: "approved", replacement_phone: NEW, approval_valid_until: new Date(Date.now() + 3600_000).toISOString(), opened_at: "2026-11-08T10:00:00Z", ...o });
++const approvedCase = (o: Record<string, unknown> = {}) => mem.db.rows("account_recovery_cases").push({ id: "case-1", user_id: U, kind: "lost_number", status: "approved", replacement_phone: NEW, approval_valid_until: new Date(Date.now() + 3600_000).toISOString(), opened_at: "2026-11-08T10:00:00Z", ...o }) && verifiedUnderPolicy(mem.db.rows("account_recovery_cases").at(-1)!, "dev-new");     // as a policy-compliant approval would be (today none can be made)
+ const complete = (o: Record<string, unknown> = {}) => post("/complete", { oldPhone: OLD, replacementPhone: NEW, otp: "000000", ...o });
+ 
+ describe("only available in development mock mode", () => {
+--- a/backend/tests/auth/pin-routes.isolated.test.ts
++++ b/backend/tests/auth/pin-routes.isolated.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
+ import express from "express";
+ import type { Server } from "http";
+ import type { AddressInfo } from "net";
+@@ -70,7 +71,7 @@
+ };
+ const money = (sid = S1, user = "u1") => call("/money", {}, sid, user);
+ /** The recovery case is approved for the phone that asked (stands in for the staff decision). */
+-const approveRecovery = () => { const c = mem.db.rows("account_recovery_cases")[0]; Object.assign(c, { status: "approved", device_id: "dev-1", approval_valid_until: new Date(Date.now() + 3_600_000).toISOString() }); };
++const approveRecovery = () => { const c = mem.db.rows("account_recovery_cases")[0]; Object.assign(c, { status: "approved", approval_valid_until: new Date(Date.now() + 3_600_000).toISOString() }); verifiedUnderPolicy(c, "dev-1"); };
+ /** This phone has had the customer's Login PIN proven on it before (what makes it "theirs" for a code-confirmed reset). */
+ const provenBefore = async () => { await recordOtpProof("sess-earlier", "u1"); await markPinVerified("sess-earlier", "u1", 1); };
+ const enrol = async (pin = "1234") => { await createAccountPin("u1", pin); };
+@@ -222,7 +223,7 @@
+ 
+ describe("forgotten PIN on a device created by THIS phone code needs approval (no OTP-only takeover)", () => {
+   const establish = () => { h.device = { device_id: "dev-1", activated_at: new Date().toISOString() }; };           // the bound device was created/replaced by this sign-in
+-  const approve = (valid = true) => { const c = mem.db.rows("account_recovery_cases")[0]; c.status = "approved"; c.approval_valid_until = new Date(Date.now() + (valid ? 3600_000 : -1000)).toISOString(); return c; };
++  const approve = (valid = true) => { const c = mem.db.rows("account_recovery_cases")[0]; c.status = "approved"; c.approval_valid_until = new Date(Date.now() + (valid ? 3600_000 : -1000)).toISOString(); verifiedUnderPolicy(c, String(c.device_id ?? "dev-1")); return c; };
+   it("OTP alone does NOT reset the PIN: the answer is 202 RECOVERY_PENDING, a case is opened, the old PIN still works and the new one does not", async () => {
+     await enrol("1234"); establish(); await recordOtpProof(S1, "u1");
+     const r = await call("/auth/pin/reset", { newPin: "739150" }); expect([r.status, r.body.code]).toEqual([202, "RECOVERY_PENDING"]);
+@@ -254,7 +255,7 @@
+     approve(false); const late = await call("/auth/pin/reset", { newPin: "739150" }); expect(late.body.code).toBe("RECOVERY_PENDING");       // lapsed approval -> a new pending case, no reset
+     expect((await call("/auth/pin/verify", { pin: "1234" })).status).toBe(200);
+     mem.db.reset(); mem.db.rows("profiles").push({ user_id: "u1", pin_set: true }); await enrol("1234"); await recordOtpProof(S1, "u1");
+-    establish(); await call("/auth/pin/reset", { newPin: "739150" }); approve(); mem.db.rows("account_recovery_cases")[0].device_id = "some-other-device";
++    establish(); await call("/auth/pin/reset", { newPin: "739150" }); approve(); verifiedUnderPolicy(mem.db.rows("account_recovery_cases")[0], "some-other-device");
+     const wrong = await call("/auth/pin/reset", { newPin: "739150" }); expect([wrong.status, wrong.body.code]).toEqual([403, "RECOVERY_NOT_USABLE"]); expect(wrong.body.reason).toBe("wrong_device");
+     expect((await call("/auth/pin/verify", { pin: "1234" })).status).toBe(200);
+   });
+--- a/backend/tests/security/pin-takeover-chain.isolated.test.ts
++++ b/backend/tests/security/pin-takeover-chain.isolated.test.ts
+@@ -1,4 +1,5 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
+ import express from "express";
+ import crypto from "crypto";
+ import type { Server } from "http";
+@@ -109,7 +110,7 @@
+ });
+ 
+ describe("FG-34: the authorised recovery route", () => {
+-  const approve = (deviceId: string) => { const c = mem.db.rows("account_recovery_cases")[0]; Object.assign(c, { status: "approved", device_id: deviceId, approval_valid_until: new Date(Date.now() + 3_600_000).toISOString() }); };
++  const approve = (deviceId: string) => { const c = mem.db.rows("account_recovery_cases")[0]; Object.assign(c, { status: "approved", approval_valid_until: new Date(Date.now() + 3_600_000).toISOString() }); verifiedUnderPolicy(c, deviceId); };
+   it("after approval the PIN is created once, on the approved phone", async () => {
+     bind("dev-owner", owner, ago(0), "replacement"); await codeSignIn("s-o", "dev-owner");
+     await call("/auth/pin/enroll", { pin: "482915" }, "s-o", owner); approve("dev-owner");
+--- a/backend/tests/isolation-manifest.json
++++ b/backend/tests/isolation-manifest.json
+@@ -3,6 +3,9 @@
+   "_pristine_database_note": "Day 106 (OW-92): these live suites install and remove migrations themselves (A3 20261126130000 and W7 20261126140000) or require them absent at start, and the frozen-debit suites create permitted-use fixtures that are removed only when the suite installed W7 itself. Run each on its OWN fresh disposable database copy where A3 and W7 are NOT installed and no permitted use exists; never after another suite, never on a database where the migrations were applied by hand. Verified pristine runs: w7-rollback 7/7, ow66-w0 18/18 (docs/evidence/.../ow92_execution/OW92_PRISTINE_DATABASE_TEST_VERIFICATION.md). R-01 (Day 106) additions: outward-resolver-late-success.live asserts that exactly one uncollected fee is collected by retryUncollectedOutwardFees(), which works on ALL open uncollected-fee rows in the database, so it must run alone on a database with no other open uncollected-fee rows (a leftover from another suite makes it collect more than one). The chargeback suites (chargeback-refund-v2, chargeback-refund-integrity, chargeback-original-lock) insert fee/refund rows directly as success and therefore need a database WITHOUT the fee-like insert guard (migration 20261120130000); Chiuba-dev HAS that guard. Live suites also need CHIUBA_ORG_ID in the environment (a clean checkout has no backend/.env).",
+   "isolated": [
+     "tests/security/pin-takeover-chain.isolated.test.ts",
++    "tests/security/fg39-transaction-pin-privacy.isolated.test.ts",
++    "tests/security/first-device-binding.isolated.test.ts",
++    "tests/security/recovery-policy.isolated.test.ts",
+     "tests/security/aml-case-routes.isolated.test.ts",
+     "tests/security/aml-case-evidence-migration.isolated.test.ts",
+     "tests/ai/aiEventConsumer.test.ts",
+--- /dev/null
++++ b/backend/src/lib/recoveryPolicy.ts
+@@ -0,0 +1,112 @@
++import { supabase } from "./supabase";
++import { getBoundDevice } from "./deviceBinding";
++
++// ── The founder-approved account recovery policy (3 December 2026), enforced at the application boundary ─────────────────────────────────────────────────
++// "No account-recovery case may be approved unless the reviewer can genuinely verify the customer's identity and independently confirm through a separate contact channel
++// that the customer initiated the request." Also: the requesting phone is identified, the reviewer sees which phone receives access, competing requests block approval,
++// and phone number, SMS code, being first, an assumed photo comparison or a newly added email never qualify.
++//
++// DATABASE LIMITS (no migration authorised): one open case per customer and kind; evidence and competing requests are kept in the case's `checks` JSON (which is not append-only);
++// the database decision function itself does not enforce this policy, so it holds only for decisions and completions that go through this application.
++
++/** Ways of verifying identity the founder has accepted. A physical meeting may support identity verification (D4); it is NOT a contact channel. */
++export const APPROVED_IDENTITY_METHODS: string[] = ["in_person_original_id"];
++/**
++ * Separate contact channels the founder has accepted for confirming that the customer started the request. NONE exists today: SMS, the phone number and push reach the phone in question, generated
++ * addresses are not customer contacts, and a verified email channel has not been built or approved. While this list is empty NO recovery case can be approved or completed.
++ * Adding a channel is a founder decision.
++ */
++export const APPROVED_CONTACT_CHANNELS: string[] = [];
++
++export type RecoveryKind = "forgot_pin" | "lost_number" | "forgot_transaction_pin";
++
++/** What a reviewer must attest before an approval is considered. No photo comparison: no usable identity photograph is held. */
++export const REQUIRED_APPROVAL_CHECKS: Record<RecoveryKind, string[]> = {
++  forgot_pin: ["identity_details_match"],
++  forgot_transaction_pin: ["identity_details_match"],
++  lost_number: ["identity_details_match", "ownership_proof"],
++};
++
++/** Keys in `checks` written only by the server; a reviewer's request can never set them. */
++export const RESERVED_CHECK_KEYS = ["policy_evidence", "competing_requests", "identity_number_matches"];
++
++export type CompetingRequest = { device_id: string | null; at: string };
++export type PolicyCase = { id: string; user_id: string; kind: RecoveryKind; status: string; device_id: string | null; opened_at: string | null; checks: Record<string, unknown> | null };
++export const POLICY_CASE_COLUMNS = "id, user_id, kind, status, device_id, opened_at, checks";
++
++export type PolicyEvidence = { identityMethod: string; identityNotes: string; contactChannel: string; contactNotes: string; contactedAt: string; receivingDeviceId: string };
++export type PolicyBlock = { code: "device_unidentified" | "competing_request" | "no_approved_channel" | "identity_evidence_required" | "contact_confirmation_required" | "device_confirmation_required"; message: string };
++
++export function recordedCompetitors(c: Pick<PolicyCase, "checks" | "device_id">): CompetingRequest[] {
++  const list = (c.checks as { competing_requests?: unknown } | null)?.competing_requests;
++  return Array.isArray(list) ? (list as CompetingRequest[]).filter(r => !c.device_id || r.device_id !== c.device_id) : [];
++}
++
++/** Why another phone is competing for this account. Throws on a lookup error, so callers fail closed. */
++export async function competitionFor(c: PolicyCase, opts: { includeBoundDevice: boolean }): Promise<string[]> {
++  const reasons: string[] = [];
++  if (recordedCompetitors(c).length > 0) reasons.push("another phone has also asked to recover this account");
++  const { data, error } = await supabase.from("account_recovery_cases").select("id, device_id").eq("user_id", c.user_id).in("status", ["pending", "approved"]);
++  if (error) throw new Error(`recovery case lookup failed: ${error.message}`);
++  if (((data ?? []) as { id: string; device_id: string | null }[]).some(o => o.id !== c.id && (!o.device_id || o.device_id !== c.device_id))) reasons.push("another open recovery request for this account names a different or unknown phone");
++  if (opts.includeBoundDevice && c.device_id) {
++    const bound = await getBoundDevice(c.user_id);
++    if (bound && bound.device_id !== c.device_id) reasons.push("the account is now signed in on a different phone from the one in this request");
++  }
++  return reasons;
++}
++
++const NOTE_MIN = 20, NOTE_MAX = 500;
++/** A free-text note: long enough to say something, and never an identity or phone number. */
++const usableNote = (v: unknown): v is string => typeof v === "string" && v.trim().length >= NOTE_MIN && v.trim().length <= NOTE_MAX && !/\d[\d\s-]{5,}\d/.test(v);
++
++export function validateEvidence(c: PolicyCase, raw: unknown, now: number = Date.now()): { ok: true; evidence: PolicyEvidence } | { ok: false; block: PolicyBlock } {
++  const e = (raw && typeof raw === "object" ? raw : {}) as Record<string, unknown>;
++  const no = (code: PolicyBlock["code"], message: string) => ({ ok: false as const, block: { code, message } });
++  if (typeof e.identityMethod !== "string" || !APPROVED_IDENTITY_METHODS.includes(e.identityMethod) || !usableNote(e.identityNotes))
++    return no("identity_evidence_required", "Record how identity was genuinely verified (an accepted method and a note of what was checked, without identity or phone numbers).");
++  if (typeof e.contactChannel !== "string" || !APPROVED_CONTACT_CHANNELS.includes(e.contactChannel) || !usableNote(e.contactNotes))
++    return no("contact_confirmation_required", "Record the independent confirmation received through an accepted separate contact channel.");
++  const at = typeof e.contactedAt === "string" ? new Date(e.contactedAt).getTime() : NaN;
++  const opened = c.opened_at ? new Date(c.opened_at).getTime() : NaN;
++  if (!Number.isFinite(at) || at > now + 60_000 || !Number.isFinite(opened) || at < opened)
++    return no("contact_confirmation_required", "The confirmation time must be after this request was made and not in the future.");
++  if (typeof e.receivingDeviceId !== "string" || e.receivingDeviceId !== c.device_id)
++    return no("device_confirmation_required", "Confirm the exact phone that will receive access.");
++  return { ok: true, evidence: { identityMethod: e.identityMethod, identityNotes: (e.identityNotes as string).trim(), contactChannel: e.contactChannel, contactNotes: (e.contactNotes as string).trim(), contactedAt: new Date(at).toISOString(), receivingDeviceId: c.device_id! } };
++}
++
++/** Reasons no approval is possible whatever the reviewer records. Shown on the review screen and enforced on approval. */
++export async function standingBlocks(c: PolicyCase): Promise<PolicyBlock[]> {
++  const blocks: PolicyBlock[] = [];
++  if (!c.device_id) blocks.push({ code: "device_unidentified", message: "This request does not identify the phone that made it, so it cannot be approved." });
++  for (const r of await competitionFor(c, { includeBoundDevice: true })) blocks.push({ code: "competing_request", message: `Approval is blocked: ${r}.` });
++  if (APPROVED_CONTACT_CHANNELS.length === 0) blocks.push({ code: "no_approved_channel", message: "No separate contact channel has been accepted yet, so independent confirmation cannot be recorded." });
++  return blocks;
++}
++
++/** Checked again when an approval is about to be used: it must carry the policy evidence, and no other phone may be competing. */
++export async function approvalStillUsable(caseId: string): Promise<"usable" | "verification_incomplete" | "error"> {
++  try {
++    const { data, error } = await supabase.from("account_recovery_cases").select(POLICY_CASE_COLUMNS).eq("id", caseId).maybeSingle();
++    if (error) return "error";
++    const c = data as PolicyCase | null;
++    if (!c || c.status !== "approved") return "usable";                 // the database function decides every other state (not found, not approved, already completed)
++    const stored = (c.checks as { policy_evidence?: unknown } | null)?.policy_evidence;
++    if (!c.device_id || !validateEvidence(c, stored).ok) return "verification_incomplete";
++    return (await competitionFor(c, { includeBoundDevice: false })).length > 0 ? "verification_incomplete" : "usable";
++  } catch (err) { console.error("[RECOVERY] approval check failed:", err instanceof Error ? err.message : err); return "error"; }
++}
++
++/** Remember that a DIFFERENT phone asked for the same recovery while a case is open. Returns false if it could not be recorded. */
++export async function recordCompetingRequest(caseId: string, deviceId: string | null): Promise<boolean> {
++  const { data, error } = await supabase.from("account_recovery_cases").select(POLICY_CASE_COLUMNS).eq("id", caseId).maybeSingle();
++  const c = data as PolicyCase | null;
++  if (error || !c) return false;
++  if (deviceId && c.device_id === deviceId) return true;                // the same phone asking again is not competition
++  const list = ((c.checks as { competing_requests?: CompetingRequest[] } | null)?.competing_requests ?? []).slice(-19);
++  if (list.some(r => r.device_id === deviceId)) return true;
++  const next = { ...(c.checks ?? {}), competing_requests: [...list, { device_id: deviceId, at: new Date().toISOString() }] };
++  const { data: written, error: writeError } = await supabase.from("account_recovery_cases").update({ checks: next }).eq("id", caseId).in("status", ["pending", "approved"]).select("id");
++  return !writeError && !!written && (written as unknown[]).length === 1;
++}
+--- /dev/null
++++ b/backend/tests/helpers/recoveryEvidence.ts
+@@ -0,0 +1,21 @@
++import { APPROVED_CONTACT_CHANNELS } from "../../src/lib/recoveryPolicy";
++
++// TEST SEAM ONLY. No separate contact channel is accepted in the product (APPROVED_CONTACT_CHANNELS is empty), so nothing can be approved there. Tests that exercise what happens AFTER a
++// properly verified approval add this stand-in channel and give the case the evidence the policy requires. It proves the mechanics, not that such a channel exists.
++export const TEST_CHANNEL = "test_only_channel";
++export const acceptTestChannel = (): void => { if (!APPROVED_CONTACT_CHANNELS.includes(TEST_CHANNEL)) APPROVED_CONTACT_CHANNELS.push(TEST_CHANNEL); };
++export const withdrawTestChannel = (): void => { const i = APPROVED_CONTACT_CHANNELS.indexOf(TEST_CHANNEL); if (i >= 0) APPROVED_CONTACT_CHANNELS.splice(i, 1); };
++
++export const evidenceFor = (deviceId: string) => ({
++  identityMethod: "in_person_original_id", identityNotes: "Original identity document sighted and compared with the person",
++  contactChannel: TEST_CHANNEL, contactNotes: "Customer confirmed starting this request on the stand-in channel",
++  contactedAt: new Date(Date.now() - 1000).toISOString(), receivingDeviceId: deviceId,
++});
++
++/** Give a seeded case the identified phone, opening time and evidence that an approval made under the policy would carry. */
++export function verifiedUnderPolicy(row: Record<string, unknown>, deviceId: string): void {
++  acceptTestChannel();
++  row.device_id = deviceId;
++  row.opened_at ??= new Date(Date.now() - 60_000).toISOString();
++  row.checks = { ...(row.checks as object | undefined), policy_evidence: evidenceFor(deviceId) };
++}
+--- /dev/null
++++ b/backend/tests/security/fg39-transaction-pin-privacy.isolated.test.ts
+@@ -0,0 +1,154 @@
++import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import express from "express";
++import crypto from "crypto";
++import fs from "node:fs";
++import path from "node:path";
++import type { Server } from "http";
++import type { AddressInfo } from "net";
++import { fakeToken } from "../helpers/memDb";
++import { signedHeaders } from "../helpers/deviceSigning";
++
++// FG-39: nothing about the Transaction PIN may be learnt from changing, upgrading or resetting the Login PIN. The REAL Login PIN routes, per-payment authorisation route, device guards and lockout
++// counters. SIMULATED: the database and its functions (in memory), phone codes (a proof row). No phone, SMS or hosted database.
++process.env.PIN_PEPPER_V1 = "ab".repeat(32); process.env.PIN_PEPPER_CURRENT = "1"; process.env.PIN_SCRYPT_LOG2N = "14";
++
++const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, completed: 0 }));
++vi.mock("../../src/lib/supabase", async () => {
++  const { MemDb } = await import("../helpers/memDb");
++  mem.db = new MemDb(); mem.db.unique.account_pins = [["user_id"]]; mem.db.unique.device_request_nonces = [["nonce"]];
++  return { createAuthClient: () => ({}), supabase: { from: (t: string) => mem.db.from(t), auth: { admin: {} }, rpc: async (fn: string, a: Record<string, unknown>) => {
++    const cases = mem.db.rows("account_recovery_cases"), au = mem.db.rows("transaction_authorisations");
++    if (fn === "open_account_recovery_case") {
++      const ex = cases.find(c => c.user_id === a.p_user_id && c.kind === a.p_kind && (c.status === "pending" || c.status === "approved"));
++      if (ex) return { data: { outcome: "existing", case_id: ex.id, status: ex.status }, error: null };
++      const row = { id: crypto.randomUUID(), user_id: a.p_user_id, kind: a.p_kind, status: "pending", device_id: a.p_device_id, opened_at: new Date(Date.now() - 60_000).toISOString(), checks: {} };
++      cases.push(row); return { data: { outcome: "opened", case_id: row.id, status: "pending" }, error: null };
++    }
++    if (fn === "complete_account_recovery_case") { mem.completed++; const c = cases.find(x => x.id === a.p_case_id)!; c.status = "completed"; return { data: { outcome: "completed" }, error: null }; }
++    if (fn === "begin_transaction_authorisation") { const row = { id: crypto.randomUUID(), user_id: a.p_user_id, session_id: a.p_session_id, device_id: a.p_device_id, payload_hash: a.p_payload_hash, challenge: a.p_challenge, status: "challenge" }; au.push(row); return { data: { outcome: "started", id: row.id, expires_at: new Date(Date.now() + 120_000).toISOString() }, error: null }; }
++    if (fn === "mark_transaction_authorised") { au.find(x => x.id === a.p_auth_id)!.status = "authorised"; return { data: { outcome: "authorised" }, error: null }; }
++    return { data: null, error: null };
++  } } };
++});
++vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: { userId?: string }, _r: unknown, next: () => void) => { req.userId = "u1"; next(); } }));
++vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "e" }) }));
++vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined, recordConsents: async () => undefined }));
++
++import authPin, { LOGIN_PIN_REPLACEMENTS_PER_DAY, LOGIN_PIN_RESET_REQUESTS_PER_HOUR } from "../../src/routes/authPin";
++import transactionAuth from "../../src/routes/transactionAuth";
++import { recordOtpProof, createAccountPin, markPinVerified } from "../../src/lib/pinService";
++import { createTransactionPin, currentTransactionLock, checkTransactionPin } from "../../src/lib/transactionPin";
++import { isAcceptableNewLoginPin, loginPinWindows } from "../../src/lib/pinPolicy";
++import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
++import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
++
++const e = crypto.createECDH("prime256v1"); e.generateKeys(); const key = { priv: e.getPrivateKey("hex").padStart(64, "0"), pub: e.getPublicKey("hex", "uncompressed") };
++const TX = "8264", LOGIN = "739150";
++const candidates = (containsTx: boolean, n: number) => { const out: string[] = []; for (let i = 100003; out.length < n && i < 999999; i += containsTx ? 1 : 7919) { const p = String(i); if (isAcceptableNewLoginPin(p) && loginPinWindows(p).includes(TX) === containsTx && p !== LOGIN) out.push(p); } return out; };
++
++let server: Server; let base = "";
++beforeAll(async () => {
++  const app = express(); app.use(express.json({ verify: (req, _res, buf) => { (req as unknown as { rawBody: Buffer }).rawBody = buf; } }));
++  app.use("/auth/pin", authPin); app.use("/auth/tx-auth", transactionAuth);
++  await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
++});
++afterAll(() => new Promise<void>(r => server.close(() => r())));
++
++const call = async (url: string, body: unknown, sid = "s1") => {
++  const text = JSON.stringify(body);
++  const r = await fetch(base + url, { method: "POST", body: text, headers: { "content-type": "application/json", authorization: `Bearer ${fakeToken(sid)}`, ...signedHeaders(key.priv, "POST", url, text) } });
++  return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> };
++};
++const phone = (activatedMsAgo = 30 * 86400_000) => { mem.db.tables.set("devices", [{ device_id: "dev-1", user_id: "u1", is_bound: true, public_key: key.pub, activation_kind: "first", activated_at: new Date(Date.now() - activatedMsAgo).toISOString() }]); };
++const signIn = async (sid = "s1") => { mem.db.rows("sessions").push({ session_id: sid, user_id: "u1", device_id: "dev-1", is_active: true }); await recordOtpProof(sid, "u1"); };
++const provenEarlier = async () => { await recordOtpProof("s-earlier", "u1"); await markPinVerified("s-earlier", "u1", 1); mem.db.rows("auth_session_proofs").find(p => p.session_id === "s-earlier")!.device_id = "dev-1"; };
++const setUp = async () => { mem.db.reset(); __resetAttemptGuardMemory(); mem.completed = 0; mem.db.rows("profiles").push({ user_id: "u1", pin_set: true }); phone(); await createAccountPin("u1", LOGIN); await createTransactionPin("u1", TX); };
++beforeEach(setUp);
++const shape = (r: { status: number; body: Record<string, any> }) => ({ status: r.status, keys: Object.keys(r.body).sort(), code: r.body.code ?? null, success: r.body.success ?? null });
++
++describe("the Login PIN routes answer the same whether or not the new PIN contains the Transaction PIN", () => {
++  it("change: identical answers, and the Transaction PIN counter is never touched", async () => {
++    await signIn(); const without = await call("/auth/pin/change", { currentPin: LOGIN, newPin: candidates(false, 1)[0] });
++    await setUp(); await signIn(); const withTx = await call("/auth/pin/change", { currentPin: LOGIN, newPin: candidates(true, 1)[0] });
++    expect(shape(withTx)).toEqual(shape(without)); expect(withTx.status).toBe(200);
++    for (let i = 0; i < 4; i++) expect((await checkTransactionPin("u1", "0000")).kind).toBe("wrong");     // all five tries still available apart from these four
++    expect((await checkTransactionPin("u1", TX)).kind).toBe("ok");
++  });
++  it("upgrade from a 4-digit PIN: same", async () => {
++    mem.db.reset(); __resetAttemptGuardMemory(); phone(); await createAccountPin("u1", "1397"); await createTransactionPin("u1", TX); await signIn();
++    expect((await call("/auth/pin/upgrade", { currentPin: "1397", newPin: candidates(true, 1)[0] })).status).toBe(200);
++  });
++  it("reset on an established phone: identical", async () => {
++    await provenEarlier(); await signIn(); const a = await call("/auth/pin/reset", { newPin: candidates(false, 1)[0] });
++    await setUp(); await provenEarlier(); await signIn(); const b = await call("/auth/pin/reset", { newPin: candidates(true, 1)[0] });
++    expect(shape(b)).toEqual(shape(a)); expect(b.status).toBe(200);
++  });
++  it("reset on a new phone: every guess gets the same pending answer, and guessing runs out", async () => {
++    phone(0); await signIn();
++    const guesses = [...candidates(false, 10), ...candidates(true, 10)];
++    const seen = new Set<string>(); for (const p of guesses.slice(0, LOGIN_PIN_RESET_REQUESTS_PER_HOUR)) seen.add(JSON.stringify(shape(await call("/auth/pin/reset", { newPin: p }))));
++    expect([...seen]).toHaveLength(1); expect([...seen][0]).toContain("RECOVERY_PENDING");
++    const over = await call("/auth/pin/reset", { newPin: candidates(true, 1)[0] });
++    expect([over.status, over.body.code]).toEqual([429, "PIN_CHANGE_LIMIT"]); expect(over.body.retryAfterSeconds).toBeGreaterThan(0);
++    expect((await currentTransactionLock("u1")).locked).toBe(false);
++  });
++  it("a locked Transaction PIN does not show through: the Login PIN can still be changed, with the ordinary answer", async () => {
++    for (let i = 0; i < 5; i++) await checkTransactionPin("u1", "0000"); expect((await currentTransactionLock("u1")).locked).toBe(true);
++    await signIn(); const r = await call("/auth/pin/change", { currentPin: LOGIN, newPin: candidates(true, 1)[0] });
++    expect([r.status, r.body.code ?? null]).toEqual([200, null]);
++  });
++  it("the Login PIN route file has no way to reach the Transaction PIN at all", () => {
++    const src = fs.readFileSync(path.resolve(__dirname, "../../src/routes/authPin.ts"), "utf8");
++    expect(src).not.toMatch(/lib\/transactionPin"|account_transaction_pins|PIN_CONTAINS_TRANSACTION_PIN|TX_PIN_/);
++  });
++});
++
++describe("replacing a Login PIN is limited per account", () => {
++  it(`allows exactly the daily number of changes, then refuses and keeps the last PIN`, async () => {
++    await signIn(); const list = candidates(false, LOGIN_PIN_REPLACEMENTS_PER_DAY + 1); let current = LOGIN;
++    for (const p of list.slice(0, LOGIN_PIN_REPLACEMENTS_PER_DAY)) { expect((await call("/auth/pin/change", { currentPin: current, newPin: p })).status).toBe(200); current = p; }
++    const over = await call("/auth/pin/change", { currentPin: current, newPin: list.at(-1)! });
++    expect([over.status, over.body.code]).toEqual([429, "PIN_CHANGE_LIMIT"]); expect((await call("/auth/pin/verify", { pin: current })).status).toBe(200);
++    await signIn(); expect((await call("/auth/pin/reset", { newPin: list.at(-1)! })).body.code).not.toBe(undefined);     // reset shares the same allowance or goes to review; it never silently succeeds
++    expect((await call("/auth/pin/verify", { pin: current })).status).toBe(200);
++  });
++  it("wrong current PINs do not use up the allowance (they have their own lockout)", async () => {
++    await signIn(); for (let i = 0; i < 4; i++) expect((await call("/auth/pin/change", { currentPin: "111222", newPin: candidates(false, 1)[0] })).status).toBe(401);
++    expect((await call("/auth/pin/change", { currentPin: LOGIN, newPin: candidates(false, 1)[0] })).status).toBe(200);
++  });
++  it("a burst of parallel changes cannot exceed the allowance", async () => {
++    await signIn(); const rs = await Promise.all(candidates(false, 12).map(p => call("/auth/pin/change", { currentPin: LOGIN, newPin: p })));
++    expect(rs.filter(r => r.status === 200).length).toBeLessThanOrEqual(LOGIN_PIN_REPLACEMENTS_PER_DAY);
++  });
++  it("an approval is not consumed when the allowance is used up", async () => {
++    await signIn(); let current = LOGIN; for (const p of candidates(false, LOGIN_PIN_REPLACEMENTS_PER_DAY)) { await call("/auth/pin/change", { currentPin: current, newPin: p }); current = p; }
++    phone(0); await signIn("s2"); await call("/auth/pin/reset", { newPin: "582047" }, "s2");
++    const c = mem.db.rows("account_recovery_cases")[0]; c.status = "approved"; c.approval_valid_until = new Date(Date.now() + 3600_000).toISOString(); verifiedUnderPolicy(c, "dev-1");
++    const r = await call("/auth/pin/reset", { newPin: "582047" }, "s2");
++    expect([r.status, r.body.code]).toEqual([429, "PIN_CHANGE_LIMIT"]); expect(mem.completed).toBe(0); expect(c.status).toBe("approved");
++  });
++});
++
++describe("the rule 'the Transaction PIN is not part of the Login PIN' is applied only to someone who has just entered the Transaction PIN", () => {
++  const pay = { amount: 5000, bankAccountNumber: "0123456789", bankCode: "999", idempotencyKey: "fg39-payment-0001" };
++  const confirm = async (pin: string, sid = "s1") => { const b = await call("/auth/tx-auth/begin", { purpose: "withdraw", details: pay, idempotencyKey: pay.idempotencyKey }, sid); expect(b.status).toBe(200); return call("/auth/tx-auth/confirm", { authId: b.body.authId, pin }, sid); };
++  const sessionWith = async (loginPin: string) => { mem.db.reset(); __resetAttemptGuardMemory(); phone(); await createAccountPin("u1", loginPin); await createTransactionPin("u1", TX); await signIn(); await markPinVerified("s1", "u1", 1, loginPin); };
++
++  it("a correct Transaction PIN that sits inside the Login PIN cannot authorise a payment", async () => {
++    await sessionWith(candidates(true, 1)[0]); const r = await confirm(TX);
++    expect([r.status, r.body.code]).toEqual([403, "TX_PIN_UPDATE_REQUIRED"]);
++  });
++  it("a WRONG 4-digit guess taken from the Login PIN gets the ordinary wrong-PIN answer", async () => {
++    const login = candidates(false, 1)[0]; await sessionWith(login); const r = await confirm(loginPinWindows(login)[0]);
++    expect([r.status, r.body.code]).toEqual([401, "TX_PIN_INCORRECT"]);
++  });
++  it("PINs that do not overlap authorise as before", async () => { await sessionWith(candidates(false, 1)[0]); expect((await confirm(TX)).status).toBe(200); });
++  it("an old record of the session's Login PIN still detects the overlap", async () => {
++    await sessionWith(candidates(true, 1)[0]); (mem.db.rows("auth_session_proofs")[0].login_pin_guard as { at: string }).at = "2020-01-01T00:00:00.000Z";
++    expect((await confirm(TX)).body.code).toBe("TX_PIN_UPDATE_REQUIRED");
++  });
++  it("LIMIT: with no record for the session the overlap cannot be judged and the payment proceeds", async () => {
++    await sessionWith(candidates(true, 1)[0]); mem.db.rows("auth_session_proofs")[0].login_pin_guard = null;
++    expect((await confirm(TX)).status).toBe(200);
++  });
++});
+--- /dev/null
++++ b/backend/tests/security/first-device-binding.isolated.test.ts
+@@ -0,0 +1,95 @@
++import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import express from "express";
++import crypto from "node:crypto";
++import type { Server } from "http";
++import type { AddressInfo } from "net";
++import { fakeToken } from "../helpers/memDb";
++
++// Step 2.2 (FG-33): a password sign-in, or a session that only knows the password, can never claim an account's first device. The REAL auth router, REAL device-proof signing and verification and the
++// REAL binding helper. SIMULATED: the database, Supabase password sign-in, and activate_user_device (its decision order is copied from migration 20261004120000). No phone or SMS.
++process.env.PIN_PEPPER_V1 = "ab".repeat(32); process.env.PIN_PEPPER_CURRENT = "1"; process.env.PIN_SCRYPT_LOG2N = "14";
++process.env.OTP_MOCK_MODE = "true"; process.env.APP_ENV = "development"; process.env.NODE_ENV = "test";
++
++const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, activations: [] as Record<string, unknown>[], tracked: 0, signedOut: 0 }));
++vi.mock("../../src/lib/supabase", async () => {
++  const { MemDb, fakeToken } = await import("../helpers/memDb");
++  mem.db = new MemDb(); mem.db.unique.device_request_nonces = [["nonce"]];
++  const rpc = async (fn: string, a: Record<string, any>) => {
++    if (fn !== "activate_user_device") return { data: null, error: null };
++    mem.activations.push(a);
++    const devices = mem.db.rows("devices").filter(d => d.user_id === a.p_user_id), bound = devices.find(d => d.is_bound);
++    if (bound && bound.device_fingerprint === a.p_fingerprint) return { data: { outcome: "unchanged", device_id: bound.device_id, activation_kind: bound.activation_kind, activated_at: bound.activated_at }, error: null };
++    const ever = devices.some(d => d.activated_at);
++    if (ever && !a.p_allow_replacement) return { data: { outcome: "verification_required" }, error: null };
++    if (bound) bound.is_bound = false;
++    const row = { device_id: "dev-new", user_id: a.p_user_id, device_fingerprint: a.p_fingerprint, is_bound: true, activation_kind: ever ? "replacement" : "first", activated_at: new Date().toISOString() };
++    mem.db.rows("devices").push(row); return { data: { outcome: ever ? "replaced" : "bound_first", device_id: row.device_id, activation_kind: row.activation_kind, activated_at: row.activated_at }, error: null };
++  };
++  const signInWithPassword = async () => ({ data: { session: { access_token: fakeToken("s-pw"), refresh_token: "r", expires_at: Math.floor(Date.now() / 1000) + 3600 }, user: { id: "u1" } }, error: null });
++  return { supabase: { from: (t: string) => mem.db.from(t), rpc, auth: { admin: { signOut: async () => { mem.signedOut++; return { error: null }; } } } }, createAuthClient: () => ({ auth: { signInWithPassword } }) };
++});
++vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: { headers: Record<string, string>; userId?: string }, _r: unknown, next: () => void) => { req.userId = "u1"; next(); } }));
++vi.mock("../../src/lib/deviceTracking", async (orig) => ({ ...(await orig<typeof import("../../src/lib/deviceTracking")>()), trackLoginDeviceAndSession: async () => { mem.tracked++; } }));
++vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "e" }) }));
++vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined, recordConsents: async () => undefined }));
++
++import authRouter from "../../src/routes/auth";
++import { issueDeviceChallenge } from "../../src/lib/deviceBinding";
++import { signDeviceProof } from "../../../src/lib/deviceProof";
++import { recordOtpProof } from "../../src/lib/pinService";
++import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
++
++let server: Server; let base = "";
++beforeAll(async () => { const app = express(); app.use(express.json()); app.use("/auth", authRouter); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
++afterAll(() => new Promise<void>(r => server.close(() => r())));
++const EMAIL = "a@example.test";
++const keyA = crypto.randomBytes(32).toString("hex"), keyB = crypto.randomBytes(32).toString("hex");
++const proof = (context: string, k = keyA) => signDeviceProof(k, issueDeviceChallenge().challenge, context, { deviceType: "ios", osVersion: "17.0" });
++const post = async (p: string, body: unknown, sid?: string) => { const r = await fetch(base + p, { method: "POST", headers: { "content-type": "application/json", ...(sid ? { authorization: `Bearer ${fakeToken(sid)}` } : {}) }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> }; };
++const login = (k?: string) => post("/auth/login", { email: EMAIL, password: "pw", ...(k ? { device: proof(`login:${EMAIL}`, k) } : {}) });
++const bind = (sid: string, k = keyA) => post("/auth/device/bind", proof("bind:u1", k), sid);
++const account = (pinSet: boolean) => mem.db.rows("profiles").push({ user_id: "u1", pin_set: pinSet });
++const boundDevices = () => mem.db.rows("devices").filter(d => d.is_bound).length;
++beforeEach(() => { mem.db.reset(); mem.activations = []; mem.tracked = 0; mem.signedOut = 0; __resetAttemptGuardMemory(); mem.db.rows("users").push({ id: "u1", email: EMAIL }); });
++
++describe("password sign-in", () => {
++  it("never-bound account with a valid device proof: signs in, binds NOTHING, new-location tracking still runs", async () => {
++    account(true); const r = await login(keyA);
++    expect(r.status).toBe(200); expect(mem.activations).toHaveLength(0); expect(boundDevices()).toBe(0); expect(mem.tracked).toBe(1);
++  });
++  it("never-bound account without a proof (the staff dashboard): unchanged, recorded once as before", async () => { account(true); expect((await login()).status).toBe(200); expect(mem.activations).toHaveLength(0); expect(mem.tracked).toBe(1); });
++  it("the account's own bound phone: unchanged", async () => {
++    account(true); await recordOtpProof("s-o", "u1"); expect((await bind("s-o")).body.outcome).toBe("bound_first");
++    const r = await login(keyA); expect(r.status).toBe(200); expect(boundDevices()).toBe(1);
++  });
++  it("a different phone, or a removed device history: refused until a phone code, session ended", async () => {
++    account(true); await recordOtpProof("s-o", "u1"); await bind("s-o");
++    const other = await login(keyB); expect([other.status, other.body.code]).toEqual([403, "NEW_DEVICE_VERIFICATION_REQUIRED"]); expect(mem.signedOut).toBe(1);
++    mem.db.rows("devices")[0].is_bound = false; __resetAttemptGuardMemory();
++    expect((await login(keyB)).body.code).toBe("NEW_DEVICE_VERIFICATION_REQUIRED"); expect(boundDevices()).toBe(0);
++  });
++  it("a bound account still requires a device proof", async () => { account(true); await recordOtpProof("s-o", "u1"); await bind("s-o"); expect((await login()).body.code).toBe("DEVICE_CREDENTIAL_REQUIRED"); });
++});
++
++describe("the password session cannot take the first device by the other door either (/auth/device/bind)", () => {
++  it.each([[true], [false]])("pin_set=%s: a session with no phone code is refused", async (pinSet) => {
++    account(pinSet); await login(keyA);
++    const r = await bind("s-pw"); expect([r.status, r.body.code]).toEqual([403, "NEW_DEVICE_VERIFICATION_REQUIRED"]); expect(boundDevices()).toBe(0);
++  });
++  it("another customer's code proof on the same session id does not count", async () => { account(true); await recordOtpProof("s-x", "someone-else"); expect((await bind("s-x")).status).toBe(403); });
++  it("brand-new sign-up: the database cannot hold a code record before the account exists, so a session with NO record still binds", async () => {
++    account(false); expect((await bind("s-new")).body.outcome).toBe("bound_first");
++  });
++  it("LIMIT: for an unfinished account, a password session obtained outside this API leaves no mark (finished accounts still need a fresh code)", async () => {
++    account(true); expect((await bind("s-direct")).status).toBe(403);
++  });
++  it("onboarding: a session that began with a code may bind even long afterwards", async () => {
++    account(false); await recordOtpProof("s-on", "u1"); mem.db.rows("auth_session_proofs")[0].otp_verified_at = new Date(Date.now() - 2 * 86400_000).toISOString();
++    expect((await bind("s-on")).body.outcome).toBe("bound_first");
++  });
++  it("finished account: the code must be fresh", async () => {
++    account(true); await recordOtpProof("s-late", "u1"); mem.db.rows("auth_session_proofs")[0].otp_verified_at = new Date(Date.now() - 11 * 60_000).toISOString();
++    expect((await bind("s-late")).status).toBe(403); await recordOtpProof("s-late", "u1"); expect((await bind("s-late")).body.outcome).toBe("bound_first");
++  });
++  it("repeating the bind on the same phone is harmless", async () => { account(true); await recordOtpProof("s-o", "u1"); await bind("s-o"); expect((await bind("s-o")).body.outcome).toBe("unchanged"); expect(boundDevices()).toBe(1); });
++});
+--- /dev/null
++++ b/backend/tests/security/recovery-policy.isolated.test.ts
+@@ -0,0 +1,141 @@
++import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import express from "express";
++import crypto from "node:crypto";
++import type { Server } from "http";
++import type { AddressInfo } from "net";
++
++// Step 2.3: the approved account recovery policy at the application boundary. The REAL review routes, recovery library and policy. SIMULATED: the database and its recovery functions (one open case per
++// customer and kind, as in the migrations), the staff guard. No real staff, phone, message or hosted database.
++const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, decided: [] as Record<string, any>[], completions: 0, audits: [] as Record<string, any>[], failWrites: false }));
++vi.mock("../../src/lib/supabase", async () => {
++  const { MemDb } = await import("../helpers/memDb"); mem.db = new MemDb();
++  const from = (t: string) => { const q = mem.db.from(t) as any; if (t === "account_recovery_cases" && mem.failWrites) q.update = () => ({ eq: () => ({ in: () => ({ select: async () => ({ data: null, error: { message: "down" } }) }) }) }); return q; };
++  return { supabase: { from, rpc: async (fn: string, a: Record<string, any>) => {
++    const cases = mem.db.rows("account_recovery_cases");
++    if (fn === "open_account_recovery_case") {
++      const ex = cases.find(c => c.user_id === a.p_user_id && c.kind === a.p_kind && (c.status === "pending" || c.status === "approved"));
++      if (ex) return { data: { outcome: "existing", case_id: ex.id, status: ex.status }, error: null };
++      const row = { id: crypto.randomUUID(), user_id: a.p_user_id, kind: a.p_kind, status: "pending", device_id: a.p_device_id, opened_at: new Date(Date.now() - 60_000).toISOString(), checks: {}, approvals: [], required_approvals: 1 };
++      cases.push(row); return { data: { outcome: "opened", case_id: row.id, status: "pending" }, error: null };
++    }
++    if (fn === "decide_account_recovery_case") {
++      mem.decided.push(a); const c = cases.find(x => x.id === a.p_case_id)!;
++      if (a.p_decision === "reject") Object.assign(c, { status: "rejected", checks: a.p_checks, decision_reason: a.p_reason, decided_at: new Date().toISOString() });
++      else Object.assign(c, { status: "approved", checks: { ...(c.checks as object), ...a.p_checks }, decision_reason: a.p_reason, decided_at: new Date().toISOString() });
++      return { data: { outcome: a.p_decision === "reject" ? "rejected" : "approved" }, error: null };
++    }
++    if (fn === "complete_account_recovery_case") { mem.completions++; return { data: { outcome: "completed" }, error: null }; }
++    return { data: null, error: null };
++  } } };
++});
++vi.mock("../../src/lib/recoveryNotifications", () => ({ notifyRecoveryEvent: async () => [], retryFailedRecoveryNotifications: async () => 0 }));
++vi.mock("../../src/lib/auditReliable", () => ({ auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined, auditAsync: () => undefined, newAuditKey: () => "adm:k", auditBestEffort: async (a: Record<string, any>) => { mem.audits.push(a); } }));
++
++import router from "../../src/routes/adminRecovery";
++import { openRecoveryCase, completeRecoveryCase } from "../../src/lib/accountRecovery";
++import { APPROVED_CONTACT_CHANNELS, APPROVED_IDENTITY_METHODS } from "../../src/lib/recoveryPolicy";
++import { acceptTestChannel, withdrawTestChannel, evidenceFor } from "../helpers/recoveryEvidence";
++
++let server: Server; let base = "";
++beforeAll(async () => {
++  const app = express(); app.use(express.json());
++  app.use((req: any, _r, n) => { req.userId = "reviewer-1"; req.adminRole = { name: "super", permissions: { "*": true } }; n(); });
++  app.use("/admin/review", router);
++  await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
++});
++afterAll(() => new Promise<void>(r => server.close(() => r())));
++const call = async (method: string, p: string, body?: unknown) => { const r = await fetch(base + "/admin/review" + p, { method, headers: { "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> }; };
++const device = (id: string, bound: boolean) => mem.db.rows("devices").push({ device_id: id, user_id: "u1", is_bound: bound, device_type: `phone-${id}`, os_version: "17", activation_kind: "replacement", activated_at: new Date().toISOString(), public_key: "PUBLIC-KEY-MUST-NOT-LEAK", device_fingerprint: "FINGERPRINT-MUST-NOT-LEAK" });
++const open = async (dev: string | null = "dev-A", kind: "forgot_pin" | "forgot_transaction_pin" | "lost_number" = "forgot_pin") => { const o = await openRecoveryCase({ userId: "u1", kind, sessionId: null, deviceId: dev, established: true }); if (o.outcome !== "opened" && o.outcome !== "existing") throw new Error(o.outcome); return o.caseId; };
++const CHECKS = { identity_details_match: true, ownership_proof: true };
++const approve = (id: string, extra: Record<string, unknown> = {}) => call("POST", `/recovery-cases/${id}/decision`, { decision: "approve", reason: "reviewed the recorded evidence", checks: CHECKS, evidence: evidenceFor("dev-A"), ...extra });
++const theCase = () => mem.db.rows("account_recovery_cases")[0];
++beforeEach(() => { mem.db.reset(); mem.decided = []; mem.completions = 0; mem.audits = []; mem.failWrites = false; withdrawTestChannel(); device("dev-A", true); mem.db.rows("users").push({ id: "u1", phone_number: "+2348031234567" }); });
++
++describe("the product as it stands", () => {
++  it("accepts no separate contact channel, and in-person is an identity method only", () => { expect(APPROVED_CONTACT_CHANNELS).toEqual([]); expect(APPROVED_IDENTITY_METHODS).toEqual(["in_person_original_id"]); });
++  it("therefore refuses EVERY approval, says why on the screen, records the attempt, and can still reject", async () => {
++    const id = await open();
++    const list = await call("GET", "/recovery-cases"); expect(list.body.policy.contactChannels).toEqual([]); expect(list.body.cases[0].approvalBlocks.map((b: any) => b.code)).toEqual(["no_approved_channel"]);
++    for (const channel of ["sms", "phone_call", "push", "verified_email", "in_person", "test_only_channel"]) {
++      const r = await approve(id, { evidence: { ...evidenceFor("dev-A"), contactChannel: channel } }); expect([r.status, r.body.code], channel).toEqual([409, "no_approved_channel"]);
++    }
++    expect(mem.decided).toHaveLength(0); expect(mem.audits.map(a => a.actionType)).toContain("account_recovery_approval_blocked");
++    expect((await call("POST", `/recovery-cases/${id}/decision`, { decision: "reject", reason: "cannot verify this request" })).status).toBe(200);
++  });
++});
++
++describe("with a stand-in channel: what an approval must carry", () => {
++  beforeEach(() => acceptTestChannel());
++  it.each([
++    ["no evidence at all", undefined, "identity_evidence_required"],
++    ["a photo comparison", { identityMethod: "photo_comparison" }, "identity_evidence_required"],
++    ["an empty identity note", { identityNotes: "ok" }, "identity_evidence_required"],
++    ["a note carrying an identity or phone number", { identityNotes: "checked the number 22123456789 on the card" }, "identity_evidence_required"],
++    ["SMS as the channel", { contactChannel: "sms" }, "contact_confirmation_required"],
++    ["an unverified new email as the channel", { contactChannel: "new_email" }, "contact_confirmation_required"],
++    ["no account of the confirmation", { contactNotes: "" }, "contact_confirmation_required"],
++    ["a confirmation from before the request", { contactedAt: "2020-01-01T00:00:00Z" }, "contact_confirmation_required"],
++    ["a confirmation in the future", { contactedAt: new Date(Date.now() + 86400_000).toISOString() }, "contact_confirmation_required"],
++    ["a different receiving phone", { receivingDeviceId: "dev-B" }, "device_confirmation_required"],
++  ])("refuses %s", async (_n, change, code) => {
++    const id = await open(); const r = await approve(id, { evidence: change === undefined ? undefined : { ...evidenceFor("dev-A"), ...change } });
++    expect(r.body.code).toBe(code); expect(mem.decided).toHaveLength(0); expect(theCase().status).toBe("pending");
++  });
++  it("accepts a complete record and keeps it with the reviewer and the decision reason", async () => {
++    const id = await open(); expect((await approve(id)).status).toBe(200);
++    expect((theCase().checks as any).policy_evidence).toMatchObject({ reviewer: "reviewer-1", receivingDeviceId: "dev-A", identityMethod: "in_person_original_id" });
++    const list = await call("GET", "/recovery-cases?status=approved"); expect(list.body.cases[0]).toMatchObject({ decisionReason: "reviewed the recorded evidence", evidence: { receivingDeviceId: "dev-A" } });
++    expect(await completeRecoveryCase(id, "u1", "dev-A")).toBe("completed");
++  });
++  it("shows the requesting and receiving phone without any key or fingerprint", async () => {
++    await open(); const r = await call("GET", "/recovery-cases");
++    expect(r.body.cases[0].requestingDevice).toMatchObject({ deviceId: "dev-A", type: "phone-dev-A", currentlySignedIn: true }); expect(JSON.stringify(r.body)).not.toMatch(/MUST-NOT-LEAK/);
++  });
++  it("a request with no identified phone (lost number) can never be approved", async () => {
++    const id = await open(null, "lost_number"); const r = await approve(id); expect(r.body.code).toBe("device_unidentified"); expect(mem.decided).toHaveLength(0);
++  });
++});
++
++describe("competing requests: asking first does not decide", () => {
++  beforeEach(() => acceptTestChannel());
++  it("a second phone is recorded on the case, shown to the reviewer, and blocks approval", async () => {
++    const id = await open("dev-A"); device("dev-B", false); expect(await open("dev-B")).toBe(id);
++    const list = await call("GET", "/recovery-cases"); expect(list.body.cases[0].competingRequests.map((x: any) => x.device.deviceId)).toEqual(["dev-B"]);
++    const r = await approve(id); expect([r.status, r.body.code]).toEqual([409, "competing_request"]); expect(mem.decided).toHaveLength(0);
++  });
++  it("the same phone asking again is not competition, and repeats are recorded once", async () => {
++    const id = await open("dev-A"); await open("dev-A"); expect((theCase().checks as any).competing_requests).toBeUndefined();
++    await open("dev-B"); await open("dev-B"); expect((theCase().checks as any).competing_requests).toHaveLength(1); expect(id).toBeTruthy();
++  });
++  it("the account now signed in on another phone blocks approval even if that phone has not asked", async () => {
++    const id = await open("dev-A"); mem.db.rows("devices")[0].is_bound = false; device("dev-B", true);
++    expect((await approve(id)).body.code).toBe("competing_request");
++  });
++  it("another open request of a different kind from another phone blocks approval", async () => {
++    const id = await open("dev-A"); await open("dev-B", "forgot_transaction_pin"); expect((await approve(id)).body.code).toBe("competing_request");
++  });
++  it("if the second request cannot be recorded, it is refused rather than silently merged", async () => {
++    await open("dev-A"); mem.failWrites = true; expect((await openRecoveryCase({ userId: "u1", kind: "forgot_pin", sessionId: null, deviceId: "dev-B", established: true })).outcome).toBe("error");
++  });
++  it("a reviewer cannot erase or invent server records through the checks, and rejection keeps the competing record", async () => {
++    const id = await open("dev-A"); await open("dev-B");
++    await call("POST", `/recovery-cases/${id}/decision`, { decision: "reject", reason: "two phones are asking", checks: { competing_requests: false, policy_evidence: true } });
++    expect((theCase().checks as any).competing_requests).toHaveLength(1); expect((theCase().checks as any).policy_evidence).toBeUndefined();
++  });
++});
++
++describe("checked again when the approval is used", () => {
++  it("an approval without policy evidence (including any made before this change) cannot be used", async () => {
++    const id = await open("dev-A"); Object.assign(theCase(), { status: "approved", checks: { identity_details_match: true, selfie_compared: true } });
++    expect(await completeRecoveryCase(id, "u1", "dev-A")).toBe("verification_incomplete"); expect(mem.completions).toBe(0);
++  });
++  it("a competing request that arrives after approval stops completion", async () => {
++    acceptTestChannel(); const id = await open("dev-A"); await approve(id); await open("dev-B");
++    expect(await completeRecoveryCase(id, "u1", "dev-A")).toBe("verification_incomplete"); expect(mem.completions).toBe(0);
++  });
++  it("withdrawing the channel makes an unused approval unusable", async () => {
++    acceptTestChannel(); const id = await open("dev-A"); await approve(id); withdrawTestChannel();
++    expect(await completeRecoveryCase(id, "u1", "dev-A")).toBe("verification_incomplete");
++  });
++});

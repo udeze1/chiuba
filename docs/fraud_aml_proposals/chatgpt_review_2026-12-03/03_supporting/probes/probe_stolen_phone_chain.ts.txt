@@ -1,0 +1,99 @@
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import express from "express";
+import crypto from "crypto";
+import type { Server } from "http";
+import type { AddressInfo } from "net";
+import { fakeToken } from "../helpers/memDb";
+
+// FG-33 / FG-34 / FG-36: the account-takeover chain against the REAL device guards (bound device, session, per-request signature with a real P-256 key), the REAL Login PIN gate,
+// the REAL PIN and Transaction PIN routes. SIMULATED: the database (in memory), the device-activation and recovery database functions (rows are seeded; see
+// device-binding and admin-recovery-review tests), phone codes (a proof row stands for "a code was accepted"). Nothing here involves a real phone or real SMS.
+process.env.PIN_PEPPER_V1 = "ab".repeat(32); process.env.PIN_PEPPER_CURRENT = "1"; process.env.PIN_SCRYPT_LOG2N = "14";
+
+const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb }));
+vi.mock("../../src/lib/supabase", async () => {
+  const { MemDb } = await import("../helpers/memDb");
+  mem.db = new MemDb(); mem.db.unique.account_pins = [["user_id"]]; mem.db.unique.device_request_nonces = [["nonce"]];
+  return { createAuthClient: () => ({}), supabase: { from: (t: string) => mem.db.from(t), auth: { admin: {} }, rpc: async (fn: string, a: Record<string, unknown>) => {
+    const cases = mem.db.rows("account_recovery_cases"); const au = mem.db.rows("transaction_authorisations");
+    if (fn === "begin_transaction_authorisation") { const row = { id: crypto.randomUUID(), user_id: a.p_user_id, session_id: a.p_session_id, device_id: a.p_device_id, payload_hash: a.p_payload_hash, challenge: a.p_challenge, status: "challenge" }; au.push(row); return { data: { outcome: "started", id: row.id, expires_at: new Date(Date.now() + 60000).toISOString() }, error: null }; }
+    if (fn === "mark_transaction_authorised") { const r = au.find(x => x.id === a.p_auth_id)!; r.status = "authorised"; return { data: { outcome: "authorised" }, error: null }; }
+    if (fn === "consume_transaction_authorisation") { const r = au.find(x => x.id === a.p_auth_id); const ok = !!r && r.status === "authorised" && r.payload_hash === a.p_payload_hash; if (ok) r!.status = "consumed"; return { data: { outcome: ok ? "consumed" : "mismatch", method: "pin" }, error: null }; }
+    if (fn === "open_account_recovery_case") {
+      const ex = cases.find(c => c.user_id === a.p_user_id && c.kind === a.p_kind && (c.status === "pending" || c.status === "approved"));
+      if (ex) return { data: { outcome: "existing", case_id: ex.id, status: ex.status }, error: null };
+      const row = { id: crypto.randomUUID(), user_id: a.p_user_id, kind: a.p_kind, status: "pending", device_id: a.p_device_id };
+      cases.push(row); return { data: { outcome: "opened", case_id: row.id, status: "pending" }, error: null };
+    }
+    if (fn === "complete_account_recovery_case") {
+      const c = cases.find(x => x.id === a.p_case_id);
+      if (!c || c.status !== "approved") return { data: { outcome: "not_approved" }, error: null };
+      if (c.device_id !== a.p_device_id) return { data: { outcome: "wrong_device" }, error: null };
+      c.status = "completed"; return { data: { outcome: "completed" }, error: null };
+    }
+    return { data: null, error: null };
+  } } };
+});
+vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: { headers: Record<string, string>; userId?: string }, _r: unknown, next: () => void) => { req.userId = "u1"; next(); } }));
+vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "e" }) }));
+vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined, recordConsents: async () => undefined }));
+
+import authPin from "../../src/routes/authPin";
+import transactionPin from "../../src/routes/transactionPin";
+import { requireBoundDevice } from "../../src/middleware/requireBoundDevice";
+import { requireDeviceSignature } from "../../src/middleware/requireDeviceSignature";
+import { requirePinVerified } from "../../src/middleware/requirePinVerified";
+import { requireTransactionAuthorisation } from "../../src/middleware/requireTransactionAuthorisation";
+import { recordOtpProof, createAccountPin, markPinVerified } from "../../src/lib/pinService";
+import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+import { signedHeaders } from "../helpers/deviceSigning";
+import transactionAuth from "../../src/routes/transactionAuth";
+import { createTransactionPin } from "../../src/lib/transactionPin";
+
+const keyPair = () => { const e = crypto.createECDH("prime256v1"); e.generateKeys(); return { priv: e.getPrivateKey("hex").padStart(64, "0"), pub: e.getPublicKey("hex", "uncompressed") }; };
+const attacker = keyPair(), owner = keyPair();
+const MIN = 60_000, ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+let server: Server; let base = "";
+beforeAll(async () => {
+  const app = express(); app.use(express.json({ verify: (req, _res, buf) => { (req as unknown as { rawBody: Buffer }).rawBody = buf; } }));
+  app.use("/auth/pin", authPin); app.use("/auth/tx-pin", transactionPin); app.use("/auth/tx-auth", transactionAuth);
+  const asUser = (q: express.Request, _r: express.Response, n: express.NextFunction) => { (q as unknown as { userId: string }).userId = "u1"; n(); };
+  app.post("/contribute", asUser, requireBoundDevice, requirePinVerified, requireDeviceSignature, (_q, r) => { r.json({ moved: true }); });
+  app.post("/withdraw", asUser, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("withdraw"), (_q, r) => { r.json({ moved: true }); });
+  app.post("/signed-only", asUser, requireDeviceSignature, (_q, r) => { r.json({ ok: true }); });
+  await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+afterAll(() => new Promise<void>(r => server.close(() => r())));
+beforeEach(() => { mem.db.reset(); __resetAttemptGuardMemory(); mem.db.rows("profiles").push({ user_id: "u1", pin_set: true }); });
+
+const bind = (deviceId: string, key: { pub: string }, activatedAt: string, kind: "first" | "replacement") => {
+  for (const d of mem.db.rows("devices")) d.is_bound = false;
+  mem.db.rows("devices").push({ device_id: deviceId, user_id: "u1", is_bound: true, public_key: key.pub, device_fingerprint: deviceId, activated_at: activatedAt, activation_kind: kind });
+};
+/** A phone-code sign-in on a device: a session row on that device and a fresh code proof. */
+const codeSignIn = async (sid: string, deviceId: string) => { mem.db.rows("sessions").push({ session_id: sid, user_id: "u1", device_id: deviceId, is_active: true }); await recordOtpProof(sid, "u1"); };
+const call = async (path: string, body: unknown, sid: string, key: { priv: string } | null) => {
+  const text = JSON.stringify(body);
+  const r = await fetch(base + path, { method: "POST", body: text, headers: { "content-type": "application/json", authorization: `Bearer ${fakeToken(sid)}`, ...(key ? signedHeaders(key.priv, "POST", path, text) : {}) } });
+  return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, unknown> };
+};
+const pins = () => mem.db.rows("account_pins").length;
+
+
+describe("PROBE full chain", () => {
+  it("stolen proven phone with its code, through to an authorised withdrawal", async () => {
+    await createAccountPin("u1", "739150"); await createTransactionPin("u1", "8264"); bind("dev-owner", owner, ago(60 * MIN), "first");
+    await codeSignIn("s-old", "dev-owner"); await markPinVerified("s-old", "u1", 1); await codeSignIn("s-thief", "dev-owner");
+    const a = await call("/auth/pin/reset", { newPin: "482915" }, "s-thief", owner);
+    const c = await call("/contribute", {}, "s-thief", owner);
+    const b = await call("/auth/tx-pin/reset", { loginPin: "482915", newPin: "5937" }, "s-thief", owner);
+    const pay = { amount: 150000, bankAccountNumber: "0123456789", bankCode: "999", idempotencyKey: "thief-key-0001" };
+    const beg = await call("/auth/tx-auth/begin", { purpose: "withdraw", details: pay, idempotencyKey: pay.idempotencyKey }, "s-thief", owner);
+    const con = await call("/auth/tx-auth/confirm", { authId: beg.body.authId, pin: "5937" }, "s-thief", owner);
+    const text = JSON.stringify(pay);
+    const r = await fetch(base + "/withdraw", { method: "POST", body: text, headers: { "content-type": "application/json", authorization: `Bearer ${fakeToken("s-thief")}`, "X-Transaction-Authorisation": String(beg.body.authId), ...signedHeaders(owner.priv, "POST", "/withdraw", text) } });
+    const rb = await r.json() as Record<string, unknown>;
+    console.log("PF login reset", a.status, "| contribute right after:", c.status, c.body.code ?? "ok", "| tx reset", b.status, b.body.code ?? "ok", "| begin", beg.status, beg.body.code ?? "ok", "| confirm", con.status, con.body.code ?? "ok", "| withdraw N150,000 gate:", r.status, rb.code ?? (rb.moved ? "PASSED" : "?"));
+  });
+});

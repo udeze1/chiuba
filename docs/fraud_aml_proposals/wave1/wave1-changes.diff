@@ -1,0 +1,164 @@
+--- a/backend/src/index.ts
++++ b/backend/src/index.ts
+@@ -1480,6 +1480,9 @@
+     const { resolveProviderCallStore } = await import("./lib/kyc/providerCallStoreDb");
+     const problem = await liveHistoryProblem("live", resolveProviderCallStore(), false);
+     if (problem) { console.error("[KYC] ❌ Live provider mode refused: " + problem + ". Fix the configuration or the kyc_provider_interactions table and restart."); process.exit(1); }
++  }).catch((err: unknown) => {            // a start-up proof that cannot be run is a refusal: record it and drain through the one shutdown path (lib/lifecycle.ts), never a bare exit
++    console.error("[KYC] ❌ Live provider mode refused: the durable history could not be checked: " + (err instanceof Error ? err.message : String(err)));
++    return lifecycle.beginShutdown("unhandled_rejection", 1, err);
+   });
+ }
+ const server = app.listen(PORT, () => {
+--- a/backend/src/lib/productionReadinessGate.ts
++++ b/backend/src/lib/productionReadinessGate.ts
+@@ -115,6 +115,7 @@
+   "OBLIGATION_RESOLVER_REMOVAL", "OBLIGATION_RESOLVER_RANKING", "OBLIGATION_RESOLVER_GROUP_BEHAVIOR", "OBLIGATION_RESOLVER_GROUP_HEALTH", "OBLIGATION_RESOLVER_PROMOTION", "OBLIGATION_RESOLVER_EARLY_PAYOUT",
+   "OBLIGATION_RESOLVER_OBSERVE", "TRUST_THREE_STATE_ENFORCEMENT",
+   "ENABLE_DECISION_SNAPSHOTS", "ENABLE_DECISION_EXPLANATIONS", "INTELLIGENCE_EVALUATION_LOG", "AI_EXTERNAL_ESCALATION_ENABLED",
++  "CONSENT_WITHDRAWAL_ENABLED",                                       // B2-04: counsel-blocked consent withdrawal route (routes/consentRights.ts); OFF by default
+   "OUTWARD_FEE_RETRY_ENABLED", "SUSPENSE_EXTERNAL_REFUND_ENABLED",   // R-01 (Day 107): fee retry (Day 104) and the corrected external suspense refund; both OFF by default, and in production neither may be on unless named in LAUNCH_ACTIVATIONS_APPROVED
+ ];
+ /** The activation switches that are ON but not individually approved. Pure. */
+--- a/backend/src/routes/authPin.ts
++++ b/backend/src/routes/authPin.ts
+@@ -157,7 +157,7 @@
+ 
+ // POST /auth/pin/reset  { newPin }  — FORGOTTEN PIN. Only valid within 10 minutes of a phone code accepted on THIS session (so it cannot start from a stored session alone, nor after an
+ // app restart long afterwards), on the bound device. Replaces the PIN, ends the verification of every other session, and alerts the owner. Wrong-PIN counters start fresh.
+-router.post("/reset", authMiddleware, requireBoundDevice, async (req, res) => {
++router.post("/reset", authMiddleware, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+   try {
+     const newPin = (req.body as { newPin?: unknown })?.newPin;
+     if (!isAcceptableNewLoginPin(newPin)) { res.status(400).json(BAD_NEW_FORMAT); return; }
+--- a/backend/tests/audit/audit-unit.isolated.test.ts
++++ b/backend/tests/audit/audit-unit.isolated.test.ts
+@@ -6,7 +6,17 @@
+ // the trace function, real routes and ledger) is proved in audit-evidence.live.test.ts; this file proves the logic that must hold whatever the database does: fail-closed, honest outcomes, redaction.
+ const h = vi.hoisted(() => ({ inserts: [] as { table: string; row: any }[], mode: "ok" as "ok" | "fail" | "legacy_columns", failTables: new Set<string>(), txRow: null as null | Record<string, unknown> }));
+ vi.mock("../../src/lib/supabase", () => ({
+-  supabase: { from: (table: string) => ({
++  supabase: {
++    // OW-94 option B (RL-10): a lost audit row is recorded ONLY through the restricted wrapper; any other function name is refused, as the database would refuse it.
++    rpc: async (fn: string, a: any) => {
++      if (fn !== "record_audit_write_failure") return { error: { message: "permission denied for function " + fn, code: "42501" } };
++      // mirrors the checks in 20261120110000_audit_failure_writer_restricted.sql (object with a text action, at most 64 kB) and the three arguments
++      const bad = typeof a?.p_pk !== "string" || typeof a?.p_message !== "string" || !a?.p_attempted || typeof a.p_attempted !== "object" || typeof a.p_attempted.action !== "string" || JSON.stringify(a.p_attempted).length > 65536;
++      if (bad) return { error: { message: "attempted audit row must be a JSON object with an action", code: "22023" } };
++      if (h.failTables.has("evidence_capture_failures")) return { error: { message: "simulated outage", code: "08006" } };
++      h.inserts.push({ table: "evidence_capture_failures", row: { source_table: "audit_logs", attempted_event: a.p_attempted, message: a.p_message } }); return { error: null };
++    },
++    from: (table: string) => ({
+     insert: async (row: any) => {
+       if (h.failTables.has(table)) return { error: { message: "simulated outage", code: "08006" } };
+       if (table === "audit_logs" && h.mode === "fail") return { error: { message: "simulated outage", code: "08006" } };
+--- a/backend/tests/devEdition/boot-isolation.test.ts
++++ b/backend/tests/devEdition/boot-isolation.test.ts
+@@ -29,7 +29,8 @@
+   return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+ }
+ 
+-const PROD_REQUIRED = { VFD_BASE_URL: "https://x.example", VFD_CLIENT_ID: "x", VFD_CLIENT_SECRET: "x", VFD_WEBHOOK_SECRET: "x", SUPPORT_CONTENT_ENCRYPTION_KEY: "x", VFD_MOCK_MODE: "false",
++const PROD_REQUIRED = { VFD_BASE_URL: "https://x.example", VFD_CLIENT_ID: "x", VFD_CLIENT_SECRET: "x", VFD_WEBHOOK_SECRET: "x", SUPPORT_CONTENT_ENCRYPTION_KEY: "x", VFD_MOCK_MODE: "false", KYC_PROVIDER_HISTORY: "durable",   // later start-up requirements; these tests are about OTHER refusals. The identity key below is a synthetic test value.
++  IDENTITY_HASH_ACTIVE_VERSION: "2", IDENTITY_HASH_PEPPER_V2: "ab".repeat(32), IDENTITY_HASH_KCV_V2: "b86a9136b52d58d1", IDENTITY_HASH_REQUIRE_KEYED: "true",
+   CHIUBA_ORG_ID: "11111111-2222-4333-8444-555555555555" };   // R-01 (Day 107): a production boot now requires the organisation uuid; these tests are about OTHER refusals, so the fixture supplies a valid one
+ 
+ describe("the real server refuses to start with a configuration that mixes environments", () => {
+@@ -41,7 +42,7 @@
+   }, 120_000);
+ 
+   it("Developer Edition with a live payment endpoint", () => {
+-    const r = boot({ APP_ENV: "development", NODE_ENV: "development", SUPABASE_URL: DEV_URL, VFD_MOCK_MODE: "false", VFD_BASE_URL: "https://api-apps.vfdbank.systems" });
++    const r = boot({ APP_ENV: "development", NODE_ENV: "development", SUPABASE_URL: DEV_URL, VFD_MOCK_MODE: "false", VFD_BASE_URL: "https://api-apps.vfdbank.systems", KYC_PROVIDER_HISTORY: "durable" });
+     expect(r.code).toBe(1);
+     expect(r.out).toMatch(/never be able to initiate a real payment/);
+   }, 120_000);
+--- a/backend/tests/reliability/boot-config.test.ts
++++ b/backend/tests/reliability/boot-config.test.ts
+@@ -277,6 +277,17 @@
+     expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "TRUE" })).toEqual([]); expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "1" })).toEqual([]);
+     expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "true" })).toEqual(["TRUST_THREE_STATE_ENFORCEMENT"]); expect(unapprovedActivations({})).toEqual([]);
+   });
++  it("consent withdrawal cannot be switched on in production without being named (counsel-blocked)", () => {
++    expect(unapprovedActivations({ CONSENT_WITHDRAWAL_ENABLED: "true" })).toEqual(["CONSENT_WITHDRAWAL_ENABLED"]);
++    expect(unapprovedActivations({ CONSENT_WITHDRAWAL_ENABLED: "true", LAUNCH_ACTIVATIONS_APPROVED: "CONSENT_WITHDRAWAL_ENABLED" })).toEqual([]);
++    productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: undefined, CONSENT_WITHDRAWAL_ENABLED: "true" }); expect(refusal(runProductionReadinessGate)?.out).toMatch(/CONSENT_WITHDRAWAL_ENABLED/);
++  });
++  it("SOURCE GUARD: a failing live-identity start-up check goes through the lifecycle shutdown (crash record and drain), not a bare exit", async () => {
++    const fs = await import("node:fs"); const path = await import("node:path");
++    const src = fs.readFileSync(path.resolve(__dirname, "../../src/index.ts"), "utf8"); const i = src.indexOf('import("./lib/kyc/providerCall")'); const block = src.slice(i, src.indexOf("app.listen(PORT", i));
++    expect(block).toMatch(/\.catch\([\s\S]*lifecycle\.beginShutdown\("unhandled_rejection", 1, err\)/);
++    expect(block.slice(block.indexOf(".catch("))).not.toMatch(/process\.exit/);
++  });
+   it("outside production the check is a no-op (development is never blocked)", () => {
+     vi.stubEnv("NODE_ENV", "development"); vi.stubEnv("APP_ENV", "development"); vi.stubEnv("INTELLIGENCE_AUTO_ACTIVATION", "true"); expect(refusal(runProductionReadinessGate)).toBeNull();
+   });
+--- a/backend/tests/security/pin-takeover-chain.isolated.test.ts
++++ b/backend/tests/security/pin-takeover-chain.isolated.test.ts
+@@ -45,6 +45,7 @@
+ import { recordOtpProof, createAccountPin, markPinVerified } from "../../src/lib/pinService";
+ import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+ import { signedHeaders } from "../helpers/deviceSigning";
++import { requiresDeviceSignature } from "../../../src/lib/requestSigningPolicy";
+ 
+ const keyPair = () => { const e = crypto.createECDH("prime256v1"); e.generateKeys(); return { priv: e.getPrivateKey("hex").padStart(64, "0"), pub: e.getPublicKey("hex", "uncompressed") }; };
+ const attacker = keyPair(), owner = keyPair();
+@@ -127,6 +128,28 @@
+   });
+ });
+ 
++describe("P1: a Login PIN reset must be signed by the bound phone (protects against a stolen session token, NOT a stolen phone)", () => {
++  const setUp = async () => { await createAccountPin("u1", "739150"); bind("dev-owner", owner, ago(60 * MIN), "first"); await codeSignIn("s-old", "dev-owner"); await markPinVerified("s-old", "u1", 1); await codeSignIn("s-new", "dev-owner"); };
++  const stored = () => mem.db.rows("account_pins")[0].verifier;
++  it("unsigned: refused and the PIN is unchanged", async () => {
++    await setUp(); const before = stored(); const r = await call("/auth/pin/reset", { newPin: "482915" }, "s-new", null);
++    expect([r.status, r.body.code]).toEqual([403, "DEVICE_SIGNATURE_REQUIRED"]); expect(stored()).toBe(before);
++  });
++  it("signed with another phone's key: refused", async () => {
++    await setUp(); const before = stored(); const r = await call("/auth/pin/reset", { newPin: "482915" }, "s-new", attacker);
++    expect(r.status).toBe(403); expect(stored()).toBe(before);
++  });
++  it("the same signed request a second time: refused as a replay", async () => {
++    await setUp(); const text = JSON.stringify({ newPin: "482915" });
++    const headers = { "content-type": "application/json", authorization: `Bearer ${fakeToken("s-new")}`, ...signedHeaders(owner.priv, "POST", "/auth/pin/reset", text) };
++    const send = async () => { const r = await fetch(base + "/auth/pin/reset", { method: "POST", headers, body: text }); return { status: r.status, body: await r.json() as Record<string, unknown> }; };
++    expect((await send()).status).toBe(200); const again = await send(); expect([again.status, again.body.code]).toEqual([403, "DEVICE_SIGNATURE_REPLAY"]);
++  });
++  it("the app signs the reset request", () => {
++    expect(requiresDeviceSignature("POST", "/auth/pin/reset")).toBe(true);
++  });
++});
++
+ describe("FG-33: the real device guards have no pass-through", () => {
+   it("never bound: both guards refuse", async () => {
+     await codeSignIn("s-n", "none");
+--- a/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
++++ b/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
+@@ -94,6 +94,7 @@
+ |---|---|---|---|
+ | `SCHEDULER_ENABLED` | on (only `"false"` turns it off) | runs **all** scheduled jobs (section 3) in this process | the only global kill switch for jobs; there is no per-job switch |
+ | `OUTWARD_FEE_RETRY_ENABLED` | off (only `"true"` turns it on) | re-collects an outward-payment fee that failed after a confirmed withdrawal, at most 5 attempts, leased; never a retrospective debit without the customer's agreement | **ACTIVATION SWITCH (R-01, Day 107):** registered in the production gate; in production it may be on only if named in `LAUNCH_ACTIVATIONS_APPROVED`. Policy DR-OW3: stays OFF |
++| `CONSENT_WITHDRAWAL_ENABLED` | off (only `"true"` turns it on) | enables consent withdrawal (`routes/consentRights.ts`), which also needs the type listed in `CONSENT_WITHDRAWABLE_TYPES`; blocked pending counsel | **ACTIVATION SWITCH:** registered in the production gate; in production it may be on only if named in `LAUNCH_ACTIVATIONS_APPROVED`. Stays OFF pending counsel |
+ | `SUSPENSE_EXTERNAL_REFUND_ENABLED` | off (only `"true"` turns it on) | enables the corrected suspense refund to a bank (`lib/suspenseRefund.ts`; durable intent, one claim, ledger only after a confirmed provider success). OFF means `POST /admin/suspense/:transactionId/refund` answers the existing 503 pause | **ACTIVATION SWITCH (R-01, Day 107):** registered in the production gate. Prerequisites to enable: production VFD evidence, W4 bank-refund readiness, a scheduled recovery job, a reconciliation check, explicit release approval |
+ | `RATE_LIMIT_DEV_BYPASS` | off | relaxes rate limits for development | **production refuses to boot if `"true"`** |
+ | `DEV_TOOLS_ENABLED` | off | developer simulation tools | allowed only in the isolated developer environment (environmentIsolation) |
+@@ -186,7 +187,7 @@
+ - **Evidence required for operational closure.** (a) the hosted process running unattended for a stated period with the independent trigger producing run records; (b) a cron-fired nightly run visible in `scheduler_runs` and `reconciliation_runs`; (c) one controlled critical alert received on a named person's device with the receipt and the time; (d) one induced missing-run (API stopped) detected by the independent trigger and delivered; (e) one induced failed run delivered; (f) the named owner acknowledging. Until (a) to (f) exist, LR-016 is NOT operational and must not be reported as such.
+ 
+ ## 9. How approval works in production
+-`LAUNCH_ACTIVATIONS_APPROVED` is a comma-separated list of switch names. At boot, `runProductionReadinessGate()` refuses to start if any of these switches is `"true"` and not named: `INTELLIGENCE_AUTO_ACTIVATION`, the six `OBLIGATION_RESOLVER_*`, `OBLIGATION_RESOLVER_OBSERVE`, `TRUST_THREE_STATE_ENFORCEMENT`, `ENABLE_DECISION_SNAPSHOTS`, `ENABLE_DECISION_EXPLANATIONS`, `INTELLIGENCE_EVALUATION_LOG`, `AI_EXTERNAL_ESCALATION_ENABLED`. The list in code is tied to the real switch definitions by a test, so a new switch cannot be added without being added here.
++`LAUNCH_ACTIVATIONS_APPROVED` is a comma-separated list of switch names. At boot, `runProductionReadinessGate()` refuses to start if any of these switches is `"true"` and not named: `CONSENT_WITHDRAWAL_ENABLED`, `INTELLIGENCE_AUTO_ACTIVATION`, the six `OBLIGATION_RESOLVER_*`, `OBLIGATION_RESOLVER_OBSERVE`, `TRUST_THREE_STATE_ENFORCEMENT`, `ENABLE_DECISION_SNAPSHOTS`, `ENABLE_DECISION_EXPLANATIONS`, `INTELLIGENCE_EVALUATION_LOG`, `AI_EXTERNAL_ESCALATION_ENABLED`. The list in code is tied to the real switch definitions by a test, so a new switch cannot be added without being added here.
+ 
+ Related boot control: `PRODUCTION_READINESS_ATTESTED` is the comma-separated list of readiness items a named person has attested; the same gate refuses to boot in production if any required item is not attested. Like the approval list it is a deliberate, visible act and is never assumed.
+ 
+--- a/src/lib/requestSigningPolicy.ts
++++ b/src/lib/requestSigningPolicy.ts
+@@ -12,7 +12,7 @@
+   /^\/groups\/contribute(\?|$)/,
+   /^\/groups\/[^/?]+\/emergency-fund\/repay(\?|$)/,
+   // PIN and phone-number changes are also signed by the bound device (backend: routes/authPin.ts, routes/phoneChange.ts).
+-  /^\/auth\/pin\/(enroll|change|upgrade)(\?|$)/,
++  /^\/auth\/pin\/(enroll|change|upgrade|reset)(\?|$)/,
+   /^\/auth\/tx-pin\/(create|change|reset|biometric\/enable|biometric\/disable)(\?|$)/,
+   /^\/auth\/tx-auth\/(begin|confirm)(\?|$)/,
+   /^\/auth\/phone-change\/(request|verify)(\?|$)/,

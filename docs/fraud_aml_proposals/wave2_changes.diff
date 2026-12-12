@@ -1,0 +1,196 @@
+--- a/backend/src/lib/recoveryPolicy.ts
++++ b/backend/src/lib/recoveryPolicy.ts
+@@ -18,6 +18,12 @@
+  */
+ export const APPROVED_CONTACT_CHANNELS: string[] = [];
+ 
++// ── TEMPORARY PRE-LAUNCH SAFEGUARD (founder decision 1, 7 December 2026; FG-37) ───────────────────────────────────────────────────────────────
++// Every FORGOTTEN-PIN reset (Login or Transaction PIN) goes to review, whatever phone it comes from: a phone and its number are not proof of the owner. This is NOT the recovery answer: no case can
++// currently be approved, so a forgotten PIN has no way back. It must not reach real customers like this. While it is on, the trusted-phone rule (FG-36) is dormant, not removed.
++// An object only so tests can exercise the retained self-service logic; nothing in the product changes it.
++export const pinResetSafeguard = { reviewOnly: true };
++
+ export type RecoveryKind = "forgot_pin" | "lost_number" | "forgot_transaction_pin";
+ 
+ /** What a reviewer must attest before an approval is considered. No photo comparison: no usable identity photograph is held. */
+--- a/backend/src/routes/authPin.ts
++++ b/backend/src/routes/authPin.ts
+@@ -13,6 +13,7 @@
+ } from "../lib/pinService";
+ import { getBoundDevice } from "../lib/deviceBinding";
+ import { deviceEstablishedBySession, openRecoveryCase, findApprovedCase, completeRecoveryCase, reopenCompletedCase } from "../lib/accountRecovery";
++import { pinResetSafeguard } from "../lib/recoveryPolicy";
+ 
+ // Account PIN routes (/auth/pin/*). The PIN is sent over TLS in the request body, checked against the server-side verifier (scrypt + secret pepper), and never stored, logged or
+ // echoed. Every attempt is counted against the ACCOUNT in the shared database counters. These are authenticated routes: a stranger cannot reach them, so a stranger cannot use
+@@ -175,14 +176,14 @@
+     // normal reset above.
+     const dev = await deviceEstablishedBySession(userId, sid);
+     let recoveryCaseId: string | null = null;
+-    if (dev.established) {
++    if (pinResetSafeguard.reviewOnly || dev.established) {
+       const approved = await findApprovedCase(userId, "forgot_pin");
+       if (!approved) {
+-        const opened = await openRecoveryCase({ userId, kind: "forgot_pin", sessionId: sid, deviceId: dev.deviceId, established: true });
++        const opened = await openRecoveryCase({ userId, kind: "forgot_pin", sessionId: sid, deviceId: dev.deviceId, established: dev.established });
+         if (opened.outcome === "recently_rejected") { res.status(403).json({ error: "We couldn't approve your recovery request. Please contact Chiuba support.", code: "RECOVERY_REJECTED" }); return; }
+         if (opened.outcome === "error") { res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "RECOVERY_UNAVAILABLE" }); return; }
+         res.status(202).json({ success: false, code: "RECOVERY_PENDING", status: opened.status, caseId: opened.caseId,
+-          message: "For your security, resetting your PIN on a new phone needs a quick review by the Chiuba team. We'll keep your account safe in the meantime. Please try again later or contact support." });
++          message: "For your security, a forgotten PIN can't be reset in the app yet. Nothing has changed and your money is safe. Please contact Chiuba support." });
+         return;
+       }
+       if (!(await replacementAllowed(res, userId))) return;                    // before the approval is consumed
+--- a/backend/src/routes/transactionPin.ts
++++ b/backend/src/routes/transactionPin.ts
+@@ -11,6 +11,7 @@
+ import { isLoginPinShape, isTransactionPinShape, isAcceptableNewTransactionPin, weakPinReason, transactionPinConflictsWithLoginPin } from "../lib/pinPolicy";
+ import { sessionIdOf, sessionPinState, checkAccountPin } from "../lib/pinService";
+ import { deviceEstablishedBySession, openRecoveryCase, findApprovedCase, completeRecoveryCase, reopenCompletedCase } from "../lib/accountRecovery";
++import { pinResetSafeguard } from "../lib/recoveryPolicy";
+ import {
+   checkTransactionPin, createTransactionPin, replaceTransactionPin, getTransactionPinRecord, currentTransactionLock, TransactionPinUnavailableError, type TxCheckOutcome,
+ } from "../lib/transactionPin";
+@@ -147,14 +148,14 @@
+ 
+     const dev = await deviceEstablishedBySession(userId, sid);
+     let caseId: string | null = null;
+-    if (dev.established) {
++    if (pinResetSafeguard.reviewOnly || dev.established) {
+       const approved = await findApprovedCase(userId, "forgot_transaction_pin");
+       if (!approved) {
+-        const opened = await openRecoveryCase({ userId, kind: "forgot_transaction_pin", sessionId: sid, deviceId: dev.deviceId, established: true });
++        const opened = await openRecoveryCase({ userId, kind: "forgot_transaction_pin", sessionId: sid, deviceId: dev.deviceId, established: dev.established });
+         if (opened.outcome === "recently_rejected") { res.status(403).json({ error: "We couldn't approve your request. Please contact Chiuba support.", code: "RECOVERY_REJECTED" }); return; }
+         if (opened.outcome === "error") { res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "RECOVERY_UNAVAILABLE" }); return; }
+         res.status(202).json({ success: false, code: "RECOVERY_PENDING", status: opened.status, caseId: opened.caseId,
+-          message: "For your security, resetting your Transaction PIN on a new phone needs a quick review by the Chiuba team. Your money is safe. Please try again later or contact support." });
++          message: "For your security, a forgotten Transaction PIN can't be reset in the app yet. Nothing has changed and your money is safe. Please contact Chiuba support." });
+         return;
+       }
+       const consumed = await completeRecoveryCase(approved.id, userId, dev.deviceId);
+--- a/backend/tests/auth/pin-routes.isolated.test.ts
++++ b/backend/tests/auth/pin-routes.isolated.test.ts
+@@ -1,4 +1,7 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { pinResetSafeguard } from "../../src/lib/recoveryPolicy";
++// The temporary review-only safeguard (FG-37) is switched OFF here so the retained self-service logic keeps being tested. Its live behaviour is tested in pin-takeover-chain ("TEMPORARY SAFEGUARD").
++beforeEach(() => { pinResetSafeguard.reviewOnly = false; });
+ import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
+ import express from "express";
+ import type { Server } from "http";
+--- a/backend/tests/security/fg39-transaction-pin-privacy.isolated.test.ts
++++ b/backend/tests/security/fg39-transaction-pin-privacy.isolated.test.ts
+@@ -1,4 +1,7 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { pinResetSafeguard } from "../../src/lib/recoveryPolicy";
++// The temporary review-only safeguard (FG-37) is switched OFF here so the retained self-service logic keeps being tested. Its live behaviour is tested in pin-takeover-chain ("TEMPORARY SAFEGUARD").
++beforeEach(() => { pinResetSafeguard.reviewOnly = false; });
+ import express from "express";
+ import crypto from "crypto";
+ import fs from "node:fs";
+--- a/backend/tests/security/pin-takeover-chain.isolated.test.ts
++++ b/backend/tests/security/pin-takeover-chain.isolated.test.ts
+@@ -1,4 +1,7 @@
+ import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
++import { pinResetSafeguard } from "../../src/lib/recoveryPolicy";
++// The temporary review-only safeguard (FG-37) is switched OFF here so the retained self-service logic keeps being tested. Its live behaviour is tested in pin-takeover-chain ("TEMPORARY SAFEGUARD").
++beforeEach(() => { pinResetSafeguard.reviewOnly = false; });
+ import { verifiedUnderPolicy } from "../helpers/recoveryEvidence";
+ import express from "express";
+ import crypto from "crypto";
+@@ -45,6 +48,9 @@
+ import { recordOtpProof, createAccountPin, markPinVerified } from "../../src/lib/pinService";
+ import { __resetAttemptGuardMemory } from "../../src/lib/attemptGuard";
+ import { signedHeaders } from "../helpers/deviceSigning";
++import fs from "node:fs";
++import path from "node:path";
++import { createTransactionPin } from "../../src/lib/transactionPin";
+ import { requiresDeviceSignature } from "../../../src/lib/requestSigningPolicy";
+ 
+ const keyPair = () => { const e = crypto.createECDH("prime256v1"); e.generateKeys(); return { priv: e.getPrivateKey("hex").padStart(64, "0"), pub: e.getPublicKey("hex", "uncompressed") }; };
+@@ -150,6 +156,30 @@
+   });
+ });
+ 
++describe("TEMPORARY SAFEGUARD (FG-37, founder decision 1): every forgotten-PIN reset goes to review", () => {
++  beforeEach(() => { pinResetSafeguard.reviewOnly = true; });
++  const stolenProvenPhone = async () => { await createAccountPin("u1", "739150"); await createTransactionPin("u1", "8264"); bind("dev-owner", owner, ago(60 * MIN), "first"); await codeSignIn("s-old", "dev-owner"); await markPinVerified("s-old", "u1", 1, "739150"); await codeSignIn("s-thief", "dev-owner"); };
++  const pins = () => [mem.db.rows("account_pins")[0].verifier, mem.db.rows("account_transaction_pins")[0].verifier];
++  it("SOURCE GUARD: the safeguard is on in the product", () => { expect(fs.readFileSync(path.resolve(__dirname, "../../src/lib/recoveryPolicy.ts"), "utf8")).toMatch(/pinResetSafeguard = \{ reviewOnly: true \}/); });
++  it("a previously used phone with its code cannot reset the Login PIN, cannot contribute, and cannot reach the Transaction PIN", async () => {
++    await stolenProvenPhone(); const before = pins();
++    const a = await call("/auth/pin/reset", { newPin: "482915" }, "s-thief", owner);
++    expect([a.status, a.body.code]).toEqual([202, "RECOVERY_PENDING"]); expect(String(a.body.message)).toMatch(/can't be reset in the app yet/);
++    expect((await call("/contribute", {}, "s-thief", owner)).body.code).toBe("PIN_VERIFICATION_REQUIRED");
++    expect((await call("/auth/tx-pin/reset", { loginPin: "482915", newPin: "5937" }, "s-thief", owner)).body.code).toBe("PIN_VERIFICATION_REQUIRED");
++    expect(pins()).toEqual(before);
++  });
++  it("even with the Login PIN verified, a forgotten Transaction PIN goes to review and nothing changes", async () => {
++    await stolenProvenPhone(); const before = pins(); await markPinVerified("s-thief", "u1", 1, "739150");
++    const r = await call("/auth/tx-pin/reset", { loginPin: "739150", newPin: "5937" }, "s-thief", owner);
++    expect([r.status, r.body.code]).toEqual([202, "RECOVERY_PENDING"]); expect(pins()).toEqual(before);
++  });
++  it("the genuine customer who knows the PIN is not affected: changing it still works", async () => {
++    await stolenProvenPhone();
++    expect((await call("/auth/pin/change", { currentPin: "739150", newPin: "482915" }, "s-old", owner)).status).toBe(200);
++  });
++});
++
+ describe("FG-33: the real device guards have no pass-through", () => {
+   it("never bound: both guards refuse", async () => {
+     await codeSignIn("s-n", "none");
+--- /dev/null
++++ b/backend/tests/security/fg12-rescreening-behaviour.isolated.test.ts
+@@ -0,0 +1,51 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++
++// FG-19 / FG-12: CHARACTERISATION of the periodic sanctions re-screening AS IT BEHAVES TODAY. The two "KNOWN DEFECT" tests assert the wrong behaviour on purpose, so that a correction has to change them
++// deliberately. SIMULATED: the database and the screening provider. No provider call, no hosted database.
++const h = vi.hoisted(() => ({ customers: [] as { user_id: string; profiles: { full_name: string | null; date_of_birth: string | null } }[], checks: [] as { user_id: string; checked_at: string }[], screened: [] as string[], readError: false }));
++vi.mock("../../src/lib/supabase", () => {
++  const from = (table: string) => {
++    let user = ""; let limit = Infinity;
++    const q: any = new Proxy({}, { get: (_t, m: string) => {
++      if (m === "then") return (res: (v: unknown) => unknown) => Promise.resolve(table === "kyc_profiles" ? (h.readError ? { data: null, error: { message: "simulated outage" } } : { data: h.customers.slice(0, limit), error: null }) : { data: [], error: null }).then(res);
++      if (m === "maybeSingle" || m === "single") return async () => ({ data: table === "sanctions_checks" ? (h.checks.filter(c => c.user_id === user).at(-1) ?? null) : null, error: null });
++      if (m === "limit") return (n: number) => { limit = n; return q; };
++      if (m === "eq") return (c: string, v: string) => { if (c === "user_id") user = v; return q; };
++      if (m === "insert") return (row: any) => { if (table === "sanctions_checks") h.checks.push({ user_id: row.user_id, checked_at: new Date().toISOString() }); return q; };
++      return () => q;
++    } });
++    return q;
++  };
++  return { supabase: { from, rpc: async () => ({ data: null, error: null }) } };
++});
++vi.mock("../../src/lib/sanctions", async (orig) => { const { mockSanctionsProvider } = await import("../../src/lib/sanctions/mockProvider"); return { ...(await orig<typeof import("../../src/lib/sanctions")>()), getSanctionsProvider: () => ({ ...mockSanctionsProvider, screenIndividual: async (q: { fullName: string }) => { h.screened.push(q.fullName); return mockSanctionsProvider.screenIndividual(q); } }) }; });
++vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined, generateStr: async () => undefined }));
++vi.mock("../../src/lib/opsAlerts", () => ({ alertOpsAdmins: async () => ({ reachedAnyone: true }) }));
++vi.mock("../../src/lib/fraud", () => ({ recomputeRiskProfile: async () => undefined }));
++vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: async () => undefined }));
++
++import { runSanctionsRescreening, rescreeningJobResult } from "../../src/lib/sanctionsScreening";
++
++const customers = (n: number, named = true) => Array.from({ length: n }, (_, i) => ({ user_id: `u${i}`, profiles: { full_name: named ? `Customer ${i}` : null, date_of_birth: null } }));
++beforeEach(() => { h.customers = []; h.checks = []; h.screened = []; h.readError = false; });
++
++describe("periodic re-screening today", () => {
++  it("screens a customer who has never been screened", async () => {
++    h.customers = customers(3); const r = await runSanctionsRescreening();
++    expect(r.screened).toBe(3); expect(h.screened).toHaveLength(3);
++  });
++  it("KNOWN DEFECT (FG-12): customers beyond the first 50 returned are never reached, however many runs", async () => {
++    h.customers = customers(60);
++    expect((await runSanctionsRescreening()).screened).toBe(50);
++    for (let run = 0; run < 3; run++) expect((await runSanctionsRescreening()).screened).toBe(0);
++    expect(new Set(h.screened).size).toBe(50); expect(h.screened).not.toContain("Customer 59");
++  });
++  it("KNOWN DEFECT (FG-12): a failed read of the customer list is reported as a successful run with nothing to do", async () => {
++    h.customers = customers(5); h.readError = true; const r = await runSanctionsRescreening();
++    expect(r).toEqual({ screened: 0, matched: 0, unavailable: 0 }); expect(rescreeningJobResult(r).success).toBe(true);
++  });
++  it("KNOWN DEFECT (FG-12): a customer with no name is skipped and not counted anywhere", async () => {
++    h.customers = customers(2, false); const r = await runSanctionsRescreening();
++    expect(r).toEqual({ screened: 0, matched: 0, unavailable: 0 });
++  });
++});

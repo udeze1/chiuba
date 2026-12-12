@@ -1,0 +1,4 @@
+diff --git a/supabase/proposed/20261126130000_frozen_debit_role_seed.sql b/backend/tests/fixtures/frozen_debit_role_seed.sql
+similarity index 100%
+rename from supabase/proposed/20261126130000_frozen_debit_role_seed.sql
+rename to backend/tests/fixtures/frozen_debit_role_seed.sql

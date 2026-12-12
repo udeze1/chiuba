@@ -1,0 +1,20 @@
+diff --git a/backend/tests/audit/audit-unit.isolated.test.ts b/backend/tests/audit/audit-unit.isolated.test.ts
+index 4e44048..aba2200 100644
+--- a/backend/tests/audit/audit-unit.isolated.test.ts
++++ b/backend/tests/audit/audit-unit.isolated.test.ts
+@@ -6,7 +6,14 @@ import type { AddressInfo } from "net";
+ // the trace function, real routes and ledger) is proved in audit-evidence.live.test.ts; this file proves the logic that must hold whatever the database does: fail-closed, honest outcomes, redaction.
+ const h = vi.hoisted(() => ({ inserts: [] as { table: string; row: any }[], mode: "ok" as "ok" | "fail" | "legacy_columns", failTables: new Set<string>(), txRow: null as null | Record<string, unknown> }));
+ vi.mock("../../src/lib/supabase", () => ({
+-  supabase: { from: (table: string) => ({
++  supabase: {
++    // OW-94 option B (RL-10): a lost audit row is recorded ONLY through the restricted wrapper; any other function name is refused, as the database would refuse it.
++    rpc: async (fn: string, a: any) => {
++      if (fn !== "record_audit_write_failure") return { error: { message: "permission denied for function " + fn, code: "42501" } };
++      if (h.failTables.has("evidence_capture_failures")) return { error: { message: "simulated outage", code: "08006" } };
++      h.inserts.push({ table: "evidence_capture_failures", row: { source_table: "audit_logs", attempted_event: a.p_attempted, message: a.p_message } }); return { error: null };
++    },
++    from: (table: string) => ({
+     insert: async (row: any) => {
+       if (h.failTables.has(table)) return { error: { message: "simulated outage", code: "08006" } };
+       if (table === "audit_logs" && h.mode === "fail") return { error: { message: "simulated outage", code: "08006" } };

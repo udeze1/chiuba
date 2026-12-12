@@ -1,0 +1,32 @@
+// Builds a temporary probe from the earlier stolen-phone harness (mkfull.js) with a different test body.
+const fs = require("fs"), path = require("path");
+const gen = fs.readFileSync(path.join(__dirname, "mkfull.js"), "utf8");
+const setup = gen.slice(0, gen.indexOf("h+=`"));
+const body = `
+describe("PROBE unlocked phone and PIN oracle", () => {
+  it("unlocked phone: PIN last typed 20 days ago, no Transaction PIN yet", async () => {
+    await createAccountPin("u1", "739150"); bind("dev-owner", owner, ago(60 * 24 * 60 * 1000), "first");
+    await codeSignIn("s-open", "dev-owner"); const v = await call("/auth/pin/verify", { pin: "739150" }, "s-open", owner); console.log("PU verify", v.status, v.body.code ?? "ok");
+    mem.db.rows("auth_session_proofs")[0].pin_verified_at = new Date(Date.now() - 20 * 86400000).toISOString();
+    const c = await call("/auth/tx-pin/create", { pin: "5937" }, "s-open", owner);
+    const k = await call("/contribute", {}, "s-open", owner);
+    const pay = { amount: 150000, bankAccountNumber: "0123456789", bankCode: "999", idempotencyKey: "unlocked-key-0001" };
+    const beg = await call("/auth/tx-auth/begin", { purpose: "withdraw", details: pay, idempotencyKey: pay.idempotencyKey }, "s-open", owner);
+    const con = await call("/auth/tx-auth/confirm", { authId: beg.body.authId, pin: "5937" }, "s-open", owner);
+    const text = JSON.stringify(pay);
+    const r = await fetch(base + "/withdraw", { method: "POST", body: text, headers: { "content-type": "application/json", authorization: "Bearer " + fakeToken("s-open"), "X-Transaction-Authorisation": String(beg.body.authId), ...signedHeaders(owner.priv, "POST", "/withdraw", text) } });
+    const rb: any = await r.json();
+    console.log("PU txpin-create", c.status, c.body.code ?? "ok", "| contribute", k.status, k.body.code ?? "ok", "| authorise", beg.status, con.status, con.body.code ?? "ok", "| withdraw gate", r.status, rb.code ?? (rb.moved ? "PASSED" : JSON.stringify(rb).slice(0, 80)));
+  });
+  it("Login PIN change by someone who knows the Login PIN: is the Transaction PIN question limited?", async () => {
+    await createAccountPin("u1", "739150"); await createTransactionPin("u1", "8264"); bind("dev-owner", owner, ago(60 * 24 * 60 * 1000), "first");
+    await codeSignIn("s-k", "dev-owner"); await markPinVerified("s-k", "u1", 1);
+    const cand: string[] = []; for (let n = 100003; cand.length < 15 && n < 999999; n += 7919) { const p = String(n); if (isAcceptableNewLoginPin(p) && !loginPinWindows(p).includes("8264")) cand.push(p); }
+    let current = "739150"; const seen: Record<string, number> = {};
+    for (const p of cand) { const r = await call("/auth/pin/change", { currentPin: current, newPin: p }, "s-k", owner); const key = r.status + " " + (r.body.code ?? "ok"); seen[key] = (seen[key] ?? 0) + 1; if (r.status === 200) current = p; }
+    console.log("PC change answers:", JSON.stringify(seen), "| tx PIN locked:", (await currentTransactionLock("u1")).locked);
+  });
+});
+`;
+const out = setup + "h+=" + JSON.stringify(body) + ";\nh=h.replace('import { createTransactionPin', 'import { currentTransactionLock } from \"../../src/lib/transactionPin\";\\nimport { isAcceptableNewLoginPin, loginPinWindows } from \"../../src/lib/pinPolicy\";\\nimport { createTransactionPin');\nfs.writeFileSync(\"tests/zzprobe/unlocked.isolated.test.ts\",h);\n";
+fs.writeFileSync(path.join(__dirname, "mkunl_gen.js"), out);

@@ -34,7 +34,9 @@ that would need to be satisfied before it could be built.
 
 **Priority:** Low. The hourly check appends a new `evidence_divergence_findings` row for every divergence still present, so one unresolved finding becomes ~24 rows a day (the log is append-only by design). Alerting is already throttled (6 h). **What:** an append-only `resolution` record keyed by source row (or a "known since" marker the check consults). **Dependencies:** a decision on who may acknowledge a finding and how.
 
-### R-053 — Restrict EXECUTE on the public database functions (security) — PROPOSAL READY, AWAITING APPROVAL
+### R-053 — Restrict EXECUTE on the public database functions (security) — APPLIED TO CHIUBA-DEV 2026-10-31; VERIFIED 2026-11-17; PRODUCTION APPROVAL REQUIRED
+
+**STATUS CORRECTION 2026-11-17:** the text below is the original 2026-10-31 proposal and is kept as history; its "PROPOSAL READY, AWAITING APPROVAL" status was stale. Migration `20261031120000_restrict_function_execute` is in Chiuba-dev's migration history and in `supabase/migrations/`. Live catalog 2026-11-17 (read-only): of 154 public functions only `rls_auto_enable` (an event-trigger function, excluded from the sweep by design) is executable by anon or authenticated; 0 SECURITY DEFINER functions lack a pinned `search_path`; `ops_function_acl_snapshot` holds 75 rows (the rollback source); the default privileges for `postgres` grant EXECUTE to `service_role` only. A fresh build of the schema baseline has the same state. Evidence: `docs/evidence/money_movement_closure/ow60_followup_2026-11-17/`. Not applied to production (no production project exists in the account).
 
 **Priority:** High. **Verified 2026-10-31:** 43 functions in `public` (9 money-moving, 10 account / membership, the rest triggers and reads) are executable by PUBLIC, anon and authenticated, and the Data API exposes them (a read-only probe with the public anon key answered 200); 19 of the 33 SECURITY DEFINER functions have no fixed `search_path`; new functions inherit the exposure. Nothing was called that writes. **Ready for review:** `supabase/proposed/20261031120000_restrict_function_execute.sql` with an exact rollback (`.down.sql`), tested on a full local copy of the schema (the whole live suite passes as the backend's role, anonymous callers are refused, rollback is exact) and by `tests/security/function-execute-proposal.isolated.test.ts`. **Needs:** the founder's explicit approval (it touches the frozen Wallet & Ledger area), then application in a quiet window followed by `stage1_protection_verification.sql`. Details: STAGE1_EVIDENCE_PROTECTION_DESIGN.md §16.4.
 
@@ -481,3 +483,85 @@ Originally recorded during the Layer 17 final verification pass the same day. Bu
 
 ## Stage 2 decision snapshots (2026-11-01)
 - The Stage 2 stage-plan item "decision snapshots" of `CHIUBA_CORE_INTELLIGENCE_ARCHITECTURE_AUDIT.md` section 16 is implemented locally for payout order at activation, leadership hand-over eligibility and Trust band/maturity changes. Remaining decision points, linkage to payout transactions, failure policy and retention are tracked as D-S2-02 to D-S2-08 in `docs/FOUNDER_DECISION_REGISTER.md`; the register is the single place for their status.
+
+### R-062 — Minimal treasury reversal linkage (optional)
+
+**Priority:** Low. Reversal of a reversal is already prohibited (application; database with file 8). A three-statement linkage (nullable reverses_event_id FK, partial unique index, insert check for reversal_credit) would add defence in depth and event-level reconcilability without the whole file-8 event model. Not necessary for correctness today; not prepared; needs approval. See OW85_DAY19_FINAL_DISPOSITION.md.
+
+- Optional (not approved): make apply_treasury_event derive its delta from liquidity_event_sign (removes duplicated sign lists; needs its own migration and approval). 2026-11-30.
+
+- Follow-up (not approved): add backend/tests/security/staff-reads-hardening.isolated.test.ts to tests/isolation-manifest.json on integration/release-candidate-1 (the main-tree manifest already lists it). 2026-11-30.
+- Lesson for synthetic-account plans: the mock KYC provider overwrites the profile name; name-prefix separation needs a documented name-setting operation. 2026-11-30.
+
+- Backup retention set after 2026-11-30: 2026-11-27_pre-OW90, 2026-11-28_pre-PILLAR3, 2026-11-29_pre-SESSION-B. Custody (off-laptop, passphrase) remains OPEN before launch.
+
+- Session B installed 2026-11-30. Optional follow-ups (not approved): apply_treasury_event to use liquidity_event_sign; add the hosted withdrawal/utility/reversal runtime checks to the Step 6 test pack. 
+
+- Test-design lesson: group activation needs 5 active members; Stage 4 journey plans must provision 5 synthetic accounts (3 were not enough). 2026-11-30.
+
+- Finding: a refused payment (insufficient funds, rule-engine block) leaves no audit_logs row or transaction record; consider recording refusals (needs approval; frozen areas). 2026-11-30.
+- Finding: group_create needs measured Trust evidence, so synthetic test groups need an approved fixture or evidence procedure. 2026-11-30.
+
+- F-S4-001 (OPEN finding, 2026-11-30): refused payment attempts leave no audit record. Assess a security/operational audit record for refusals (separate from the financial transactions table, so no misleading transaction is created). Not implemented; needs approval; touches frozen payment routes.
+- BKP-2026-11-30-01 is staged outside the retention root; moving it in requires replacing a retained folder (founder decision).
+
+- Stage 4 test design: with public joining disabled (launch policy), synthetic groups must be filled through leader invitation links; add this to the Stage 4 test pack. 2026-11-30.
+
+- Finding: both member-admission switches (ENABLE_PUBLIC_GROUP_JOINING, ENABLE_GROUP_INVITATIONS) are compiled false, so no admission route is enabled in the current build; the launch policy says invitation is the only path, so the invitation switch must be enabled (after the admission tests) before launch. 2026-11-30.
+
+## Stage 4 closure additions (2026-11-30)
+- DEFERRED by founder decision: member admission and group activation until real-device testing with real APIs; contribution, duplicate-cycle, paid-without-transaction and member-removal journeys depend on it (design kept in CHIUBA_STAGE4_STEP6_FINANCIAL_WRITES_FOR_REVIEW.md, reconciled in CHIUBA_STAGE4_FINANCIAL_WRITE_APPROVAL_PACKAGE.md).
+- Optional hosted evidence (needs approval): Part B withdrawal and airtime runtime check after Session B.
+- Keep `ZZ_TEST_STAGE4_GROUP` (forming) and the five synthetic accounts documented; do not dissolve.
+- Pre-launch: enable `ENABLE_GROUP_INVITATIONS` only after the admission tests pass on a device; keep `ENABLE_PUBLIC_GROUP_JOINING` per launch policy.
+- Pre-launch: assess F-S4-001; decide the runtime (OW-91) so monitors and jobs run; decisions DP-A3, DP-C1 to C4, DP-E5, D-MF-39; support operations ownership (FI-055); hosted backups and custody.
+
+## KYC audit additions (2026-11-30)
+- Verdict NOT PRODUCTION READY; plan in CHIUBA_KYC_REMEDIATION_AND_EXECUTION_PLAN.md. Nothing implemented or approved.
+- Locate or supply the original KYC export if it exists outside this machine (audit limitation LIM-1).
+- Keep production boot guard that refuses mock KYC; add a similar refusal for the mock sanctions provider before any real customer.
+- Start production with keyed identifier hashes (no legacy migration needed there).
+- Lock the verified name before real onboarding; do not show an editable name to other customers as the payee name.
+- Re-run the OW-69 disposable suite on a restore of the current backup before any installation of the KYC pair; never install the lock first.
+- Send VFD the written questions: BVN-or-NIN vs BVN+NIN creation, liveness and image-match API shape, scores and thresholds, timeouts, signatures, sandbox access.
+- Confirm CBN tier limits and the AML retention period from the primary CBN texts with counsel; prepare a DPIA and a breach procedure (NDPC 72-hour notice).
+- Decisions needed: D-K1 to D-K10 (CHIUBA_KYC_FOUNDER_DECISION_RECONCILIATION.md).
+
+## KYC Stage 1 additions (2026-11-30)
+- Commit the untracked KYC package (pair files and rollbacks, OW-69 spec, Day 8 plan, test script and result, the CHIUBA_KYC_* documents) to a KYC branch after approval (KYC-22, D-K12).
+- Before any pair installation, re-run the OW-69 disposable suite on a restore of the current backup and add the route tests K1-K11 (KYC-23).
+- Prepare, without any provider, a failed-verification record and an escalation hand-off format for VFD (KYC-21, D-K11).
+- The authoritative tier for limits is `kyc_profiles`; the `profiles` copy only feeds dashboards: say so in the operator view and the runbook.
+- Stage names S2-S8 in the Stage 1 report are proposals; confirm or rename.
+
+## KYC Stage 2 additions (2026-11-30)
+- Scope the OW-69 assertion M1 (divergence count) to fixture users and commit the current-baseline script; keep the original as history (KYC-23).
+- Add `tests/auth/kyc-admin-decision.isolated.test.ts` to `tests/isolation-manifest.json` after approval (A-4).
+- After the function is installed, delete the checked fallback in `lib/kycDecision.ts` (`legacyDecision`) so a missing function can never again degrade to non-atomic writes; the production boot gate could also refuse to start without it.
+- Consider a database uniqueness rule for once-only identity events (needs a migration; Stage 3 or later).
+- Make `account_created` once-only on resumed runs (outside FI-026).
+- Keep the three historical divergent profiles until `sync_profile` is approved (LR-021); keep the 225 ZZ_TEST seeds excluded from monitors.
+- Remember to ask for approval to delete the local disposable database `opfund_verify_bkp_sb` (and any earlier rehearsal databases) when testing is finished (A-8).
+
+## KYC Stage 2 completion additions (2026-11-30)
+- Install `20261118100000` and `20261202100000` together only after the fresh backup is re-checked, run the bounded real-route check (A-9) immediately, then delete `legacyDecision` (A-11) and only then consider the lock (A-7).
+- Decide whether `lib/groupMigration.ts` should gate on `kyc_profiles.kyc_tier >= 1` instead of `profiles.kyc_status = 'tier1_verified'` (KYC-24, D-K13).
+- Run the OW-69 script on a FRESH restore once (needs a new local database and later approval to delete it) to record a clean first-run 45/45.
+- Keep the OW-69 result history files; they document that three failures were re-run artefacts.
+- Two accounts of the three divergent profiles are also held-conflict claimants without a claim: decide in a later stage whether verified-tier accounts must own an identity claim.
+- Backup staging now holds BKP-2026-11-30-01 and BKP-2026-11-30-02 outside the retention root; decide which one replaces a retained folder, if any.
+
+
+## KYC Stage 7/8 recommendations (2026-12-02; not implemented, awaiting explicit approval)
+- **R-KYC-S7-1:** make self-service account closure respect active legal holds (`user` or `all_evidence` scope): refuse or defer, and decide with counsel whether the self-service and governed erasure paths should agree on clearing the profile identity fingerprint. Touches frozen retention/deletion logic: needs a written impact analysis first.
+- **R-KYC-S7-2:** until D-S3-04 (field encryption) is decided, reject a supplied identity-document number at `POST /auth/identity-documents` (no caller was found in either frontend tree; that does not prove no client sends it).
+- **R-KYC-S7-3:** schedule `kyc_daily_exceptions` as a read-only alert (non-zero exit pages the founder) once alert recipients and a channel exist.
+- **R-KYC-S7-4:** a read-only weekly correction list (D-K4 enhanced control) once administrator corrections occur.
+- Detail: `CHIUBA_KYC_STAGE7_OPERATIONS_REVIEW_AND_SUPPORT.md` section 6; `CHIUBA_KYC_STAGE8_INTEGRATED_TESTING_AND_WORKSTREAM_CLOSURE.md` section 6.
+
+## Confirmed-outflow counting: query cost (2026-12-11; not implemented, awaiting explicit approval)
+- **R-CO-1:** each daily-limit and new-device-cap check now makes one extra read (a customer's `reversed` payments of the covered types created in the last 90 days, filtered in code for a provider-sourced confirmation flag). It is deliberately a separate, bounded read, not merged into the main status query (a merge would pull every status for 90 days per check). If it ever shows up in slow-query evidence, add a partial index on `transactions (initiated_by, updated_at) WHERE status = 'reversed'` (W29: the read is bounded by updated_at, not created_at, because a payment created long ago can be confirmed today) (a proposed migration with its own rollback and rehearsal; none has been written or applied). The two proposed triggers read the same rows inside the insert, so the index would serve them too.
+- **R-CO-2:** a provider timestamp is only used if the verified event supplies one, and the webhook event type carries no timestamp field today (real VFD field names are unconfirmed pending sandbox access). Extract it, validated by `chooseConfirmedAt`, once the real field is known; until then the time the verified confirmation was received and recorded is used.
+- **R-CO-3:** a fully tamper-resistant evidence record needs an append-only evidence table written only by a SECURITY DEFINER function, with `service_role`'s update right on `transactions.metadata` revoked; the proposed guard narrows the gap but does not close it (see the guard's header).
+
+- **R-CO-3 evaluation (W29):** append-only table `provider_confirmed_outflows` plus a returns table, written only through a SECURITY DEFINER function that takes a signature-verified `provider_webhook_events` row as its evidence; `service_role` loses its update right on the evidence keys; a CHECK makes the approver differ from the requester. Benefit: closes deliberate well-formed forgery to the extent the webhook-evidence table is itself protected (unverified). Cost: the counting source switches in the application and both migrations. Recommended order: rehearse the current proposed set first, then add this. Not implemented.

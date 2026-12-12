@@ -713,7 +713,8 @@ async function cleanup() {
   // reasoning. The four synthetic "TEST-" transactions from phase 2 never
   // touch the ledger, so removing them is safe.
   if (fundTxId) {
-    await supabase.from("transactions").delete().eq("initiated_by", testUserId).neq("id", fundTxId);
+    // OW-60(d): the application credential may no longer delete transaction records (migration 20261117100000, proposed). These synthetic TEST- rows are left in place: run this script against a DISPOSABLE database and drop that database; never clean a financial table by hand.
+    console.log("[cleanup] synthetic TEST- transactions left in place (transactions are never deleted by the application credential)");
   }
 
   // The test identity is a unique throw-away user (test-<timestamp>@chiuba-integration.test) created by this run only. Its immutable records (the identity history above, and the

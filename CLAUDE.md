@@ -1,4 +1,6 @@
-READ FIRST (every session): before acting, read `docs/FOUNDER_DECISION_REGISTER.md` (founder decisions, pending approvals, Stage 1 launch blockers, Stage 2 policy boundaries) and the stage document for the work at hand (`docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md`, `docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md`, `docs/stage1-review/FINAL_OUTSTANDING_ITEMS_REPORT.md`). The chat transcript is not the authoritative record: the register and these documents are. Anything not marked approved in the register is not approved. Stage 1 launch blockers (hosted backup + restoration, provider-backed transaction protection) remain OPEN and must not be marked complete from local tests. No score formula, weight, threshold, band, eligibility or leadership policy changes without founder approval.
+P0 STANDING RULE (founder, 2026-12-03): `00_POST_LAUNCH_DAILY_OS/` is the mandatory daily post-launch operating system. At the start and end of every work session read the #1 alert in `01_Daily_Checklist_and_Alerts.md` and warn the founder. Warn proactively when a decision lacks a logged assumption, volume is cited without cohort completion or unit economics, or an edge case happens twice without a system rule. It never replaces the decision register.
+
+READ FIRST (every session): before acting, read `docs/CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`, the SINGLE authoritative record of all founder decisions, approvals, deferrals and policy boundaries for every workstream (KYC Stages 1-3 in Parts 1-4; the money-movement register, with its Stage 1 launch blockers and the Decision Snapshots / Intelligence "Stage 2/3" boundaries, in Annex A, Part 8; the older `docs/FOUNDER_DECISION_REGISTER.md` is SUPERSEDED history and must not be treated as a separate authority) and the stage document for the work at hand (`docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md`, `docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md`, `docs/stage1-review/FINAL_OUTSTANDING_ITEMS_REPORT.md`). The chat transcript is not the authoritative record: the register and these documents are. Anything not marked approved in the register is not approved. Stage 1 launch blockers (hosted backup + restoration, provider-backed transaction protection) remain OPEN and must not be marked complete from local tests. No score formula, weight, threshold, band, eligibility or leadership policy changes without founder approval.
 
 Since you’re asking for a reusable document draft, here’s the unified version with the auditability section fully integrated:
 
@@ -160,6 +162,13 @@ Development & Testing
 * immutable financial ledger architecture
 * every balance movement must be traceable
 * financial history must never be silently modified or deleted
+
+Build on the existing architecture (founder, 2026-12-04, mandatory)
+
+* CHiUBA is developed sequentially: strengthen the existing architecture, never replace it unnecessarily. This covers authentication and account access, identity verification (KYC), Login PIN and Transaction PIN, device binding, activation and signatures, payment authorisation, wallet, ledger and contributions, and the existing fraud, risk and AML components.
+* Before changing an existing component: inspect how it works, identify its dependencies and downstream effects, understand why it was designed that way, name the precise gap, choose the smallest compatible change, and test existing functionality and regression paths.
+* No second authentication, identity, device-trust or transaction-authorisation mechanism. Never change the meaning of an existing security rule silently: say so and get the founder decision.
+* If a real architectural limitation needs a larger change, explain the limitation, alternatives, risks and migration implications before proceeding.
 
 ⸻
 
@@ -505,3 +514,18 @@ Change Policy
 * Work blocked by a product feature that doesn't exist yet, or by an external provider API not yet available (VFD sandbox, push/SMS/WhatsApp/email credentials, etc.), stays in the backlog — see `docs/WHAT_NOT_DONE_YET.md` — not built ahead of time and not silently worked around.
 * From this point forward: build on top of the frozen baseline. Revisiting completed work "while we're in there" is scope creep, not thoroughness.
 * **After every architecture review, from 2026-07-20 forward**: anything genuinely missing or externally blocked goes into `docs/WHAT_NOT_DONE_YET.md`, same as always. Anything that's an *optional* architectural improvement — better scalability, resilience, maintainability, or future capability, not required for MVP and never blocking — goes into `docs/RECOMMENDATIONS.md` instead of prose carry-forward notes in this file. Recommendations are never implemented automatically; they wait for explicit approval, at which point they move out of that file and into a real frozen-baseline entry here.
+### Backups and local test infrastructure (founder rule, 2026-11-28)
+
+* Manual backup = ONE encrypted `pg_dump -Fc` streamed into GnuPG (`.dump.gpg` + `.sha256`); no plaintext dump, no bundle. Keep only the newest 3 locally; the Storage archive stays a one-off file. See `docs/BACKUP_AND_RECOVERY_RUNBOOK.md` section 0.2.
+* No local rehearsal clusters or databases after a rehearsal finishes (each deletion still needs explicit founder approval).
+* `chiuba-tools\pgsql` and `chiuba-tools\postgrest` are never deleted, but local postgres/postgrest/proxy processes are stopped when testing is done and started only when a test needs them. Once OW-94 is finished, stop them.
+
+### Execution approach (founder directive, 11 December 2026, permanent)
+
+Working principle: **investigate precisely, understand the actual risk, implement the approved safe correction, test, record evidence, move forward.**
+* Do not rediscover established facts, reopen a completed workstream without a concrete defect, or produce long documentation, audit or approval packages instead of implementing work.
+* Fix existing implementations rather than redesigning; preserve existing architecture; update the authoritative registers only where information materially changes, and do not duplicate it across files.
+* Where a founder decision or external dependency is genuinely needed, record the exact decision or dependency and continue with independent work. Never assume founder approval.
+* Use small sequential test batches on the 4GB laptop (isolated tests only, never a whole directory that contains live tests); never leave orphaned test processes.
+* Keep implementation, verification, documentation and operational readiness distinct. Never mark a finding closed because code or a document exists, and never claim real-money readiness from local tests.
+* All hard boundaries are unchanged: no database access, migration application, hosted, backup/restore, provider, deployment, secret/permission change, freeze/recovery activation or Git staging/commit/push/branch/clean/delete without specific founder approval; never touch the backup password; G1 (`requirePinForReplacement`) and R2 stay OFF unless separately authorised.

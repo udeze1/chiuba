@@ -219,3 +219,5 @@ Required input for category 10: monthly figures supplied by the finance owner (c
 ## Summary count (2026-10-09, counted from the tables above)
 
 Metric rows: **118** across all 10 categories. Shown in the dashboard: **118** (the rest: none). Cross-checked against an independent calculation: **5**. Waiting only for business inputs: **26** (they go live when the figures are entered). Waiting for instrumentation or source data that does not exist: **9**. Deferred for lack of history: **3**.
+
+> **Four operating principles (2026-11-30):** this document's pillars are read through the Matching / Balancing / Risk Management / Trust & Transparency framework — see `docs/CHIUBA_FOUR_PRINCIPLES_OPERATING_FRAMEWORK.md` and register decision D-FP-01 (Part 10 of `docs/CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`). Its gaps FP-M/B/R/T are launch-readiness items alongside the pillars.

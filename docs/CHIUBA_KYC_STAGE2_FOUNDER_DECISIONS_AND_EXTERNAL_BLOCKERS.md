@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-11-30):** the authoritative record is `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`. This document is kept unchanged below as history; do not update it.
+
 # KYC Stage 2 — outstanding founder decisions and external blockers (2026-11-30)
 
 ## Decisions and approvals needed to finish Stage 2's own scope

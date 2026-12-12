@@ -102,7 +102,7 @@ async function main() {
     // exactly the gap the fix closes.
     const reversalTxId = uuidv4();
     await supabase.from("transactions").insert({
-      id: reversalTxId, reference: `ZZRCV-${Date.now()}`, transaction_type: "reversal", status: "success",
+      id: reversalTxId, reference: `ZZRCV-${Date.now()}`, transaction_type: "reversal", status: "pending",   // W5 (Day 78): a crashed earlier run leaves a PENDING claim (the insert guard refuses a success row without ledger entries)
       total_amount: 500, currency: "NGN", initiated_by: user.userId,
       idempotency_key: `recovery-reversal-${originalTxId}`,
       metadata: { originalTransactionId: originalTxId, reason: "stranded_transaction_recovery" },
@@ -146,7 +146,7 @@ async function main() {
       const rewardTxId = uuidv4();
       const idempotencyKey = `referral-reward-${referralId}`;
       await supabase.from("transactions").insert({
-        id: rewardTxId, reference: `ZZRWD-${Date.now()}`, transaction_type: "reward", status: "success",
+        id: rewardTxId, reference: `ZZRWD-${Date.now()}`, transaction_type: "reward", status: "pending",   // W5 (Day 78): a crashed earlier run leaves a PENDING claim (the insert guard refuses a success row without ledger entries)
         total_amount: 100, currency: "NGN", initiated_by: referrer.userId, idempotency_key: idempotencyKey,
         metadata: { referralId, referredUserId: referred.userId, policyId: policy.id, triggerType: (policy.config as { triggerType?: string })?.triggerType ?? "first_contribution" },
       });

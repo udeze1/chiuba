@@ -43,6 +43,8 @@ import { testDb } from "../helpers/targetDb";
 let server: Server; let base = ""; let orgId = "";
 const staffRows: string[] = [];
 type Staff = { userId: string; adminRowId: string; roleId: string };
+// Day 58: authority-changing staff routes forward the caller's own bearer to a database function that derives the actor and requires aal2. The token is signed with the LOCAL throwaway secret (test input, not Supabase Auth).
+const sendAs = async (method: string, url: string, user: string, body?: unknown) => { const r = await fetch(base + url, { method, headers: { "content-type": "application/json", "x-user": user, authorization: `Bearer ${bearerFor(user, { aal: "aal2" })}` }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any>, text: "" }; };
 const get = async (url: string, user?: string) => { const r = await fetch(base + url, { headers: user ? { "x-user": user } : {} }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any>, text: "" }; };
 const send = async (method: string, url: string, user: string | undefined, body?: unknown) => { const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(user ? { "x-user": user } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> }; };
 
@@ -56,10 +58,15 @@ const accept = async (userId: string | undefined, body: unknown, over: Record<st
 async function staff(label: string, permissions: Record<string, boolean>): Promise<Staff> {
   const u = await createTestUser(`http-${label}`);
   // staff identity must be separate from customer identity in production; these test identities are customers created by the shared helper, which is fine for guard / permission tests
-  const { data: role, error: re } = await supabase.from("admin_roles").insert({ org_id: orgId, name: `zz_test_http_${label}_${Date.now()}`, permissions }).select("id").single(); if (re || !role) throw new Error(re?.message);
-  const { data: row, error: ae } = await supabase.from("admin_users").insert({ org_id: orgId, user_id: u.userId, role_id: (role as any).id, is_active: true }).select("id").single(); if (ae || !row) throw new Error(ae?.message);
-  staffRows.push((row as any).id);
-  return { userId: u.userId, adminRowId: (row as any).id, roleId: (role as any).id };
+  const roleName = `zz_test_http_${label}_${Date.now()}`; const wild = (permissions as Record<string, unknown>)["*"] === true; let role: { id: string };
+  // Day 58: wildcard authority is a database-owner action, so a wildcard FIXTURE is created in an owner session (psql), never through the service-role client
+  if (wild) { const rid = randomUUID(); psql(`insert into admin_roles (id, org_id, name, permissions) values ('${rid}', '${orgId}', '${roleName}', '{"*": true}'::jsonb)`); role = { id: rid }; }
+  else { const { data: r0, error: re } = await supabase.from("admin_roles").insert({ org_id: orgId, name: roleName, permissions }).select("id").single(); if (re || !r0) throw new Error(re?.message); role = r0 as { id: string }; }
+  let row: { id: string };
+  if (wild) { const aid = randomUUID(); psql(`insert into admin_users (id, org_id, user_id, role_id, is_active) values ('${aid}', '${orgId}', '${u.userId}', '${role.id}', true)`); row = { id: aid }; }
+  else { const { data: r1, error: ae } = await supabase.from("admin_users").insert({ org_id: orgId, user_id: u.userId, role_id: role.id, is_active: true }).select("id").single(); if (ae || !r1) throw new Error(ae?.message); row = r1 as { id: string }; }
+  staffRows.push(row.id);
+  return { userId: u.userId, adminRowId: row.id, roleId: role.id };
 }
 const auditFor = async (action: string, entityId?: string) => { let q = supabase.from("audit_logs").select("action, outcome, actor_type, actor_id, entity_id, reason, metadata, before_state, after_state").eq("action", action).order("created_at", { ascending: false }).limit(5); if (entityId) q = q.eq("entity_id", entityId); return ((await q).data ?? []) as any[]; };
 const breakAudit = () => { const real = supabase.from.bind(supabase); return vi.spyOn(supabase, "from").mockImplementation(((tbl: string) => { const b: any = real(tbl as any); return tbl === "audit_logs" ? new Proxy(b, { get: (o, k) => k === "insert" ? (async () => ({ error: { message: "simulated outage", code: "08006" } })) : o[k] }) : b; }) as any); };
@@ -183,34 +190,37 @@ d("staff administration and activation routes", () => {
   it("only manage_admins may invite; the token is shown once and never stored or listed; invitations are audited", async () => {
     const mgr = await staff("mgr", { manage_admins: true, view_audit_health: true, view_financial_trace: true, view_retention: true }); const other = await staff("oth", { view_audit_health: true });
     const { data: role } = await supabase.from("admin_roles").select("id").eq("name", "read_only_auditor").single();
-    expect((await send("POST", "/admin/staff/invitations", other.userId, { email: "a@b.test", roleId: (role as any).id })).status).toBe(403);
-    expect((await send("POST", "/admin/staff/invitations", mgr.userId, { email: "not-an-email", roleId: (role as any).id })).status).toBe(400);
-    const inv = await send("POST", "/admin/staff/invitations", mgr.userId, { email: `http-${Date.now()}@chiuba.test`, roleId: (role as any).id }); expect(inv.status).toBe(201); expect(inv.body.token.length).toBeGreaterThan(30);
+    expect((await sendAs("POST", "/admin/staff/invitations", other.userId, { email: "a@b.test", roleId: (role as any).id })).status).toBe(403);
+    expect((await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email: "not-an-email", roleId: (role as any).id })).status).toBe(400);
+    const inv = await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email: `http-${Date.now()}@chiuba.test`, roleId: (role as any).id }); expect(inv.status).toBe(201); expect(inv.body.token.length).toBeGreaterThan(30);
     const list = await get("/admin/staff/invitations", mgr.userId); expect(JSON.stringify(list.body)).not.toContain(inv.body.token); expect(JSON.stringify(list.body)).not.toMatch(/token_hash/);
-    const stored = (await supabase.from("staff_invitations").select("token_hash").eq("id", inv.body.invitationId).single()).data as any; expect(stored.token_hash).not.toBe(inv.body.token); expect(stored.token_hash).toMatch(/^[0-9a-f]{64}$/);
+    // Day 58 (45c): the stored hash is the redemption credential, so the application credential cannot read it. Prove (a) the service client is refused, (b) the OWNER view holds the SHA-256 of the token and never the token.
+    const hidden = await supabase.from("staff_invitations").select("token_hash").eq("id", inv.body.invitationId).single(); expect(hidden.error).not.toBeNull(); expect(hidden.data).toBeNull();
+    const stored = psql(`select token_hash from staff_invitations where id='${inv.body.invitationId}'`).trim(); expect(stored).toBe(crypto.createHash("sha256").update(inv.body.token).digest("hex")); expect(stored).not.toBe(inv.body.token); expect(stored).toMatch(/^[0-9a-f]{64}$/);
     expect((await auditFor("staff_invitation_created", inv.body.invitationId))[0]).toMatchObject({ actor_type: "staff", actor_id: mgr.userId });
-    breakAudit(); const down = await send("POST", "/admin/staff/invitations", mgr.userId, { email: "x@y.test", roleId: (role as any).id }); vi.restoreAllMocks(); expect(down.status).toBe(503);
+        // Day 58: the invitation and its audit rows are written by ONE database function in one transaction, so there is no separate audit step to break.
   });
   it("least privilege: a manager cannot invite into an owner role or a role holding permissions they lack, and cannot open a founder seat without the founder role", async () => {
     const mgr = await staff("mgr2", { manage_admins: true });
     const { data: owner } = await supabase.from("admin_roles").select("id").eq("name", "founder_owner").single(); const { data: fin } = await supabase.from("admin_roles").select("id").eq("name", "finance_reconciliation").single();
-    expect((await send("POST", "/admin/staff/invitations", mgr.userId, { email: "o@y.test", roleId: (owner as any).id })).status).toBe(403);
-    expect((await send("POST", "/admin/staff/invitations", mgr.userId, { email: "f@y.test", roleId: (fin as any).id })).status).toBe(403);
-    expect((await send("POST", "/admin/staff/invitations", mgr.userId, { email: "p@y.test", roleId: (fin as any).id, position: "founder_2" })).status).toBe(403);
+    expect((await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email: "o@y.test", roleId: (owner as any).id })).status).toBe(403);
+    expect((await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email: "f@y.test", roleId: (fin as any).id })).status).toBe(403);
+    const seat = await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email: "p@y.test", roleId: (fin as any).id, position: "founder_2" }); expect(seat.status).toBe(400); expect(seat.body.code).toBe("FOUNDER_SEAT_DATABASE_BOOTSTRAP_ONLY");
   });
   it("activation (Day 47 contract: signed-in bearer -> identity-bound database function with only the token hash): refused for a customer account and for the wrong user; accepted once for a staff-only account; reuse refused; access then works through the real guard", async () => {
     const mgr = await staff("mgr3", { manage_admins: true, view_audit_health: true, view_financial_trace: true, view_retention: true });
     const { data: role } = await supabase.from("admin_roles").select("id").eq("name", "read_only_auditor").single();
     const staffUser = authUser("http-staff"); const email = staffUser.email;          // an Auth identity that exists in the database WITH its confirmed email, and has no customer profile
-    const inv = await send("POST", "/admin/staff/invitations", mgr.userId, { email, roleId: (role as any).id }); const token = inv.body.token as string;
+    const inv = await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email, roleId: (role as any).id }); const token = inv.body.token as string;
     const custA = authUser("http-cust"); const cust = { userId: custA.id, email: custA.email };
     const phone = `+2348${String(Date.now()).slice(-9)}`; expect((await supabase.from("users").insert({ id: cust.userId, phone_number: phone })).error).toBeNull(); expect((await supabase.from("profiles").insert({ user_id: cust.userId, phone_number: phone })).error).toBeNull();   // a CUSTOMER identity: has a profile
-    const custInv = await send("POST", "/admin/staff/invitations", mgr.userId, { email: cust.email, roleId: (role as any).id });
+    const custInv = await sendAs("POST", "/admin/staff/invitations", mgr.userId, { email: cust.email, roleId: (role as any).id });
     const asCustomer = await accept(cust.userId, { token: custInv.body.token }); expect(asCustomer.status).toBe(403); expect(asCustomer.body.outcome).toBe("customer_identity");
     expect((await accept(undefined, { token })).status).toBe(401);
     expect((await accept(staffUser.id, { token }, { exp: Math.floor(Date.now() / 1000) - 120 })).status).toBe(401);                 // an expired bearer is refused by the API layer
     expect((await send("POST", "/staff-activation/accept", staffUser.id, { token })).status).toBe(401);                                // a backend identity header alone is not a bearer: nothing is sent to the database
     expect((await accept(staffUser.id, { token: "short" })).status).toBe(400);
+    const guessed = await accept(staffUser.id, { token: "x".repeat(43) }); expect(guessed.body.outcome).toBe("invalid");                          // a well-formed but wrong token: the credential is required
     const wrong = await createTestUser("http-act-wrong"); const wrongTry = await accept(wrong.userId, { token }); expect(wrongTry.body.outcome).not.toBe("accepted"); expect(wrongTry.status).toBe(403);
     expect(((await supabase.from("staff_invitations").select("status").eq("id", inv.body.invitationId).single()).data as any).status).toBe("pending");   // the wrong person did not consume it
     expect((await get("/admin/audit-ops/health", staffUser.id)).status).toBe(403);                            // not staff yet
@@ -221,17 +231,17 @@ d("staff administration and activation routes", () => {
     expect((await auditFor("staff_invitation_accepted"))[0]).toMatchObject({ actor_type: "staff", actor_id: staffUser.id });
     const { data: row } = await supabase.from("admin_users").select("id").eq("user_id", staffUser.id).single(); staffRows.push((row as any).id);
     // revoke: not by themselves, reason required, then access is gone immediately
-    expect((await send("POST", `/admin/staff/members/${(row as any).id}/revoke`, mgr.userId, { reason: "x" })).status).toBe(400);
-    expect((await send("POST", `/admin/staff/members/${(row as any).id}/revoke`, mgr.userId, { reason: "contract finished, access removed" })).status).toBe(200);
+    expect((await sendAs("POST", `/admin/staff/members/${(row as any).id}/revoke`, mgr.userId, { reason: "x" })).status).toBe(400);
+    expect((await sendAs("POST", `/admin/staff/members/${(row as any).id}/revoke`, mgr.userId, { reason: "contract finished, access removed" })).status).toBe(200);
     expect((await get("/admin/trace/request/abc", staffUser.id)).status).toBe(403);
     expect((await auditFor("staff_access_revoked"))[0]).toMatchObject({ actor_type: "staff", actor_id: mgr.userId });
   }, 60_000);
   it("nobody changes or revokes their own access; permission edits cannot grant what the editor lacks; the members list holds no secrets", async () => {
     const mgr = await staff("mgr4", { manage_admins: true });
-    expect((await send("POST", `/admin/staff/members/${mgr.adminRowId}/revoke`, mgr.userId, { reason: "revoking myself please" })).body.outcome).toBe("self_revocation_forbidden");
+    expect((await sendAs("POST", `/admin/staff/members/${mgr.adminRowId}/revoke`, mgr.userId, { reason: "revoking myself please" })).body.outcome).toBe("self_revocation_forbidden");
     const { data: ro } = await supabase.from("admin_roles").select("id").eq("name", "read_only_auditor").single();
-    expect((await send("POST", `/admin/staff/members/${mgr.adminRowId}/role`, mgr.userId, { roleId: (ro as any).id, reason: "changing my own role" })).body.outcome).toBe("self_change_forbidden");
-    const edit = await send("PUT", `/admin/staff/roles/${mgr.roleId}/permissions`, mgr.userId, { permissions: { manage_admins: true, approve_erasure: true }, reason: "granting something I lack" }); expect(edit.body.outcome).toBe("cannot_grant_unheld_permission");
+    expect((await sendAs("POST", `/admin/staff/members/${mgr.adminRowId}/role`, mgr.userId, { roleId: (ro as any).id, reason: "changing my own role" })).body.outcome).toBe("self_change_forbidden");
+    const edit = await sendAs("PUT", `/admin/staff/roles/${mgr.roleId}/permissions`, mgr.userId, { permissions: { manage_admins: true, approve_erasure: true }, reason: "granting something I lack" }); expect(edit.body.outcome).toBe("cannot_grant_unheld_permission");
     const members = await get("/admin/staff/members", mgr.userId); expect(members.status).toBe(200); expect(JSON.stringify(members.body)).not.toMatch(/token|pin|password|secret/i);
     const pos = await get("/admin/staff/positions", mgr.userId); expect((pos.body.positions as any[]).every(p => p.status === "unassigned" || p.admin_user_id)).toBe(true);
   });

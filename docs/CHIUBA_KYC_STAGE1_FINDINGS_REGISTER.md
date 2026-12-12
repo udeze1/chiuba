@@ -100,3 +100,97 @@ Per-finding detail for the two main findings (implementation, files, tests, limi
 - **FI-013: PARTIAL → IMPLEMENTED — VERIFIED on the hosted routes** except isolated-only failure paths (mapped in the A-9 evidence). **FI-026: PARTIAL** (same). **A-9: PARTIAL** (isolated-only items). A-5, A-6, D-A13: pending decisions.
 - Backup BKP-2026-11-30-03 verified (staging folder `2026-11-30_pre-KYC28`).
 - Unrelated pre-existing failures, separately identified: `r01-release-exclusions` (the file `20261126130000_frozen_debit_role_seed.sql` exists in baseline `6c575f0`) and `guard.test.ts` ("every test file is classified exactly once": `tests/security/staff-reads-hardening.isolated.test.ts` is on disk and absent from the manifest at `6c575f0`).
+
+## Stage 2 acceptance pass (2026-11-30)
+- **D-A5 EXECUTED and VERIFIED** (three accounts now 1/`tier1_verified` in both tables; `kyc_profiles` untouched; three `sync_profile` audit rows; ledger unchanged at 19,069). **H-F1 / FI-013 divergence: 0 verified accounts now diverge.** Backup BKP-2026-11-30-04 taken first.
+- **D-A13:** investigated (e6a11d8c… false, caused by KYC-28; e33835da… valid and intended); not resolved (reviewer needed). **D-A6:** reviewer independence cannot be shown from data; awaiting founder. **D-A7:** re-checked, deferred. **D-A8:** databases retained until acceptance.
+- Central register: `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`. Stage 3 work preserved uncommitted with its diff hash.
+
+## Final acceptance pass (2026-11-30)
+D-A13 executed (both synthetic cases resolved keep_existing; open cases 9 → 7); D-A6 deferred (independence not confirmed); D-A7 deferred; D-A8 retained pending acceptance; D-REG-01 executed (central register is authoritative; CLAUDE.md updated). Recommendation: CLOSED — READY FOR FOUNDER ACCEPTANCE.
+
+## Stage 4 status update (2026-12-01)
+KYC-02 PARTIAL; KYC-03 PARTIAL (thresholds BLOCKED — PRODUCTION API REQUIRED); KYC-04 PARTIAL; KYC-06 PARTIAL; KYC-12 CLOSED (sequencing). Evidence and limits: `CHIUBA_KYC_STAGE4_VERIFICATION_QUALITY_AND_TIER_ENFORCEMENT.md`; central register Part 14 section "KYC STAGE 4".
+
+## Legacy synthetic test cohort (2026-12-01) — documented exception
+30 `kyc_profiles` rows at tier 1 or higher without selfie evidence (14 tier1_verified, 8 sanctions_review, 5 rejected, 3 approved including one Tier 3 test record `ZZ_TEST_KYC_A9_02`) are synthetic, inert (0 transactions, 0 balances, 0 memberships), cannot move money (60/60 checks refused with the gate on) and are not produced by any migration or seed. Left unchanged by decision proposal; see `CHIUBA_KYC_REHEARSAL_AND_CLOSURE_RECORD_2026-12-01.md` section 3. Rules 0014-0016: section 4 of the same file.
+
+## Closure-round update (2026-12-01)
+KYC-02, KYC-03, KYC-04, KYC-06 remain PARTIAL (device test, VFD values and a second reviewer are the exact gaps); KYC-12 CLOSED for sequencing only. Rules 0014-0016 definitions seeded (history 266). Evidence: Stage 4 report, closure-round section.
+
+
+
+## Closure reconciliation (2026-12-01) — classification
+**Authority:** the section "KYC STAGES 3 AND 4 — IMPLEMENTATION CLOSURE AND DEFERRED-DEPENDENCIES RECORD" in `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`. This document holds evidence only and carries no competing decision record.
+Status convention: **IC** implementation closed; **OV** operational validation outstanding; **ED** deferred, external provider or production dependency; **PR** production readiness (not claimed).
+- **Stage 3:** IC for the internal scope; Batches 3 and 4 remain CLOSED. Outstanding: OV (October decrypt, two off-laptop copies, custodians, BKP-10 restore test, audit-alert delivery); ED (production host, secret store, key custody, counsel answers, VFD items X-VFD-01 to 06); D-S3-04/08/10/12 AWAITING FOUNDER (D-S3-10 and D-S3-12 are launch gates). BKP-07 to BKP-11 remain INTEGRITY-VERIFIED, RESTORE-NOT-VERIFIED.
+- **Stage 4:** IC for the internal scope; KYC-12 CLOSED for sequencing only. Outstanding: OV (device test not performed; independent reviewer not appointed; enhanced correction controls not built; four-eyes not claimed); ED (VFD thresholds and retry numbers, X-VFD-01/02). D-K8 and D-K9 principles unchanged.
+- **Not claimed:** production readiness, restore, alert delivery, legal approval, provider integration, device verification.
+- **Blocks programme progression:** none of the above. Hosted history re-verified at 266 (latest `20261203170000`).
+
+
+
+## Stage 5 A3 / Stage 6 B2 round (2026-12-01): evidence entry
+Authority: the central register section "Stage 5 A3 (Option C) and Stage 6 B2: revised proposals delivered for review". This round was **design and read-only inspection only**.
+- Read-only inspection of Chiuba-dev (role `supabase_read_only_user`; SELECT only): `chiuba-tools/a3_inspect.sh`, `a3_inspect2.sh`, `a3_inspect3.sh`, `a3_inspect4.sh`; verbatim results `a3_inspection_result.txt`, `_part2.txt`, `_part3.txt`, `_part4.txt` (copies in `docs/evidence/money_movement_closure/kyc_stage3/`). Includes `has_table_privilege` for `anon`, `authenticated` (all false) and the raw ACL for `service_role` (full privileges), table and trigger-function owners (`postgres`), trigger state (enabled), default privileges, existing identity history tables, `plan_erasure` references, legal-hold constraints, retention labels.
+- **Not tested:** that the triggers actually refuse a mutation; that the owner or superuser cannot disable them (they can); any behaviour of the proposed table (it does not exist). No protection is claimed that was not tested.
+- Documents produced: `CHIUBA_KYC_STAGE5_A3_STORAGE_PROPOSAL.md` (revised, Option C), `CHIUBA_KYC_STAGE6_B2_IDENTITY_LIFECYCLE_RECORD.md` (draft). Five-year retention minimum: PROVISIONAL.
+- Hosted migration history 266 (unchanged). No SQL written, no migration, no application code change, no customer data change, no hosted or production change, nothing staged, committed, pushed or deployed.
+
+
+
+## Closure assessment (2026-12-01): classification and corrections
+Authority: the central register section "Stages 5 and 6: closure assessment (2026-12-01): NEITHER STAGE QUALIFIES FOR IC"; full evidence in `CHIUBA_KYC_STAGE5_STAGE6_CLOSURE_ASSESSMENT.md`. **Stage 5 = PARTIAL; Stage 6 = PARTIAL; no PR claimed.** Corrections recorded there: (a) Batch A1's mock handling is a **database label only**; in production a mock sanctions `no_match` still clears (finding F5-7); (b) A1 is IMPLEMENTED — NOT VERIFIED at the route and hosted level; (c) A2 is a design approval, not implemented; (d) the sanctions rows stored before A1 (54 labelled `chiuba_sanctions_gateway`, 32 with a null provider) are all mock-era; (e) the original PDF of CBN circular 001/053 was read as images and matches the OCR text, and MLPPA s.7, s.8 and s.19 were read from a Gazette-layout copy; the CBN AML/CFT/CPF Regulations 2022 remain unverified; (f) migration history: 266 is a row count, `20261203170000` the largest version, ten versions are future-dated labels; new migrations must exceed `20261203170000`. No code, migration, database, provider or production change was made.
+
+
+## Completion programme, Priorities 1 to 7 (2026-12-01): outcome
+Authority: the central register section "Stages 5 and 6: Completion Programme, Priorities 1 to 7: outcome" and `CHIUBA_KYC_STAGE5_STAGE6_CLOSURE_ASSESSMENT.md` section 7. **Stage 5 = PARTIAL; Stage 6 = PARTIAL; no PR.** Findings: **F5-7 CLOSED (internal)**; F5-8 recorded and mitigated (historical sanctions rows untrusted in production, not rewritten); F5-9 closed by the A2 adapter; F5-10 closed in-process (durable protection awaits A3). New: S56-08 (outage handling, PROPOSED). Regression: 28 files, 741 tests pass; typecheck clean; hosted history 266 unchanged; no migration applied; nothing staged, committed, pushed or deployed.
+
+
+
+## Final completion programme (Tasks 1 to 7), 2026-12-01: outcome
+Authority: the central register section "Stages 5 and 6: final completion programme (Tasks 1 to 7): outcome and decisions" and `CHIUBA_KYC_STAGE5_STAGE6_CLOSURE_ASSESSMENT.md` section 8. **Stage 5 = PARTIAL; Stage 6 = PARTIAL; no PR.** Findings: A3 review changed the prepared migration (`phase` model; 114/114 scratch checks; NOT applied); **S56-08 implemented** (an outage is not a match; no hold; throttled page; retryable) with the principle agreed by the founder and the numbers not approved; **A2/Priority 5 reconciled** (logical submission versus provider attempt); new primary-source finding **GAID Art 18(1)(b): consent is required for processing sensitive personal data** (counsel on interaction with NDPA s.30); consent recorded as seven bundled rows per customer, all version `1.0.0`, 0 withdrawals, consent events unaudited; device photo cleanup on leaving the liveness screen (app, type-checked, not device-tested); Stage 5.7 credential design and 5.8 production-test plan written (not performed). Hosted migration history 266 unchanged; no migration applied; no production change; nothing staged, committed, pushed or deployed.
+
+
+## Stage 7 and Stage 8 reconciliation (2026-12-02)
+Authority and full table: `CHIUBA_KYC_STAGE8_INTEGRATED_TESTING_AND_WORKSTREAM_CLOSURE.md` section 4 (disposition, evidence, implementation, verification and remaining limitation for every ID below). Codes: IC implementation closed · OV operational validation outstanding · ED external/production dependency. **Nothing is production-ready; no finding was closed on a proposal; none was removed.**
+| ID | Disposition at 2026-12-02 |
+|---|---|
+| FI-013 | IC (hosted routes verified Stage 2; failure paths isolated-only; production ED) |
+| FI-014 | IC on Chiuba-dev; production ED (KYC-19) |
+| FI-026 | IC for internal scope (routes verified Stage 2; two paths isolated-only) |
+| KYC-01 | IC internal, dormant; activation ED (host, secret store, custody) |
+| KYC-02 | IC internal; device display OV; Chiuba-side correction authority BLOCKED — COUNSEL |
+| KYC-03 | PARTIAL: internal IC; thresholds ED (X-VFD-01) |
+| KYC-04 | PARTIAL: internal IC; four-eyes not claimed (OV) |
+| KYC-05 | IC via compensating controls (privileges plus triggers); policy text unchanged |
+| KYC-06 | IC internal; legacy synthetic cohort documented exception; device OV |
+| KYC-07 | ED (no real sanctions provider; mock-safe in production) |
+| KYC-08 | IC storage; durable history not enabled; hosted end-to-end write NOT VERIFIED (OV) |
+| KYC-09 | PARTIAL (no expiry/refresh state; D-K10 and provider input) |
+| KYC-10 | BLOCKED — COUNSEL (interim: delete nothing) |
+| KYC-11 | PARTIAL: internal IC; numbers D-K9/ED |
+| KYC-12 | IC (sequencing) |
+| KYC-13 | OPEN — founder decision (S7-O1); not changed |
+| KYC-14 | IC (behaviour verified by test) with new finding S7-L1 (legal holds) OPEN |
+| KYC-15 | ED (BLOCKED — PRODUCTION API REQUIRED) |
+| KYC-16 | PARTIAL: BLOCKED — COUNSEL / FOUNDER |
+| KYC-17 | IC for procedures and tooling; second reviewer and people OV |
+| KYC-18 | DEFERRED (unchanged) |
+| KYC-19 | ED (BLOCKED — PRODUCTION API REQUIRED) |
+| KYC-20 | IC (unchanged) |
+New: **S7-G1** CLOSED — IMPLEMENTATION (daily exception report); **S7-L1** OPEN; **S7-O1** OPEN (restates KYC-13); **S7-O2** PARTIAL (restates KYC-09). Test evidence this stage: 694 tests, 692 passed, 2 known pre-existing failures; typecheck clean; no hosted access.
+
+
+## Post-Stage 8 stabilisation update (2026-12-02)
+Authority and evidence: `CHIUBA_KYC_POST_STAGE8_STABILISATION_REPORT.md`; central register section "KYC post-Stage 8 stabilisation programme". Changes to the Stage 7 and 8 reconciliation above:
+- **KYC-13 / S7-O1:** unchanged OPEN. The client search found no caller in either frontend tree (absence of evidence only); stored values NOT VERIFIED now. The admin-document contract is masked in the integration lineage and raw in the older main-checkout route.
+- **KYC-14 / S7-L1:** unchanged OPEN, extended: self-service closure also ignores open AML cases and STR reports on file; no path handles group-scoped holds; success is returned after a failed profile scrub. Frozen area: no change without approval.
+- **KYC-09:** PARTIAL, documented: states are `not_started`, `pending`, `approved`, `rejected`, `sanctions_review`, `tier1_verified`; no expiry/refresh/manual-review state.
+- **Test findings:** `guard.test.ts` manifest omission (baseline commit `6c575f0` already lacked the entry) and the CRLF-sensitive payout-hold assertion are corrected in test code only; both Stage 8 failures resolved (6 files, 245 tests, typecheck clean).
+- **Preservation findings (new, not KYC-numbered):** Stage 3 to 8 work uncommitted and single-copy before the 2026-12-02 archive; the archive is unencrypted, same-drive. Two non-KYC migration-file content differences between the trees are unresolved.
+All other rows unchanged.
+
+
+## Final closure programme update (2026-12-02)
+Authority: central register section "KYC Stages 7 and 8: final closure programme"; brief `CHIUBA_KYC_FOUNDER_DECISION_BRIEF_2026-12-02.md`. No finding status changed. KYC-09 re-confirmed PARTIAL (vocabulary `not_started`, `pending`, `approved`, `rejected`, `sanctions_review`, `tier1_verified`; no expiry/refresh/manual-review state). KYC-13 / S7-O1 and KYC-14 / S7-L1 remain OPEN with proposed behaviours documented in the brief (NOT APPROVED). New test-quality finding, fixed: a vacuously passing ordering assertion in `onboarding-state.isolated.test.ts` (see the register).

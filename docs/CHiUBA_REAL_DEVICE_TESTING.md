@@ -648,10 +648,112 @@ What CHiUBA can now know: "accepted by Expo" → later **receipt ok** (Expo hand
 | 171 | Make a **group contribution**, repay an Emergency Fund debt, and add money (deposit). | **None** of these asks for the Transaction PIN or biometric. | Recording of each. | NOT TESTED |
 
 
+## 7E. OW-84 controlled end-to-end refund test on Chiuba-dev (DEFERRED: needs a dedicated physical phone number)
+
+Added 2026-11-22. Register row: OW-84 in `docs/launch/MONEY_MOVEMENT_OUTSTANDING_WORK_REGISTER.md` (NOT CLOSED). Full plan: `docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day63_ow84_e2e_preparation/OW84_E2E_REFUND_TEST_PLAN.md` (sections 13 to 19). Preparation and requirements: `.../day68_ow84_identity_prep/OW84_SYNTHETIC_CUSTOMER_PREPARATION.md`. Gate C evidence: `.../day67_ow84_gate_c/GATE_C_EVIDENCE.md`.
+
+State: migration `20261124100000` applied and verified on Chiuba-dev (Day 63; sha256 `f34cd3af…`, function hash `8b56308e…`). Route and event-recovery code is local and uncommitted, tested in isolated and disposable environments, not deployed. The hosted end-to-end refund has NOT run. Gate A (customer creation) and every later gate are NOT approved and NOT performed. The isolated process (`backend/scripts/ow84-isolated-e2e-server.ts`, 14/14 isolated tests) is stopped.
+
+Prerequisites, tick each only with its evidence:
+- [ ] A dedicated phone number, controlled by the founder or Chiuba, that is NOT the founder's main number and NOT the number reserved for the production account. Mock OTP sends no SMS, but the number is permanently registered to the Chiuba-dev test identity. It must be a valid assigned Nigerian mobile (0700, 0800, 0900 and most of 0819 are rejected).
+- [ ] Read-only proof the number is unregistered (`phone_availability_TEMPLATE_READONLY_NOT_RUN.sql`, every count 0). Mock sign-in would otherwise reuse the existing identity and reset its password.
+- [ ] Gate A: create the unmarked synthetic customer through normal onboarding (mock OTP and KYC, device binding, PINs). Founder approval.
+- [ ] Gate A-fund (mock deposit 500) and A-buy (airtime 100). Founder approval each.
+- [ ] Gate B: dedicated administrator with MFA; role decision (`support_admin`, or `finance_reconciliation` to prove the live 409 reversal guard).
+- [ ] Gates D, E, F, G: ticket, case, 100 refund, duplicate, recovery, reversal and second-case refusal probes.
+Closure standard: one credit exactly once, operating debit and customer credit reconcile, audit, reversal claim, ticket and events correct, duplicate and recovery cannot refund again, reversal and second case refused.
+Not on a device: the test is run through the API on the developer machine; the phone number is only an identity prerequisite.
+
+## 7F. KYC verification: physical-phone tests and the future VFD API test plan (DOCUMENTED — NOT PERFORMED; added 2026-12-01)
+**This is the single authoritative reference for the outstanding KYC device tests and for future VFD integration testing.** It replaces nothing and creates no second plan: `CHIUBA_KYC_DEVICE_TEST_CHECKLIST.md` (Stage 4 onboarding-order checks A to D) stays valid and points here for the liveness-screen tests; `CHIUBA_KYC_STAGE5_PRODUCTION_TEST_PREPARATION.md` holds the approval gates G1 to G7 this section operates under.
+**Execution status. No test in 7F.1 or 7F.2 has been run. No VFD API call, sandbox call or production call has been made. A documented test is not a passed test.** Provider access and specifications: **DEFERRED — EXTERNAL PROVIDER**. Production execution: **BLOCKED — PRODUCTION DEPENDENCY**. Every scenario in 7F.2: **DOCUMENTED — NOT PERFORMED**.
+
+### 7F.1 Physical-phone tests: liveness screen and the selfie photo (synthetic customer, Chiuba-dev backend, mock providers)
+Status of the code under test: **IMPLEMENTED — NOT DEVICE-VERIFIED** (type-checked; `src/screens/onboarding/LivenessCheckScreen.tsx` discards the prepared photo on unmount). Use a new synthetic customer, never a real person's identity, on a physical iPhone and, where possible, a physical Android phone. For each test record: device model, OS version, build, date, operator, result (pass/fail), and a note. **Evidence is a file-system or developer-tool observation of the app's cache and temporary directories, not a belief.** Before starting, note the cache directory contents (baseline).
+| ID | Test | Expected result | Failure condition (any of these = FAIL) |
+|---|---|---|---|
+| D-L1 | Enter the liveness screen for the first time; deny the camera permission | a clear message with a way to open settings; no crash; no photo file created | blank screen, crash, raw error text, a photo file exists |
+| D-L2 | Enter again; allow the camera | camera opens; the customer can capture | camera never opens, app hangs |
+| D-L3 | Capture a photo, then go **Back** without pressing Continue | the prepared photo file is **gone** from the app cache | file remains |
+| D-L4 | Capture, then navigate away by another route (tab, deep link, notification) | file gone | file remains |
+| D-L5 | Capture, press Continue, complete normally (mock provider) | step completes; **no photo file remains** | any photo file remains |
+| D-L6 | Capture, enable airplane mode, press Continue | a clear, calm failure message; the photo is **kept so the customer can retry** (by design); the customer can retry when online; after leaving the screen the file is **gone** | silent failure; no message; file remains after leaving |
+| D-L7 | Failed capture (cover the lens, cancel the camera, low light) | friendly guidance; no stored partial file | crash; partial file remains |
+| D-L8 | Re-enter the flow after a failure or after leaving | a fresh start; no old photo shown or reused | a stale photo appears or is submitted |
+| D-L9 | Interrupt: capture, then take a phone call or background the app for 2 minutes, return | the screen recovers or restarts cleanly | crash, frozen screen, a second capture submitted automatically |
+| D-L10 | Capture, **force-quit** the app | **expected limitation:** a force-quit cannot run cleanup so the file may remain until the operating system or app clears the cache. Record exactly what is observed and when it disappears. This is a recorded finding, not a pass or a fail | none (record only) |
+| D-L11 | Submit the selfie twice quickly (double tap) | one verification request (check the backend call count) | two provider requests |
+| D-L12 | After all of the above, inspect app storage and cache | no selfie image remains except the D-L10 case; nothing in screenshots, clipboard or gallery that the app created | any retained image |
+| D-L13 | Backend check at the same time | no image is stored by the backend or database (inspected in code; confirm no new storage objects and no support-attachment containing a selfie) | any stored image |
+Sign-off per row: operator, date, result, device/OS, defect reference, retest evidence. **Until D-L3 to D-L6 and D-L12 are recorded as run on a real phone, the cleanup stays IMPLEMENTED — NOT DEVICE-VERIFIED.**
+
+### 7F.2 Future VFD API test plan (DOCUMENTED — NOT PERFORMED)
+**Principle:** nothing here assumes VFD supports an operation. Where a scenario depends on a capability, parameter or response VFD has not confirmed, it is labelled **AWAITING PROVIDER SPECIFICATION** and is **skipped and recorded, never simulated as a pass**. No numeric timeout, retry count, backoff or paid-call cap below is approved: each is **PENDING (D-K9 and the provider contract)**.
+
+**Preconditions (all must be true and recorded before any case runs; none is true today)**
+1. Written VFD production or approved test access (DEFERRED — EXTERNAL PROVIDER).
+2. The actual VFD API specifications: endpoints, authentication contract, request and response schemas, status and error codes, score scales and direction, duplicate and replay behaviour, rate limits, timeout and retry guidance, webhook signature scheme (if any).
+3. Credentials approved by the founder, held only in the secret store per `CHIUBA_KYC_STAGE5_CREDENTIAL_DESIGN.md`; never in source, chat, tickets or logs. No credential exists.
+4. Environment separation: sandbox and production use separate credentials; a sandbox result never satisfies a production clearance (enforced in code and tested); production boot checks pass.
+5. Signed data-processing agreement covering test and production data, location, retention and breach notice (counsel).
+6. Confirmed pricing and the cost model (the **₦230 onboarding target**), and the founder-written call budget.
+7. Approved test identities and written consent per volunteer (counsel on the biometric basis, Q19). **No customer, scraped, purchased or invented identity and no other person's BVN/NIN.**
+8. **Durable provider history enabled and verified in the test environment** (configuration in 7F.3) so that Chiuba's call count can be reconciled with the provider's usage report.
+9. Alert recipients and channel set, and a delivery test passed (not done).
+10. Founder authorisation for this specific test window, named operator, named rollback owner (gates G1 to G6).
+
+**Scenarios.** Columns: Expected Chiuba behaviour and customer outcome | Retry / provider attempt recorded / alert | Must never happen | Evidence to pass. All rows: **DOCUMENTED — NOT PERFORMED**.
+| ID | Scenario (provider support) | Expected Chiuba behaviour; customer outcome | Retry? / attempt recorded? / alert? | Must never happen | Evidence to pass |
+|---|---|---|---|---|---|
+| V-01 | BVN verification, valid, name consistent (BVN lookup support: AWAITING SPEC) | `completed`/positive; verified name stored; customer proceeds | no retry; started+finished recorded; no alert | clearing without the operation-specific result; storing the BVN | one started+finished pair; provider reference; redacted response; audit row |
+| V-02 | NIN verification, valid (NIN lookup: AWAITING SPEC) | as V-01 | as V-01 | as V-01 | as V-01 |
+| V-03 | Name and date-of-birth consistency (comparison done by Chiuba or by provider: AWAITING SPEC) | consistent pass; mismatch goes to documented human review, not a silent overwrite | none; recorded | silent overwrite of a verified attribute; free-text name in logs | mismatch case routed to review; no overwrite |
+| V-04 | Liveness (supported and the scale and direction: AWAITING SPEC) | liveness completed on its own; customer proceeds only when liveness passes with a founder-approved threshold | **never auto-retried** (billed, customer-initiated); recorded; alert only on repeated failure | passing on `success:true` alone; clearing on a score with an unknown scale | liveness outcome recorded separately |
+| V-05 | Image matching (supported at all: AWAITING SPEC; no source requires selfie-to-ID matching) | only if confirmed supported and required: separate operation and outcome; a missing half never clears | never auto-retried; recorded | combining it with liveness into one cleared result; an extra paid call | two separate outcomes; one call per operation |
+| V-06 | Sanctions screening: no match (provider and registry: AWAITING SPEC) | `clear` from a registered live provider only; customer proceeds | none; recorded | clearing from the mock or a `mode:"mock"` result in production | live-mode result; registered provider id |
+| V-07 | Sanctions screening: potential match (provider test data only) | hold, AML case and STR path, neutral customer wording; no tipping-off | none | a real person used as a test match; wording that mentions sanctions or screening | hold row, case, audit, neutral message |
+| V-08 | Rejected input (malformed BVN/NIN/image) | refused **by Chiuba before any call**; customer asked to correct | no retry; **no provider call, no cost, not recorded as a provider interaction** | any provider call for invalid input | zero provider calls on the provider usage report |
+| V-09 | Provider rejection (definitive "not found" or "invalid") | `completed`/negative; clear customer message; customer may resubmit as a **new** logical submission | system never retries | retrying a definitive negative | outcome; message class |
+| V-10 | Pending response (async or "processing": AWAITING SPEC) | `pending`; customer remains pending with a calm message; one logical submission; later completion honoured | no new paid call while pending; recorded | a second paid call while the first is pending; clearance while pending | pending then completed under one key |
+| V-11 | Ambiguous response (unrecognised or contradictory) | `ambiguous`; unresolved; escalation; customer asked to try again later (a new submission) | **never retried by the system**; recorded | clearing; treating it as success or as a match | escalation audit entry |
+| V-12 | Provider unavailable (connection refused, DNS failure, outage) | `unavailable`; customer sees a retryable message; **no sanctions hold, no clearance, no row** (S56-08) | retry only after a **definite pre-completion failure** and only if the approved attempt limit allows (default one attempt); recorded; throttled alert | a sanctions match or hold caused by an outage; clearance | 503 and no hold; alert raised |
+| V-13 | Timeout (induced only if the provider supports it, otherwise observed) | `ambiguous/timeout`; completion uncertain (may be billed) | **never retried**; recorded; alert | a blind retry of an uncertain paid call | one call on the provider report |
+| V-14 | Lost connection mid-call | `ambiguous` (uncertain) unless the failure is provably before completion | not retried unless definite; recorded | assuming the call did not happen | classification in history |
+| V-15 | Duplicate submission (double tap) | one provider call; both taps get the same result | second call suppressed; suppression audited | two paid calls | call count 1 on both sides |
+| V-16 | Repeated request after a completed result (same logical request) | stored result returned; **provider never called again** | no call; audit entry | a second call after a completed result | call count unchanged |
+| V-17 | Late response after a timeout or after a newer result | audited with its classified outcome and **ignored**; never overwrites a newer result | no retry; audit | overwriting a newer valid outcome; clearing from a late answer | `kyc_provider_late_response` audit; recorded outcome unchanged |
+| V-18 | Malformed or incomplete response | not completed; no clearance; recorded as ambiguous or unavailable per classification | not retried unless definite | clearance; raw payload stored | no positive decision |
+| V-19 | Invalid credentials | `unavailable` with failure class auth/config; ops alert; customers get the retryable message | not retried; alert | continuing to call with a bad credential; the credential in any log | alert; redacted log |
+| V-20 | Rate limiting (limits: AWAITING SPEC) | `unavailable` (rate-limited); back off per the approved policy | retry only per the approved policy and only before completion | hammering the provider | call timing evidence |
+| V-21 | Provider-side failure (5xx or a reported error answer) | `unavailable/provider_error`; retryable message; not auto-retried | not retried; recorded; alert | clearance; a hold | recorded class |
+| V-22 | Safe retry and reconciliation | customer retry is a new submission; **reconcile Chiuba's durable history against the provider's usage report** after every session | per approved policy | an unexplained difference ignored | reconciliation sheet: calls, references, cost, differences investigated |
+| V-23 | Webhook delivery and signature, if VFD sends any (AWAITING SPEC) | verified signature; idempotent processing | none | processing an unsigned event | delivery log |
+
+**Safety and cost controls (apply to every case)**
+- The **₦230 onboarding target is preserved**; provider pricing per operation (project notes mention separate liveness and matching items) is **unconfirmed** and listed for founder review. A combined provider call must not become two paid calls.
+- **Maximum paid calls:** a number is set by the founder in writing per session once formally approved (**PENDING**; none exists). No scripted loops; one operator at a time; `KYC_PROVIDER_MAX_ATTEMPTS=1` during tests.
+- No unnecessary duplicate lookups: single flight and the completed-result guard (V-15, V-16).
+- No blind retry after uncertain completion (V-11, V-13, V-14). No clearance from malformed or incomplete responses (V-18) or from an outage (V-12). No false sanctions match from unavailability (V-12).
+- No raw identity data in logs: logs and evidence hold references, codes and counts only; evidence screenshots are redacted.
+- No uncontrolled customer or production testing. **Stop immediately** on any unexpected clearance, duplicate charge, unexplained response, exposed secret, real-customer impact or budget reached: unset the sanctions provider, return live mode to the restricted state, revoke the test credential, and follow the breach runbook if data was exposed. Rollback is configuration, never deletion of history.
+
+**Evidence record and sign-off (one per case; keep references and counts, not images or numbers)**
+Test case id | environment | provider contract and version | synthetic or approved test identity reference | date and operator | request and response evidence (redacted) | expected result | actual result | pass/fail | defect reference | retest evidence | approving person and gate (G4 sandbox, G5 production window, G6 results review). A case is passed only when every field is filled and the founder approves the gate.
+
+### 7F.3 Durable provider-history configuration required before any real-provider integration (verified from code and tests, 2026-12-01)
+- **Switch:** `KYC_PROVIDER_HISTORY=durable` (exact value, case-insensitive). Anything else, or unset, selects the **in-memory** store, which protects against duplicates **inside one process only**.
+- **ENFORCED (founder decision 2026-12-01; was a recorded gap):** when `VFD_MOCK_MODE=false` the server **refuses to boot** unless `KYC_PROVIDER_HISTORY=durable` (any environment); at startup it probes the table read-only and exits if the table is missing, unreachable or unreadable; and every live provider operation re-checks readiness (cached 60 seconds, failures never cached) **before any history read or provider call**, so a failed check makes zero provider calls and there is **no fallback to memory**. INSERT permission cannot be proven without a write; it is enforced by the write-ahead record before each call. Mock mode is unchanged. **Status (2026-12-02): IMPLEMENTED — INTERNAL VERIFICATION PASSED; HOSTED WRITE NOT VERIFIED.** Focused regression 32 files / 813 tests passed, 0 failed, 0 skipped; backend typecheck clean; the whole-repository suite and the hosted live suites were not run. **HOSTED END-TO-END DURABLE WRITE: NOT VERIFIED — FOUNDER APPROVAL REQUIRED** (INSERT permission cannot be shown by the read-only probe, and a controlled hosted write would create permanent Chiuba-dev rows the founder has not authorised); it stays an outstanding verification and launch-readiness dependency. Not a production-readiness claim.
+- **Table:** `kyc_provider_interactions` exists on Chiuba-dev (history 267). It must exist, with the audited privileges, in any environment before enabling.
+- **Behaviour (test-verified with synthetic data):** with durable enabled, a started record is written before the provider is called; an unreadable or unwritable history means **no provider call** (unavailable/internal); a second completed result for one logical request is refused by the table; an unfinished old attempt is closed as interrupted, never repeated; uncertain failures are never retried; a completed submission is never called again.
+- **Hosted end-to-end write is not verified**, deliberately: the table is append-only and its rollback refuses while rows exist, so a hosted write would leave permanent rows before the founder confirms the table. Before the first real-provider test, the founder must approve one controlled hosted write on Chiuba-dev, with the rows treated as permanent test evidence.
+- Required checklist before a real provider is considered: durable switch set and verified in that environment; one approved hosted write test passed; retry and timeout numbers approved (D-K9) and set through their environment variables; alert recipients tested; sanctions provider registered; production mock-mode guards confirmed; credentials in the secret store.
+
+
 ## 8. Release gate
 
 Production release is blocked until:
 
+- [ ] **Founder End-to-End Acceptance Environment** (DEFERRED, mandatory before release approval): the founder has completed the 12-point hands-on test on their own phone. Scope, known blockers and conditions are in `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md` under that name; they are not repeated here.
 - [ ] Section 7A (Notifications — full product verification) is completed on Android **and** iPhone
 
 - [ ] Section 7B (Airtime, Data, history, receipts and statements) is completed on Android **and** iPhone

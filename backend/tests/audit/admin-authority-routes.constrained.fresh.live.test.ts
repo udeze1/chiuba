@@ -67,8 +67,10 @@ function mkStaff(label: string, perms: Record<string, unknown> | null, active = 
   const row = sql(`insert into admin_users (org_id, user_id, role_id, is_active) values ('${ORG}', '${user}', ${role ? `'${role}'` : "null"}, ${active}) returning id`).split("\n")[0];
   made.push({ user, row }); return { user, row, role };
 }
+// Day 58: the authority-changing /admin/staff routes forward the caller's OWN bearer to a database function that derives the actor and requires aal2. The bearer is signed with the LOCAL throwaway secret (a test input, not Supabase Auth).
+const staffBearer = (sub: string): string => { const nodeFs = require("node:fs") as typeof import("node:fs"); const nodeCrypto = require("node:crypto") as typeof import("node:crypto"); const secret = nodeFs.readFileSync(path.join(os.homedir(), "chiuba-tools", "rehearsal_jwt_secret.txt"), "utf8").trim(); const b = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url"); const h = b({ alg: "HS256", typ: "JWT" }), p = b({ sub, role: "authenticated", aal: "aal2", iss: "local", exp: Math.floor(Date.now() / 1000) + 3600, is_anonymous: false }); return `${h}.${p}.${nodeCrypto.createHmac("sha256", secret).update(`${h}.${p}`).digest("base64url")}`; };
 const call = async (method: string, url: string, user?: string, body?: unknown) => {
-  const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(user ? { "x-user": user } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...(user ? { "x-user": user } : {}), ...(user && url.startsWith("/admin/staff") ? { authorization: `Bearer ${staffBearer(user)}` } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { status: r.status, body: (await r.json().catch(() => ({}))) as Record<string, any> };
 };
 const deactivateSyntheticOwners = () => sql(`update admin_users set is_active=false where is_active and role_id in (select id from admin_roles where (permissions ? '*' or permissions ? 'all') and name like 'ZZ_TEST d25r%')`);
@@ -341,7 +343,7 @@ d("8. role-write path: malformed wildcard values are refused with a clear 400 an
       let r = await put(owner.user, role, { "*": false, manage_support: true }); expect([r.status, r.body.outcome]).toEqual([200, "updated"]); expect(sql(`select permissions = '{"*": false, "manage_support": true}'::jsonb from admin_roles where id = '${role}'`)).toBe("t");
       r = await put(owner.user, role, { manage_support: true }); expect([r.status, r.body.outcome]).toEqual([200, "updated"]);
       r = await put(mgr.user, role, { "*": true });   // a non-owner still cannot write a real wildcard
-      expect([r.status, r.body.outcome]).toEqual([403, "owner_only"]);
+      expect([r.status, r.body.outcome]).toEqual([403, "wildcard_database_owner_only"]);
       r = await put(mgr.user, role, { manage_support: true }); expect([r.status, r.body.outcome]).toEqual([200, "updated"]);
     } finally { deactivate(owner.row); deactivate(mgr.row); }
   });

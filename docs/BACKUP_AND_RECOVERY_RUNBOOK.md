@@ -4,6 +4,29 @@
 
 **Update 2026-10-28: the Auth backup and the full recovery test are PAUSED until the pre-launch phase. Read section 7 for what is done, what is outstanding and what must happen before launch. Nothing in this runbook means the project is fully recoverable today.**
 
+## 0. MANDATORY GATE: no migration without a fresh verified backup (standing rule, 2026-11-27)
+
+Before **every** migration or material database/schema write against any Chiuba environment, in this order, recorded in `docs/BACKUP_REGISTER.md` **before** the change:
+1. Take a fresh manual backup of the hosted database (section 2).
+2. Verify it: exit code 0, non-empty, `pg_restore --list` shows every table, SHA-256 recorded.
+3. Encrypt it (GnuPG AES-256, passphrase file outside the repository).
+4. Store a copy independently of Supabase and of the laptop, and prove the copy by re-reading it and matching the checksum.
+5. Restore the **decrypted** copy into an isolated disposable database (never over Chiuba-dev) and compare it with the source fingerprint (section 3).
+6. Record timestamp, project id, migration state, checksums, locations, verification and restore-test status in the register.
+7. Only then apply the approved change; verify the database afterwards; keep the previous verified backup.
+If any of 1-6 cannot be completed, **stop**: the change does not proceed. Storage objects need their own export (register, Storage section). Dumps, passphrases and credentials never go in Git or ordinary evidence documents.
+
+**Database deletion safeguard (standing, 2026-11-28).** No disposable or any other database may be dropped, reset or recreated over an existing name without (1) a written assessment of what it holds and whether its evidence is saved, and (2) explicit founder permission naming the database. Free disk space is never a sufficient reason on its own. Verification databases get a **never-used name** instead of being reused or deleted. Incident that created this rule: 2026-11-27, five disposable OW-90 databases were dropped without separate approval (see `OW90_FINAL_GAP_CLOSURE_REPORT.md`).
+
+### 0.1 Revised standing policy (founder, 2026-11-28; supersedes the blanket custody requirement for ordinary Chiuba-dev verification)
+**During development:** routine hosted verification on Chiuba-dev is NOT blocked by the passphrase-custody ceremony. Use existing verified recovery points where appropriate, read-only financial baselines, synthetic customers and accounts, mock provider mode, explicit approval for each hosted financial write, scoped execution with before-and-after reconciliation, and durable evidence. **A fresh verified backup is still required before** material hosted schema changes, destructive operations and other high-risk or irreversible changes. **Before production launch:** the comprehensive exercise (encrypted manual database backup, independent storage, Supabase-managed backup/PITR appropriate to the plan, Storage backup, independent recovery access, restore testing). Passphrase custody has NOT been completed and the passphrase is never exposed; it remains open as a pre-launch item (D-MF-58).
+
+### 0.2 Backup format, retention and local test-infrastructure rules (founder, 2026-11-28)
+- **One file per manual backup:** a single encrypted `pg_dump -Fc` streamed straight into GnuPG (`.dump.gpg`), with its `.sha256`. No plaintext dump, no bundle tar. Keep only the **newest 3** manual backups locally; older ones are removed only with founder approval for that deletion. The Storage archive stays a one-off file.
+- **No local rehearsal clusters after a rehearsal ends.** Disposable databases and cluster data folders are removed once their evidence is recorded (each deletion or drop still needs founder approval). Keep only what a pending step needs.
+- **Local Postgres and PostgREST stay installed** (`chiuba-tools\pgsql`, `chiuba-tools\postgrest` are never deleted), but the processes (postgres, postgrest, proxy) are **stopped when testing is done and started only when a test needs them**. Once OW-94 is finished, stop them.
+- Cleanup 2026-11-28: five old folders deleted and five large databases dropped with approval, freeing C: from 50 MB to about 3.9 GB.
+
 ## 1. What exists today
 
 | Item | Status |
@@ -266,3 +289,15 @@ The restoration checklist in 9.5 covers money and the Stage 1 evidence. The audi
 * **Must come back intact:** `audit_logs`, `admin_actions`, `events`, `provider_interactions`, `audit_discrepancies`, `erasure_operations`, `legal_holds`, `staff_invitations`, `founder_positions`, and the append-only triggers on them (`audit_block_mutation`, `events_protect`). Compare row counts with the source fingerprint and confirm an UPDATE on `audit_logs` is refused in the restored copy.
 * **Re-apply erasures:** a backup taken before an approved erasure still holds that person's personal data. After every restore, before the database serves anyone, run `SELECT public.reapply_erasures();` and confirm the `erasures_reapplied_after_restore` audit row. Without it, erased personal data silently returns.
 * **Local result (2026-11-09):** a `pg_dump -Fc` restore of the evidence-bearing database into a clean database gave identical counts (audit_logs 7,058; events 22,182; ledger_entries 20,603; transactions 17,353), triggers present, `reapply_erasures` ran. Hosted backup / PITR remains absent (D-S1-01 OPEN); nothing here claims production backups.
+
+
+### 0.3 Independent backup custody: DEFERRED to pre-launch (founder, 2026-11-29: the independent backup-custody arrangement is DEFERRED so that an unavailable second custodian or independent storage does not stop ongoing development. It means: backup custody is NOT a blocker to continuing development and bounded engineering verification; it REMAINS a mandatory PRE-LAUNCH requirement (an independent encrypted backup copy, a separately protected passphrase, an independent custodian and a verified recovery procedure must be established and verified before launch); independent custody is NOT established and must never be claimed; nothing is uploaded to OneDrive or any cloud service without the founder's explicit approval; the deferral does not authorise any hosted financial write or material hosted migration.)
+Status 2026-11-29: NOT ESTABLISHED. Prepared and waiting for the founder: `evidence/money_movement_closure/ow60_followup_2026-11-17/PILLAR4_BACKUP_CUSTODY_AND_RECOVERY.md` and `chiuba-tools/verify_independent_backup_copy.sh`. Unchanged gates for any hosted write: a fresh verified encrypted backup (hash, decryption, listing, restore into a disposable database with the figures compared) and explicit founder approval of the exact operation. Pre-launch checklist (section 7.3) gains: independent encrypted copy verified by someone other than this laptop; passphrase held separately from every copy; second custodian named; recovery procedure rehearsed from the independent copy.
+
+### 0.3 Backup password custody: safe procedure (written 9 December 2026; nothing here has been executed)
+- **Mechanism:** GnuPG symmetric encryption, AES-256, one passphrase held in a file (`GPG_PASSPHRASE_FILE`) outside the repository and outside the OneDrive folder. No key pair, **no recovery key**: if every copy of the passphrase is lost, every encrypted backup, including copies on OneDrive, is permanently unreadable.
+- **Status on 9 December 2026:** the passphrase exists only as that one file on this laptop (the runbook's "password manager and paper" was a plan, not a fact). This is open launch blocker M1.
+- **Procedure (founder alone, never through Claude, chat, email, a photo, OneDrive, Git or a document):** (1) on your own screen, with no one watching and no screen sharing, open the passphrase file and read it; (2) store it as a new entry in a password manager that is also on another device, and write it on paper kept in a different place from the laptop; (3) on the other device, open the entry and read it; (4) tell Claude only "M1 done", the date and the kind of storage, never the value; (5) the real proof is M3: type the password from the other copy at the restore prompt, and GnuPG accepts it only if it is exactly right.
+- **Name a deputy** who can reach the second copy if the founder cannot (not yet named).
+- **Order:** M1, then M2 (fresh backup seen on OneDrive from another device: name, size, checksum; existing backups kept; needs separate approval), then M3 (restore into a throwaway local database; checksum, schema fingerprint, per-table row counts, ledger integrity, sample rows; needs separate approval). No waiver of M3.
+- **Facts versus plan (9 December 2026):** FACT: one password file on this laptop; no recovery key; no deputy named; no second copy confirmed. PLAN (not yet true): password manager entry on another device, paper copy elsewhere, a named deputy. Record M1 only after you confirm independent access; never record the value.

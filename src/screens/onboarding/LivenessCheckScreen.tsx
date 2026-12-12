@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { View, Text, TouchableOpacity, Image, ActivityIndicator, Alert } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -17,8 +17,8 @@ import { nextScreenAfter, openScreen, isOrderError } from "../../lib/nextStep";
 // Best-effort removal of a temporary photo file from the app's cache (the selfie is an identity image: it must not linger on the phone).
 const discard = (uri: string | null) => { if (uri) FileSystem.deleteAsync(uri, { idempotent: true }).catch(() => undefined); };
 
-// CBN Instant Payment Guidelines (12 March 2026) — a liveness check is
-// required before an online account can move money. Sits between
+// Liveness is reported in secondary sources as part of the CBN Instant Payment circular of 12 March 2026 (NOT confirmed from the circular text; no source requires
+// selfie-to-ID matching). It is built here as a security control before an online account can move money. Sits between
 // VerifyIdentityScreen (BVN/NIN) and CreatePinScreen — the account and
 // session already exist by this point (see auth.ts's /auth/verify-liveness
 // comment), so this screen never blocks account creation itself, only
@@ -35,6 +35,10 @@ export function LivenessCheckScreen({
   const [submitting, setSubmitting] = useState(false);
   const [preparing, setPreparing] = useState(false);
   const [error, setError] = useState("");
+  // Leaving this screen for ANY reason (back, navigation, success) removes the prepared photo from the app cache. Best effort only: a force-quit or crash cannot run this cleanup.
+  const previewRef = useRef<string | null>(null);
+  useEffect(() => { previewRef.current = previewUri; }, [previewUri]);
+  useEffect(() => () => { discard(previewRef.current); }, []);
 
   async function handleTakeSelfie() {
     if (preparing || submitting) return;

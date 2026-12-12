@@ -309,13 +309,15 @@ async function realContribute(userId: string, groupId: string, amount: number) {
   if (feeAmount > 0) {
     feeTransactionId = uuidv4();
     const operatingAccount = await getChiubaOperatingAccount();
+    // W5 (Day 78): the ledger insert guard refuses a fee-like row inserted as 'success' (CG006); it is created PENDING and marked success only after its ledger entries exist (the guard allows that update).
     await supabase.from("transactions").insert({
       id: feeTransactionId, reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-      transaction_type: "fee", status: "success", total_amount: feeAmount, currency: "NGN", initiated_by: userId,
+      transaction_type: "fee", status: "pending", total_amount: feeAmount, currency: "NGN", initiated_by: userId,
       metadata: { originalTransactionId: transactionId, feeRuleId, reason: "contribution_fee", group_id: groupId },
     });
     const feeLedgerResult = await chargePlatformFee({ payerAccountId: userAccount!.id, operatingAccountId: operatingAccount!.id, transactionId: feeTransactionId, amount: feeAmount, description: `Platform fee for contribution to ${group!.name}` });
     feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
+    await supabase.from("transactions").update({ status: "success" }).eq("id", feeTransactionId);
   }
 
   await triggerGroupHealth(groupId).catch(() => {});
@@ -703,8 +705,9 @@ async function main() {
     });
     if (claimError) throw new Error(`reversal claim failed: ${claimError.message}`);
 
-    await supabase.from("transactions").insert({ id: reversalTxId, reference: `REV-${Date.now()}`, transaction_type: "reversal", status: "success", total_amount: 3000, currency: "NGN", initiated_by: userF.userId, metadata: { originalTransactionId: withdrawTxId, reason: "test reversal" } });
+    await supabase.from("transactions").insert({ id: reversalTxId, reference: `REV-${Date.now()}`, transaction_type: "reversal", status: "pending", total_amount: 3000, currency: "NGN", initiated_by: userF.userId, metadata: { originalTransactionId: withdrawTxId, reason: "test reversal" } });
     const expenseResult = await chargePlatformExpense({ operatingAccountId: operatingAccount!.id, recipientAccountId: acctF!.id, transactionId: reversalTxId, amount: 3000, description: "Admin reversal: test" });
+    await supabase.from("transactions").update({ status: "success" }).eq("id", reversalTxId);   // W5 (Day 78): the ledger insert guard refuses a fee-like row inserted as 'success' (CG006); it is created PENDING and marked success only after its ledger entries exist (the guard allows that update).
     await supabase.from("transactions").update({ status: "reversed" }).eq("id", withdrawTxId);
     await supabase.from("transaction_admin_audit").insert({ org_id: ORG_ID, transaction_id: withdrawTxId, action: "admin_reversal", flagged: false, status: "reversed", metadata: { reason: "test reversal", reversed_by: userF.userId, reversal_transaction_id: reversalTxId } });
 

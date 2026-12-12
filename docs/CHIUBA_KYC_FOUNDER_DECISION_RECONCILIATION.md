@@ -1,3 +1,5 @@
+> **ARCHIVAL (2026-11-30):** Stage 1 record; its decision ids are indexed in `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md` (Part 3). Kept unchanged below.
+
 # KYC audit — 6. Founder decision reconciliation (2026-11-30)
 
 Retrieved from `FOUNDER_DECISION_REGISTER.md`, `launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md` and the identity-claims migration header. Decision IDs are quoted, not invented. "Missing" means I searched the registers and found no decision.

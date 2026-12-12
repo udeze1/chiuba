@@ -1,4 +1,5 @@
--- PROPOSAL (NOT APPLIED, not in supabase/migrations): transaction-status guard for one-shot money movements.
+-- SUPERSEDED COPY (2026-11-17): this migration is APPLIED to Chiuba-dev (2026-10-31) and is in supabase/migrations/20261031130000_transaction_status_guard.sql (the tracked file; its own first line still reads PROPOSAL, a stale header that is deliberately NOT edited so the applied file keeps its recorded content). This copy differs only by the BEGIN/COMMIT wrapper; the rollback (.down.sql) lives only here. NOT applied to production.
+-- (original first line: PROPOSAL (NOT APPLIED, not in supabase/migrations): transaction-status guard for one-shot money movements.)
 -- Purpose: close the delayed-request race. A request that stalls (network, proxy, process pause) can reach the database AFTER the reconciliation job has
 -- decided the transaction failed. The frozen movement functions never read `transactions`, so they would move the money anyway and the "failed" transaction
 -- would own real ledger entries. This adds, ADDITIVELY (the frozen functions are not edited):

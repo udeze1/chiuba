@@ -1,3 +1,5 @@
+> **ARCHIVAL (2026-11-30):** Stage 1 record; its decision ids are indexed in `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md` (Part 3). Kept unchanged below.
+
 # KYC Stage 1 — 6. Founder decisions register (2026-11-30)
 
 Only decisions that govern the KYC workstream. Unrelated decisions stay in `FOUNDER_DECISION_REGISTER.md`. IDs are quoted from the registers; D-K1 to D-K10 are the audit's proposed numbering for open KYC decisions (not founder-assigned).

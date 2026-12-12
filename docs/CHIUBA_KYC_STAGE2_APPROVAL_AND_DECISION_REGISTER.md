@@ -1,3 +1,5 @@
+> **SUPERSEDED (2026-11-30):** the authoritative record is `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`. This document is kept unchanged below as history; do not update it.
+
 # KYC Stage 2 gap 7 — approval and decision register (2026-11-30). NOTHING BELOW IS APPROVED unless the status says so.
 
 | ID | Item | Status | Objects affected | Evidence | Depends on | Risk | Founder approval | Blocked until |

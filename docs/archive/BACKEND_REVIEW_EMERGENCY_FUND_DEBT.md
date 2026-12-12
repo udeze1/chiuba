@@ -236,3 +236,17 @@ passing.
   ZZ_TEST cleanup precedent, a future test-fixture cleanup pass may be
   worth considering if job-iteration test timeouts recur, but that's a
   database-hygiene decision for the user, not something performed here.
+
+
+---
+
+## Deferred Emergency Fund findings recorded 2026-11-18 (Day 9; founder instruction: Emergency Fund work is DEFERRED until Money Movement & Financial Integrity is closed)
+
+**Status: DEFERRED. Not investigated further, not implemented, not scheduled in the Money Movement queue.** Recorded here so the evidence is preserved and the items are not re-opened in the Money Movement work. They remain in the launch register (section 13 of `docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md`) with their priority; deferral is not removal.
+
+| Item | Finding (evidence as recorded on Day 8) | Where the evidence is |
+|---|---|---|
+| **OW-78 / FI-025 / LR-055** | The mobile screen `src/screens/groupsavings/EmergencyFundScreen.tsx` (around line 112) builds the repayment idempotency key as `efr-<debtId>-<Date.now()>` at call time, so a double tap or a timeout retry carries a different key and is not deduplicated by key. The server route `POST /groups/:groupId/emergency-fund/repay` resolves keys through the shared `resolveIdempotencyKey`, which substitutes a random `srv-<uuid>` when a client sends none. What limits a double repayment is the remaining-debt logic in `voluntarilyRepayDebt` (to be proven by a test). | `docs/evidence/money_movement_closure/ow60_followup_2026-11-17/DAY8_IDEMPOTENCY_ROUTE_MATRIX_OW77.md`; Outstanding Work Register OW-78; Finding Register FI-025 |
+| Required later (not authorised now) | A stable key per repayment attempt in the screen; a decision on the server's missing-key policy; a duplicate-tap and timeout-retry test on a disposable database. | LR-055 |
+
+Nothing in the frozen Emergency Fund implementation (debt tables, ledger RPCs, scheduler ordering, scoring) was touched. No Emergency Fund route, screen, test or data was changed on Day 9.

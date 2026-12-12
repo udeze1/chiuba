@@ -76,6 +76,12 @@ async function setupGroup(memberCount: number): Promise<{ groupId: string; group
 // with exactly what the "paid" members would have net-contributed — leaving
 // a real shortfall for any 'missed' member, and funds the EF generously so
 // it can always cover it in tests.
+// Pillar 3: a paid contribution row carries its own contribution transaction (same type, member, group and cycle as the real route records), so these fixtures satisfy the paid-requires-transaction guard.
+async function paidContributionTx(groupId: string, cycleNumber: number, userId: string): Promise<string> {
+  const id = uuidv4();
+  await insertIdempotentTransaction({ id, reference: `REF-${Date.now()}-${id.slice(0, 8)}-CONTRIB`, transaction_type: "contribution", status: "success", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: userId, metadata: { group_id: groupId, cycle: cycleNumber } });
+  return id;
+}
 async function setupCycle(params: {
   groupId: string; cycleNumber: number; memberIds: string[]; userIds: string[];
   statuses: ("paid_on_time" | "missed")[]; payoutRecipientUserId: string;
@@ -97,8 +103,9 @@ async function setupCycle(params: {
   // the PRIOR cycle. A plain insert would silently conflict and leave the
   // real row at 'pending' instead of the status this test actually wants —
   // found live, this was the real cause of a test miscounting debt rows.
+  const txIds = await Promise.all(statuses.map((st, i) => st === "paid_on_time" ? paidContributionTx(groupId, cycleNumber, userIds[i]) : Promise.resolve(null)));
   const rows = memberIds.map((memberId, i) => ({
-    group_id: groupId, cycle_number: cycleNumber, member_id: memberId, user_id: userIds[i], status: statuses[i],
+    group_id: groupId, cycle_number: cycleNumber, member_id: memberId, user_id: userIds[i], status: statuses[i], ...(txIds[i] ? { transaction_id: txIds[i] } : {}),
   }));
   const { error: contribError } = await supabase
     .from("group_cycle_contributions")
@@ -418,7 +425,7 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
       payout_recipient_user_id: leader.userId, payout_position: 1, status: "collecting",
     });
     await supabase.from("group_cycle_contributions").insert([
-      { group_id: groupId, cycle_number: 1, member_id: memberIds[0], user_id: leader.userId, status: "paid_on_time" },
+      { group_id: groupId, cycle_number: 1, member_id: memberIds[0], user_id: leader.userId, status: "paid_on_time", transaction_id: await paidContributionTx(groupId, 1, leader.userId) },
       { group_id: groupId, cycle_number: 1, member_id: memberIds[1], user_id: memberB.userId, status: "missed" },
     ]);
 

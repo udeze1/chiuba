@@ -19,10 +19,9 @@
 // The database has no unique index on (transaction_id, account_id, entry_type) yet; supabase/proposed/20261026000000_ledger_
 // integrity_guards.sql adds one. This file is safe without it, and the index is the hard backstop once applied.
 
-import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { creditAccount } from "./ledger";
-import { insertIdempotentTransaction, findIdempotentReplay } from "./idempotency";
+import { findIdempotentReplay } from "./idempotency";
+import { atomicKeys, postReversalCreditResilient, isDatabaseRefusal } from "./atomicPosting";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
 import { recordOutcome, type OperationType } from "./outcomes";
@@ -82,20 +81,8 @@ export async function verifyOriginalDebit(tx: StuckTx, accountId: string): Promi
   return { state: "verified", creditAmount: owed, debited, creditedBack };
 }
 
-/** Compare-and-set on the reversal row's updated_at: exactly one concurrent caller wins. A fresh claim by someone else loses. */
-async function claimCredit(reversalTxId: string): Promise<"claimed" | "in_progress" | "unreadable"> {
-  const row = await supabase.from("transactions").select("id, updated_at, metadata").eq("id", reversalTxId).maybeSingle();
-  if (row.error || !row.data) return "unreadable";
-  const meta = (row.data.metadata ?? {}) as Record<string, unknown>;
-  const startedAt = typeof meta.creditClaimedAt === "string" ? Date.parse(meta.creditClaimedAt) : NaN;
-  if (Number.isFinite(startedAt) && Date.now() - startedAt < CREDIT_CLAIM_STALE_MS) return "in_progress";
-  const now = new Date().toISOString();
-  const won = await supabase.from("transactions")
-    .update({ metadata: { ...meta, creditClaimedAt: now }, updated_at: now })
-    .eq("id", reversalTxId).eq("updated_at", row.data.updated_at).select("id");
-  if (won.error) return "unreadable";
-  return (won.data ?? []).length === 1 ? "claimed" : "in_progress";
-}
+// W3 Family 1 (OW-92): the former application-level credit claim (a compare-and-set on the reversal row) was removed: post_reversal_credit locks the ORIGINAL in the database and refuses a second reversal (CG043),
+// so there is one mechanism, not two. CREDIT_CLAIM_STALE_MS is kept only so existing importers keep compiling; nothing uses it.
 
 export async function recoverStrandedTransactions(): Promise<RecoveryResult> {
   const result: RecoveryResult = { success: true, recovered: 0, alreadyRefunded: 0, unverified: 0, inProgress: 0, stillFailing: 0, errors: [] };
@@ -143,59 +130,45 @@ export async function recoverStrandedTransactions(): Promise<RecoveryResult> {
         continue;
       }
 
-      // One reversal transaction per original, found or created through the unique idempotency key.
-      const idempotencyKey = `recovery-reversal-${tx.id}`;
-      let reversalTxId: string;
-      const replay = await findIdempotentReplay(idempotencyKey);
-      if (replay) {
-        reversalTxId = replay.transactionId;
-      } else {
-        reversalTxId = uuidv4();
-        const inserted = await insertIdempotentTransaction({
-          id: reversalTxId,
-          reference: `RCV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "reversal",
-          status: "success",
-          total_amount: check.creditAmount,
-          currency: "NGN",
-          initiated_by: tx.initiated_by,
-          idempotency_key: idempotencyKey,
-          metadata: { originalTransactionId: tx.id, reason: "stranded_transaction_recovery" },
-        });
-        reversalTxId = inserted.transaction.transactionId;
-      }
-
-      const claim = await claimCredit(reversalTxId);
-      if (claim === "in_progress") { result.inProgress++; continue; }
-      if (claim === "unreadable") { result.stillFailing++; result.errors.push(`${tx.id}: could not claim the credit`); continue; }
-
-      // Re-verify now that this run holds the claim: a run that held an older, stale claim may have posted in the meantime.
-      const fresh = await verifyOriginalDebit(tx, accountId);
-      if (fresh.state === "unreadable") { result.stillFailing++; result.errors.push(`${tx.id}: ${fresh.reason}`); continue; }
-      if (fresh.state === "unverified") { await flagBlocked(fresh.reason); continue; }
-      if (fresh.state === "already_refunded") {
-        { const closeErr = await closeOriginal(tx, meta, { note: "refund already posted in the ledger", debited: fresh.debited, creditedBack: fresh.creditedBack, recoveryTransactionId: reversalTxId }); if (closeErr) result.errors.push(`${tx.id}: could not close the original (${closeErr}); the ledger is correct, the next run will close it`); }
-        result.alreadyRefunded++;
-        continue;
-      }
-
+      // W3 Family 1 (OW-92): the reversal row and the credit are ONE database transaction (post_reversal_credit, key recovery-reversal-<original>); the database locks the original, so two overlapping runs,
+      // an inline reversal or an administrator reversal can never both credit it (CG043). The ledger verification above stays: it decides WHETHER and HOW MUCH is owed. A lost answer is retried with the SAME key.
+      // A database refusal (CG040, CG041, CG042, or the account guard) is definitive: it is recorded and left for a human, never retried. NOTE: a remainder owed after an EARLIER PARTIAL refund can no longer be
+      // posted automatically (the database allows one reversal per original, CG043): it is routed to manual review instead (decision B10).
       let posted = false;
+      let reversalTxId = "";
       try {
-        await creditAccount({
+        const r = await postReversalCreditResilient({
           accountId,
-          transactionId: reversalTxId,
-          amount: fresh.creditAmount,
+          originalId: tx.id,
+          userId: tx.initiated_by,
+          amount: check.creditAmount,
+          key: atomicKeys.recoveryReversal(tx.id),
           description: `Recovered reversal for ${tx.transaction_type} ${tx.id}`,
-          referenceId: tx.id,
-          referenceType: "reversal",
           metadata: { originalTransactionId: tx.id, reason: "stranded_transaction_recovery" },
         });
+        if (r.kind === "already_reversed") {
+          const fresh = await verifyOriginalDebit(tx, accountId);
+          if (fresh.state === "already_refunded") {
+            { const closeErr = await closeOriginal(tx, meta, { note: "refund already posted in the ledger (the database refused a second reversal, CG043)", debited: fresh.debited, creditedBack: fresh.creditedBack }); if (closeErr) result.errors.push(`${tx.id}: could not close the original (${closeErr}); the ledger is correct, the next run will close it`); }
+            result.alreadyRefunded++;
+          } else {
+            await flagBlocked("the database refused a second reversal of this original (CG043) but the ledger still shows a remainder owed: needs manual review");
+          }
+          continue;
+        }
         posted = true;
+        reversalTxId = r.transactionId;
       } catch (creditErr) {
-        // The error does not say whether the money moved (the answer may have been lost): the ledger decides.
+        // The ledger decides whether the money moved (the answer may have been lost); a definitive database refusal is recorded for a human.
         const after = await verifyOriginalDebit(tx, accountId);
-        if (after.state === "already_refunded") posted = true;
-        else { result.stillFailing++; result.errors.push(`${tx.id}: credit failed (${(creditErr as Error).message}); ledger shows it did not post`); continue; }
+        if (after.state === "already_refunded") {
+          posted = true;
+          const known = await findIdempotentReplay(atomicKeys.recoveryReversal(tx.id));
+          reversalTxId = known?.transactionId ?? "";
+        } else if (isDatabaseRefusal(creditErr)) {
+          await flagBlocked(`the database refused the reversal (${(creditErr as { dbCode?: string }).dbCode ?? "error"}): ${(creditErr as Error).message}`);
+          continue;
+        } else { result.stillFailing++; result.errors.push(`${tx.id}: credit failed (${(creditErr as Error).message}); ledger shows it did not post`); continue; }
       }
 
       // Detective check after posting: a refund larger than the debit means two credits landed despite the claim.

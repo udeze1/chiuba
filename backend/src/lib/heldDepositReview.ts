@@ -46,7 +46,10 @@ export function customerSafeTransaction<T extends { status?: string | null; meta
     delete v.providerEvidence; delete v.providerAmountRaw; delete v.suspenseTransactionId;
     md.amountVerification = v;
   }
-  return { ...tx, metadata: md, displayStatus: held ? "held_for_review" : String(tx.status ?? "unknown"), ...(held ? { displayMessage: heldForReviewMessage(tx.metadata) } : {}) };
+  // DR-TL3: actor_id is the administrator for an admin-originated row: it never reaches a customer (origin itself is shown).
+  const { actor_id: _actor, ...visible } = tx as T & { actor_id?: string | null; origin?: string | null };
+  const safe = (visible.origin === "customer" ? { ...visible, actor_id: _actor } : visible) as T;
+  return { ...safe, metadata: md, displayStatus: held ? "held_for_review" : String(tx.status ?? "unknown"), ...(held ? { displayMessage: heldForReviewMessage(tx.metadata) } : {}) };
 }
 
 export type ReleaseEvidence = { fundsConfirmed?: boolean; confirmationSource?: string; confirmedAmount?: number };

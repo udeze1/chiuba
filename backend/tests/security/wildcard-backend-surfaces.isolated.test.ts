@@ -15,6 +15,7 @@ vi.mock("../../src/lib/supabase", () => {
   const chain: any = new Proxy(function () { /* callable */ }, { get(_t, prop) { if (prop === "then") return (res: any) => Promise.resolve({ data: { permissions: {} }, error: null }).then(res); return () => chain; } });
   return { supabase: { from: () => chain, rpc: async (fn: string, args: Record<string, unknown>) => { rec.rpcs.push({ fn, args }); return { data: { outcome: "updated", success: true }, error: null }; } } };
 });
+vi.mock("../../src/lib/forwardedUserRpc", () => ({ callAsSignedInUser: async (_req: unknown, fn: string, args: Record<string, unknown>) => { rec.rpcs.push({ fn, args }); return { ok: true, data: { outcome: "updated" } }; } }));
 vi.mock("../../src/lib/audit", () => ({ recordAudit: async () => undefined, AuditUnavailableError: class extends Error {} }));
 vi.mock("../../src/lib/operatingPolicy", () => ({ getOperatingSpendContext: async () => { rec.policyReads++; return null; }, describeDiscretionary: () => "n/a" }));
 vi.mock("../../src/lib/platformAccounts", () => ({ getChiubaOperatingAccount: async () => null, getSuspenseAccount: async () => null, getMfbMirrorAccount: async () => null }));
@@ -61,10 +62,10 @@ describe("operating-funds read gate stays '*'-only and Boolean-only", () => {
   });
 });
 
-describe("the owner flag handed to the database (staff PUT permissions)", () => {
+describe("Day 58: the route hands the database NO owner flag, actor or permission claim (staff PUT permissions)", () => {
   const put = async (perms: Record<string, unknown>) => { role = { name: "r", permissions: { manage_admins: true, ...perms } }; return fetch(`${base}/admin/staff/roles/7d1c1f3e-6d0a-4c53-9a4b-0a1b2c3d4e5f/permissions`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ permissions: { manage_support: true }, reason: "day33 owner flag test" }) }); };
   it.each([["'*' true", { "*": true }, true], ["'all' true", { all: true }, true], ["'*' false", { "*": false }, false], ["'*' string true", { "*": "true" }, false], ["'all' number 1", { all: 1 }, false], ["no wildcard", {}, false]])(
-    "%s -> p_actor_is_owner=%s", async (_l, perms, want) => { const r = await put(perms); expect(r.status).toBe(200); expect(rec.rpcs[0].args.p_actor_is_owner).toBe(want); });
+    "%s -> only role, permissions and reason are sent (authority is derived by the database from the verified token)", async (_l, perms) => { const r = await put(perms); expect(r.status).toBe(200); expect(rec.rpcs[0].fn).toBe("staff_update_role_permissions"); expect(Object.keys(rec.rpcs[0].args).sort()).toEqual(["p_permissions", "p_reason", "p_role_id"]); });
 });
 
 describe("TypeScript agrees with the SQL that is APPLIED on Chiuba-dev (Day 32 fixture)", () => {

@@ -40,6 +40,7 @@ vi.mock("../../src/lib/supabase", () => {
   const supabase = { from: (t: string) => chain(t), rpc: async (fn: string, args: Record<string, unknown>) => { rec.rpcs.push({ fn, args }); return { data: { outcome: "changed", success: true }, error: null }; }, auth: {} };
   return { supabase, createAuthClient: () => supabase };
 });
+vi.mock("../../src/lib/forwardedUserRpc", () => ({ callAsSignedInUser: async (_req: unknown, fn: string, args: Record<string, unknown>) => { rec.rpcs.push({ fn, args }); return { ok: true, data: fn === "staff_create_invitation" ? { outcome: "created", invitation_id: "inv-1", expires_at: "2099-01-01T00:00:00Z" } : { outcome: "changed" } }; } }));
 vi.mock("../../src/lib/audit", () => ({ recordAudit: async () => true, AuditUnavailableError: class AuditUnavailableError extends Error {} }));
 vi.mock("../../src/lib/security", async (orig) => ({ ...(await orig<typeof import("../../src/lib/security")>()), logAdminAction: async () => undefined }));
 
@@ -116,36 +117,36 @@ describe("protected funding permissions are refused BEFORE any write or RPC, for
 });
 
 describe("ordinary role and permission management still works and reaches the database", () => {
-  it("inviting someone into an ordinary role succeeds and writes the invitation", async () => {
+  it("inviting someone into an ordinary role succeeds through the database function (no service-role write)", async () => {
     const r = await call("manager", "POST", "/admin/staff/invitations", { email: "ops.person@example.test", roleId: PLAIN });
     expect(r.status, JSON.stringify(r.json)).toBe(201);
-    expect(writes().some((c: Call) => c.table === "staff_invitations" && c.mode === "insert")).toBe(true);
+    expect(rec.rpcs.map((x) => x.fn)).toEqual(["staff_create_invitation"]); expect(writes()).toEqual([]);
   });
   it("moving a staff member into an ordinary role calls the role-change function", async () => {
     const r = await call("owner", "POST", `/admin/staff/members/${ADMIN_USER}/role`, { roleId: PLAIN, reason: "ordinary move to a plain role" });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect(rec.rpcs.map((x) => x.fn)).toEqual(["change_staff_role"]);
+    expect(rec.rpcs.map((x) => x.fn)).toEqual(["staff_change_member_role"]);
   });
   it("editing a plain role's permissions without any funding key reaches the permission-update function", async () => {
     const r = await call("owner", "PUT", `/admin/staff/roles/${PLAIN}/permissions`, { permissions: { view_money_integrity: true, view_audit_logs: true }, reason: "ordinary permission edit" });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect(rec.rpcs.map((x) => x.fn)).toEqual(["update_role_permissions"]);
+    expect(rec.rpcs.map((x) => x.fn)).toEqual(["staff_update_role_permissions"]);
   });
   it("REDUCTION is allowed: removing the funding key from a role that carries it, and editing its OTHER permissions while keeping the key, both reach the update function (so access can be withdrawn)", async () => {
     const strip = await call("owner", "PUT", `/admin/staff/roles/${PROTECTED_CONTROLLER}/permissions`, { permissions: { manage_operating_funds: true }, reason: "withdraw the controller key" });
     expect(strip.status, JSON.stringify(strip.json)).toBe(200);
     const keep = await call("owner", "PUT", `/admin/staff/roles/${PROTECTED_CONTROLLER}/permissions`, { permissions: { operating_funds_controller: true, manage_operating_funds: true, view_money_integrity: true }, reason: "edit other permissions, key unchanged" });
     expect(keep.status, JSON.stringify(keep.json)).toBe(200);
-    expect(rec.rpcs.map((x) => x.fn)).toEqual(["update_role_permissions", "update_role_permissions"]);
+    expect(rec.rpcs.map((x) => x.fn)).toEqual(["staff_update_role_permissions", "staff_update_role_permissions"]);
   });
   it("moving a staff member OUT of a funding-approval role into an ordinary one is allowed", async () => {
     const r = await call("owner", "POST", `/admin/staff/members/${ADMIN_USER}/role`, { roleId: PLAIN, reason: "demote a former approver to a plain role" });
-    expect(r.status).toBe(200); expect(rec.rpcs.map((x) => x.fn)).toEqual(["change_staff_role"]);
+    expect(r.status).toBe(200); expect(rec.rpcs.map((x) => x.fn)).toEqual(["staff_change_member_role"]);
   });
   it("revoking a staff member is untouched by the funding rules (route reaches the revoke function)", async () => {
     const r = await call("owner", "POST", `/admin/staff/members/${ADMIN_USER}/revoke`, { reason: "left the company" });
     expect(r.status, JSON.stringify(r.json)).toBe(200);
-    expect(rec.rpcs.map((x) => x.fn)).toEqual(["revoke_staff_access"]);
+    expect(rec.rpcs.map((x) => x.fn)).toEqual(["staff_revoke_admin"]);
   });
 });
 

@@ -1,3 +1,4 @@
+import { evaluateMigrationKycEligibility } from "./kycEligibility";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { logAdminAction } from "./security";
@@ -342,9 +343,11 @@ export async function linkMember(checkpointId: string, memberClaimId: string, us
   if (member.excluded) return { ok: false, error: "This member has been excluded from the migration" };
   if (member.user_id) return { ok: false, error: "This member claim is already linked" };
 
-  const { data: profile } = await supabase.from("profiles").select("user_id, kyc_status").eq("user_id", userId).maybeSingle();
+  const { data: profile } = await supabase.from("profiles").select("user_id, kyc_tier, kyc_status").eq("user_id", userId).maybeSingle();
   if (!profile) return { ok: false, error: "No CHiUBA user found for that id" };
-  if (profile.kyc_status !== "tier1_verified") return { ok: false, error: "This user has not completed KYC verification yet" };
+  // KYC-24 / D-K13: eligibility comes from the canonical kyc_profiles record, not the profiles copy.
+  const { data: kycRecord } = await supabase.from("kyc_profiles").select("kyc_tier, kyc_status").eq("user_id", userId).maybeSingle();
+  if (!evaluateMigrationKycEligibility(kycRecord, profile).eligible) return { ok: false, error: "This user has not completed KYC verification yet" };
 
   const { data: existingMembership } = await supabase
     .from("group_members")

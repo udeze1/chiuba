@@ -366,16 +366,28 @@ describe("rejections happen before any money moves", () => {
 });
 
 describe("a double failure is not hidden", () => {
-  it("provider declined AND the refund itself fails -> status failed, flagged for manual review with the account id kept, never silently lost", async () => {
+  it("provider declined AND the refund keeps failing (every attempt) -> status failed, flagged for manual review with the account id kept, never silently lost", async () => {
     seedUser(); provider.behavior = "declined";
     const { faults } = await import("../helpers/fakeMoney");
-    (faults.ledger as Record<string, number>).credit = 1;
+    (faults.ledger as Record<string, number>).credit = 3;        // W3 Family 1: the writer now retries a lost answer up to 3 times with the SAME key, so "fails" means every attempt
     const res = await pay();
     expect(res.status).toBe(500);
     expect(billTx().status).toBe("failed");
     expect(billTx().metadata).toMatchObject({ requiresManualReview: true, manualReviewReason: "reversal_failed_after_provider_failure", account_id: "acct-user-1" });
     expect(balanceOf("acct-user-1")).toBe(START - AMOUNT);                              // money is held, and the flag says why
     expect(db.operational_outcomes.some((o: any) => o.status === "pending_review")).toBe(true);
+  });
+
+  it("provider declined and the FIRST refund attempt is lost: the writer retries with the SAME key and the customer is refunded exactly once, the original reversed (W3 Family 1)", async () => {
+    seedUser(); provider.behavior = "declined";
+    const { faults } = await import("../helpers/fakeMoney");
+    (faults.ledger as Record<string, number>).credit = 1;
+    const res = await pay();
+    expect(res.status).toBe(500);                                // the route answers a declined payment with the same status as before; only the refund mechanism changed
+    expect(billTx().status).toBe("reversed");
+    expect(balanceOf("acct-user-1")).toBe(START);
+    expect(db.transactions.filter((t: any) => t.transaction_type === "reversal")).toHaveLength(1);
+    expect(db.ledger_entries.filter((e: any) => e.reference_type === "reversal")).toHaveLength(1);
   });
 });
 

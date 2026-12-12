@@ -1,0 +1,15 @@
+function params : p_user_id,p_action,p_tier,p_actor,p_org_id,p_notes,p_idempotency_key
+route rpc params: p_user_id,p_action,p_tier,p_actor,p_org_id,p_notes,p_idempotency_key
+MATCH (same set, same count): true
+function actions: 'verify_cleared', 'sanctions_hold', 'approve', 'reject', 'sync_profile'
+route actions: verify_cleared, sanctions_hold, approve, reject, sync_profile
+function present after rollback: 0
+anon/auth privileges on kyc tables (any): 0
+service_role UPDATE on profiles.kyc_tier restored: true
+divergent users now (disposable, after all tests): 229
+divergent users excluding the 225 ZZ_TEST seeds and 3 mock (should be 0 new): 0
+hosted FI-014 re-check (anon/authenticated any privilege on 18 KYC tables): [{"n":0}]
+hosted unchanged by Stage 2: [{"hist":255,"fn":0,"actions":0,"claims":14,"open_cases":7}]
+ZZ_TEST seed|225
+MOCK (the 3 historical)|3
+test fixture user (no name)|1

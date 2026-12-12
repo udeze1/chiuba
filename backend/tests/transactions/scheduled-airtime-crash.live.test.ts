@@ -43,10 +43,9 @@ async function crashed(opts: { debited: boolean; ageMinutes?: number; attempts?:
   await creditAccount({ accountId: acct.id, transactionId: fund, amount: 10_000, referenceType: "deposit" });
   const scheduleId = randomUUID(); const txId = randomUUID();
   sql(`insert into scheduled_payments (id, user_id, payment_type, amount, scheduled_for, status, phone, network) values ('${scheduleId}', '${u.userId}', 'airtime', 500, now() - interval '1 hour', 'pending', '08031234567', 'MTN')`);
-  sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, idempotency_key, metadata) values ('${txId}', 'SCH-F-C1-${txId.slice(0, 8)}', 'airtime', 'pending', 500, 'NGN', '${u.userId}', 'scheduled-payment-${scheduleId}', '{"phone":"08031234567","network":"MTN","account_id":"${acct.id}","scheduled_payment_id":"${scheduleId}"}')`);
+  sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, idempotency_key, metadata, created_at, updated_at) values ('${txId}', 'SCH-F-C1-${txId.slice(0, 8)}', 'airtime', 'pending', 500, 'NGN', '${u.userId}', 'scheduled-payment-${scheduleId}', '{"phone":"08031234567","network":"MTN","account_id":"${acct.id}","scheduled_payment_id":"${scheduleId}"}', now() - interval '${opts.ageMinutes ?? 0} minutes', now() - interval '${opts.ageMinutes ?? 0} minutes')`);   // Day 17: the (optional) age is supplied AT INSERT; a transaction's creation time is immutable afterwards
   if (opts.debited) await debitAccount({ accountId: acct.id, transactionId: txId, amount: 500, description: "Scheduled airtime", referenceType: "utility", firstMovementGuard: true });
   (opts.attempts ?? []).forEach((a, i) => sql(`insert into transaction_attempts (transaction_id, attempt_number, status, error_code, metadata) values ('${txId}', ${i + 1}, '${a.status}', ${a.code ? `'${a.code}'` : "null"}, ${a.response ? `'${JSON.stringify({ response: a.response })}'::jsonb` : "null"})`));
-  if (opts.ageMinutes) sql(`update transactions set created_at = now() - interval '${opts.ageMinutes} minutes', updated_at = now() - interval '${opts.ageMinutes} minutes' where id='${txId}'`);
   return { user: u.userId, accountId: acct.id, scheduleId, txId };
 }
 const spies = () => ({

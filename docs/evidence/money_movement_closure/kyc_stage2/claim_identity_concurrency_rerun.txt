@@ -1,0 +1,13 @@
+# claim_identity concurrency (run 044225), disposable restore; outcomes captured per call
+== 12 different accounts claim ONE identifier at the same moment
+      1 claimed
+     13 conflict
+== 6 simultaneous repeats by ONE account of one NIN
+      6 conflict
+== a different second BVN for the account that now holds the first one
+conflict
+== end state for this run (claims by type/status; conflict cases by kind)
+BVN active 5
+NIN active 1
+already_claimed 8
+second_identifier_for_account 7

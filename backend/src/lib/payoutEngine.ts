@@ -34,7 +34,9 @@ import { recordCompletedRotation } from "./groupRotationHistory";
 import { ENABLE_PAID_EARLY_ACCESS } from "../config/groupSavingsConfig";
 import { creditReferralRewardIfEligible } from "./referrals";
 import { reconcileEmergencyFundDebtsForCycle, getOutstandingDebtsForMemberInGroup } from "./emergencyFundDebt";
+import { evaluatePayoutHold, PAYOUT_HELD_MESSAGE } from "./payoutHold";
 
+import { groupOrigin } from "./transactionOrigin";
 // The single payout-execution path — always system-triggered (Payout System
 // item 1: a leader never chooses, approves, executes, or triggers a
 // payout). `initiatedBy` is null for a true scheduled-engine run — same
@@ -67,7 +69,7 @@ export type ExecuteGroupPayoutResult =
       groupPoolBalance?: number;
       emergencyFundToppedUp?: number;
     }
-  | { ok: false; httpStatus: number; error: string };
+  | { ok: false; httpStatus: number; error: string; held?: true };
 
 // ── Resuming an unfinished payout (stuck-payout recovery) ──────────────────────────────────────────────────────
 // A payout is a chain of steps: record the transaction (pending), move the money (one atomic ledger call), then do
@@ -268,6 +270,13 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       return { ok: false, httpStatus: 403, error: payoutRule.reason };
     }
 
+    // A4 (Day 78): a restricted recipient account HOLDS the payout here, BEFORE the pool lookup, any Emergency Fund claim or top-up, the payout transaction, the ledger and the rotation state.
+    // Skipped only when the money has already moved (resuming bookkeeping must finish whatever the account status is now). See lib/payoutHold.ts.
+    if (!moneyAlreadyMoved) {
+      const hold = await evaluatePayoutHold({ groupId, groupName: group.name, cycle: currentCycle, recipientUserId });
+      if (hold.held) return { ok: false, httpStatus: 423, error: PAYOUT_HELD_MESSAGE, held: true };
+    }
+
     const poolAccount = await getGroupPoolAccount(groupId);
     if (!poolAccount) {
       return { ok: false, httpStatus: 404, error: "Group pool account not found" };
@@ -348,7 +357,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
             const inserted = await supabase.from("transactions").insert({
               id: efTransactionId,
               reference: `EFD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-              transaction_type: "emergency_fund_disbursement",
+              transaction_type: "emergency_fund_disbursement", ...groupOrigin(),
               status: "pending",
               total_amount: topUpAmount,
               currency: "NGN",
@@ -513,6 +522,13 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
 
     const recipientAccount = await getUserAccount(recipientUserId);
     if (!recipientAccount) {
+      // Pillar 4 / OW-73: the wallet can be restricted AFTER the hold check above and before this lookup (which only returns an ACTIVE wallet). Looking again, and
+      // holding if it is restricted, keeps that payout visible and tied to its cycle (durable hold, one notification) instead of answering "wallet not found" with no record.
+      // A wallet that does not exist is still "not found". Skipped when the money has already moved, exactly like the first check.
+      if (!moneyAlreadyMoved) {
+        const again = await evaluatePayoutHold({ groupId, groupName: group.name, cycle: currentCycle, recipientUserId });
+        if (again.held) return { ok: false, httpStatus: 423, error: PAYOUT_HELD_MESSAGE, held: true };
+      }
       return { ok: false, httpStatus: 404, error: "Recipient wallet not found" };
     }
 
@@ -537,7 +553,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "payout",
+        transaction_type: "payout", ...groupOrigin(),
         status: "pending",
         total_amount: payoutAmount,
         currency: "NGN",

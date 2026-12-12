@@ -27,6 +27,8 @@ type EventType =
   // Withdrawals (wallet → external bank account via VFD)
   | "withdrawal_completed" | "withdrawal_reversed" | "withdrawal_initiated"
   | "withdrawal_manual_review_required"
+  // DR-TL4 (Day 104): an UNRESOLVED outward payment that has passed the 30-minute escalation (provider outcome not known). Not a completion, a reversal or a risk hold. Needs migration 20261128100000 (event_type enum).
+  | "outward_payment_delayed"
   // Utilities (airtime, data, bills)
   | "utility_payment_initiated" | "utility_processing_started"
   | "utility_confirmed"         | "utility_failed"          | "utility_reversed"

@@ -16,7 +16,7 @@ import { assessJob, cronIntervalMinutes } from "../lib/opsOverview";
 import { summariseCalls, judgeProvider } from "../lib/providerHealth";
 import { getSuspenseAccount, getChiubaOperatingAccount, getMfbMirrorAccount } from "../lib/platformAccounts";
 import { buildUserIntelligenceView, buildGroupIntelligenceView, identityRecordBlock } from "../lib/intelligenceEvidenceView";
-import { listUnresolvedOutwardPayments, resolveOutwardPaymentByOperator, attachOperatorEvidence, resolveWithOperatorEvidence } from "../lib/outwardPayments";
+import { listUncollectedOutwardFees, writeOffUncollectedFee, listUnresolvedOutwardPayments, resolveOutwardPaymentByOperator, attachOperatorEvidence, resolveWithOperatorEvidence } from "../lib/outwardPayments";
 import { AuditUnavailableError } from "../lib/audit";
 
 // Operational Dashboard read APIs (Command Center and the investigation views).
@@ -614,6 +614,35 @@ router.get("/reconciliation", async (_req, res) => {
 // until the provider says whether it paid. These two routes let an operator see them and ask CHiUBA to settle one now.
 
 // GET /admin/ops/payments/unresolved
+// DR-OW3 Stage C: fee exceptions (a fee that could not be collected after a CONFIRMED withdrawal). Read-only reconciliation list and ONE authorised write-off per exception. Both need the existing finance permission manage_finance_inputs.
+// A write-off changes the operational status only: it moves no money, creates no ledger entry or transaction, and always needs a reason and a REQUIRED audit record. There is no threshold and no automatic write-off. No collection route exists.
+router.get("/outward-fees/uncollected", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_finance_inputs")) { res.status(403).json({ error: "Missing permission: manage_finance_inputs" }); return; }
+  try {
+    const st = typeof req.query.status === "string" && ["open", "written_off", "all"].includes(req.query.status) ? (req.query.status as "open" | "written_off" | "all") : "open";
+    res.json({ success: true, ...(await listUncollectedOutwardFees({ status: st, limit: clampInt(req.query.limit, 100, 1, 200), offset: clampInt(req.query.offset, 0, 0, 1_000_000) })) });
+  } catch (err: unknown) { fail(res, err, "Failed to load fee exceptions"); }
+});
+
+router.post("/payments/:transactionId/fee-write-off", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_finance_inputs")) { res.status(403).json({ error: "Missing permission: manage_finance_inputs" }); return; }
+  const transactionId = String(req.params.transactionId);
+  if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  try {
+    const out = await writeOffUncollectedFee({ transactionId, actorId: req.userId, reason });
+    switch (out.result) {
+      case "written_off": res.json({ success: true, result: "written_off", message: "The fee exception was written off. No money moved and no ledger entry was created." }); return;
+      case "already_written_off": res.status(409).json({ error: "This fee exception was already written off. Nothing was changed.", result: "already_written_off" }); return;
+      case "refused": res.status(400).json({ error: out.detail ?? "Refused", result: "refused" }); return;
+      default: res.status(404).json({ error: "This payment has no uncollected fee to write off.", result: out.result, detail: out.detail });
+    }
+  } catch (err: unknown) {
+    if (err instanceof AuditUnavailableError) { res.status(503).json({ error: "The audit trail is unavailable, so nothing was changed. Try again shortly." }); return; }
+    fail(res, err, "Failed to write off the fee exception");
+  }
+});
+
 router.get("/payments/unresolved", async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
   try {
@@ -664,6 +693,7 @@ router.post("/payments/:transactionId/resolve", async (req, res) => {
       case "completed": res.json({ success: true, result: "completed", message: "The provider confirmed the payment. It has been completed." }); return;
       case "reversed": res.json({ success: true, result: "reversed", message: "The provider confirmed the payment failed. The customer has been refunded." }); return;
       case "already_resolved": res.json({ success: true, result: "already_resolved", message: "This payment was already settled. Nothing was changed." }); return;
+      case "held_for_review": res.status(409).json({ error: "The provider reports this payment as successful, but the customer was already refunded. Nothing was changed. It is flagged for a decision by a person: do not refund or resend.", result: "held_for_review", detail: out.detail }); return;
       case "busy": res.status(409).json({ error: "Another resolution of this payment is in progress. Try again in a minute.", result: "busy" }); return;
       case "still_unknown": res.status(409).json({ error: "The provider has not confirmed the result. Nothing was changed. Do not refund or resend; check with the provider and try again.", result: "still_unknown", detail: out.detail }); return;
       default: res.status(404).json({ error: "This is not a payment waiting for a provider result.", result: out.result, detail: "detail" in out ? out.detail : undefined });
@@ -707,6 +737,7 @@ router.post("/payments/:transactionId/resolve-with-evidence", async (req, res) =
       case "completed": res.json({ success: true, result: "completed", message: "Completed from the attached evidence." }); return;
       case "reversed": res.json({ success: true, result: "reversed", message: "The customer has been refunded from the attached evidence." }); return;
       case "already_resolved": res.json({ success: true, result: "already_resolved", message: "This payment was already settled. Nothing was changed." }); return;
+      case "held_for_review": res.status(409).json({ error: "The provider reports this payment as successful, but the customer was already refunded. Nothing was changed. It is flagged for a decision by a person: do not refund or resend.", result: "held_for_review", detail: out.detail }); return;
       case "busy": res.status(409).json({ error: "Another resolution of this payment is in progress. Try again in a minute.", result: "busy" }); return;
       case "refused": res.status(409).json({ error: "detail" in out ? out.detail : "Refused", result: "refused" }); return;
       default: res.status(404).json({ error: "This is not a payment waiting for a provider result.", result: out.result, detail: "detail" in out ? out.detail : undefined });

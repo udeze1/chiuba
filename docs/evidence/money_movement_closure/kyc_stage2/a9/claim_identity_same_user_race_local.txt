@@ -1,0 +1,34 @@
+# claim_identity: 8 simultaneous calls by ONE account for ONE identifier, local disposable restore (opfund_verify_bkp_sb)
+## A. ORIGINAL function
+== original
+round 1:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 2:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 3:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 4:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 5:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 6:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+## B. install the draft migration 20261202110000 (hash: bfbf40241cc158a9571050325831ca821449d4a17029b78dce61d81ddf516e18)
+GRANT
+COMMIT
+== fixed
+round 1:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 2:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 3:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 4:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 5:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 6:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+## C. a DIFFERENT identifier for an account that already holds one must still conflict (fixed function)
+first identifier: claimed
+second different identifier: conflict
+repeat of first: already_yours
+## D. another account claiming an identifier already owned must still conflict (fixed function)
+other account, same identifier: conflict
+## E. execute rights after the migration
+f|f|t
+## F. rollback file restores the original function (reproduces the defect again)
+GRANT
+COMMIT
+== after rollback
+round 1:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 2:       7 already_yours;      1 claimed;  cases_for_user=0  claims_for_user=1
+round 3:       6 already_yours;      1 claimed;      1 conflict;  cases_for_user=1  claims_for_user=1

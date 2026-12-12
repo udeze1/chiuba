@@ -1,0 +1,46 @@
+# KYC Stage 2 completion — exact repair plans and approval details (2026-11-30; NOTHING EXECUTED)
+
+Record ids below are internal uuids of mock/test accounts and conflict cases; no BVN, NIN or other identity value is shown. No hosted write, commit, staging, install or deletion was performed.
+
+## D-S2-1 Decision recorded: the non-atomic fallback is restricted (code, local, uncommitted; founder confirmation requested)
+- Finding: the checked fallback in `lib/kycDecision.ts` writes `kyc_profiles` and `profiles` in sequence; a failure between them leaves a divergence (reported and repaired on retry, but not atomic). It cannot guarantee financial-identity integrity.
+- Change made (Stage 2 working tree): the fallback now runs ONLY when `APP_ENV` is exactly `development` and `NODE_ENV` is not `production` (`nonAtomicFallbackAllowed()`). Production, staging and an unset environment fail closed: HTTP 500 `KYC_DECISION_FAILED` (self-serve) or `KYC_DECISION_FAILED` (admin), an alert line, no write, no event, no reward.
+- Tests: 5 self-serve tests (production, staging, unset, `NODE_ENV=production` overriding development, function installed so the environment does not matter) and 2 admin tests; all pass. Consequence checked: the Chiuba-dev launcher uses `APP_ENV=development`, so local runs keep working until the function is installed.
+- Recommended next step: delete `legacyDecision` entirely once A-1 is installed and verified (it is dead code then), and keep the lock (A-7) dependent on that deletion.
+- Alternatives: remove the fallback now (breaks every local run until A-1); leave it unrestricted (rejected: a production boot with a missing function would silently degrade). Founder confirmation requested for the restriction.
+
+## A-4 — add the new admin test to the isolation manifest (exact change)
+File `backend/tests/isolation-manifest.json`, array `isolated`: insert one string line after `"tests/auth/onboarding-state.isolated.test.ts",`:
+`    "tests/auth/kyc-admin-decision.isolated.test.ts",`
+Effects: `npx vitest run` (the default isolated suite) includes 13 more tests; no code and no configuration other than the list changes; the isolated setup forces the database address to a dead local port (no real project reachable). Not applied.
+
+## A-5 — repair the three historical profile divergences (after A-1 only)
+| Account (uuid) | Created | `kyc_profiles` | `profiles` | Evidence | Held conflict |
+|---|---|---|---|---|---|
+| 77799149-6be1-430e-884b-ec1b465459b6 | 2026-07-15 | tier 1, `tier1_verified`, approved 2026-07-15 | tier 0, `pending` | identity flag verified (BVN), selfie verified, 0 transactions, 0 ledger rows, 0 group memberships, mock provider | claimant in a group-2 case, no claim of its own |
+| 245a67d2-56d1-41aa-a8ad-fb5369a57f3c | 2026-07-15 | same | same | same | claimant in a group-2 case, no claim of its own |
+| e788d852-957f-4582-9b8b-37c5332ce08c | 2026-07-15 | same | same | same | holds 1 identity claim |
+Authoritative source: `kyc_profiles` (the Rule Engine's `getUserKycTier`). Exact operation: for each account one call `apply_kyc_decision(user, 'sync_profile', NULL, <authorised actor uuid>, <CHIUBA_ORG_ID>, 'historical mock-provider verification; profile copy stale; synchronised to the verification record (LR-021)', 'kyc-sync:<account>:2026-11')`. Expected: `profiles` becomes tier 1 `tier1_verified`; 1 `kyc_actions` row each (before 0/pending, after 1/tier1_verified); `kyc_profiles` unchanged; no money, no event.
+**Permission effects, stated:** the Rule Engine does not change (it never read `profiles`). One path does read the profile copy: `lib/groupMigration.ts` (linking a person to a migrated group member) requires `profiles.kyc_status = 'tier1_verified'`, so after the repair these three accounts become eligible for that linking step (they are mock accounts with no activity). Observation KYC-24: the same gate refuses a customer an administrator approved (status `approved`), which looks unintended; recorded, not changed.
+Not repaired: the 225 ZZ_TEST seeds (no verification evidence; excluded from monitors). Actor: the approval must name an authorised administrator id (I did not create or use one).
+
+## A-6 — resolve the seven historical identity conflict cases (record level)
+All 7 are `held_legacy_duplicate`, status open, opened 2026-11-08; each identifier is a `held_for_review` claim with no owner; all claimants hold no active claim of that type.
+| Group | Case id | Claimant (uuid) | Account facts | Proposed outcome |
+|---|---|---|---|---|
+| 1 | 8e0db171-da57-4d3c-b879-cf674c411797 | c2b979bf-1e3c-490b-8f03-f28c2405f04a | created 2026-09-25, tier 1, 0 transactions | `keep_existing` |
+| 1 | ec5694eb-26e3-4801-b78d-59467d8aedf5 | 00bc6fcb-f9e3-41f9-b035-b4c95d74c5c8 | created 2026-09-25, tier 1, 0 transactions | `keep_existing` |
+| 2 | 4b4b3f80-fe80-4ae2-95c3-47c69c9c4646 | b9951bcc-3767-44ba-8342-5297e5585431 | created 2026-07-19, tier 1, 6 transactions: deposit 50,000, transfer 5,000, withdrawals 2,000 + 2,000 + 1,000, fee 50 (net 39,950 = current balance) | `assign_held_to_claimant` |
+| 2 | 2bd29c97-c172-44e7-a9c3-78029d1e178c | 01454440-e6ee-4538-99ac-560d902eebc6 | created 2026-07-14, tier 0, 0 transactions | `keep_existing` |
+| 2 | f41a91e3-fd56-420c-adce-d9f4a899f418 | 634c2ed9-70b2-4db9-86a4-cdb333ff1948 | created 2026-07-15, tier 0, 0 transactions | `keep_existing` |
+| 2 | dd79bbd1-f2ca-45da-9a67-82e9d3403b7e | 77799149-6be1-430e-884b-ec1b465459b6 | the A-5 account | `keep_existing` |
+| 2 | f230bd9e-f0ed-442f-9317-c18017b86454 | 245a67d2-56d1-41aa-a8ad-fb5369a57f3c | the A-5 account | `keep_existing` |
+Reason text for every call: "historical test duplicate; mock provider; no customer data" (at least 10 characters). Function `resolve_identity_conflict` (verified in the catalog): `assign_held_to_claimant` re-points the held claim to the claimant as `active` with source `reviewed_assignment` only if the claim is still `held_for_review`, the claimant has no active claim of that type and the reviewer is not the claimant; `keep_existing` only closes the case; both write an `identity_conflict_resolved` audit row; both are replay-safe. Effects: 1 claim updated (held to active), 7 cases closed, 7 audit rows; no claim deleted, no identity record merged or overwritten, no ledger or transaction row touched, no tier change.
+Is the proposal correct? It chooses the single account that holds the money and the history as owner of the identifier and leaves every other record exactly as it is. Caveat to accept explicitly: the two A-5 accounts in group 2 stay verified at Tier 1 per `kyc_profiles` without owning an identifier claim (as today); resolving that is a policy matter (tier evidence, a later stage), not a data repair.
+Reviewer: an authorised administrator who is not a claimant and holds the identity-review permission; to be named in the approval. Method: either the admin route with that administrator's session, or a service-role call of `resolve_identity_conflict` with that administrator's uuid as reviewer. Not executed.
+
+## A-7 — the later direct-write lock: scope check (read-only analysis)
+Backend writers of `profiles`/`kyc_profiles` columns (searched `backend/src`): KYC tier and status are written only by the four decision sites (now via `apply_kyc_decision`) and by `kycDecision.ts`'s fallback; the other profile writers touch other columns and stay allowed by the lock (it re-grants UPDATE on every column except `kyc_tier` and `kyc_status`, computed at apply time): identity hash columns, `pin_set`, `onboarding_completed`, `referred_by`, and the customer-editable fields of `PATCH /auth/profile`. SECURITY DEFINER functions (`create_user_onboarding`, `delete_user_account`, `apply_kyc_decision`) run as the owner and are unaffected. Readers (dashboards, rules, group migration) are unaffected. Preconditions before the lock: A-1 installed, routes deployed and exercised (A-9), the fallback deleted (otherwise it would fail in development), F17 stable. Not applied; separate approval.
+
+## A-10 (new) — durable once-only identity events (draft migration)
+File `supabase/proposed/20261202100000_identity_event_once.sql`, sha256 `d65a75e71c5a4e506730137eec4926003a6413d9ad12504a1cfd838f93b8d9fc` (rollback `.down.sql` sha256 `b8d2e9f3f517d62f4c8b5ec6c3c591a31f11a9068eb834874517319a24d171c7`). One partial unique index on `events (aggregate_id, event_type)` for `kyc_submitted` and `identity_verification_completed`; refuses to run if duplicates exist (Chiuba-dev has 0 among real aggregates); no other change; `account_created`, `kyc_approved` and `kyc_rejected` stay unrestricted (tested). Evidence: the lookup-then-insert race creates 2 rows without the rule; with the index the second insert is refused; the migration refused on a dirty copy, applied, and rolled back cleanly on the disposable restore (`kyc_stage2/event_uniqueness_experiment.txt`, `event_migration_draft_test.txt`; the second script hit a harness artefact, see the note in the completion report). The application treats the refusal as success (`emitEventOnce`), tested. Needs: approval, a fresh backup (BKP-2026-11-30-02 taken for A-1 covers it if installed together), exact-file approval.

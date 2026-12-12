@@ -2,7 +2,8 @@ import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { debitAccount, creditAccount } from "../lib/ledger";
+import { debitAccount } from "../lib/ledger";
+import { atomicKeys, postReversalCreditResilient } from "../lib/atomicPosting";
 import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { enforceRules } from "../lib/rules";
@@ -26,6 +27,7 @@ import { normalizeNigerianMobile } from "../lib/phoneNumber";
 import type { Response } from "express";
 import { safeClientMessage } from "../lib/customerErrors";
 
+import { customerOrigin } from "../lib/transactionOrigin";
 const router = Router();
 router.use(authMiddleware);
 
@@ -132,31 +134,23 @@ export async function executeUtilityPayment(params: {
     : { success: false, providerReference: null as unknown as string, message: providerOutcome.message };
 
   if (!providerResult.success) {
-    const reversalId = uuidv4();
     try {
-      // The ledger entry's transaction_id points at reversalId, not the
-      // original transactionId — it needs its own transactions row or it's
-      // an orphaned ledger entry with no matching transaction (unreconcilable).
-      await supabase.from("transactions").insert({
-        id: reversalId,
-        reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "reversal",
-        status: "success",
-        total_amount: amount,
-        currency: "NGN",
-        initiated_by: userId,
-        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
-      });
-      await creditAccount({
+      // W3 Family 1 (OW-92): the reversal row and the credit are ONE database transaction (post_reversal_credit), a lost answer is retried with the SAME key,
+      // and a second reversal of this original by any other path is refused (CG043). Any other database refusal goes to the catch below (original failed + manual review).
+      const reversal = await postReversalCreditResilient({
         accountId,
-        transactionId: reversalId,
+        originalId: transactionId,
+        userId,
         amount,
+        key: atomicKeys.outwardReversal(transactionId),
         description: `Reversal: ${description}`,
-        referenceId: transactionId,
-        referenceType: "reversal",
         metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
       });
       await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      if (reversal.kind === "already_reversed") {
+        // CG043: another path already credited this original; nothing was posted now, the original is marked reversed above and that path emitted its own events.
+        console.warn("[utilities] reversal skipped: the original already has its credit", { transactionId });
+      } else {
 
       // MM-12 — utility payment reversed. This is the only real failure
       // path in this shared function: provider rejects after the debit
@@ -181,6 +175,7 @@ export async function executeUtilityPayment(params: {
       }).catch(err => console.error("[EVENTS] utility_reversed failed:", (err as Error).message));
 
       await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+      }
     } catch (reversalErr) {
       console.error("CRITICAL: utility debit succeeded but reversal failed", { transactionId, userId, amount, error: reversalErr });
       // Real defect found on re-audit (2026-08-05), approved fix: two issues
@@ -259,7 +254,7 @@ async function holdUtilityPaymentForReview(params: {
     await insertIdempotentTransaction({
       id: holdTransactionId,
       reference: holdReference,
-      transaction_type: operationType,
+      transaction_type: operationType, ...customerOrigin(userId),
       status: "pending",
       total_amount: amount,
       currency: "NGN",
@@ -414,7 +409,7 @@ router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, r
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "airtime",
+        transaction_type: "airtime", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -606,7 +601,7 @@ router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, require
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "data",
+        transaction_type: "data", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -749,7 +744,7 @@ router.post("/bill", auditMoneyMovement("bill"), blockDuringMaintenance, require
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "bill",
+        transaction_type: "bill", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",

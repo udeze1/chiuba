@@ -1,11 +1,10 @@
-import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { reversePlatformFeeCharge } from "./ledger";
+import { atomicKeys, postFeeReversalResilient, AtomicPostingError } from "./atomicPosting";
 import { getChiubaOperatingAccount } from "./platformAccounts";
 import { writeAuditLog } from "./compliance";
 import { emitEvent } from "./events";
-import { insertIdempotentTransaction, findIdempotentReplay } from "./idempotency";
 
+import { adminOrigin, postingOriginMetadata } from "./transactionOrigin";
 // Reverses a real fee. Rebuilt (2026-08-04) against the model fees actually
 // use today — a fee posts as its own separate `fee`-type transaction, with
 // its own single-entry `debit` ledger row (see ledger.ts's
@@ -48,74 +47,33 @@ export async function reverseFee(params: {
     throw new Error(`Cannot reverse a fee with status "${feeTx.status}"`);
   }
 
-  // Guard against double-reversal. Real defect found on re-audit
-  // (2026-08-05): this was previously a plain read-then-check against
-  // transactions.metadata, with the reversal's own transaction row inserted
-  // as status:'success' BEFORE reversePlatformFeeCharge actually ran below
-  // — two concurrent admin clicks could both pass the check before either
-  // inserted (a genuine double-refund), and a reversal that failed
-  // partway (row created, charge never posted) left this check permanently
-  // reporting "already reversed" with zero recovery path, silently losing
-  // the refund forever. Reusing the same claim-first idempotency-key
-  // pattern already proven everywhere else in this codebase: the row
-  // insert is now the single atomic referee (real UNIQUE constraint on
-  // idempotency_key), and a replay verifies the real ledger entry exists
-  // before trusting the row, completing an interrupted reversal instead of
-  // just refusing to retry it.
-  const idempotencyKey = `fee-reversal-${feeTx.id}`;
-  const replay = await findIdempotentReplay(idempotencyKey);
-  let reversalTransactionId: string;
-  if (replay) {
-    const { data: existingEntry } = await supabase
-      .from("ledger_entries")
-      .select("id")
-      .eq("transaction_id", replay.transactionId)
-      .limit(1)
-      .maybeSingle();
-    if (existingEntry) throw new Error("This fee has already been reversed");
-    reversalTransactionId = replay.transactionId;
-  } else {
-    reversalTransactionId = uuidv4();
-    const reference = `FEEREV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-    const txInsert = await insertIdempotentTransaction({
-      id: reversalTransactionId,
-      reference,
-      transaction_type: "fee_reversal",
-      status: "success",
-      total_amount: entry.amount,
-      currency: "NGN",
-      initiated_by: actorId,
-      idempotency_key: idempotencyKey,
-      metadata: { original_transaction_id: feeTx.id, original_ledger_entry_id: entry.id, reason },
-    });
-    if (txInsert.isReplay) {
-      const { data: existingEntry } = await supabase
-        .from("ledger_entries")
-        .select("id")
-        .eq("transaction_id", txInsert.transaction.transactionId)
-        .limit(1)
-        .maybeSingle();
-      if (existingEntry) throw new Error("This fee has already been reversed");
-      reversalTransactionId = txInsert.transaction.transactionId;
-    }
-  }
-
+  // W3 Family 3 (OW-92): the fee-reversal row and its posting are ONE database transaction (post_fee_reversal), keyed by the fee transaction (one fee can be reversed once). The database function validates that the fee exists and
+  // is successful, that the account belongs to the customer who paid it and that the amount does not exceed the fee, replays a completed reversal (nothing is posted twice), resumes an interrupted one with the same key,
+  // refuses a second reversal found by the LEDGER (CG043, including a legacy keyless one), and leaves no row behind when the posting fails. This replaces the earlier application claim and ledger-existence checks:
+  // one mechanism, not two.
   const operatingAccount = await getChiubaOperatingAccount();
   if (!operatingAccount) throw new Error("chiuba_operating account not found");
 
   const affectedUserId = feeTx.initiated_by ?? actorId;
 
-  // Credits the payer back, debits chiuba_operating back — the exact mirror
-  // of the original charge, atomically. The original fee transaction/ledger
-  // entries are never modified, per CLAUDE.md's immutable ledger rule
-  // (corrections are compensating entries, never edits).
-  const result = await reversePlatformFeeCharge({
-    payerAccountId: entry.account_id,
-    operatingAccountId: operatingAccount.id,
-    transactionId: reversalTransactionId,
-    amount: entry.amount,
-    description: `Fee refund: ${reason}`,
-  });
+  let reversal;
+  try {
+    reversal = await postFeeReversalResilient({
+      payerAccountId: entry.account_id,
+      operatingAccountId: operatingAccount.id,
+      userId: actorId,
+      amount: entry.amount,
+      key: atomicKeys.feeReversal(feeTx.id),
+      description: `Fee refund: ${reason}`,
+      metadata: { original_transaction_id: feeTx.id, original_ledger_entry_id: entry.id, reason, ...postingOriginMetadata(adminOrigin(actorId)) },
+    });
+  } catch (e) {
+    if (e instanceof AtomicPostingError && e.atomicCode === "CG043") throw new Error("This fee has already been reversed");
+    throw e;
+  }
+  // A replay means this fee was already reversed (the earlier call completed or this is a repeat click): never a second refund.
+  if (reversal.outcome === "replay") throw new Error("This fee has already been reversed");
+  const reversalTransactionId = reversal.transactionId;
 
   await writeAuditLog({
     action: "fee_reversed",
@@ -136,5 +94,5 @@ export async function reverseFee(params: {
     source: "admin",
   });
 
-  return { reversalTransactionId, amountRefunded: result.payerBalanceAfter - result.payerBalanceBefore };
+  return { reversalTransactionId, amountRefunded: entry.amount };
 }

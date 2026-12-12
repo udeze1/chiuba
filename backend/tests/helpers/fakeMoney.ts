@@ -20,9 +20,10 @@ export const faults = {
   ledger: {} as Record<string, number>,                       // e.g. { split: 1 } => the next split throws once
   ledgerDbCode: null as null | string,                        // when set, the injected ledger error carries this PostgreSQL code (a DEFINITIVE database refusal); otherwise it looks like a lost/unreadable answer
   failUpdate: null as null | { table: string; nth: number | number[]; seen: number; message?: string },   // nth: the call number(s) that fail
+  emitFail: false,                                            // the next emitted events are NOT recorded (the real emitEvent returns id null, it does not throw)
   failInsert: null as null | { table: string; code: string; message?: string },   // the next insert into this table is refused once, with this database error code (for example 23505, a unique violation)
 };
-export const resetFaults = () => { faults.ledger = {}; faults.ledgerDbCode = null; faults.failUpdate = null; faults.failInsert = null; };
+export const resetFaults = () => { faults.ledger = {}; faults.ledgerDbCode = null; faults.failUpdate = null; faults.failInsert = null; faults.emitFail = false; };
 const ledgerFault = (op: string) => { if ((faults.ledger[op] ?? 0) > 0) { faults.ledger[op] -= 1; const e: any = new Error(`injected ${op} failure`); if (faults.ledgerDbCode) e.dbCode = faults.ledgerDbCode; throw e; } };
 export const events: Row[] = [];
 export const signals: Row[] = [];
@@ -31,15 +32,64 @@ export const liquidity: Row[] = [];
 /** Like PostgREST: a select returns at most this many rows per request (the live default is 1,000). */
 export const limits = { maxRows: Infinity, noLatency: false };
 
+// IN-MEMORY STAND-IN for the database function post_reversal_credit (20261125100000), installed by resetAll(). Deliberately small: the real function is proved against PostgreSQL by tests/transactions/atomic-posting-v2.live.test.ts.
+// Semantics reproduced: replay of the same key (NULL balance); resume of a keyed row that has no ledger entry; CG043 when ANY other reversal or refund transaction of the same original already has ledger entries;
+// otherwise one row and one credit. A promise chain serialises calls, standing in for the original-row lock.
+let reversalLock: Promise<unknown> = Promise.resolve(); let reversalSeq = 0;
+export function installPostReversalCredit() {
+  reversalLock = Promise.resolve();
+  rpcHandlers["post_reversal_credit"] = (a: any) => { const run = reversalLock.then(async () => {
+    const rows = db.transactions as Row[]; const entries = db.ledger_entries as Row[];
+    const existing = rows.find(x => x.idempotency_key === a.p_key);
+    if (existing) {
+      if (entries.some(e => e.transaction_id === existing.id)) return { data: [{ transaction_id: existing.id, outcome: "replay", balance_after: null }], error: null };
+      const r = await post("credit", { accountId: a.p_account, transactionId: existing.id, amount: a.p_amount, referenceId: a.p_original, referenceType: "reversal" });
+      existing.status = "success";
+      return { data: [{ transaction_id: existing.id, outcome: "resumed", balance_after: r.balanceAfter }], error: null };
+    }
+    const dup = rows.find(x => ["reversal", "refund"].includes(x.transaction_type) && x.metadata?.originalTransactionId === a.p_original && entries.some(e => e.transaction_id === x.id));
+    if (dup) return { data: null, error: { code: "CG043", message: "already reversed" } };
+    const id = `rcv-fake-${++reversalSeq}`;
+    rows.push({ id, reference: `REV-FAKE-${reversalSeq}`, transaction_type: "reversal", status: "pending", total_amount: a.p_amount, currency: "NGN", initiated_by: a.p_user, idempotency_key: a.p_key, metadata: a.p_metadata });
+    let r: { balanceAfter: number };
+    try { r = await post("credit", { accountId: a.p_account, transactionId: id, amount: a.p_amount, referenceId: a.p_original, referenceType: "reversal" }); }
+    catch (e) { const i = rows.findIndex(x => x.id === id); if (i >= 0 && !entries.some(x => x.transaction_id === id)) rows.splice(i, 1); throw e; }   // atomic: a failed posting leaves no row (a committed-then-lost one keeps it)
+    (rows.find(x => x.id === id) as Row).status = "success";
+    return { data: [{ transaction_id: id, outcome: "posted", balance_after: r.balanceAfter }], error: null };
+  }); reversalLock = run.catch(() => undefined); return run; };
+}
+
+// IN-MEMORY STAND-IN for post_fee_charge (20261125100000), installed by resetAll(): replay of the same key (NULL balance); otherwise ONE row (pending then success) and the two ledger entries (payer debit, operating credit),
+// all or nothing: a failed posting leaves no row. Real behaviour is proved by tests/transactions/atomic-posting-v2.live.test.ts.
+let feeLock: Promise<unknown> = Promise.resolve(); let feeSeq = 0;
+export function installPostFeeCharge() {
+  feeLock = Promise.resolve();
+  rpcHandlers["post_fee_charge"] = (a: any) => { const run = feeLock.then(async () => {
+    const rows = db.transactions as Row[]; const entries = db.ledger_entries as Row[];
+    const existing = rows.find(x => x.idempotency_key === a.p_key);
+    if (existing && entries.some(e => e.transaction_id === existing.id)) return { data: [{ transaction_id: existing.id, outcome: "replay", balance_after: null }], error: null };
+    const id = existing?.id ?? `fee-fake-${++feeSeq}`;
+    if (!existing) rows.push({ id, reference: `FEE-FAKE-${feeSeq}`, transaction_type: "fee", status: "pending", total_amount: a.p_amount, currency: "NGN", initiated_by: a.p_user, idempotency_key: a.p_key, metadata: a.p_metadata });
+    let r: { payerBalanceAfter: number };
+    try { r = await fakeLedger.chargePlatformFee({ payerAccountId: a.p_payer_account, operatingAccountId: a.p_operating_account, transactionId: id, amount: a.p_amount }); }
+    catch (e) { const i = rows.findIndex(x => x.id === id); if (i >= 0 && !existing && !entries.some(x => x.transaction_id === id)) rows.splice(i, 1); throw e; }
+    (rows.find(x => x.id === id) as Row).status = "success";
+    return { data: [{ transaction_id: id, outcome: existing ? "resumed" : "posted", balance_after: r.payerBalanceAfter }], error: null };
+  }); feeLock = run.catch(() => undefined); return run; };
+}
+
 export function resetAll() {
   resetFaults();
+  installPostReversalCredit();
+  installPostFeeCharge();
   for (const k of Object.keys(db) as Table[]) db[k] = [];
   limits.maxRows = Infinity; limits.noLatency = false;
   events.length = 0; signals.length = 0; reserves.locked = []; reserves.released = []; liquidity.length = 0;
   provider.reset();
 }
 
-const contains = (value: any, pattern: Record<string, unknown>) => !!value && Object.entries(pattern).every(([k, v]) => value[k] === v);
+// jsonb containment (@>): every key of the pattern is present with an equal value; nested objects are matched recursively (as PostgreSQL does), arrays and scalars by equality
+const contains = (value: any, pattern: Record<string, unknown>): boolean => !!value && Object.entries(pattern).every(([k, v]) => (v && typeof v === "object" && !Array.isArray(v)) ? contains(value[k], v as Record<string, unknown>) : value[k] === v);
 
 export function from(table: string) {
   const rows = (db as Record<string, Row[]>)[table] ?? ((db as Record<string, Row[]>)[table] = []);
@@ -83,6 +133,10 @@ export function from(table: string) {
       // the two partial unique indexes that act as locks: one running reconciliation run overall, one running row per scheduler job
       if (table === "reconciliation_runs" && payload.status === "running" && rows.some(r => r.status === "running")) {
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "reconciliation_runs_one_active"' }, count: null };
+      }
+      // one HELD payout hold per (group, cycle): the partial unique index of group_payout_holds
+      if (table === "group_payout_holds" && payload.status === "held" && rows.some(r => r.status === "held" && r.group_id === payload.group_id && r.cycle_number === payload.cycle_number)) {
+        return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "ux_group_payout_holds_one_held"' }, count: null };
       }
       if (table === "scheduler_runs" && payload.status === "running" && rows.some(r => r.status === "running" && r.job_name === payload.job_name)) {
         return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "scheduler_runs_one_active_per_job"' }, count: null };
@@ -194,7 +248,10 @@ export async function post(type: "debit" | "credit", p: { accountId: string; tra
   ledgerFault(type + "AfterCommit");   // the entry is written, then the caller is told it failed (e.g. a lost answer)
   return { balanceBefore: before, balanceAfter: a.balance, entryId: `le-${db.ledger_entries.length}` };
 }
+/** Stand-in for ledger.ts LedgerCallError (src/lib/atomicPosting.ts extends it, so every mock of the ledger module that a writer reaches must export it). */
+export class FakeLedgerCallError extends Error { dbCode?: string; constructor(m: string, s?: { code?: string | null }) { super(m); this.name = "LedgerCallError"; if (s?.code) this.dbCode = String(s.code); } }
 export const fakeLedger = {
+  LedgerCallError: FakeLedgerCallError,
   // one debit + two credits, all or nothing (like process_group_contribution_split)
   creditAccountsSplit: async (p: any) => {
     ledgerFault("split");

@@ -89,13 +89,13 @@ d("test-origin marker (local disposable database)", () => {
     const unflag = await supabase.from("profiles").update({ is_test_origin: false } as never).eq("user_id", u.userId);
     expect(unflag.error?.message).toMatch(/system-controlled/); expect(flag(u.userId)).toBe(true);
     const txUnflag = await supabase.from("transactions").update({ is_test_origin: false } as never).eq("id", tx.id);
-    expect(txUnflag.error?.message).toMatch(/system-controlled/); expect(txFlag(tx.id)).toBe(true);
+    expect(txUnflag.error?.message).toMatch(/system-controlled|permission denied/); expect(txFlag(tx.id)).toBe(true);
     const real = await unmarkedUser("immutable-real");
     const flagUp = await supabase.from("profiles").update({ is_test_origin: true } as never).eq("user_id", real.userId);
     expect(flagUp.error?.message).toMatch(/system-controlled/); expect(flag(real.userId)).toBe(false);
     const realTx = await newTx(real.userId); expect(txFlag(realTx.id)).toBe(false);
     const txUp = await supabase.from("transactions").update({ is_test_origin: true } as never).eq("id", realTx.id);
-    expect(txUp.error?.message).toMatch(/system-controlled/); expect(txFlag(realTx.id)).toBe(false);
+    expect(txUp.error?.message).toMatch(/system-controlled|permission denied/); expect(txFlag(realTx.id)).toBe(false);
     expect((await supabase.from("profiles").update({ occupation: "trader" }).eq("user_id", u.userId)).error).toBeNull();      // ordinary updates are untouched
     expect((await supabase.from("transactions").update({ status: "failed" }).eq("id", tx.id)).error).toBeNull();
     // there is no way for an API caller to raise the guard's switch: set_config is not an exposed function

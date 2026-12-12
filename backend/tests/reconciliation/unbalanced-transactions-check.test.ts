@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { createHash } from "crypto";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
+import { deleteTransactionsFixture } from "../helpers/financialFixtures";
 import { runReconciliation, shouldEvaluateForUnbalancedCheck, isTestReference } from "../../src/lib/reconciliation";
 
 // R-040 — checkUnbalancedTransactions() already called getTestUserIds() and
@@ -110,7 +111,7 @@ let createdEntryIds: string[] = [];
 
 afterEach(async () => {
   if (createdEntryIds.length > 0) await supabase.from("ledger_entries").delete().in("id", createdEntryIds);
-  if (createdTxIds.length > 0) await supabase.from("transactions").delete().in("id", createdTxIds);
+  if (createdTxIds.length > 0) await deleteTransactionsFixture(createdTxIds);   // owner-side cleanup of a disposable database (OW-60(d))
   createdTxIds = [];
   createdEntryIds = [];
 });

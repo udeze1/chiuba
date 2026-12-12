@@ -1,0 +1,413 @@
+[
+ {
+  "id": "S8",
+  "desc": "admin approve A9_05 newTier 2 (requestId a9-approve-0005)",
+  "expect": "200; 2/approved both; 1 approve row with actor; kyc_approved + tier_upgraded",
+  "http": 200,
+  "body": {
+   "success": true,
+   "message": "KYC approved. User upgraded to Tier 2."
+  },
+  "db": {
+   "profile": {
+    "t": 2,
+    "s": "approved"
+   },
+   "record": {
+    "t": 2,
+    "s": "approved"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "approve",
+     "tb": 1,
+     "ta": 2,
+     "sb": "tier1_verified",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "tier_upgraded": 1,
+    "kyc_submitted": 1,
+    "kyc_approved": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 13593
+ },
+ {
+  "id": "S9",
+  "desc": "repeat same approve (same requestId)",
+  "expect": "replay: no second row, no second event",
+  "http": 200,
+  "body": {
+   "success": true,
+   "message": "KYC approved. User upgraded to Tier 2."
+  },
+  "db": {
+   "profile": {
+    "t": 2,
+    "s": "approved"
+   },
+   "record": {
+    "t": 2,
+    "s": "approved"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "approve",
+     "tb": 1,
+     "ta": 2,
+     "sb": "tier1_verified",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "tier_upgraded": 1,
+    "kyc_submitted": 1,
+    "kyc_approved": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 14250
+ },
+ {
+  "id": "S9b",
+  "desc": "approve invalid newTier 7",
+  "expect": "400, no change",
+  "http": 400,
+  "body": {
+   "error": "newTier must be 1, 2, or 3"
+  },
+  "db": {
+   "profile": {
+    "t": 2,
+    "s": "approved"
+   },
+   "record": {
+    "t": 2,
+    "s": "approved"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "approve",
+     "tb": 1,
+     "ta": 2,
+     "sb": "tier1_verified",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "tier_upgraded": 1,
+    "kyc_submitted": 1,
+    "kyc_approved": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 13720
+ },
+ {
+  "id": "S9c",
+  "desc": "approve newTier 1 on a tier-2 customer (downgrade by administrator)",
+  "expect": "200 applied, tier_downgraded event, audit row with before 2 after 1",
+  "http": 200,
+  "body": {
+   "success": true,
+   "message": "KYC approved. User upgraded to Tier 1."
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "approved"
+   },
+   "record": {
+    "t": 1,
+    "s": "approved"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "approve",
+     "tb": 1,
+     "ta": 2,
+     "sb": "tier1_verified",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    },
+    {
+     "a": "approve",
+     "tb": 2,
+     "ta": 1,
+     "sb": "approved",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "tier_upgraded": 1,
+    "tier_downgraded": 1,
+    "kyc_submitted": 1,
+    "kyc_approved": 2,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 19136
+ },
+ {
+  "id": "S12",
+  "desc": "reject A9_09 with reason (requestId a9-reject-0009) then repeat the same request",
+  "expect": "first 200 + 1 row + 1 event; repeat 200 replay with NO new row/event",
+  "first": {
+   "http": 200,
+   "body": {
+    "success": true,
+    "message": "KYC rejected."
+   }
+  },
+  "second": {
+   "http": 200,
+   "body": {
+    "success": true,
+    "message": "KYC rejected."
+   }
+  },
+  "dbAfterFirst": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "dbAfterRepeat": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 28586
+ },
+ {
+  "id": "S13",
+  "desc": "approve on unknown customer uuid",
+  "expect": "404, nothing created",
+  "http": 404,
+  "body": {
+   "error": "KYC profile not found"
+  },
+  "ms": 2422
+ },
+ {
+  "id": "S14",
+  "desc": "concurrent admin decisions on A9_02: 3 approves (tiers 2,2,3) + 2 rejects, distinct requestIds",
+  "expect": "tables equal at the end; 5 audit rows; no divergence",
+  "http": [
+   200,
+   200,
+   200,
+   200,
+   200
+  ],
+  "db": {
+   "profile": {
+    "t": 3,
+    "s": "approved"
+   },
+   "record": {
+    "t": 3,
+    "s": "approved"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 concurrent rejection one"
+    },
+    {
+     "a": "approve",
+     "tb": 1,
+     "ta": 2,
+     "sb": "rejected",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 2,
+     "ta": 2,
+     "sb": "approved",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 concurrent rejection two"
+    },
+    {
+     "a": "approve",
+     "tb": 2,
+     "ta": 2,
+     "sb": "rejected",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    },
+    {
+     "a": "approve",
+     "tb": 2,
+     "ta": 3,
+     "sb": "approved",
+     "sa": "approved",
+     "has_actor": true,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "tier_upgraded": 3,
+    "kyc_submitted": 1,
+    "kyc_approved": 3,
+    "kyc_rejected": 2,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 15198
+ }
+]

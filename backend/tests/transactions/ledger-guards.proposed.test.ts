@@ -11,8 +11,9 @@ import path from "node:path";
 
 const FIX = path.join(__dirname, "..", "fixtures", "ledger");
 const PROPOSED_DIR = path.join(__dirname, "..", "..", "..", "supabase", "proposed");
-const UP = fs.readFileSync(path.join(PROPOSED_DIR, "20261026000000_ledger_integrity_guards.sql"), "utf8");
-const DOWN = fs.readFileSync(path.join(PROPOSED_DIR, "20261026000000_ledger_integrity_guards.down.sql"), "utf8");
+// R-01 (Day 107): SQL text is matched and mutated as MULTI-LINE text; a Windows checkout may hold CRLF, so line endings are normalised to LF when read (the files themselves are untouched).
+const UP = fs.readFileSync(path.join(PROPOSED_DIR, "20261026000000_ledger_integrity_guards.sql"), "utf8").replace(/\r\n/g, "\n");
+const DOWN = fs.readFileSync(path.join(PROPOSED_DIR, "20261026000000_ledger_integrity_guards.down.sql"), "utf8").replace(/\r\n/g, "\n");
 
 const FUNCS = [
   "process_emergency_fund_debt_voluntary_repayment", "process_group_contribution_split", "process_group_payout_with_debt_repayment",
@@ -22,10 +23,11 @@ const FUNCS = [
 
 async function boot(): Promise<PGlite> {
   const db = new PGlite({ extensions: { pgcrypto } });
-  await db.exec(fs.readFileSync(path.join(FIX, "schema.sql"), "utf8"));
-  await db.exec(fs.readFileSync(path.join(FIX, "live_rpcs.sql"), "utf8"));
+  const lf = (f: string) => fs.readFileSync(path.join(FIX, f), "utf8").split("\r\n").join("\n");
+  await db.exec(lf("schema.sql"));
+  await db.exec(lf("live_rpcs.sql"));
   await db.exec(`CREATE TRIGGER trg_prevent_ledger_mutation BEFORE DELETE OR UPDATE ON ledger_entries FOR EACH ROW EXECUTE FUNCTION prevent_ledger_mutation();`);
-  await db.exec(fs.readFileSync(path.join(FIX, "schema_extra.sql"), "utf8"));
+  await db.exec(lf("schema_extra.sql"));
   return db;
 }
 const fingerprints = async (db: PGlite) => Object.fromEntries((await db.query<{ proname: string; fp: string }>(

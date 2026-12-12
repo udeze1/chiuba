@@ -10,6 +10,10 @@ DB="${1:?usage: build-fresh-database.sh <database-name> [port]}"; PORT="${2:-543
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; BASE="$ROOT/supabase/baseline"
 BASELINE="$(ls "$BASE"/chiuba_schema_baseline_*.sql | sort | tail -1)"
 CUTOFF=20261121100000     # the last migration version already contained in the baseline (update together with the baseline)
+# R-01 (Day 107): migrations whose version is BELOW the cutoff but which are NOT in the baseline. They were authored with earlier version numbers and applied to Chiuba-dev AFTER the baseline snapshot was taken (the baseline
+# has no guard_transaction_facts, no set_account_status, no requester_id on account_restriction_overrides ...), so the rule "apply versions greater than the cutoff" skipped them and later migrations failed their prerequisite checks
+# (for example 20261125110000: 'prerequisite missing: apply 20261119110000 first'). They are applied here, in version order, before the newer ones. No migration file is modified. Remove an entry only when the baseline is regenerated to include it.
+PRE_BASELINE_GAP=" 20261116130000 20261117110000 20261117120000 20261117140000 20261117150000 20261117160000 20261118120000 20261119110000 20261119115000 20261120130000 "
 HELD="20261104110000"                                                # never applied automatically
 # Day 51: optional upper bound. MIGRATIONS_UP_TO=<14-digit version> applies only migrations with CUTOFF < version <= that bound (default: every tracked migration newer than the baseline).
 # A test script that applies a migration ITSELF builds with the bound set to the version just before it, so every migration is applied exactly once (the build alone now applies the tracked identity migrations 20261122090000 and 20261123090000).
@@ -26,6 +30,7 @@ echo "2/3 schema baseline";         $P -d "$DB" -f "$BASELINE"
 echo "3/3 migrations newer than the baseline (version > $CUTOFF and <= $UPTO), excluding the held one"
 for f in $(ls "$ROOT"/supabase/migrations/*.sql | sort); do v="$(basename "$f" | cut -d_ -f1)"
   case "$v" in ''|*[!0-9]*) continue;; esac
-  if [ "$v" -gt "$CUTOFF" ] && [ "$v" -le "$UPTO" ] && [ "$v" != "$HELD" ]; then echo "  applying $(basename "$f")"; $P -d "$DB" -f "$f"; fi
+  gap=0; case "$PRE_BASELINE_GAP" in *" $v "*) gap=1;; esac
+  if { [ "$v" -gt "$CUTOFF" ] || [ "$gap" = 1 ]; } && [ "$v" -le "$UPTO" ] && [ "$v" != "$HELD" ]; then echo "  applying $(basename "$f")"; $P -d "$DB" -f "$f"; fi
 done
 echo "done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerprint_*.json"

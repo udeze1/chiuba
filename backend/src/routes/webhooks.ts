@@ -25,9 +25,10 @@ import type { WebhookEvent, PaymentProvider } from "../lib/payments/PaymentProvi
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
 import { getSuspenseAccount } from "../lib/platformAccounts";
-import { isOutwardPaymentType, resolveOutwardPayment, verifyAndResolve, type Tx as OutwardTx } from "../lib/outwardPayments";
+import { isOutwardPaymentType, resolveOutwardPayment, verifyAndResolve, flagSuccessOnReversedPayment, type Tx as OutwardTx } from "../lib/outwardPayments";
 import { assessConfirmedAmount, type AmountAssessment } from "../lib/payments/vfdStatus";
 
+import { systemOrigin } from "../lib/transactionOrigin";
 // ── Provider webhooks — async settlement notifications ─────────────────────
 //
 // Public route (no user JWT — the caller is the payment provider, not a
@@ -297,6 +298,14 @@ router.post("/:provider", async (req, res) => {
       return;
     }
 
+    // F-TL-1 (Day 100): a verified provider SUCCESS for an outward payment that is ALREADY reversed (the customer was refunded). The reversed state is kept, nothing moves (no credit, debit, fee, provider call or recovery from the customer),
+    // and the contradiction is flagged for a person exactly once (lib/outwardPayments.ts flagSuccessOnReversedPayment). Checked before the idempotent no-op so a delivery that crashed after the reference update is still flagged by the next one.
+    if (event.status === "success" && transaction.status === "reversed" && isOutwardPaymentType(transaction.transaction_type)) {
+      await flagSuccessOnReversedPayment({ transactionId: transaction.id, providerReference: event.providerReference });
+      res.status(200).json({ received: true, matched: true, resolved: "held_for_review", reason: "success_after_reversal" });
+      return;
+    }
+
     // Idempotent no-op: this exact verdict was already recorded.
     if (paymentRef.status === event.status && transaction.status !== "pending") {
       res.status(200).json({ received: true, matched: true, alreadyProcessed: true });
@@ -353,7 +362,7 @@ router.post("/:provider", async (req, res) => {
         const verified = await verifyAndResolve(transaction as unknown as OutwardTx, "webhook");
         if (verified.result === "busy") { respondInProgress(res); return; }
         if (verified.result !== "not_applicable") {
-          res.status(200).json({ received: true, matched: true, resolved: verified.result === "completed" ? "success" : verified.result === "reversed" ? "failed" : verified.result === "still_unknown" ? "pending" : "already_resolved", ...(verified.result === "still_unknown" ? { confirmation: "status_query_inconclusive" } : {}) });
+          res.status(200).json({ received: true, matched: true, resolved: verified.result === "completed" ? "success" : verified.result === "reversed" ? "failed" : verified.result === "still_unknown" ? "pending" : verified.result === "held_for_review" ? "held_for_review" : "already_resolved", ...(verified.result === "still_unknown" ? { confirmation: "status_query_inconclusive" } : {}) });
           return;
         }
       }
@@ -363,7 +372,7 @@ router.post("/:provider", async (req, res) => {
       });
       if (outward.result === "busy") { respondInProgress(res); return; }
       if (outward.result !== "not_applicable") {
-        res.status(200).json({ received: true, matched: true, resolved: outward.result === "completed" ? "success" : outward.result === "reversed" ? "failed" : "already_resolved" });
+        res.status(200).json({ received: true, matched: true, resolved: outward.result === "completed" ? "success" : outward.result === "reversed" ? "failed" : outward.result === "held_for_review" ? "held_for_review" : "already_resolved" });
         return;
       }
     }
@@ -612,7 +621,7 @@ async function handleInboundCredit(provider: PaymentProvider, event: WebhookEven
     const txInsert = await insertIdempotentTransaction({
       id: transactionId,
       reference,
-      transaction_type: "deposit",
+      transaction_type: "deposit", ...systemOrigin(),
       status: "pending",
       total_amount: amount,
       currency: "NGN",
@@ -848,7 +857,7 @@ async function handleUnresolvedInboundCredit(
       const subTxId = uuidv4();
       const sub = await insertIdempotentTransaction({
         id: subTxId, reference: `SUS-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "suspense_credit", status: "pending", total_amount: 0, currency: "NGN", initiated_by: null,
+        transaction_type: "suspense_credit", ...systemOrigin(), status: "pending", total_amount: 0, currency: "NGN", initiated_by: null,
         idempotency_key: opts.idempotencyKey ?? `suspense-credit-${event.providerReference}`,
         metadata: { destinationAccountNumber, provider: provider.name, providerReference: event.providerReference, resolutionStatus: "pending", reason: "amount_below_one_naira", ...fractionalMeta, ...(opts.extraMeta ?? {}) },
       });
@@ -908,7 +917,7 @@ async function handleUnresolvedInboundCredit(
       const txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "suspense_credit",
+        transaction_type: "suspense_credit", ...systemOrigin(),
         status: "success",
         total_amount: ledgerAmount,
         currency: "NGN",

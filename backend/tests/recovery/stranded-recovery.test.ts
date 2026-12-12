@@ -8,13 +8,16 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // In-memory database and ledger (tests/helpers/fakeMoney.ts); nothing touches the network or any project.
 
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
-vi.mock("../../src/lib/ledger", async () => ({ creditAccount: (await import("../helpers/fakeMoney")).fakeLedger.creditAccount }));
+vi.mock("../../src/lib/ledger", async () => ({
+  creditAccount: (await import("../helpers/fakeMoney")).fakeLedger.creditAccount,
+  LedgerCallError: class LedgerCallError extends Error { dbCode?: string; constructor(m: string, s?: { code?: string | null }) { super(m); if (s?.code) this.dbCode = String(s.code); } },
+}));
 vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "ev-1" }) }));
 vi.mock("../../src/lib/signals", () => ({ emitSignal: async () => undefined, RULES: { WITHDRAWAL_REVERSED: "withdrawal_reversed" } }));
 vi.mock("../../src/lib/outcomes", () => ({ recordOutcome: async () => undefined }));
 
 import * as recovery from "../../src/lib/strandedTransactionRecovery";
-import { db, faults, fakeLedger, fakeSupabase, resetAll } from "../helpers/fakeMoney";
+import { db, faults, fakeLedger, fakeSupabase, resetAll, rpcHandlers } from "../helpers/fakeMoney";
 
 type Impl = { recoverStrandedTransactions: () => Promise<any> };
 const REASON = "reversal_failed_after_provider_failure";
@@ -24,7 +27,8 @@ let n = 0;
 /** A customer wallet, and a payment that failed at the provider with its automatic reversal also failed. */
 async function seed(o: { type?: string; amount?: number; debit?: boolean; refunded?: number; providerSuccess?: boolean; ownerMatches?: boolean; account?: boolean; accountId?: boolean } = {}) {
   const { type = "withdrawal", amount = 500, debit = true, refunded = 0, providerSuccess = false, ownerMatches = true, account = true, accountId = true } = o;
-  const user = `user-${++n}`, acct = `acct-${n}`, txId = `tx-${n}`;
+  // ids are UUIDs like the real ones: the atomic reversal key is built from the original transaction id and refuses anything else
+  const user = `user-${++n}`, acct = `acct-${n}`, txId = `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
   if (account) row("accounts").push({ id: acct, owner_id: ownerMatches ? user : "someone-else", owner_type: "user", account_type: "user_main", balance: 10_000 });
   row("transactions").push({
     id: txId, reference: `W-${n}`, transaction_type: type, status: "failed", total_amount: amount, initiated_by: user,
@@ -45,7 +49,7 @@ const refunds = (acct: string) => row("ledger_entries").filter(e => e.account_id
 const status = (txId: string) => row("transactions").find(t => t.id === txId)?.status as string;
 
 beforeEach(() => {
-  resetAll(); n = 0; vi.restoreAllMocks();
+  resetAll(); n = 0; vi.restoreAllMocks();   // resetAll installs the in-memory post_reversal_credit (tests/helpers/fakeMoney.ts)
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   vi.spyOn(console, "log").mockImplementation(() => undefined);
 });
@@ -109,12 +113,16 @@ describe("the ₦500 unsupported credit and related failures", () => {
     expect(status(txId)).toBe("reversed");          // closed from the ledger's evidence
   });
 
-  scenario("a partial refund already posted: only the remainder is credited", async (impl) => {
-    const { acct } = await seed({ amount: 500, refunded: 200 });
+  scenario("a partial refund already posted: the database allows ONE reversal per original (CG043), so the remainder is NOT credited automatically: it is blocked and reported for manual review (decision B10)", async (impl) => {
+    const { acct, txId } = await seed({ amount: 500, refunded: 200 });
     expect(balance(acct)).toBe(9_700);
-    await impl.recoverStrandedTransactions();
-    expect(balance(acct)).toBe(10_000);
-    expect(refunds(acct).reduce((s, e) => s + e.amount, 0)).toBe(500);
+    const r = await impl.recoverStrandedTransactions();
+    expect(balance(acct)).toBe(9_700);
+    expect(refunds(acct).reduce((s, e) => s + e.amount, 0)).toBe(200);
+    expect(status(txId)).toBe("failed");
+    expect(r.unverified).toBe(1);
+    expect(r.success).toBe(false);                  // visible, not "completed"
+    expect(row("transactions").find(x => x.id === txId).metadata.recoveryBlocked.reason).toMatch(/CG043/);
   });
 
   scenario("the provider recorded success for the payment: no refund (it would pay twice)", async (impl) => {
@@ -176,23 +184,18 @@ describe("duplicate and concurrent recovery requests", () => {
     expect(refunds(acct)).toHaveLength(1);
   });
 
-  scenario("a FRESH claim by another run is respected (no credit now); a STALE claim is taken over (one credit)", async (impl) => {
+  scenario("a recovery row left by an earlier attempt WITHOUT a ledger entry is resumed by the SAME key: exactly one credit (the database function, not an application claim, is the referee)", async (impl) => {
     const { acct, txId } = await seed({ amount: 500 });
-    row("transactions").push({ id: "rcv-x", transaction_type: "reversal", status: "success", total_amount: 500, initiated_by: "u", idempotency_key: `recovery-reversal-${txId}`,
-      metadata: { originalTransactionId: txId, creditClaimedAt: new Date().toISOString() }, updated_at: new Date().toISOString() });
-    const r1 = await impl.recoverStrandedTransactions();
-    expect(refunds(acct)).toHaveLength(0);
-    expect(r1.inProgress).toBe(1);
-    row("transactions").find(t => t.id === "rcv-x").metadata.creditClaimedAt = new Date(Date.now() - 20 * 60_000).toISOString();
+    row("transactions").push({ id: "rcv-x", transaction_type: "reversal", status: "pending", total_amount: 500, initiated_by: "u", idempotency_key: `recovery-reversal-${txId}`, metadata: { originalTransactionId: txId } });
     await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(1);
     expect(balance(acct)).toBe(10_000);
+    expect(row("transactions").filter(x => x.idempotency_key === `recovery-reversal-${txId}`)).toHaveLength(1);
   });
 
-  scenario("a stale claim whose earlier run DID post the credit is not paid a second time", async (impl) => {
+  scenario("an earlier attempt that DID post the credit under the recovery key is not paid a second time (replay), and the original is closed", async (impl) => {
     const { acct, txId } = await seed({ amount: 500 });
-    row("transactions").push({ id: "rcv-y", transaction_type: "reversal", status: "success", total_amount: 500, initiated_by: "u", idempotency_key: `recovery-reversal-${txId}`,
-      metadata: { originalTransactionId: txId, creditClaimedAt: new Date(Date.now() - 20 * 60_000).toISOString() }, updated_at: new Date().toISOString() });
+    row("transactions").push({ id: "rcv-y", transaction_type: "reversal", status: "success", total_amount: 500, initiated_by: "u", idempotency_key: `recovery-reversal-${txId}`, metadata: { originalTransactionId: txId } });
     await fakeLedger.creditAccount({ accountId: acct, transactionId: "rcv-y", amount: 500, referenceId: txId, referenceType: "reversal" });
     await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(1);
@@ -200,9 +203,32 @@ describe("duplicate and concurrent recovery requests", () => {
     expect(status(txId)).toBe("reversed");
   });
 
+  scenario("a DEFINITIVE database refusal (not CG043) is recorded for a human and never retried or swallowed", async (impl) => {
+    const { acct, txId } = await seed({ amount: 500 });
+    let calls = 0; rpcHandlers["post_reversal_credit"] = async () => { calls++; return { data: null, error: { code: "CG025", message: "account is closed" } }; };
+    const r = await impl.recoverStrandedTransactions();
+    expect(calls).toBe(1);
+    expect(refunds(acct)).toHaveLength(0);
+    expect(status(txId)).toBe("failed");
+    expect(r.unverified).toBe(1);
+    expect(row("transactions").find(x => x.id === txId).metadata.recoveryBlocked.reason).toMatch(/CG025/);
+  });
+
+  scenario("a LOST answer is retried with the SAME key: one credit, however many answers are lost", async (impl) => {
+    const { acct, txId } = await seed({ amount: 500 });
+    const real = rpcHandlers["post_reversal_credit"]; const keys: string[] = []; let calls = 0;
+    rpcHandlers["post_reversal_credit"] = async (a: any) => { keys.push(a.p_key); calls++; const out = await real(a); return calls <= 2 ? { data: null, error: { message: "fetch failed" } } : out; };
+    await impl.recoverStrandedTransactions();
+    expect(calls).toBe(3);
+    expect(new Set(keys)).toEqual(new Set([`recovery-reversal-${txId}`]));
+    expect(refunds(acct)).toHaveLength(1);
+    expect(balance(acct)).toBe(10_000);
+    expect(status(txId)).toBe("reversed");
+  });
+
   scenario("the refund posted but closing the original failed: the next run closes it without a second refund, and the failure was reported", async (impl) => {
     const { acct, txId } = await seed({ amount: 500 });
-    faults.failUpdate = { table: "transactions", nth: 2, seen: 0 };   // 1st update = the claim, 2nd = closing the original
+    faults.failUpdate = { table: "transactions", nth: 1, seen: 0 };   // the credit is now one database call; the 1st update is closing the original
     const r1 = await impl.recoverStrandedTransactions();
     expect(refunds(acct)).toHaveLength(1);
     expect(r1.success).toBe(false);

@@ -7,8 +7,7 @@ import path from "node:path";
 import os from "node:os";
 import { testDb, testDbIf } from "../helpers/targetDb";
 
-// Real-PostgreSQL tests for the PROPOSED transaction-status guard (supabase/proposed/20261031130000_transaction_status_guard.sql, NOT applied anywhere
-// except this local scratch copy of Chiuba-dev's function layer, `evid_matrix`). Concurrency tests use separate psql sessions so row locks, waits and
+// Real-PostgreSQL tests for the transaction-status guard (supabase/migrations/20261031130000_transaction_status_guard.sql; APPLIED to Chiuba-dev 2026-10-31 - header corrected 2026-11-17; here it is applied inside, and removed after, the local scratch copy of Chiuba-dev's pre-guard function layer, `evid_matrix`). Concurrency tests use separate psql sessions so row locks, waits and
 // commits are real. Run with ~/chiuba-tools/s1verify/run_matrix.sh. LIVE (needs the local cluster).
 
 const LOCAL = /^http:\/\/127\.0\.0\.1/.test(process.env.SUPABASE_URL ?? "") && process.env.R053_MATRIX === "1";

@@ -4,7 +4,8 @@ import { trustStateFromStored, isTrustThreeStateEnforced } from "../lib/trustThr
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { creditAccountsSplit, chargePlatformFee } from "../lib/ledger";
+import { creditAccountsSplit } from "../lib/ledger";
+import { atomicKeys, postFeeChargeResilient } from "../lib/atomicPosting";
 import { calculateFee } from "../lib/fees";
 import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { recordOutcome } from "../lib/outcomes";
@@ -18,6 +19,7 @@ import { claimCycleContribution, claimFailureResponse } from "../lib/contributio
 import { runChecked, reportBookkeepingFailure } from "../lib/bookkeeping";
 import { decideMoneyOutcome, flagLedgerStateUnknown, closeAsFailedUnlessMoved } from "../lib/moneyOutcome";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
+import { strictIdempotencyStorageKey, IDEMPOTENCY_KEY_ERROR_BODY } from "../lib/strictIdempotencyKey";
 import { generateCycleSchedule, openCycle, openCycleOrThrow, rollbackFailedActivation, awardMilestone } from "../lib/groupCycles";
 import { classifyContributionTiming } from "../lib/groupCalendar";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
@@ -77,6 +79,7 @@ import { getGroupEmergencyFundOwnership } from "../lib/groupOwnership";
 import { decisionSnapshotsEnabled, decidePayoutOrderRecorded, enforceRulesRecorded, decideSuccessor, DecisionSnapshotError } from "../lib/decisionSnapshots";
 import { safeClientMessage } from "../lib/customerErrors";
 
+import { customerOrigin } from "../lib/transactionOrigin";
 // Stage 2: a request key for decision snapshots (the client's Idempotency-Key when present, else one per request) and the fail-closed answer.
 const reqKey = (req: { headers: Record<string, unknown> }): string => (req.headers["idempotency-key"] as string | undefined) ?? uuidv4();
 const snapshotUnavailable = (res: { status: (n: number) => { json: (b: unknown) => unknown } }) => res.status(503).json({ code: "DECISION_SNAPSHOT_UNAVAILABLE", error: "The decision could not be safely recorded, so nothing was changed. Please try again in a moment." });
@@ -315,7 +318,12 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
     return;
   }
 
-  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "groups.contribute", userId: req.userId });
+  // LR-057 / OW-83: STRICT key. A missing, empty, blank, non-string, over-long or badly-formed key is refused 400 BEFORE any database call; no replacement key is ever generated and the exact key is kept.
+  const idempotencyKey = strictIdempotencyStorageKey(clientIdempotencyKey, req.userId);
+  if (!idempotencyKey) {
+    res.status(400).json(IDEMPOTENCY_KEY_ERROR_BODY);
+    return;
+  }
 
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
@@ -538,7 +546,7 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "contribution",
+        transaction_type: "contribution", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -728,28 +736,21 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
     // unchanged, this just gives that revenue a real ledger home too.
     let feeBalanceAfter = result.senderBalanceAfter;
     if (feeAmount > 0) {
-      const feeTransactionId = uuidv4();
       try {
         const operatingAccount = await getChiubaOperatingAccount();
         if (!operatingAccount) throw new Error("chiuba_operating account not found");
-        await supabase.from("transactions").insert({
-          id: feeTransactionId,
-          reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "fee",
-          status: "success",
-          total_amount: feeAmount,
-          currency: "NGN",
-          initiated_by: req.userId,
-          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "contribution_fee", group_id: groupId },
-        });
-        const feeLedgerResult = await chargePlatformFee({
+        // W3 Family 2 (OW-92): the fee row and its ledger posting are ONE database transaction (post_fee_charge), keyed by the contribution transaction, retried with the SAME key on a lost answer.
+        // A refusal (including the frozen/closed-account guard) leaves NO fee row, and the fee still never undoes the contribution that already succeeded.
+        const feeResult = await postFeeChargeResilient({
           payerAccountId: userAccount.id,
           operatingAccountId: operatingAccount.id,
-          transactionId: feeTransactionId,
+          userId: req.userId,
           amount: feeAmount,
+          key: atomicKeys.contributionFee(transactionId),
           description: `Platform fee for contribution to ${group.name}`,
+          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "contribution_fee", group_id: groupId },
         });
-        feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
+        if (feeResult.balanceAfter !== null) feeBalanceAfter = feeResult.balanceAfter;
       } catch (feeErr) {
         console.error("[groups/contribute] fee charge failed after successful contribution", { transactionId, feeAmount, error: feeErr });
       }

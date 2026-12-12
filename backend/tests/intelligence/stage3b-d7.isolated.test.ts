@@ -35,7 +35,8 @@ describe("D7: the four administrative-outcome signals", () => {
   it("the operational records are untouched: each call site still emits its event and still runs its case logic", () => {
     const a = src("routes/admin.ts"); expect(a).toContain('eventType: "aml_case_resolved"'); expect(a).toContain('eventType: "fraud_flag_resolved"'); expect(a).toContain('eventType: "dispute_resolved"');
     expect(a).toContain("Fraud flag resolved."); expect(a).toContain("Dispute resolved.");
-    expect(src("routes/support.ts")).toContain('resolution === "denied"');
+    // R-01 (Day 107): the OW-84 rewrite of the chargeback resolution removed the literal 'resolution === "denied"'; the denial path is now the explicit resolution list plus the conditional terminal-state claim. The requirement (the case logic still handles a denied resolution) is unchanged.
+    expect(src("routes/support.ts")).toContain('["refunded", "denied", "closed"]'); expect(src("routes/support.ts")).toContain('"(refunded,denied,closed)"');
   });
   it("history is not rewritten: no delete/update of behavioral_signals was added; metric reads exclude (not delete) the old rows", () => {
     const m = src("lib/metrics.ts"); expect(m).toContain("!isAdministrativeOutcomeRule(r.rule_id)"); expect(m).toContain("rule_id");

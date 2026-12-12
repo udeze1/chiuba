@@ -1,9 +1,7 @@
 import { normalizeNigerianMobile, legacyPhoneForms } from "./phone";
-import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
-import { chargePlatformExpense } from "./ledger";
-import { insertIdempotentTransaction } from "./idempotency";
+import { atomicKeys, postOperatingCreditResilient } from "./atomicPosting";
 import { getUserAccount } from "./groupAccounts";
 import { getChiubaOperatingAccount } from "./platformAccounts";
 import { checkDiscretionarySpend, parseDiscretionaryBlock } from "./operatingPolicy";
@@ -139,68 +137,30 @@ export async function creditReferralRewardIfEligible(
     return;
   }
 
-  const transactionId = uuidv4();
-  const reference = `RWD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-  // Deterministic key — one referral can only ever pay one reward, so the
-  // referral's own id is the natural idempotency key. Closes the real race
-  // the "status='joined'" pre-check alone can't: two concurrent triggers
-  // (e.g. first_contribution firing twice under a retry) both reading
-  // 'joined' before either's status UPDATE below commits would otherwise
-  // both reach this insert and double-credit.
-  const idempotencyKey = `referral-reward-${referral.id}`;
-  let rewardTransactionId = transactionId;
-
+  // W3 Family 3 (OW-92): the reward row and its posting are ONE database transaction (post_operating_credit('reward')), keyed by the referral id (one referral can only ever pay one reward), funded FROM chiuba_operating.
+  // The database function replays a completed reward (nothing is paid twice), resumes an interrupted one with the same key, validates that the referral and the recipient account belong to the referrer, and rolls the row
+  // back with the posting when the authoritative discretionary-spend gate inside process_platform_expense refuses (so no 'failed' claim row is left to reopen: the referral stays 'joined' and is simply paid later).
+  // The operating debit is deliberately allowed to go negative - see docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
+  let rewardTransactionId = "";
   try {
-    const txInsert = await insertIdempotentTransaction({
-      id: transactionId,
-      reference,
-      transaction_type: "reward",
-      status: "success",
-      total_amount: rewardAmount,
-      currency: "NGN",
-      initiated_by: referral.referrer_user_id,
-      idempotency_key: idempotencyKey,
-      metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
-    });
-    rewardTransactionId = txInsert.transaction.transactionId;
-    if (txInsert.isReplay && txInsert.transaction.status === "failed") {
-      // An earlier attempt was refused by the discretionary gate and closed as failed with no ledger entry: reopen THE SAME claim (same id, same key), so this referral can only ever get one reward.
-      await supabase.from("transactions").update({ status: "success" }).eq("id", rewardTransactionId).eq("status", "failed");
-    }
-    if (txInsert.isReplay) {
-      // Another concurrent call already created this exact reward's
-      // transaction row — but the row existing doesn't prove the credit
-      // itself posted (insertIdempotentTransaction and chargePlatformExpense
-      // are two separate calls below; a prior run could have created the
-      // row then failed the credit). Verify the real ledger entry exists
-      // before treating this as already handled.
-      const { data: existingEntry } = await supabase
-        .from("ledger_entries")
-        .select("id")
-        .eq("transaction_id", rewardTransactionId)
-        .limit(1)
-        .maybeSingle();
-      if (existingEntry) return;
-    }
-    // Funded FROM chiuba_operating, not a one-sided credit from nowhere — a
-    // reward is a real business expense. Atomic (debit operating + credit
-    // referrer, one RPC); the operating debit is deliberately allowed to go
-    // negative — see docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
     const operatingAccount = await getChiubaOperatingAccount();
     if (!operatingAccount) throw new Error("chiuba_operating account not found");
-    await chargePlatformExpense({
+    const reward = await postOperatingCreditResilient({
+      type: "reward",
       operatingAccountId: operatingAccount.id,
       recipientAccountId: referrerAccount.id,
-      transactionId: rewardTransactionId,
+      userId: referral.referrer_user_id,
       amount: rewardAmount,
+      key: atomicKeys.referralReward(referral.id),
       description: "Referral reward",
+      metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
     });
+    // A replay means this reward was already paid by an earlier or concurrent call, which also completed the steps below: nothing more to do here.
+    if (reward.outcome === "replay") return;
+    rewardTransactionId = reward.transactionId;
   } catch (err) {
     const block = parseDiscretionaryBlock(err);
     if (block.blocked) {
-      // The pre-check passed but the authoritative database check refused (a concurrent reward used the room). The claim row has no ledger entry, so it must not stay "success": close it as failed with the reason.
-      // The referral stays 'joined' and the same claim is reopened if it is paid later.
-      await supabase.from("transactions").update({ status: "failed", metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType, discretionaryBlocked: true, blockedReason: block.reason } }).eq("id", rewardTransactionId).eq("status", "success");
       console.warn(`[REFERRALS] reward for referral ${referral.id} refused by the database gate (${block.reason}): ${block.message}`);
       return;
     }

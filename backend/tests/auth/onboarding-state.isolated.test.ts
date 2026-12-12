@@ -10,16 +10,21 @@ import http from "node:http";
 //  2. the app's REAL resume logic (src/lib/onboardingStatus.ts decideResume) driven by that server's answers through simulated restarts at every point.
 // This is SIMULATED (no phone, no hosted project). What it cannot show is how the screens look and feel, camera behaviour, or real network drops: those need the iPhone.
 process.env.OTP_MOCK_MODE = "true"; process.env.APP_ENV = "development"; process.env.NODE_ENV = "test"; process.env.VFD_MOCK_MODE = "true";
-process.env.PIN_PEPPER_V1 = "ab".repeat(32); process.env.PIN_PEPPER_CURRENT = "1"; process.env.PIN_SCRYPT_LOG2N = "14";   // test-only secret, cheap cost
+process.env.CHIUBA_ORG_ID = "00000000-0000-4000-8000-0000000000aa"; process.env.PIN_PEPPER_V1 = "ab".repeat(32); process.env.PIN_PEPPER_CURRENT = "1"; process.env.PIN_SCRYPT_LOG2N = "14";   // test-only secret, cheap cost
 
 type Profile = { user_id: string; pin_set: boolean; onboarding_completed: boolean; referral_code: string };
 type Iv = { bvn_verified: boolean; nin_verified: boolean; selfie_verified: boolean };
 const db = vi.hoisted(() => ({
+  createDuplicate: false,
+  eventsLookupFails: false,
+  emitDuplicate: false,
+  kyc: null as null | { kyc_tier: number; kyc_status: string }, decisionKeys: new Map<string, { changed: boolean }>(), decisionMode: "function" as "function" | "missing" | "fail" | "diverged", decisionCalls: 0, kycWriteFails: false, evidenceFails: false, emitted: [] as string[], rewardCalls: 0, hashWrites: 0,
   profile: null as Profile | null, iv: null as Iv | null,
   rpcCreate: 0, ivUpsertFails: false, claims: new Map<string, string>(), claimMode: "real" as "real" | "error", openConflicts: [] as string[], pin: null as null | { verifier: string; pepper_version: number; pin_version: number; pin_length: number }, passwords: [] as string[], consentRecorded: 0,
 }));
 const USER = "u-onb-1";
-const kyc = vi.hoisted(() => ({ mode: "ok" as "ok" | "fail" | "throw" }));   // what the (mock) BVN/NIN provider answers: success, a refusal, or an outage
+const kyc = vi.hoisted(() => ({ mode: "ok" as "ok" | "fail" | "throw", calls: 0 }));
+const screen = vi.hoisted(() => ({ cleared: true }));   // what the (mock) BVN/NIN provider answers: success, a refusal, or an outage
 
 vi.mock("../../src/middleware/auth", () => ({
   authMiddleware: (req: { headers: Record<string, string | undefined>; userId?: string }, res: { status: (n: number) => { json: (b: unknown) => void } }, next: () => void) => {
@@ -28,7 +33,7 @@ vi.mock("../../src/middleware/auth", () => ({
 }));
 vi.mock("../../src/lib/supabase", () => {
   const builder = (table: string) => {
-    let op: "select" | "insert" | "update" | "upsert" | "delete" = "select"; let payload: Record<string, unknown> = {};
+    let op: "select" | "insert" | "update" | "upsert" | "delete" = "select"; let payload: Record<string, unknown> = {}; const filters: Record<string, unknown> = {};
     const run = () => {
       if (table === "profiles") {
         if (op === "update" && db.profile) { Object.assign(db.profile, payload); return { data: null, error: null }; }
@@ -42,6 +47,12 @@ vi.mock("../../src/lib/supabase", () => {
         if (op === "insert") { if (db.pin) return { data: null, error: { code: "23505", message: "duplicate" } }; db.pin = { verifier: String(payload.verifier), pepper_version: Number(payload.pepper_version), pin_version: 1, pin_length: Number(payload.pin_length ?? 4) }; return { data: null, error: null }; }
         return { data: db.pin ? { ...db.pin } : null, error: null };
       }
+      if (table === "kyc_profiles") {
+        if (op === "upsert" || op === "update") { if (db.kycWriteFails) return { data: null, error: { message: "kyc write failed" } }; db.kyc = { ...(db.kyc ?? { kyc_tier: 0, kyc_status: "not_started" }), ...(payload as object) } as { kyc_tier: number; kyc_status: string }; return { data: null, error: null }; }
+        return { data: db.kyc ? { ...db.kyc } : null, error: null };
+      }
+      if (table === "events") { if (db.eventsLookupFails) return { data: null, error: { message: "events lookup unavailable" } }; const rows = db.emitted.filter(e => e === filters.event_type).map(e => ({ id: e })); return { data: rows, error: null }; }
+      if (table === "bvn_checks" || table === "nin_checks") { if (op === "insert") { if (db.evidenceFails) return { data: null, error: { message: "evidence write failed" } }; db.hashWrites++; } return { data: [], error: null }; }
       if (table === "accounts") return { data: { account_number: "0123456789" }, error: null };
       return { data: null, error: null };
     };
@@ -50,7 +61,8 @@ vi.mock("../../src/lib/supabase", () => {
     b.insert = (p: Record<string, unknown>) => { op = "insert"; payload = p; return b; };
     b.update = (p: Record<string, unknown>) => { op = "update"; payload = p; return b; };
     b.upsert = (p: Record<string, unknown>) => { op = "upsert"; payload = p; return b; };
-    for (const m of ["delete", "eq", "neq", "in", "limit", "order", "or", "is", "gt", "lt", "gte", "lte"]) b[m] = () => b;
+    for (const m of ["delete", "neq", "in", "limit", "order", "or", "is", "gt", "lt", "gte", "lte"]) b[m] = () => b;
+    b.eq = (c: string, v: unknown) => { filters[c] = v; return b; };
     b.maybeSingle = async () => run(); b.single = b.maybeSingle; b.then = (res: (v: unknown) => unknown) => Promise.resolve(run()).then(res);
     return b;
   };
@@ -65,6 +77,19 @@ vi.mock("../../src/lib/supabase", () => {
           if (owner === a.p_user_id) return { data: { outcome: "already_yours" }, error: null };
           db.openConflicts.push(a.p_user_id); return { data: { outcome: "conflict", kind: "already_claimed" }, error: null };
         }
+        if (fn === "apply_kyc_decision") {
+          const p = a as unknown as { p_action: string; p_idempotency_key: string; p_tier: number | null }; db.decisionCalls++;
+          if (db.decisionMode === "missing") return { data: null, error: { code: "PGRST202", message: "Could not find the function public.apply_kyc_decision" } };
+          if (db.decisionMode === "fail") return { data: null, error: { code: "57014", message: "statement timeout" } };
+          if (db.decisionMode === "diverged") return { data: { replayed: false, changed: false, outcome: "diverged_needs_sync" }, error: null };
+          const prev = db.decisionKeys.get(p.p_idempotency_key); if (prev) return { data: { replayed: true, action: p.p_action }, error: null };
+          db.kyc = db.kyc ?? { kyc_tier: 0, kyc_status: "not_started" };
+          if (p.p_action === "verify_cleared") { if (db.kyc.kyc_tier >= 1) return { data: { replayed: false, changed: false, outcome: "already_verified", tier_after: db.kyc.kyc_tier, status_after: db.kyc.kyc_status }, error: null }; db.kyc = { kyc_tier: 1, kyc_status: "tier1_verified" }; }
+          else if (p.p_action === "sanctions_hold") db.kyc = { ...db.kyc, kyc_status: "sanctions_review" };
+          db.decisionKeys.set(p.p_idempotency_key, { changed: true });
+          return { data: { replayed: false, changed: true, outcome: "applied", action: p.p_action, tier_after: db.kyc.kyc_tier, status_after: db.kyc.kyc_status }, error: null };
+        }
+        if (fn === "create_user_onboarding" && db.createDuplicate) return { data: null, error: { code: "23505", message: 'duplicate key value violates unique constraint "users_pkey"' } };
         if (fn === "create_user_onboarding") { db.rpcCreate++; db.profile = { user_id: USER, pin_set: false, onboarding_completed: false, referral_code: "CHB-TEST1" }; db.iv = { bvn_verified: false, nin_verified: false, selfie_verified: false }; } return { data: null, error: null }; },
       auth: { admin: {
         getUserById: async () => ({ data: { user: { id: USER, phone: "2348031230009", email: "2348031230009@chiuba.local" } }, error: null }),
@@ -76,6 +101,7 @@ vi.mock("../../src/lib/supabase", () => {
 });
 vi.mock("../../src/lib/kyc", () => {
   const verify = async () => {
+    kyc.calls++;
     if (kyc.mode === "throw") throw new Error("VFD KYC live mode not yet configured (internal detail)");
     if (kyc.mode === "fail") return { success: false, verifiedFullName: null, providerReference: "ref-fail", message: "We couldn't match those details. Please check the number and try again." };
     return { success: true, verifiedFullName: "Test Customer", providerReference: "ref-ok" };
@@ -83,9 +109,9 @@ vi.mock("../../src/lib/kyc", () => {
   return { getKYCProvider: () => ({ verifyBVN: verify, verifyNIN: verify, verifyLiveness: async () => ({ success: true, livenessScore: 0.97, matchScore: 0.95, providerReference: "live-ok" }) }) };
 });
 vi.mock("../../src/lib/compliance", () => ({ recordConsents: async () => { db.consentRecorded++; }, writeAuditLog: async () => undefined }));
-vi.mock("../../src/lib/events", () => ({ emitEvent: async () => undefined }));
-vi.mock("../../src/lib/sanctionsScreening", () => ({ runSanctionsScreening: async () => ({ cleared: true }) }));
-vi.mock("../../src/lib/referrals", () => ({ linkReferralOnSignup: async () => undefined, creditReferralRewardIfEligible: async () => undefined }));
+vi.mock("../../src/lib/events", () => ({ emitEvent: async (e: { eventType: string }) => { if (db.emitDuplicate && e.eventType === "identity_verification_completed") throw new Error("duplicate key value violates unique constraint \"events_identity_once_per_user\""); db.emitted.push(e.eventType); return { id: e.eventType }; } }));
+vi.mock("../../src/lib/sanctionsScreening", () => ({ runSanctionsScreening: async () => ({ cleared: screen.cleared }) }));
+vi.mock("../../src/lib/referrals", () => ({ linkReferralOnSignup: async () => undefined, creditReferralRewardIfEligible: async () => { db.rewardCalls++; } }));
 vi.mock("../../src/lib/payments", () => ({ paymentProvider: { name: "mock", createVirtualAccount: async () => ({ success: true, accountNumber: "9990001112", providerReference: "VA-1" }) } }));
 
 import authRouter from "../../src/routes/auth";
@@ -98,7 +124,7 @@ let server: Server; let port = 0;
 beforeAll(async () => { const app = express(); installGlobalJsonParser(app); app.use("/auth", authRouter); app.use(globalErrorHandler); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); port = (server.address() as AddressInfo).port; });
 afterAll(() => new Promise<void>(r => server.close(() => r())));
 let caller = 0;   // a different caller id per test: the per-user liveness rate limit (5 per window) is real and would otherwise count across tests
-beforeEach(() => { caller++; kyc.mode = "ok"; db.profile = null; db.iv = null; db.pin = null; db.claims = new Map(); db.claimMode = "real"; db.openConflicts = []; db.rpcCreate = 0; db.ivUpsertFails = false; db.passwords = []; db.consentRecorded = 0; });
+beforeEach(() => { caller++; db.emitDuplicate = false; db.eventsLookupFails = false; db.createDuplicate = false; kyc.calls = 0; screen.cleared = true; process.env.CHIUBA_ORG_ID = "00000000-0000-4000-8000-0000000000aa"; db.kyc = null; db.decisionKeys = new Map(); db.decisionMode = "function"; db.decisionCalls = 0; db.kycWriteFails = false; db.evidenceFails = false; db.emitted = []; db.rewardCalls = 0; db.hashWrites = 0; kyc.mode = "ok"; db.profile = null; db.iv = null; db.pin = null; db.claims = new Map(); db.claimMode = "real"; db.openConflicts = []; db.rpcCreate = 0; db.ivUpsertFails = false; db.passwords = []; db.consentRecorded = 0; });
 
 function call(method: string, path: string, body?: unknown, user: string | null = `caller-${caller}`) {
   return new Promise<{ status: number; body: Record<string, unknown> }>((resolve, reject) => {
@@ -315,5 +341,144 @@ describe("simulated journey: kill the app at every point, reopen, and finish; no
   it("reinstalling mid-way (phone notes lost) never moves a customer backwards past what the server recorded", async () => {
     await verifyIdentity(); await liveness();
     expect(await reopen({ livenessFlag: false, hasPin: false })).toMatchObject({ route: "CreatePin" });
+  });
+});
+
+// ── Stage 2 (FI-013, FI-026, OW-69): the self-serve route makes ONE atomic KYC decision and nothing after a failed step reports success, emits an identity event or starts a reward ──
+const count = (e: string) => db.emitted.filter(x => x === e).length;
+const seedHalfDone = () => { db.profile = { user_id: USER, pin_set: false, onboarding_completed: false, referral_code: "CHB-TEST1" }; db.iv = { bvn_verified: true, nin_verified: false, selfie_verified: false }; };
+describe("Stage 2: atomic KYC decision at the self-serve route (sites S1 and S2)", () => {
+  it("success: one decision, tier 1 recorded, each identity event once, one reward trigger, evidence written once", async () => {
+    const r = await verifyIdentity(); expect(r.status).toBe(201);
+    expect(db.decisionCalls).toBe(1); expect(db.kyc).toEqual({ kyc_tier: 1, kyc_status: "tier1_verified" });
+    expect([count("kyc_submitted"), count("identity_verification_completed"), count("account_created")]).toEqual([1, 1, 1]);
+    expect(db.rewardCalls).toBe(1); expect(db.hashWrites).toBe(1);
+  });
+  it("repeating the step: 'already verified', no second decision, no second event, no second reward", async () => {
+    await verifyIdentity(); const r = await verifyIdentity();
+    expect(r.status).toBe(200); expect(r.body.alreadyVerified).toBe(true);
+    expect(db.decisionCalls).toBe(1); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+  });
+  it("a failed decision: 500 KYC_DECISION_FAILED, tier not granted, no completed event, no reward; the retry finishes WITHOUT a second provider call or account and grants the tier once", async () => {
+    db.decisionMode = "fail"; const r1 = await verifyIdentity();
+    expect(r1.status).toBe(500); expect(r1.body.code).toBe("KYC_DECISION_FAILED");
+    expect(db.kyc?.kyc_tier ?? 0).toBe(0); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0); expect(kyc.calls).toBe(1);
+    expect((await call("GET", "/auth/onboarding-status")).body.stage).toBe("liveness");   // the marker exists, so the order is not blocked by the missing decision: the retry heals it
+    db.decisionMode = "function"; const r2 = await verifyIdentity();
+    expect(r2.status).toBe(201); expect(kyc.calls).toBe(1); expect(db.rpcCreate).toBe(1);
+    expect(db.kyc).toEqual({ kyc_tier: 1, kyc_status: "tier1_verified" }); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+  });
+  it("a divergence between the record and the copy: 409 IDENTITY_UNDER_REVIEW, no completed event, no reward", async () => {
+    db.decisionMode = "diverged"; const r = await verifyIdentity();
+    expect(r.status).toBe(409); expect(r.body.code).toBe("IDENTITY_UNDER_REVIEW"); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+  it("a sanctions hold: status only, tier untouched, no completed event, no reward, and the customer still gets the normal answer", async () => {
+    screen.cleared = false; const r = await verifyIdentity();
+    expect(r.status).toBe(201); expect(db.kyc).toEqual({ kyc_tier: 0, kyc_status: "sanctions_review" });
+    expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+  it("evidence cannot be recorded: 500 IDENTITY_NOT_SAVED before the verification flag and the decision; the retry completes", async () => {
+    db.evidenceFails = true; const r1 = await verifyIdentity();
+    expect(r1.status).toBe(500); expect(r1.body.code).toBe("IDENTITY_NOT_SAVED"); expect(db.decisionCalls).toBe(0); expect(db.iv?.bvn_verified).toBe(false);
+    db.evidenceFails = false; const r2 = await verifyIdentity(); expect(r2.status).toBe(201); expect(db.kyc?.kyc_tier).toBe(1);
+  });
+  it("crash gap: the decision committed but the event was never emitted; the next call emits it exactly once and never rewards twice", async () => {
+    await verifyIdentity(); db.emitted = db.emitted.filter(e => e !== "identity_verification_completed"); db.rewardCalls = 0;
+    const r = await verifyIdentity(); expect(r.status).toBe(200);
+    expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+    await verifyIdentity(); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+  });
+  it("A-11: with the database function unavailable there is no fallback write: 500, no tier, no event, no reward, no direct table write", async () => {
+    db.decisionMode = "missing"; const r = await verifyIdentity();
+    expect(r.status).toBe(500); expect(r.body.code).toBe("KYC_DECISION_FAILED");
+    expect(db.kyc).toBeNull(); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+  it("an organisation id that is not a uuid is a loud failure and nothing is granted", async () => {
+    process.env.CHIUBA_ORG_ID = "chiuba-main"; const r = await verifyIdentity();
+    expect(r.status).toBe(500); expect(db.kyc?.kyc_tier ?? 0).toBe(0); expect(count("identity_verification_completed")).toBe(0);
+  });
+  it("two simultaneous requests for a half-finished customer grant the tier once and announce it once", async () => {
+    seedHalfDone(); const [a, b] = await Promise.all([verifyIdentity(), verifyIdentity()]);
+    expect([a.status, b.status].every(s => s === 200 || s === 201)).toBe(true);
+    expect(db.decisionKeys.size).toBe(1); expect(db.kyc?.kyc_tier).toBe(1); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+  });
+});
+
+describe("A-11 (supersedes D-S2-1's development exception): no non-atomic path exists in ANY environment", () => {
+  for (const env of ["development", "production", "staging", undefined] as const) {
+    it(`APP_ENV=${String(env)} with the database function missing: a loud 500, no decision, no event, no reward, nothing written`, async () => {
+      const before = process.env.APP_ENV; if (env === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = env;
+      try {
+        db.decisionMode = "missing"; const r = await verifyIdentity();
+        expect(r.status).toBe(500); expect(r.body.code).toBe("KYC_DECISION_FAILED");
+        expect(db.kyc).toBeNull(); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+      } finally { if (before === undefined) delete process.env.APP_ENV; else process.env.APP_ENV = before; }
+    });
+  }
+  it("NODE_ENV=production overrides even APP_ENV=development", async () => {
+    const before = process.env.NODE_ENV; process.env.NODE_ENV = "production";
+    try { db.decisionMode = "missing"; const r = await verifyIdentity(); expect(r.status).toBe(500); expect(db.kyc?.kyc_tier ?? 0).toBe(0); }
+    finally { process.env.NODE_ENV = before; }
+  });
+  it("with the function INSTALLED the environment does not matter: production still decides atomically", async () => {
+    const before = process.env.APP_ENV; process.env.APP_ENV = "production";
+    try { const r = await verifyIdentity(); expect(r.status).toBe(201); expect(db.kyc?.kyc_tier).toBe(1); expect(db.decisionCalls).toBe(1); } finally { process.env.APP_ENV = before; }
+  });
+});
+
+describe("FI-026: a database uniqueness rule refusing a second identity event is the intended outcome", () => {
+  it("the refused duplicate is not an error: the request succeeds, no second event, no reward", async () => {
+    db.emitDuplicate = true; const r = await verifyIdentity();
+    expect(r.status).toBe(201); expect(db.kyc?.kyc_tier).toBe(1); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+});
+
+describe("Stage 2 completion: event lookup unavailable, and the sanctions-hold repeat", () => {
+  it("lookup unavailable: the customer still succeeds with the decision recorded, NO identity event and NO reward is created by guesswork; the next call emits the completed event exactly once", async () => {
+    db.eventsLookupFails = true; const r1 = await verifyIdentity();
+    expect(r1.status).toBe(201); expect(db.kyc?.kyc_tier).toBe(1); expect(count("identity_verification_completed")).toBe(0); expect(count("kyc_submitted")).toBe(0); expect(db.rewardCalls).toBe(0);
+    db.eventsLookupFails = false; const r2 = await verifyIdentity();
+    expect(r2.status).toBe(200); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+    await verifyIdentity(); expect(count("identity_verification_completed")).toBe(1); expect(db.rewardCalls).toBe(1);
+  });
+  it("a customer held for sanctions review who repeats the step gets the normal answer: no event, no reward, no tip-off", async () => {
+    screen.cleared = false; const r1 = await verifyIdentity(); expect(r1.status).toBe(201);
+    const r2 = await verifyIdentity(); expect(r2.status).toBe(200); expect(r2.body.alreadyVerified).toBe(true);
+    expect(db.kyc).toEqual({ kyc_tier: 0, kyc_status: "sanctions_review" }); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+});
+
+describe("A-9 finding: a simultaneous first-time request that loses the account-creation race", () => {
+  it("answers 409 with a plain retry message (no database constraint name), writes no decision, emits no event, starts no reward", async () => {
+    db.createDuplicate = true; const r = await verifyIdentity();
+    expect(r.status).toBe(409); expect(JSON.stringify(r.body)).not.toMatch(/users_pkey|duplicate key|constraint/i);
+    expect(db.kyc).toBeNull(); expect(count("kyc_submitted")).toBe(0); expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+    db.createDuplicate = false; const r2 = await verifyIdentity(); expect(r2.status).toBe(201);
+  });
+});
+
+describe("A-9 findings: held customers are not told they are verified; account_created is once per customer", () => {
+  it("a sanctions-held first verification answers with neutral wording, no verified name, no identity event and no reward", async () => {
+    screen.cleared = false; const r = await verifyIdentity();
+    expect(r.status).toBe(201); expect(r.body.success).toBe(true);
+    expect(String(r.body.message)).not.toMatch(/verified/i); expect(r.body.verifiedFullName).toBeNull();
+    expect(count("identity_verification_completed")).toBe(0); expect(db.rewardCalls).toBe(0);
+  });
+  it("a cleared first verification keeps the normal wording", async () => {
+    const r = await verifyIdentity(); expect(r.status).toBe(201); expect(r.body.message).toBe("Identity verified and account created"); expect(count("account_created")).toBe(1);
+  });
+  it("a second completed call (resume or repeat) does not emit a second account_created", async () => {
+    await verifyIdentity(); await verifyIdentity(); expect(count("account_created")).toBe(1);
+  });
+});
+
+describe("A-9 finding: a repeat call from a held customer is not told 'already verified'", () => {
+  it("answers 200 with neutral wording while the hold stands", async () => {
+    screen.cleared = false; await verifyIdentity(); const r = await verifyIdentity();
+    expect(r.status).toBe(200); expect(String(r.body.message)).not.toMatch(/verified/i);
+    expect(db.kyc).toEqual({ kyc_tier: 0, kyc_status: "sanctions_review" }); expect(db.rewardCalls).toBe(0);
+  });
+  it("a verified customer's repeat keeps the existing wording", async () => {
+    await verifyIdentity(); const r = await verifyIdentity(); expect(r.body.message).toBe("Identity already verified for this account");
   });
 });

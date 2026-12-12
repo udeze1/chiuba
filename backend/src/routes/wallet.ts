@@ -4,7 +4,8 @@ import { customerSafeTransaction } from "../lib/heldDepositReview";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { creditAccount, debitAccount, transferBetweenAccounts, chargePlatformFee } from "../lib/ledger";
+import { creditAccount, debitAccount, transferBetweenAccounts } from "../lib/ledger";
+import { atomicKeys, postReversalCreditResilient, postFeeChargeResilient } from "../lib/atomicPosting";
 import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
@@ -27,6 +28,8 @@ import { writeAuditLog } from "../lib/compliance";
 import { inspectLedgerEntries, flagLedgerStateUnknown } from "../lib/ledgerInspection";
 import { closeAsFailedUnlessMoved } from "../lib/moneyOutcome";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
+import { strictIdempotencyStorageKey, IDEMPOTENCY_KEY_ERROR_BODY } from "../lib/strictIdempotencyKey";
+import { mockFundingOnly } from "../lib/mockFunding";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
 import { respondWithSafeProviderError, safeClientMessage } from "../lib/customerErrors";
@@ -41,6 +44,7 @@ import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
 import { endDateIsInFuture } from "../lib/lagosDate";
 
+import { customerOrigin } from "../lib/transactionOrigin";
 const router = Router();
 router.use(authMiddleware);
 
@@ -330,7 +334,9 @@ router.get("/transactions", async (req, res) => {
     const { data, count, error } = await supabase
       .from("transactions")
       .select("*", { count: "exact" })
-      .eq("initiated_by", req.userId)
+      // OW-84: a chargeback refund is INITIATED by the admin who authorised it (the true actor) but BELONGS to the customer who receives it
+      // (metadata.beneficiary_user_id), so history must include it for the beneficiary, not only transactions the customer initiated.
+      .or(`initiated_by.eq.${req.userId},and(transaction_type.eq.refund,metadata->>beneficiary_user_id.eq.${req.userId})`)
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
@@ -341,7 +347,12 @@ router.get("/transactions", async (req, res) => {
 
     res.json({
       success: true,
-      transactions: (data ?? []).map(customerSafeTransaction),     // D-MF-15: provider evidence and staging pointers never reach a customer; a held deposit says "held for review"
+      // a row the customer did not initiate (a refund an admin authorised) never exposes the admin's identity to the customer; the admin stays in the audit trail
+      transactions: (data ?? []).map(tx => {
+        if (tx.initiated_by === req.userId) return tx;
+        const { adminActorId: _admin, _actorId: _actor, ...safeMetadata } = ((tx.metadata ?? {}) as Record<string, unknown>);   // DR-TL3: the posting-origin marker names the administrator too
+        return { ...tx, initiated_by: null, metadata: safeMetadata };
+      }).map(customerSafeTransaction),     // D-MF-15: provider evidence and staging pointers never reach a customer; a held deposit says "held for review"
       pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
     });
   } catch (err: unknown) {
@@ -619,7 +630,7 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
 // ─── POST /wallet/deposit ─────────────────────────────────────────────────────
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }
-router.post("/deposit", auditMoneyMovement("deposit"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
+router.post("/deposit", mockFundingOnly, auditMoneyMovement("deposit"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
   const { amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!amount || typeof amount !== "number" || amount <= 0) {
@@ -634,7 +645,12 @@ router.post("/deposit", auditMoneyMovement("deposit"), blockDuringMaintenance, r
   // Rollout plumbing for a future mandatory-idempotency requirement (see
   // lib/idempotency.ts) — accepts a client key exactly as before, generates
   // one server-side (and logs the gap) only when the client omits it.
-  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "wallet.deposit", userId: req.userId });
+  // LR-057 / OW-83: STRICT key (no generated fallback). Refused 400 before any database call when missing, empty, blank, non-string, over-long or badly formed.
+  const idempotencyKey = strictIdempotencyStorageKey(clientIdempotencyKey, req.userId);
+  if (!idempotencyKey) {
+    res.status(400).json(IDEMPOTENCY_KEY_ERROR_BODY);
+    return;
+  }
 
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
@@ -667,7 +683,7 @@ router.post("/deposit", auditMoneyMovement("deposit"), blockDuringMaintenance, r
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "deposit",
+        transaction_type: "deposit", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -862,7 +878,7 @@ router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockD
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "transfer",
+        transaction_type: "transfer", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -1089,7 +1105,7 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
         await insertIdempotentTransaction({
           id: holdTransactionId,
           reference: holdReference,
-          transaction_type: "withdrawal",
+          transaction_type: "withdrawal", ...customerOrigin(req.userId),
           status: "pending",
           total_amount: amount,
           currency: "NGN",
@@ -1168,7 +1184,7 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "withdrawal",
+        transaction_type: "withdrawal", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -1275,31 +1291,26 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
     if (!vfdResult.success) {
       // VFD failed — write a reversal credit entry (never delete the debit), release the reserve
       if (reserveId) await releaseSettlementReserve(reserveId, "provider_transfer_failed");
-      const reversalId = uuidv4();
       try {
-        // The ledger entry's transaction_id points at reversalId, not the
-        // original transactionId — it needs its own transactions row or it's
-        // an orphaned ledger entry with no matching transaction (unreconcilable).
-        await supabase.from("transactions").insert({
-          id: reversalId,
-          reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "reversal",
-          status: "success",
-          total_amount: amount,
-          currency: "NGN",
-          initiated_by: req.userId,
-          metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
-        });
-        await creditAccount({
+        // W3 Family 1 (OW-92): the reversal row and the credit are ONE database transaction (post_reversal_credit): no "success" reversal row can exist
+        // without its ledger entry, a lost answer is retried with the SAME key (never a new one), and a second reversal of this original by any other path
+        // is refused (CG043). Any other database refusal is thrown to the catch below (original failed + manual review, recovered from the ledger).
+        const reversal = await postReversalCreditResilient({
           accountId: account.id,
-          transactionId: reversalId,
+          originalId: transactionId,
+          userId: req.userId,
           amount,
+          key: atomicKeys.outwardReversal(transactionId),
           description: `Reversal: ${narration}`,
-          referenceId: transactionId,
-          referenceType: "reversal",
           metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
         });
         await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+        if (reversal.kind === "already_reversed") {
+          // CG043: another path (recovery, administrator or a legacy reversal) already credited this original. Nothing was posted now; the original is marked reversed above
+          // and that path emitted its own events, so none are repeated here.
+          console.warn("[wallet/withdraw] reversal skipped: the original already has its credit", { transactionId });
+        } else {
+        const reversalId = reversal.transactionId;
         const reversedEvent = await emitEvent({
           eventType: "withdrawal_reversed",
           aggregateId: req.userId,
@@ -1329,6 +1340,7 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
         // Found live during this pass; reversal_credit is reserved for a
         // genuine reversal of a previously-*completed* debit (see admin.ts's
         // generic transaction reversal).
+        }
       } catch (reversalErr) {
         console.error("CRITICAL: withdrawal debit succeeded but reversal failed", { transactionId, userId: req.userId, amount, error: reversalErr });
         // Real defect found on re-audit (2026-08-05), approved fix: two
@@ -1377,28 +1389,21 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
     // — see ledger.ts's chargePlatformFee.
     let feeBalanceAfter = ledgerResult.balanceAfter;
     if (feeAmount > 0) {
-      const feeTransactionId = uuidv4();
       try {
         const operatingAccount = await getChiubaOperatingAccount();
         if (!operatingAccount) throw new Error("chiuba_operating account not found");
-        await supabase.from("transactions").insert({
-          id: feeTransactionId,
-          reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "fee",
-          status: "success",
-          total_amount: feeAmount,
-          currency: "NGN",
-          initiated_by: req.userId,
-          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
-        });
-        const feeLedgerResult = await chargePlatformFee({
+        // W3 Family 2 (OW-92): the fee row and its ledger posting are ONE database transaction (post_fee_charge), keyed by the withdrawal (the same key the outward-payment resolver uses, so the
+        // two paths can never both charge), retried with the SAME key on a lost answer. A refusal (including the frozen/closed-account guard) leaves NO fee row: no orphan "success" fee.
+        const feeResult = await postFeeChargeResilient({
           payerAccountId: account.id,
           operatingAccountId: operatingAccount.id,
-          transactionId: feeTransactionId,
+          userId: req.userId,
           amount: feeAmount,
+          key: atomicKeys.outwardFee(transactionId),
           description: `Transfer fee for ${narration}`,
+          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
         });
-        feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
+        if (feeResult.balanceAfter !== null) feeBalanceAfter = feeResult.balanceAfter;
       } catch (feeErr) {
         // The withdrawal itself already succeeded and must not be rolled
         // back for a fee-collection failure — log clearly for reconciliation

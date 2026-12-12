@@ -623,7 +623,7 @@ describe("4. migration members go through the same admission rules", () => {
     T("groups").push({ id: "mg", name: "Ajo", status: "forming", max_members: 5, current_member_count: 0, total_cycles_planned: 5, migration_checkpoint_id: "cp", contribution_frequency: "weekly" });
     ["lead", "u1"].forEach((u, i) => {
       T("group_migration_members").push({ id: `c-${u}`, checkpoint_id: "cp", user_id: null, phone: `080${u}`, assigned_payout_position: i + 1, claimed_payout_received: false, member_confirmed: false, dispute_flag: false, excluded: false });
-      T("profiles").push({ user_id: u, kyc_status: "tier1_verified" });
+      T("profiles").push({ user_id: u, kyc_tier: 1, kyc_status: "tier1_verified" }); T("kyc_profiles").push({ user_id: u, kyc_tier: 1, kyc_status: "tier1_verified" });
     });
   }
 

@@ -10,9 +10,11 @@ import type { Server } from "node:http";
 
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
 const stub = () => new Proxy({ __esModule: true } as any, { get: (t, k) => (k in t ? t[k] : typeof k === "string" && k !== "then" ? () => undefined : undefined), has: () => true });
-for (const m of ["ledger", "opsSearch", "adminApprovals", "groupHealth", "groupMembership", "analytics", "fraud", "compliance", "feeReversal",
+for (const m of ["opsSearch", "adminApprovals", "groupHealth", "groupMembership", "analytics", "fraud", "compliance", "feeReversal",
   "fees", "riskPolicy", "referrals", "withdrawalRelease", "treasury", "systemIntelligence", "outcomes", "broadcasts", "platformAccounts", "idempotency",
   "payments", "groupMigration", "groupLimits", "ai/aiFindings", "ai/trustIntelligence", "ai/aiEvidenceResolver", "backgroundTask"]) vi.doMock(`../../src/lib/${m}`, stub);
+// atomicPosting (imported by the router since W3) subclasses LedgerCallError from this module, so the stub must provide a real class.
+vi.doMock("../../src/lib/ledger", () => { const base = stub(); return new Proxy(base, { get: (t: any, k: any) => (k === "LedgerCallError" ? class LedgerCallError extends Error {} : t[k]) }); });
 const emitted: string[] = []; const signals: string[] = []; const logged: string[] = [];
 vi.doMock("../../src/lib/events", () => ({ emitEvent: async (e: any) => { emitted.push(e.eventType); return { id: "evt" }; } }));
 vi.doMock("../../src/lib/signals", () => ({ emitSignal: async (s: any) => { signals.push(s.eventType); }, RULES: new Proxy({}, { get: (_t, k) => String(k) }) }));

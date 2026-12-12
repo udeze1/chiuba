@@ -55,6 +55,13 @@ export async function deleteAccountsFixture(ids: string[]): Promise<Result> {
   try { localPsql(`delete from public.accounts where id in (${ids.map((i) => `${lit(i)}::uuid`).join(", ")})`); return { error: null }; } catch (e) { return errOf(e); }
 }
 
+/** Delete fixture transactions as the database owner (OW-60(d): the application credential is not allowed to delete transaction records; test cleanup belongs to the owner of a disposable database).
+ *  A transaction that still has ledger entries is refused by the foreign key, as it should be. */
+export async function deleteTransactionsFixture(ids: string[]): Promise<Result> {
+  if (ids.length === 0) return { error: null };
+  try { localPsql(`delete from public.transactions where id in (${ids.map((i) => `${lit(i)}::uuid`).join(", ")})`); return { error: null }; } catch (e) { return errOf(e); }
+}
+
 /** Run one statement as the database owner and return the database's refusal (if any) the way supabase-js reports it: { error: { message } | null }. For tests whose point is a rule the DATABASE enforces even against its owner. */
 export function ownerAttempt(sqlText: string): Result {
   try { localPsql(sqlText); return { error: null }; } catch (e) { return errOf(e); }

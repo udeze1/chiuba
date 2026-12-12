@@ -1,6 +1,6 @@
-import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { creditAccount, debitAccount, chargePlatformFee } from "./ledger";
+import { debitAccount } from "./ledger";
+import { atomicKeys, postReversalCreditResilient, postFeeChargeResilient } from "./atomicPosting";
 import { getChiubaOperatingAccount } from "./platformAccounts";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
@@ -123,24 +123,21 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
 
   if (!vfdResult.success) {
     if (reserveId) await releaseSettlementReserve(reserveId, "provider_transfer_failed");
-    const reversalId = uuidv4();
     try {
-      await supabase.from("transactions").insert({
-        id: reversalId,
-        reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "reversal",
-        status: "success",
-        total_amount: amount,
-        currency: "NGN",
-        initiated_by: tx.initiated_by,
-        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
-      });
-      await creditAccount({
-        accountId: account.id, transactionId: reversalId, amount,
-        description: `Reversal: ${narration}`, referenceId: transactionId, referenceType: "reversal",
+      // W3 Family 1 (OW-92): one database transaction for the reversal row and the credit, the SAME key on every retry, CG043 when another path already credited this original;
+      // any other database refusal goes to the catch below (original failed + manual review).
+      const reversal = await postReversalCreditResilient({
+        accountId: account.id, originalId: transactionId, userId: tx.initiated_by, amount,
+        key: atomicKeys.outwardReversal(transactionId),
+        description: `Reversal: ${narration}`,
         metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
       });
       await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      if (reversal.kind === "already_reversed") {
+        // CG043: the original already has its credit (another path); nothing posted now, marked reversed above; that path emitted its own events.
+        console.warn("[withdrawalRelease] reversal skipped: the original already has its credit", { transactionId });
+      } else {
+      const reversalId = reversal.transactionId;
       // No initiatedBy — see wallet.ts's own withdrawal-reversal comment: the
       // literal string "system" always failed against events.initiated_by's
       // real uuid type, silently, since before this pass.
@@ -155,6 +152,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
       // own failure branch: withdrawal_processed never fired for this
       // attempt (it only fires on success, below), so there's no prior float
       // debit to reverse. See that route's comment for the full explanation.
+      }
     } catch (reversalErr) {
       console.error("CRITICAL: released withdrawal debit succeeded but reversal failed", { transactionId, userId: tx.initiated_by, amount, error: reversalErr });
       // Real defect found on re-audit (2026-08-05), approved fix: this
@@ -179,21 +177,18 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
 
   let feeBalanceAfter = ledgerResult.balanceAfter;
   if (feeAmount > 0) {
-    const feeTransactionId = uuidv4();
     try {
       const operatingAccount = await getChiubaOperatingAccount();
       if (!operatingAccount) throw new Error("chiuba_operating account not found");
-      await supabase.from("transactions").insert({
-        id: feeTransactionId,
-        reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "fee", status: "success", total_amount: feeAmount, currency: "NGN",
-        initiated_by: tx.initiated_by, metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
-      });
-      const feeLedgerResult = await chargePlatformFee({
-        payerAccountId: account.id, operatingAccountId: operatingAccount.id, transactionId: feeTransactionId, amount: feeAmount,
+      // W3 Family 2 (OW-92): one database transaction for the fee row and its posting, keyed by the withdrawal (shared with the outward-payment resolver), retried with the SAME key on a lost answer;
+      // a refusal leaves no fee row (no orphan "success" fee).
+      const feeResult = await postFeeChargeResilient({
+        payerAccountId: account.id, operatingAccountId: operatingAccount.id, userId: tx.initiated_by, amount: feeAmount,
+        key: atomicKeys.outwardFee(transactionId),
         description: `Transfer fee for ${narration}`,
+        metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
       });
-      feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
+      if (feeResult.balanceAfter !== null) feeBalanceAfter = feeResult.balanceAfter;
     } catch (feeErr) {
       console.error("[withdrawalRelease] fee charge failed after successful release", { transactionId, feeAmount, error: feeErr });
     }

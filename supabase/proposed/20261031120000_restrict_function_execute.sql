@@ -1,4 +1,5 @@
--- PROPOSED, NOT APPLIED (docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md section 18, R-053). Needs the founder's separate approval: it touches the frozen Wallet & Ledger area.
+-- SUPERSEDED COPY (2026-11-17): this migration is APPLIED to Chiuba-dev (2026-10-31, register D-S1-R1; live catalog re-verified 2026-11-17). The canonical, tracked file is supabase/migrations/20261031120000_restrict_function_execute.sql (same body). This copy is kept only because tests/security/function-execute-proposal.isolated.test.ts and operating-funding-grants.isolated.test.ts read it, and for audit history. Its rollback (.down.sql) remains the only copy of the rollback. NOT applied to production.
+-- (original header: PROPOSED, NOT APPLIED; docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md section 18, R-053; it touches the frozen Wallet & Ledger area.)
 --
 -- WHAT THE AUDIT FOUND (Chiuba-dev catalog, read-only; plus one read-only HTTP probe of verify_ledger_chain_integrity with the PUBLIC anon key, which answered 200):
 --   * 43 functions in the public schema are executable by PUBLIC, anon and authenticated, and the Data API exposes the public schema, so anyone holding the anon key

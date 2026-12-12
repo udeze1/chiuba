@@ -3,13 +3,14 @@ import { Link, useSearchParams } from "react-router-dom";
 import { apiRequest } from "../lib/apiClient";
 import { useLoad } from "../lib/useLoad";
 import { naira, when, shortId } from "../lib/format";
+import { operatorStatusLabel, investigationNote } from "../lib/transactionLabels";
 import { Card, Badge } from "../components/Card";
 import { Pager } from "../components/Pager";
 import { PageHeader, ErrorBanner, Empty, Loading, th, td, inputCls, btnCls } from "../components/ui";
 
 type Tx = {
   id: string; transaction_type: string; status: string; total_amount: number; reference: string | null;
-  initiated_by: string | null; created_at: string; initiator: { full_name: string | null; phone_number: string | null } | null;
+  initiated_by: string | null; created_at: string; metadata?: Record<string, unknown> | null; initiator: { full_name: string | null; phone_number: string | null } | null;
 };
 type Result = { transactions: Tx[]; total: number; page: number; limit: number; note?: string };
 
@@ -75,7 +76,7 @@ export function MoneyTransactionsPage() {
                     <td className={`${td} text-chiuba-text-secondary`}>{when(t.created_at)}</td>
                     <td className={td}>{t.transaction_type}</td>
                     <td className={`${td} font-semibold`}>{naira(t.total_amount)}</td>
-                    <td className={td}><Badge tone={STATUS_TONE[t.status] ?? "gray"}>{t.status}</Badge></td>
+                    <td className={td}><Badge tone={STATUS_TONE[t.status] ?? "gray"}>{operatorStatusLabel(t.transaction_type, t.status)}</Badge>{investigationNote(t.metadata) && <span className="ml-1"><Badge tone="red">under investigation</Badge></span>}</td>
                     <td className={td}>{t.initiator?.full_name ?? (t.initiated_by ? shortId(t.initiated_by) : <span className="text-gray-400">system</span>)}<div className="text-xs text-chiuba-text-secondary">{t.initiator?.phone_number ?? ""}</div></td>
                     <td className={`${td} font-mono text-xs`}>{t.reference ?? "—"}</td>
                     <td className={td}><Link className="text-chiuba-green-dark font-semibold" to={`/money/transactions/${t.id}`}>Open →</Link></td>

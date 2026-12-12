@@ -50,6 +50,7 @@ import { runKycIncompleteReminders } from "./kycReminder";
 import { runScheduledPayments } from "./scheduledPayments";
 import { runBirthdayTracking } from "./birthdayTracking";
 import { recoverStrandedTransactions } from "./strandedTransactionRecovery";
+import { recoverChargebackFollowUps } from "./chargebackFollowUps";
 import { runCapitalRetentionPipeline, reconcileCapitalIntelligence } from "./capitalIntelligence";
 import { detectRecurringObligations } from "./obligations";
 import { runCrossAccountIntelligence } from "./crossAccountIntelligence";
@@ -57,6 +58,8 @@ import { expireStaleCheckpoints } from "./groupMigration";
 import { processAiRelevantEvents } from "./ai/aiEventConsumer";
 import { runFraudAmlSweep } from "./ai/fraudAmlIntelligence";
 import { runSecurityCorrelationSweep } from "./ai/securityIntelligence";
+import { processTreasuryEventOutbox } from "./treasury";
+import { runFinancialIntegrityMonitor, checkMonitorFreshness, MONITOR_JOB, MONITOR_WATCHDOG_JOB, MONITOR_CRON, MONITOR_WATCHDOG_CRON, MONITOR_TIMEOUT_MS } from "./financialIntegrityMonitor";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -400,6 +403,34 @@ const JOBS: JobDef[] = [
     },
   },
   {
+    name:        "treasury_event_recovery",
+    schedule:    "*/5 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "OW-90: re-drives every open treasury-event intent (event + counter in one transaction, then the mirror entry; idempotent), and fails when an intent has failed permanently or a recent ledger-success transaction has no treasury event and no intent. Skips (does nothing) until the outbox migration exists.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const r = await processTreasuryEventOutbox();
+      if (!r.available) return { success: true, skipped: true, errors: [] };
+      return { success: r.errors.length === 0, errors: r.errors };
+    },
+  },
+  {
+    name:        MONITOR_JOB,
+    schedule:    MONITOR_CRON,
+    timezone:    "Africa/Lagos",
+    description: "LR-016: runs the READ-ONLY financial-integrity monitor (financial_integrity_report), requires every declared check to have executed, records one reconciliation_runs record (what check F21 looks for), and alerts the active admins when the set of CRITICAL findings changes. Never repairs or edits anything.",
+    timeoutMs:   MONITOR_TIMEOUT_MS,
+    run:         async () => runFinancialIntegrityMonitor(),
+  },
+  {
+    name:        MONITOR_WATCHDOG_JOB,
+    schedule:    MONITOR_WATCHDOG_CRON,
+    timezone:    "Africa/Lagos",
+    description: "LR-016: proves the monitor is current. Fails (and pages through the essential-job path) when no completed monitor run exists within 30 hours, when the latest scheduled run failed or timed out, or when a run started and never completed.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => checkMonitorFreshness(),
+  },
+  {
     name:        "group_money_outcome_reconciliation",
     schedule:    "*/10 * * * *",     // every 10 minutes
     timezone:    "Africa/Lagos",
@@ -573,6 +604,14 @@ const JOBS: JobDef[] = [
     description: "Financial Integrity Audit (2026-08-05), §6: deterministic, idempotent recovery for withdrawal/airtime/data/bill transactions stuck at status='failed' with metadata.requiresManualReview after a compensating credit itself failed — a state the generic admin reversal tool structurally can't reach (status != 'success')",
     timeoutMs:   5 * 60 * 1000,
     run:         () => recoverStrandedTransactions(),
+  },
+  {
+    name:        "chargeback_followup_recovery",
+    schedule:    "*/10 * * * *",     // every 10 minutes: only cases resolved 2 minutes to 7 days ago whose follow-up (ticket message, ticket resolution, events, audit row) was interrupted
+    timezone:    "Africa/Lagos",
+    description: "OW-84 (Day 62): finishes the post-commit follow-ups of resolved chargeback cases (chargeback_resolved and support_ticket_resolved events, ticket message and resolution, administrator audit row) that a failed or interrupted request left undone. Never moves money, never changes a case; idempotent (deterministic event identity, claim on the ticket row).",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { const r = await recoverChargebackFollowUps(); return { success: r.errors.length === 0, errors: r.errors }; },
   },
   {
     name:        "outward_payment_resolution",
@@ -869,6 +908,8 @@ export function stopScheduler(): void {
 }
 
 export function startScheduler(): void {
+  // LR-016 (Day 17): a second call must not register every job a second time (each job would then fire twice per tick in this process; the distributed lock only stops OVERLAPPING runs).
+  if (activeTasks.length > 0) { console.warn(`[SCHEDULER] startScheduler called again while ${activeTasks.length} job(s) are already registered: ignored (no duplicate registration)`); return; }
   schedulerStopped = false;
   cleanupAbandonedRuns().catch(err =>
     console.warn("[SCHEDULER] Startup cleanup error:", (err as Error).message)

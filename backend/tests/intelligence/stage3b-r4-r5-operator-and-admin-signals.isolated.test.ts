@@ -55,9 +55,12 @@ describe("R5 (I-14) characterisation: the remaining administrative behaviour sig
     const route = admin.slice(admin.indexOf("resolve_dispute"), admin.indexOf("Dispute resolved.")); expect(route).not.toMatch(/resolution === |outcome ===/);
   });
   it("chargeback-denied: -0.30, negative, 'reliability'; emitted only when the case is resolved 'denied' AND it has a linked ticket, against that transaction; 'refunded' and 'closed' emit nothing", () => {
-    const s = sig(support, "CHARGEBACK_DENIED"); expect(s).toContain('signalCore: "reliability", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral"'); expect(s).toContain("transactionId: chargeback.transaction_id");
-    expect(support).toMatch(/if \(chargeback\.ticket_id\) \{.{0,2500}if \(resolution === "denied"\) \{ emitSignal/);
-    expect(support).toMatch(/"refunded" confirms.{0,40}the platform\/provider was at fault, not the user; "closed" is.{0,20}ambiguous\/withdrawn/);
+    // Day 62 (OW-84a): the emission lives, unchanged in behaviour, in lib/chargebackFollowUps.ts (shared by the route, a repeat of the request and the scheduled sweep)
+    const fu = read("lib/chargebackFollowUps.ts");
+    const s = sig(fu, "CHARGEBACK_DENIED"); expect(s).toContain('signalCore: "reliability", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral"'); expect(s).toContain("transactionId: p.disputedTransactionId");
+    expect(fu).toMatch(/if \(p\.ticketId\) \{[\s\S]{0,12000}if \(ok && p\.resolution === "denied"\) \{[\s\S]{0,400}emitSignal/);
+    expect(fu).toMatch(/"refunded" and "closed" emit no signal/);
+    expect(support).not.toContain("RULES.CHARGEBACK_DENIED");   // the route itself no longer emits it
   });
   it("none of the four has an antecedent negative: creating an AML case or a fraud flag, or opening a dispute or chargeback, emits no behavioural signal, so the positives raise a record that was never lowered", () => {
     for (const f of ["lib/fraud.ts", "lib/aml.ts", "lib/amlMonitoring.ts"]) { const p = path.join(SRC, f); if (fs.existsSync(p)) expect(/emitSignal\(/.test(fs.readFileSync(p, "utf8")), f).toBe(false); }
@@ -69,8 +72,8 @@ describe("R5 (I-14) characterisation: the remaining administrative behaviour sig
   it("the earlier FD-02 removals stay removed: freeze, unfreeze, risk-flag created and resolved emit no signal", () => {
     for (const r of ["ADMIN_ACCOUNT_FROZEN", "ADMIN_ACCOUNT_UNFROZEN", "ADMIN_RISK_FLAG_CREATED", "ADMIN_RISK_FLAG_RESOLVED"]) expect(admin.includes("ruleId: RULES." + r), r).toBe(false);
   });
-  it("unchanged by this task: the exact set of signal rules emitted from the two admin routes is the four characterised above plus the unrelated deposit signal", () => {
-    const rules = [...(read("routes/admin.ts") + read("routes/support.ts")).matchAll(/ruleId: RULES\.([A-Z_]+)/g)].map(m => m[1]).filter(r => /ADMIN_|CHARGEBACK/.test(r)).sort();
+  it("unchanged by this task: the exact set of signal rules emitted from the two admin routes (and the chargeback follow-up module the support route uses) is the four characterised above plus the unrelated deposit signal", () => {
+    const rules = [...(read("routes/admin.ts") + read("routes/support.ts") + read("lib/chargebackFollowUps.ts")).matchAll(/ruleId: RULES\.([A-Z_]+)/g)].map(m => m[1]).filter(r => /ADMIN_|CHARGEBACK/.test(r)).sort();
     expect(rules).toEqual(["ADMIN_AML_CASE_CLEARED", "ADMIN_DISPUTE_RESOLVED", "ADMIN_FRAUD_FLAG_RESOLVED", "CHARGEBACK_DENIED"]);
   });
 });

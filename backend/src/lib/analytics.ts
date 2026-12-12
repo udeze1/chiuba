@@ -1,7 +1,7 @@
 import { createHash } from "crypto";
 import { supabase } from "./supabase";
 import { getChiubaOperatingAccount } from "./platformAccounts";
-import { isTpvType } from "./tpv";
+import { isTpvType, CUSTOMER_ACTIVITY_TYPES, GROUP_ACTIVITY_TYPES, ACTIVITY_DEFINITION_VERSION } from "./tpv";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { getRotationInfo, getRotationInfos, cycleInCurrentRotation, type RotationInfo } from "./groupRotation";
 
@@ -495,7 +495,7 @@ export async function getPlatformRecoveryRate(days = 30): Promise<{
     .from("transactions")
     .select("initiated_by")
     .eq("status", "success")
-    .in("initiated_by", [...failedUsers])
+    .in("transaction_type", [...CUSTOMER_ACTIVITY_TYPES]).in("initiated_by", [...failedUsers])   // the refund credit of the very payment that failed must not count as the customer having "recovered"
     .gte("created_at", since);
 
   const recoveredUsers = new Set((successAfterFail ?? []).map(t => t.initiated_by).filter(Boolean));
@@ -802,16 +802,19 @@ export async function computeUserMetrics(date?: string): Promise<void> {
   const { dayStart, dayEnd } = watDayRange(dateBucket);
   const churnSince  = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString();
 
-  const [newUsersRes, activeUsersRes, allActiveRes, onboardingRes, recentTxRes] = await Promise.all([
+  const [newUsersRes, activeUsersRes, allActiveRes, onboardingRes, recentTxRes, groupActiveRes] = await Promise.all([
     supabase.from("profiles").select("id", { count: "exact", head: true }).gte("created_at", dayStart).lte("created_at", dayEnd),
-    supabase.from("transactions").select("initiated_by").eq("status", "success").gte("created_at", dayStart).lte("created_at", dayEnd),
+    supabase.from("transactions").select("initiated_by").eq("status", "success").in("transaction_type", [...CUSTOMER_ACTIVITY_TYPES]).gte("created_at", dayStart).lte("created_at", dayEnd),   // DR-TL2: customer-INITIATED activity only (a payout received and system-created rows never count)
     supabase.from("profiles").select("id").eq("account_status", "active"),
     supabase.from("profiles").select("account_status").gte("created_at", dayStart).lte("created_at", dayEnd),
     // Users who have transacted in last 30 days — used to determine churn
-    supabase.from("transactions").select("initiated_by").eq("status", "success").gte("created_at", churnSince),
+    supabase.from("transactions").select("initiated_by").eq("status", "success").in("transaction_type", [...CUSTOMER_ACTIVITY_TYPES]).gte("created_at", churnSince),
+    // DR-TL2: group participation (contributions made and payouts received) is its OWN series; a contribution is also customer-initiated activity (an overlay, not added to it)
+    supabase.from("transactions").select("initiated_by").eq("status", "success").in("transaction_type", [...GROUP_ACTIVITY_TYPES]).gte("created_at", dayStart).lte("created_at", dayEnd),
   ]);
 
   const newUsers            = newUsersRes.count ?? 0;
+  const groupActiveUsers    = new Set((groupActiveRes.data ?? []).map(t => t.initiated_by).filter(Boolean)).size;
   const activeUsers         = new Set((activeUsersRes.data ?? []).map(t => t.initiated_by).filter(Boolean)).size;
   const onboardingRows      = onboardingRes.data ?? [];
   const onboardingCompleted = onboardingRows.filter(p => p.account_status === "active").length;
@@ -829,6 +832,8 @@ export async function computeUserMetrics(date?: string): Promise<void> {
       date_bucket:          dateBucket,
       new_users:            newUsers,
       active_users:         activeUsers,
+      group_active_users:   groupActiveUsers,
+      activity_definition_version: ACTIVITY_DEFINITION_VERSION,
       churned_users:        churnedUsers,
       onboarding_completed: onboardingCompleted,
       onboarding_abandoned: onboardingAbandoned,

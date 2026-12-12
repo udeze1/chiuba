@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { verifyTestUserKyc, holdTestUserKyc } from "../helpers/kycFixtures";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
@@ -95,10 +96,7 @@ describe("Existing-Group Migration — notifications (Phase 6)", () => {
   it("real linkMember()/resolveDispute() calls produce real pending events that the real event processor turns into real notifications", async () => {
     const leader = await createTestUser(`migration-notif-e2e-leader-${Date.now()}`);
     const member = await createTestUser(`migration-notif-e2e-member-${Date.now()}`);
-    await Promise.all([
-      supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", leader.userId),
-      supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", member.userId),
-    ]);
+    await Promise.all([verifyTestUserKyc(leader.userId), verifyTestUserKyc(member.userId)]);
 
     const cp = await createCheckpoint({
       initiatedByAdminId: leader.userId, idempotencyKey: `notif-e2e-${uuidv4()}`,

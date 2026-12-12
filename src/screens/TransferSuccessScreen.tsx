@@ -39,7 +39,7 @@ export function TransferSuccessScreen({
             tokens={tokens}
           />
           <DetailRow label="Reference" value={reference} tokens={tokens} />
-          <DetailRow label="Status" value="Successful" isStatus tokens={tokens} />
+          <DetailRow label="Status" value="Completed" isStatus tokens={tokens} />
         </View>
       </View>
 

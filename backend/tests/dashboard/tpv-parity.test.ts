@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { computeFinancialMetrics } from "../../src/lib/analytics";
 import { supabase } from "../../src/lib/supabase";
-import { TPV_TYPES, isTpvType } from "../../src/lib/tpv";
+import { TPV_TYPES, isTpvType, CUSTOMER_ACTIVITY_TYPES, GROUP_ACTIVITY_TYPES, SYSTEM_TYPES } from "../../src/lib/tpv";
 
 // There is one definition of TPV. The TypeScript list (used by the daily rollup)
 // and the SQL list (used by the Business view) must never drift apart, and the
@@ -12,6 +12,17 @@ describe("TPV definition", () => {
     const { data, error } = await (supabase as any).rpc("ops_tpv_types");
     expect(error).toBeNull();
     expect([...data].sort()).toEqual([...TPV_TYPES].sort());
+  });
+
+  // DR-TL2 (Day 104): the three activity categories are mirrored by SQL functions (migration 20261128110000); they must never drift apart either. Skipped on a database that does not have the migration yet.
+  it("the TypeScript and SQL ACTIVITY category lists are identical (customer-initiated, group participation, system-generated)", async () => {
+    const one = async (fn: string) => (supabase as any).rpc(fn);
+    const c = await one("ops_customer_activity_types");
+    if (c.error && /does not exist|Could not find/i.test(c.error.message ?? "")) return;
+    expect(c.error).toBeNull();
+    expect([...c.data].sort()).toEqual([...CUSTOMER_ACTIVITY_TYPES].sort());
+    expect([...(await one("ops_group_activity_types")).data].sort()).toEqual([...GROUP_ACTIVITY_TYPES].sort());
+    expect([...(await one("ops_system_types")).data].sort()).toEqual([...SYSTEM_TYPES].sort());
   });
 
   it("excludes fees, refunds, reversals, rewards, Emergency Fund and suspense rows", () => {

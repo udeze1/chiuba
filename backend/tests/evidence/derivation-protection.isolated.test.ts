@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { PGlite } from "@electric-sql/pglite";
-import { bootEvidence, upSql, downSql, world, type Mutator, type MigKey } from "./harness";
+import { bootEvidence, upSql, downSql, world, type Mutator, type MigKey, legacyContributionWrite } from "./harness";
 
 // Stage 1 / M3 (20261030170000_evidence_derivation_protection): every derivation query in the capture-first triggers now runs inside the block
 // that records a capture failure. PGlite = real PostgreSQL engine (single session); the real-cluster counterparts (genuine statement_timeout,
@@ -29,7 +29,7 @@ describe("derivation failures are recorded once (capture-first), not raised", ()
       act: async (s, db) => {
         const tx = await s.mkTx(); await db.exec(claim(s.ob, tx));
         await db.exec(`ALTER TABLE ledger_entries RENAME TO ledger_entries_zz`);
-        await db.exec(`UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = '${s.ob}'`);
+        await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = '${s.ob}'`);
       } },
   ];
   for (const c of cases) {
@@ -148,7 +148,7 @@ describe("unchanged behaviour", () => {
   const history = async (keys: MigKey[]) => {
     const db = await boot(keys); const s = await setup(db);
     const tx = await s.mkTx(); await db.exec(claim(s.ob, tx));
-    await db.exec(`UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = '${s.ob}'`);
+    await legacyContributionWrite(db, `UPDATE group_cycle_contributions SET status = 'paid_on_time', paid_at = now() WHERE id = '${s.ob}'`);
     await db.exec(`UPDATE group_cycle_contributions SET paid_at = paid_at WHERE id = '${s.ob}'`);
     const strip = (e: any) => ({ t: e.event_type, p: e.provenance, f: e.from_status, to: e.to_status, c: Object.keys(e.changes ?? {}).sort(), a: Object.keys(e.after ?? {}).sort(), v: e.detail?.validation });
     const out = (await s.w.events(s.ob)).map(strip); await db.close(); return out;

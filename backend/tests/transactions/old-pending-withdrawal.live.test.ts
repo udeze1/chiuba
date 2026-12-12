@@ -72,7 +72,7 @@ beforeAll(async () => {
   app.use("/admin/ops", adminOpsRouter);
   await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 });
-afterAll(async () => { await new Promise<void>(r => (server ? server.close(() => r()) : r())); sql("delete from transactions where reference like 'OLDPEND-%'"); });
+afterAll(async () => { await new Promise<void>(r => (server ? server.close(() => r()) : r())); sql("update transactions set status = 'failed', reference = 'RETIRED-' || reference where reference like 'OLDPEND-%'"); /* Day 17: transaction rows are never deleted; retired by marking them failed (they never had a ledger entry) and renaming the mutable reference */ });
 const http = async (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => { const r = await fetch(base + url, { method, headers: { "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }); return { status: r.status, body: await r.json().catch(() => ({})) as Record<string, any> }; };
 
 d("recovery horizon: schedule", () => {
@@ -274,7 +274,7 @@ d("recovery horizon: starvation and restart (real PostgreSQL)", () => {
     expect(status(w.txId)).toBe("success");                                                           // the new payment was reached
     expect(spy.mock.calls.length).toBeLessThan(20);                                                    // and the 230 dormant rows were NOT each asked (bounded automated checks)
     expect(send).not.toHaveBeenCalled();
-    sql("delete from transactions where reference like 'OLDPEND-%'");
+    sql("update transactions set status = 'failed', reference = 'RETIRED-' || reference where reference like 'OLDPEND-%'"); /* Day 17: transaction rows are never deleted; retired by marking them failed (they never had a ledger entry) and renaming the mutable reference */
   });
 
   it("RECOVERY AFTER A RESTART: every marker is in the database, so a fresh process picks up the schedule where it left off (due rows are checked, parked rows are not)", async () => {

@@ -61,7 +61,10 @@ async function makeUser(label: string) {
     p_referral_code: `Z8${Date.now().toString().slice(-4)}${Math.floor(Math.random() * 100)}`,
   });
   if (onboardErr) throw new Error(`onboarding(${label}) failed: ${onboardErr.message}`);
-  await supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", userId);
+  // KYC state through the one approved decision function (A-11), never a direct write.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const kyc = await (supabase as any).rpc("apply_kyc_decision", { p_user_id: userId, p_action: "approve", p_tier: 1, p_actor: userId, p_org_id: process.env.CHIUBA_ORG_ID ?? "", p_notes: null, p_idempotency_key: `phase8-dry-run-${userId}-${Date.now()}` });
+  if (kyc.error) throw new Error(`KYC decision failed: ${kyc.error.message}`);
   return { userId, email, password, phone };
 }
 

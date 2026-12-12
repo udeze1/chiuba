@@ -20,7 +20,8 @@ import { rankByCriteria } from "../../src/lib/payoutRanking";
 import { fakeSupabase, db as fdb, resetAll } from "../helpers/fakeMoney";
 
 const MIG = path.join(__dirname, "..", "..", "..", "supabase", "migrations", "20261101100000_decision_snapshots.sql");
-const migSql = () => fs.readFileSync(MIG, "utf8");
+// R-01 (Day 107): the mutation tests below replace multi-line SQL text ("...\n  RETURNING..."); a CRLF checkout would make those replacements silently not apply and the "mutation must break" assertions fail, so the migration text is normalised to LF.
+const migSql = () => fs.readFileSync(MIG, "utf8").replace(/\r\n/g, "\n");
 const CONF_MIG = path.join(__dirname, "..", "..", "..", "supabase", "migrations", "20261105110000_decision_snapshot_trust_confidence_and_window.sql");
 const CONF_DOWN = path.join(__dirname, "..", "..", "..", "supabase", "proposed", "20261105110000_decision_snapshot_trust_confidence_and_window.down.sql");
 const U = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;

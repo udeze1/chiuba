@@ -222,7 +222,7 @@ function seedMigration(opts: { statusOverride?: string } = {}) {
   for (const [u, pos, paid, cycle] of claims) {
     T("group_migration_members").push({ id: `c-${u}`, checkpoint_id: "cp1", user_id: u, phone: `080${u}`, assigned_payout_position: pos, claimed_payout_received: paid, claimed_payout_cycle: cycle, member_confirmed: true, dispute_flag: false, excluded: false });
     T("group_members").push({ id: `m-${u}`, group_id: "g1", user_id: u, role: "member", status: "active", migration_checkpoint_id: "cp1", payout_position: null, payout_collected: false });
-    T("profiles").push({ user_id: u, kyc_status: "tier1_verified" });
+    T("profiles").push({ user_id: u, kyc_tier: 1, kyc_status: "tier1_verified" }); T("kyc_profiles").push({ user_id: u, kyc_tier: 1, kyc_status: "tier1_verified" });
   }
 }
 const cycles = () => T("group_cycles").slice().sort((a, b) => a.cycle_number - b.cycle_number);
@@ -335,7 +335,7 @@ describe("6. leader role and checkpoint state", () => {
   it("re-designating the leader leaves exactly one leader", async () => {
     seedForLinking();
     for (const u of ["u1", "u2", "u3"]) await linkMember("cp1", `c-${u}`, u, "admin");
-    T("profiles").push({ user_id: "u3", kyc_status: "tier1_verified" });
+    T("profiles").push({ user_id: "u3", kyc_tier: 1, kyc_status: "tier1_verified" }); T("kyc_profiles").push({ user_id: "u3", kyc_tier: 1, kyc_status: "tier1_verified" });
     await resolveLeader("cp1", "u1", "admin");
     expect(T("group_members").filter(m => m.role === "leader").map(m => m.user_id)).toEqual(["u1"]);
   });

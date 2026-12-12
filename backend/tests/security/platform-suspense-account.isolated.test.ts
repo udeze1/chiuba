@@ -5,8 +5,8 @@ import path from "node:path";
 // ISOLATED: no database. TEXT ANALYSIS of the PROPOSED suspense-account migration (supabase/proposed/20261116130000_platform_suspense_account.sql) and its rollback. It states what the SQL says; the behaviour on real PostgreSQL
 // (fresh creation, idempotence, no change on a database that already has the account, collision refusal, rollback) was tested on disposable databases: docs/evidence/money_movement_closure/financial_integrity_verification_2026-11-16/results/suspense_tests.txt.
 const ROOT = path.join(__dirname, "..", "..", "..");
-const SQL = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116130000_platform_suspense_account.sql"), "utf8");
-const DOWN = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116130000_platform_suspense_account.down.sql"), "utf8");
+const SQL = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116130000_platform_suspense_account.sql"), "utf8").replace(/\r\n/g, "\n");   // R-01 (Day 106): a clean git checkout on Windows converts text files to CRLF; the SQL is normalised to LF before the LF-based pattern checks.
+const DOWN = fs.readFileSync(path.join(ROOT, "supabase", "proposed", "20261116130000_platform_suspense_account.down.sql"), "utf8").replace(/\r\n/g, "\n");
 const code = (s: string) => s.split("\n").map((l) => l.replace(/--.*$/, "")).join("\n").replace(/\s+/g, " ");
 const C = code(SQL), D = code(DOWN);
 

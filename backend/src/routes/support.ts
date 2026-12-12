@@ -1,18 +1,15 @@
 import crypto from "crypto";
+import { validate as isUuid } from "uuid";
+import { finishChargebackFollowUps, type ChargebackFollowUp } from "../lib/chargebackFollowUps";
 import { memberAttributionView } from "../lib/attributionAuthority";
 import { loadFailureAttributions } from "../lib/failureAttribution";
 import { Router } from "express";
-import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
 import { logAdminAction, hasPermission } from "../lib/security";
 import { getSupportAttention } from "../lib/supportAttention";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
-import { chargePlatformExpense } from "../lib/ledger";
-import { getChiubaOperatingAccount } from "../lib/platformAccounts";
-import { insertIdempotentTransaction } from "../lib/idempotency";
-import { getUserAccount } from "../lib/groupAccounts";
 import {
   isValidTransition, getValidNextStatuses,
   scorePriority, routeToTeam,
@@ -158,6 +155,23 @@ function mapTicketToUI(ticket: {
 // ── USER-FACING ENDPOINTS ─────────────────────────────────────────────────────
 
 // POST /support/tickets
+// OW-84e (Day 61): which part, if any, the signed-in customer has in a transaction they name on a ticket. "initiator" is the person who was debited (the only one a chargeback case may be opened for);
+// "participant" has a ledger entry on it (for example the recipient of a transfer, or the customer a refund was paid to) and may link it to a ticket but never opens a case; anything else, including an id
+// that is not a UUID or does not exist, is "none" (the caller gets one generic not-found answer, so existence is not revealed). A lookup failure throws: it is never treated as ownership.
+async function customerTransactionAccess(userId: string, txId: unknown): Promise<"initiator" | "participant" | "none"> {
+  if (typeof txId !== "string" || !isUuid(txId)) return "none";
+  const { data: tx, error } = await supabase.from("transactions").select("initiated_by, transaction_type, metadata").eq("id", txId).maybeSingle();
+  if (error) throw new Error("transaction ownership lookup failed");
+  if (!tx) return "none";
+  if (tx.initiated_by === userId) return "initiator";
+  const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+  if (tx.transaction_type === "refund" && meta.beneficiary_user_id === userId) return "participant";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: entry, error: entryError } = await (supabase as any).from("ledger_entries").select("id, accounts!inner(owner_id)").eq("transaction_id", txId).eq("accounts.owner_id", userId).limit(1).maybeSingle();
+  if (entryError) throw new Error("transaction ownership lookup failed");
+  return entry ? "participant" : "none";
+}
+
 // ContactSupportScreen handleSubmit → creates a ticket and optionally a chargeback case
 router.post("/tickets", async (req, res) => {
   const {
@@ -196,6 +210,13 @@ router.post("/tickets", async (req, res) => {
   const idempotencyKey = ticketIdempotencyKey(req.userId!, { topic, issue, description, transactionId, groupId }, clientRequestId);
 
   try {
+    // OW-84e: a named transaction must be the caller's (or one they took part in) BEFORE anything is created, linked or looked up by it. A foreign or unknown id is one generic 404.
+    let ownsDisputedTransaction = false;
+    if (transactionId !== undefined && transactionId !== null && transactionId !== "") {
+      const access = await customerTransactionAccess(req.userId!, transactionId);
+      if (access === "none") { res.status(404).json({ error: "We couldn't find that transaction.", code: "TRANSACTION_NOT_FOUND" }); return; }
+      ownsDisputedTransaction = access === "initiator";
+    }
     // description is stored encrypted (random IV), so equality is checked after
     // decrypting the handful of same-topic tickets from the last 2 minutes.
     const { data: recentCandidates } = await supabase
@@ -258,7 +279,7 @@ router.post("/tickets", async (req, res) => {
 
     // D. Auto-create chargeback — ticket_id is always set (fixes loose linkage gap)
     let chargebackId: string | null = null;
-    if (transactionId && CHARGEBACK_ISSUES.has(issue)) {
+    if (transactionId && ownsDisputedTransaction && CHARGEBACK_ISSUES.has(issue)) {     // OW-84e: a case is opened only for the customer who was debited
       const { data: tx } = await supabase
         .from("transactions")
         .select("total_amount")
@@ -1098,7 +1119,7 @@ router.post("/admin/chargebacks", async (req, res) => {
   try {
     const { data: tx } = await supabase
       .from("transactions")
-      .select("total_amount, status")
+      .select("total_amount, status, initiated_by")
       .eq("id", transactionId)
       .maybeSingle();
 
@@ -1106,16 +1127,26 @@ router.post("/admin/chargebacks", async (req, res) => {
       res.status(404).json({ error: "Transaction not found" });
       return;
     }
+    // OW-84d/e: a case is opened only on a SUCCESSFUL transaction (a pending or failed one moved no money, and a case on it would block the real dispute later)
+    if (String(tx.status) !== "success") {
+      res.status(422).json({ error: `A chargeback can only be opened on a successful transaction (this one is ${tx.status}).`, code: "TRANSACTION_NOT_REFUNDABLE" });
+      return;
+    }
 
     // D. Verify the linked ticket exists
     const { data: linkedTicket } = await supabase
       .from("support_tickets")
-      .select("id")
+      .select("id, user_id")
       .eq("id", ticketId)
       .maybeSingle();
 
     if (!linkedTicket) {
       res.status(404).json({ error: "Linked ticket not found. chargebacks must reference a valid support ticket." });
+      return;
+    }
+    // OW-84e: the ticket must belong to the customer who was debited on this transaction
+    if (linkedTicket.user_id !== tx.initiated_by) {
+      res.status(422).json({ error: "The linked ticket does not belong to the customer who made this transaction.", code: "TICKET_TRANSACTION_MISMATCH" });
       return;
     }
 
@@ -1159,6 +1190,9 @@ router.post("/admin/chargebacks", async (req, res) => {
 });
 
 // PATCH /support/admin/chargebacks/:caseId/resolve — close a chargeback case
+// Day 61 (OW-84a, OW-84b): a refund is decided and recorded by ONE database transaction (process_chargeback_refund: the refund, the ledger credit, the case, and now the administrator audit row). Everything after
+// that commit (ticket message, ticket resolution, event) is a retryable follow-up that can NEVER turn a committed refund into a reported failure and never moves money. A repeat of a refunded case does not
+// refund again: it finishes any follow-up that was left unfinished and answers 409 with the refund's status.
 router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
   if (!hasPermission(req.adminRole, "resolve_chargebacks")) {
     res.status(403).json({ error: "Missing permission: resolve_chargebacks" });
@@ -1180,7 +1214,7 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
   try {
     const { data: chargeback } = await supabase
       .from("chargeback_cases")
-      .select("status, transaction_id, ticket_id, amount")
+      .select("status, transaction_id, ticket_id, amount, resolved_at")
       .eq("id", caseId)
       .maybeSingle();
 
@@ -1188,184 +1222,72 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
       res.status(404).json({ error: "Chargeback case not found" });
       return;
     }
-    if (chargeback.status === "closed" || chargeback.status === "refunded") {
+    // Terminal states: a refunded, closed or DENIED case is never changed again by this route (a denied case cannot be re-opened as refunded here).
+    if (chargeback.status === "closed" || chargeback.status === "refunded" || chargeback.status === "denied") {
+      if (chargeback.status === "refunded" && resolution === "refunded") {
+        // the refund is already committed: NEVER call the refund function again; only finish what a failed earlier attempt left undone
+        const followUp = await finishChargebackFollowUps({
+          caseId, ticketId: chargeback.ticket_id, disputedTransactionId: chargeback.transaction_id, resolution: "refunded", notes, adminId: req.userId!,
+          resolvedAt: chargeback.resolved_at, auditBefore: "open",
+        });
+        res.status(409).json({ error: "Chargeback is already refunded", code: "CB005", refunded: true, followUp });
+        return;
+      }
       res.status(409).json({ error: `Chargeback is already ${chargeback.status}` });
       return;
     }
 
-    await supabase.from("chargeback_cases").update({
-      status:           resolution,
-      resolution_notes: notes,
-      resolved_at:      new Date().toISOString(),
-      resolved_by:      req.userId,
-    }).eq("id", caseId);
-
-    // MM-24 real bug found and fixed (Notification Roadmap Phase 1.2, per
-    // docs/WHAT_NOT_DONE_YET.md's own note): resolving a case as "refunded"
-    // previously only relabeled chargeback_cases.status — it never actually
-    // credited anyone. Confirmed live before this change: 0 "refund"
-    // transactions ever created by this endpoint. Fixed using the already-
-    // provisioned `refund` transaction type, funded from chiuba_operating
-    // via chargePlatformExpense() rather than a one-sided credit.
-    if (resolution === "refunded" && chargeback.transaction_id && chargeback.amount) {
-      const { data: disputedTx } = await supabase
-        .from("transactions")
-        .select("initiated_by")
-        .eq("id", chargeback.transaction_id)
-        .maybeSingle();
-
-      const refundOwnerId = disputedTx?.initiated_by;
-      const refundAccount = refundOwnerId ? await getUserAccount(refundOwnerId) : null;
-
-      if (refundOwnerId && refundAccount) {
-        const refundTransactionId = uuidv4();
-        // Deterministic key — a chargeback case can only ever be resolved
-        // once (the status guard above already rejects a second resolve
-        // call), but the case's own id is still the natural idempotency key
-        // for the money movement itself: closes the race window between
-        // that read and this insert, the same class the status check alone
-        // can't close.
-        const refundIdempotencyKey = `chargeback-refund-${caseId}`;
-        try {
-          const refundTxInsert = await insertIdempotentTransaction({
-            id: refundTransactionId,
-            reference: `REF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-            transaction_type: "refund",
-            status: "success",
-            total_amount: chargeback.amount,
-            currency: "NGN",
-            initiated_by: req.userId,
-            idempotency_key: refundIdempotencyKey,
-            metadata: { chargebackCaseId: caseId, originalTransactionId: chargeback.transaction_id, notes },
-          });
-          const resolvedRefundTransactionId = refundTxInsert.transaction.transactionId;
-          let alreadyCredited = false;
-          if (refundTxInsert.isReplay) {
-            // The refund transaction row already exists from another
-            // concurrent resolve call — but that alone doesn't prove the
-            // credit posted (insertIdempotentTransaction and
-            // chargePlatformExpense are two separate calls; a prior attempt
-            // could have created the row then failed the credit, and
-            // chargeback_cases.status was already committed 'refunded'
-            // above with no way to re-enter this route afterward — so this
-            // is the only chance to notice and finish an interrupted credit).
-            const { data: existingEntry } = await supabase
-              .from("ledger_entries")
-              .select("id")
-              .eq("transaction_id", resolvedRefundTransactionId)
-              .limit(1)
-              .maybeSingle();
-            alreadyCredited = !!existingEntry;
-          }
-
-          if (alreadyCredited) {
-            console.warn("[support/chargeback-resolve] refund already processed (concurrent resolve) — skipping duplicate credit", { caseId });
-          } else {
-            // Funded FROM chiuba_operating, not a one-sided credit from
-            // nowhere — a refund is a real business expense. Atomic (debit
-            // operating + credit the refunded user, one RPC); the operating
-            // debit is deliberately allowed to go negative — see
-            // docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
-            const operatingAccount = await getChiubaOperatingAccount();
-            if (!operatingAccount) throw new Error("chiuba_operating account not found");
-            await chargePlatformExpense({
-              operatingAccountId: operatingAccount.id,
-              recipientAccountId: refundAccount.id,
-              transactionId: resolvedRefundTransactionId,
-              amount: chargeback.amount,
-              description: `Chargeback refund: ${notes}`,
-            });
-
-            // No recordOutcome() call here, deliberately — this is the same
-            // class of admin-driven credit as feeReversal.ts's fee reversal,
-            // which also doesn't call it. OperationType has no "refund" value,
-            // and neither of its closest fits (deposit/transfer) honestly
-            // describes an admin-issued chargeback refund.
-            await emitSupportEventSafely({
-              eventType: "chargeback_resolved",
-              aggregateId: refundOwnerId,
-              aggregateType: "user",
-              payload: { chargebackCaseId: caseId },
-              amount: chargeback.amount,
-              transactionId: resolvedRefundTransactionId,
-              initiatedBy: req.userId,
-              source: "support",
-            });
-          }
-        } catch (refundErr) {
-          // Never let a refund-crediting failure block the resolve response
-          // itself — the case status change (already committed above) and
-          // the admin's own action log are the source of truth for "this
-          // was resolved"; a credit failure here needs human follow-up, not
-          // a silently-lost user-facing error on an otherwise-successful call.
-          console.error("[support/chargeback-resolve] refund crediting failed:", (refundErr as Error).message, { caseId, refundTransactionId });
-        }
-      } else {
-        console.error("[support/chargeback-resolve] could not resolve a refund recipient/account", { caseId, transactionId: chargeback.transaction_id });
-      }
-    }
-
-    // If ticket is linked, also resolve the ticket. Previously this cascaded
-    // via a raw update() that bypassed PATCH /admin/tickets/:id/status
-    // entirely — no emitEvent() ever fired, so the ticket owner never got
-    // their "ticket resolved" notification (SC-05) even though their ticket
-    // really was resolved. Fixed to emit the same event that route emits.
-    if (chargeback.ticket_id) {
-      const { data: resolvedTicket } = await supabase
-        .from("support_tickets")
-        .update({ status: "resolved", updated_at: new Date().toISOString() })
-        .eq("id", chargeback.ticket_id)
-        .select("id, user_id, created_at")
-        .single();
-
-      await supabase.from("ticket_messages").insert({
-        org_id:      ORG_ID,
-        ticket_id:   chargeback.ticket_id,
-        sender_id:   req.userId,
-        sender_type: "agent",
-        message:     sealSupportText(`Chargeback case resolved: ${resolution}. ${notes}`),
+    let followUp: ChargebackFollowUp;
+    if (resolution === "refunded") {
+      // OW-84: the ENTIRE refund (lock the case, validate eligibility, recipient and amount, claim the original, create the refund transaction, post the credit through the existing
+      // ledger function, mark the transaction successful, mark the case refunded, write the administrator audit row) is ONE database transaction. This route does not create the
+      // refund transaction, post the credit, update the case or write the audit row for a refund, and it reports success only after that transaction has committed.
+      // The amount (principal plus the transaction-specific fee) and the recipient come from the database, never from the request body.
+      const { data: refundRows, error: refundError } = await (supabase as any).rpc("process_chargeback_refund", {
+        p_case_id: caseId, p_admin_id: req.userId, p_notes: notes,
       });
-
-      if (resolvedTicket) {
-        const resolvedEvent = await emitEvent({
-          eventType: "support_ticket_resolved",
-          aggregateId: resolvedTicket.user_id,
-          aggregateType: "user",
-          payload: { ticketRef: generateTicketRef(resolvedTicket.id, resolvedTicket.created_at!), status: "resolved", ticketId: resolvedTicket.id },
-          initiatedBy: req.userId,
-          source: "support",
-        });
-
-        // Only "denied" is a real signal about the user's own behavior — see
-        // RULES.CHARGEBACK_DENIED comment in signals.ts. "refunded" confirms
-        // the platform/provider was at fault, not the user; "closed" is
-        // ambiguous/withdrawn. Neither emits a signal.
-        if (resolution === "denied") {
-          emitSignal({
-            userId: resolvedTicket.user_id,
-            eventId: resolvedEvent.id,
-            eventType: "support_ticket_resolved",
-            ruleId: RULES.CHARGEBACK_DENIED,
-            signalCore: "reliability",
-            rawSignal: -0.3,
-            signalDirection: "negative",
-            intentClass: "neutral",
-            productType: "daily_utilities",
-            transactionId: chargeback.transaction_id,
-          }).catch(err => console.error("[SIGNAL] chargeback_denied failed:", (err as Error).message));
-        }
+      if (refundError) {
+        const code = String(refundError.code ?? "");
+        const businessConflict: Record<string, number> = { CB001: 404, CB002: 409, CB005: 409, CB003: 422, CB004: 422, CB006: 422, CB007: 422, CB008: 403, CB009: 500, CB010: 500, CB011: 422, CB012: 422, CB013: 422 };
+        const status = businessConflict[code];
+        if (status && status < 500) { res.status(status).json({ error: refundError.message, code }); return; }
+        console.error("[support/chargeback-resolve] atomic refund failed, nothing was changed:", refundError.message, { caseId, code });
+        res.status(500).json({ error: "The refund could not be completed. Nothing was changed; it is safe to try again." });
+        return;
       }
+      const refund = Array.isArray(refundRows) ? refundRows[0] : refundRows;
+      if (!refund?.refund_transaction_id) {
+        res.status(500).json({ error: "The refund could not be confirmed. Nothing was reported as completed." });
+        return;
+      }
+      // From here the refund is COMMITTED: nothing below may throw or change the answer into a failure. The chargeback_resolved event, the ticket message, the ticket resolution, the ticket event and the audit row are
+      // all retryable follow-ups (lib/chargebackFollowUps.ts): run here, again by a repeat of this request, and by the scheduled sweep.
+      followUp = await finishChargebackFollowUps({
+        caseId, ticketId: chargeback.ticket_id, disputedTransactionId: chargeback.transaction_id, resolution, notes, adminId: req.userId!, resolvedAt: null, auditBefore: "open",
+      });
+    } else {
+      // denied / closed: a conditional claim, so a concurrent or repeated resolve cannot overwrite a terminal state.
+      const { data: claimed, error: claimError } = await supabase.from("chargeback_cases").update({
+        status:           resolution,
+        resolution_notes: notes,
+        resolved_at:      new Date().toISOString(),
+        resolved_by:      req.userId,
+      }).eq("id", caseId).not("status", "in", "(refunded,denied,closed)").select("id");
+      if (claimError) {
+        console.error("[support/chargeback-resolve] case update failed:", claimError.message, { caseId });
+        res.status(500).json({ error: "The case could not be updated. Nothing was changed." });
+        return;
+      }
+      if (!claimed || claimed.length === 0) {
+        res.status(409).json({ error: "Chargeback was already resolved" });
+        return;
+      }
+      followUp = await finishChargebackFollowUps({
+        caseId, ticketId: chargeback.ticket_id, disputedTransactionId: chargeback.transaction_id, resolution, notes, adminId: req.userId!, resolvedAt: null, auditBefore: chargeback.status,
+      });
     }
 
-    await logAdminAction({
-      actorId: req.userId, actionType: "resolve_chargeback",
-      targetEntityType: "chargeback_case", targetEntityId: caseId,
-      beforeState: { status: chargeback.status },
-      afterState:  { status: resolution, resolution_notes: notes },
-      reason:      notes,
-    });
-
-    res.json({ success: true, caseId, resolution, message: `Chargeback ${resolution}.` });
+    res.json({ success: true, caseId, resolution, message: `Chargeback ${resolution}.`, ...(followUp.complete ? {} : { followUp }) });
   } catch (err: unknown) {
     res.status(500).json({ error: safeClientMessage(err, "Chargeback resolution failed") });
   }

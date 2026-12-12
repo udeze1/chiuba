@@ -1,0 +1,58 @@
+baseline divergences before any test: 229
+=== LEGACY DEFECT demonstrated (the two independent statements of auth.ts:341-348 and its retry condition)
+PASS  L1 legacy path: the kyc_profiles write lands, the profiles write FAILS (error ignored by the route), the two tables now disagree (0/pending | 1/tier1_verified)
+PASS  L2 the legacy RETRY condition (read kyc_profiles only: tier < 1) is false, so the retry skips the block and NEVER repairs it (false)
+PASS  migration applies
+=== the atomic function: the same shape is detected and repaired through an audited path
+PASS  A1 a self-serve RETRY does not claim success over a divergence: outcome diverged_needs_sync
+PASS  A1 nothing was written by the retry (0/pending | 1/tier1_verified|0)
+FAIL  A2 sync_profile repairs the profiles copy FROM the verification record (actor and notes required)  [output: BEGIN SET ]
+FAIL  A2 both tables agree and one audit row records before and after  [expected '1/tier1_verified | 1/tier1_verified|1|0>1 pending>tier1_verified' got '0/pending | 1/tier1_verified|0|']
+FAIL  A3 a second repair is a harmless no-op (already_in_sync), no extra audit row  [output: BEGIN SET ]
+=== success, idempotency, no downgrade
+FAIL  B1 successful self-serve verification  [output: BEGIN SET ]
+FAIL  B1 both tables tier 1 verified; one audit row  [expected '1/tier1_verified | 1/tier1_verified|1' got '0/not_started | 0/not_started|0']
+PASS  B2 DUPLICATE callback (same key): replayed, nothing written again
+FAIL  B2 still exactly one audit row  [expected '1' got '0']
+FAIL  B3 REPEATED verification (new key): already_verified, no write  [output: BEGIN SET ]
+FAIL  B4 an admin-approved tier 2 is NEVER downgraded by a later self-serve verification  [expected '2/approved | 2/approved' got '1/tier1_verified | 1/tier1_verified']
+=== sanctions hold, reject
+FAIL  C1 sanctions_hold sets the status in both tables and leaves the tier untouched  [expected '0/sanctions_review | 0/sanctions_review' got '0/not_started | 0/not_started']
+FAIL  C2 reject sets rejected in both tables, tier untouched, reason stored  [expected '0/rejected | 0/rejected|documents did not match' got '0/not_started | 0/not_started|']
+=== authorisation and validation
+PASS  D1 anon cannot invoke
+PASS  D2 authenticated cannot invoke (a customer cannot raise their own tier)
+PASS  D3 unknown action refused
+PASS  D4 approve with tier 9 refused
+PASS  D5 approve without an actor refused
+PASS  D6 reject without notes refused
+PASS  D7 a missing or short idempotency key refused
+PASS  D8 a self-serve verification of tier 3 refused
+PASS  D9 a NON-UUID organisation id (the CHIUBA_ORG_ID default 'chiuba-main') fails LOUDLY instead of silently dropping the audit row
+=== failure of either write, database timeout: full rollback
+FAIL  E1 the profiles write fails: the function raises  [output: BEGIN SET ]
+PASS  E1 and the kyc_profiles write is ROLLED BACK too (nothing diverges), no audit row (0/not_started | 0/not_started|0)
+PASS  E2 the kyc_profiles write fails: the function raises
+PASS  E2 profiles unchanged, no audit row (0/not_started | 0/not_started|0)
+FAIL  E3 a database TIMEOUT in the middle cancels the statement  [output: BEGIN SET ]
+FAIL  E3 nothing was written (no divergence, no audit row)  [expected '0/not_started | 0/not_started|0' got '1/tier1_verified | 1/tier1_verified|1']
+FAIL  E4 RETRY after the partial failure succeeds cleanly with the same key  [output: BEGIN SET ]
+PASS  E4 consistent and audited (1/tier1_verified | 1/tier1_verified|1)
+=== concurrency
+PASS  G1 10 concurrent self-serve verifications of one user: consistent end state and EXACTLY ONE audit row (1/tier1_verified | 1/tier1_verified|1)
+FAIL  G2 5 concurrent approves racing 5 rejects: the two tables ALWAYS agree (profiles = kyc_profiles), 10 audit rows  [expected 'true|10' got 'true|0']
+=== monitor view of divergence (the F17 definition) and the real Chiuba-dev shape
+PASS  M1 NEW divergences created by the tests (count must equal the pre-test baseline) (229)
+=== phase 2: direct writes locked (apply only together with the route change)
+PASS  phase-2 lock applies
+PASS  P1 service_role can no longer UPDATE profiles.kyc_tier directly
+PASS  P2 service_role can no longer UPDATE profiles.kyc_status directly
+PASS  P3 service_role can no longer write kyc_profiles directly
+PASS  P4 other profile columns stay writable by the backend (pin_set)
+FAIL  P5 the atomic function still works (SECURITY DEFINER)  [output: BEGIN SET ]
+FAIL  P5 tier 3  [expected '3/approved | 3/approved' got '1/tier1_verified | 1/tier1_verified']
+PASS  P6 rollback of the lock restores direct writes
+=== rollback of the function migration
+PASS  R1 rollback drops the function; audit columns are KEPT because decisions exist (evidence is never destroyed) (0|1)
+
+RESULT pass=28 fail=17

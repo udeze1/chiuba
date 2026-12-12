@@ -63,6 +63,25 @@ export function missingForRealSms(env: Record<string, string | undefined>): stri
   return out;
 }
 
+const ORG_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * R-01 (Day 107): the organisation contract. Every organisation-scoped administrator write (reversals, audit rows, support, analytics) stores CHIUBA_ORG_ID in a uuid column. The historical default
+ * "chiuba-main" is NOT a uuid, so a deployment without the real organisation uuid answered HTTP 500 on every such write with a database parse error and no hint of the cause. This check is made on the RAW
+ * environment, before any default is applied: production REQUIRES the value; any value that is set must be a uuid (a malformed value is refused in every environment); an unset value outside production is
+ * allowed (local development) but warned about. No identifier is ever invented here.
+ */
+export function orgIdConfigIssue(env: Record<string, string | undefined>, production: boolean): { fatal: boolean; message: string } | null {
+  const v = env.CHIUBA_ORG_ID;
+  if (v === undefined || v === "") {
+    return production
+      ? { fatal: true, message: "CHIUBA_ORG_ID is required in production: set it to the organisation uuid (the org_id of the administrator roles). Without it every organisation-scoped administrator write fails." }
+      : { fatal: false, message: "CHIUBA_ORG_ID is not set: organisation-scoped administrator writes (for example reversals) will fail with HTTP 500 against a database whose org_id columns are uuid. Set it to the organisation uuid." };
+  }
+  if (!ORG_UUID.test(v)) return { fatal: true, message: `CHIUBA_ORG_ID must be the organisation uuid (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx); the configured value (${v.length} characters) is not a uuid.` };
+  return null;
+}
+
 export function validateEnv(): void {
   const missing: string[] = [];
 
@@ -145,6 +164,10 @@ export function validateEnv(): void {
     console.error("\n  Add these to your .env file and restart.\n");
     process.exit(1);
   }
+
+  const orgIssue = orgIdConfigIssue(process.env, isProductionEnvironment());
+  if (orgIssue?.fatal) { console.error(`\n[ENV] ❌ ${orgIssue.message}\n`); process.exit(1); }
+  if (orgIssue) console.warn(`[ENV] ⚠️  ${orgIssue.message}`);
 
   // Apply defaults for optional vars not set
   for (const [key, defaultValue] of Object.entries(OPTIONAL_WITH_DEFAULTS)) {

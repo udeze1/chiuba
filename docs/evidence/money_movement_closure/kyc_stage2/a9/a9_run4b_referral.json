@@ -1,0 +1,73 @@
+{
+ "id": "S20-23",
+ "desc": "A9_12 verifies with the synthetic referrer's code",
+ "http": 201,
+ "body": {
+  "success": true,
+  "userId": "0c4ff6d6-22c5-4d59-8aa1-62a271295b32",
+  "accountNumber": "9050877559",
+  "referralCode": "CHB-TZB72P24",
+  "verifiedFullName": "MOCK VERIFIED USER",
+  "message": "Identity verified and account created"
+ },
+ "referral": [
+  {
+   "status": "joined",
+   "reward_amount": null,
+   "rewarded": false
+  }
+ ],
+ "policy": [
+  {
+   "active": 1,
+   "trig": "first_contribution"
+  }
+ ],
+ "referred": {
+  "profile": {
+   "t": 1,
+   "s": "tier1_verified"
+  },
+  "record": {
+   "t": 1,
+   "s": "tier1_verified"
+  },
+  "actions": [
+   {
+    "a": "verify_cleared",
+    "tb": 0,
+    "ta": 1,
+    "sb": "pending",
+    "sa": "tier1_verified",
+    "has_actor": false,
+    "notes": ""
+   }
+  ],
+  "events": {
+   "account_created": 1,
+   "kyc_submitted": 1,
+   "identity_verification_completed": 1
+  },
+  "claims": 1,
+  "bvn_checks": 1,
+  "ledger": 0
+ },
+ "referrer": {
+  "ledger": 0
+ },
+ "repeat": {
+  "http": 200,
+  "referral": [
+   {
+    "status": "joined",
+    "reward_amount": null,
+    "rewarded": false
+   }
+  ],
+  "events": {
+   "account_created": 1,
+   "kyc_submitted": 1,
+   "identity_verification_completed": 1
+  }
+ }
+}

@@ -29,7 +29,8 @@ function boot(env: Record<string, string>) {
   return { code: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
 }
 
-const PROD_REQUIRED = { VFD_BASE_URL: "https://x.example", VFD_CLIENT_ID: "x", VFD_CLIENT_SECRET: "x", VFD_WEBHOOK_SECRET: "x", SUPPORT_CONTENT_ENCRYPTION_KEY: "x", VFD_MOCK_MODE: "false" };
+const PROD_REQUIRED = { VFD_BASE_URL: "https://x.example", VFD_CLIENT_ID: "x", VFD_CLIENT_SECRET: "x", VFD_WEBHOOK_SECRET: "x", SUPPORT_CONTENT_ENCRYPTION_KEY: "x", VFD_MOCK_MODE: "false",
+  CHIUBA_ORG_ID: "11111111-2222-4333-8444-555555555555" };   // R-01 (Day 107): a production boot now requires the organisation uuid; these tests are about OTHER refusals, so the fixture supplies a valid one
 
 describe("the real server refuses to start with a configuration that mixes environments", () => {
   it("Developer Edition pointed at a database that is not a registered developer project", () => {

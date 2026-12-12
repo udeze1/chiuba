@@ -24,8 +24,9 @@ export const MIGRATIONS = {
 export type MigKey = keyof typeof MIGRATIONS;
 export const ALL: MigKey[] = ["M1", "M1b", "M2a", "M2b", "M2bBaseline"];
 
-export const upSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "migrations", MIGRATIONS[k] + ".sql"), "utf8");
-export const downSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "proposed", MIGRATIONS[k] + ".down.sql"), "utf8");
+// R-01 (Day 107): SQL text is matched and mutated as MULTI-LINE text; a Windows checkout may hold CRLF, so line endings are normalised to LF when read (the files themselves are untouched).
+export const upSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "migrations", MIGRATIONS[k] + ".sql"), "utf8").replace(/\r\n/g, "\n");
+export const downSql = (k: MigKey) => fs.readFileSync(path.join(SUPA, "proposed", MIGRATIONS[k] + ".down.sql"), "utf8").replace(/\r\n/g, "\n");
 export type Mutator = (key: MigKey, sql: string) => string;
 
 /** Fixtures + API roles + Supabase-style default privileges, but no evidence migration yet. */
@@ -46,7 +47,19 @@ export async function bootBase(): Promise<PGlite> {
 export async function bootEvidence(keys: MigKey[] = ["M1"], mutate?: Mutator): Promise<PGlite> {
   const db = await bootBase();
   for (const k of keys) await db.exec(mutate ? mutate(k, upSql(k)) : upSql(k));
+  if (process.env.PILLAR3_GUARD === "1") await db.exec(guardSql());
   return db;
+}
+
+// Pillar 3: the proposed guard (supabase/proposed/20261130100000_contribution_paid_requires_transaction.sql) can be installed on top of the evidence database for a run
+// by setting PILLAR3_GUARD=1; without it the suites run exactly as before. A fixture that needs a LEGACY row (a paid status with no transaction, which is what the
+// historical rows are) writes it through legacyContributionWrite, which switches the guard off for that one statement only, so the scenario under test is kept.
+export const PAID_GUARD = "trg_contribution_paid_requires_transaction";
+export const guardSql = () => fs.readFileSync(path.join(SUPA, "proposed", "20261130100000_contribution_paid_requires_transaction.sql"), "utf8").replace(/\r\n/g, "\n");
+export async function legacyContributionWrite(db: PGlite, sql: string, params: unknown[] = []) {
+  const has = (await db.query(`SELECT 1 FROM pg_trigger WHERE tgname = '${PAID_GUARD}' AND NOT tgisinternal`)).rows.length > 0;
+  if (has) await db.exec(`ALTER TABLE group_cycle_contributions DISABLE TRIGGER ${PAID_GUARD}`);
+  try { return await db.query(sql, params); } finally { if (has) await db.exec(`ALTER TABLE group_cycle_contributions ENABLE TRIGGER ${PAID_GUARD}`); }
 }
 
 type Row = Record<string, any>;

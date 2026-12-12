@@ -13,7 +13,7 @@ import { logger } from "./logger";
 // Result kinds are deliberately coarse; database messages and details are never returned to the caller (they are logged by code only).
 export type ForwardedRpcResult =
   | { ok: true; data: unknown }
-  | { ok: false; kind: "not_configured" | "no_token" | "token_rejected" | "refused" | "error"; httpStatus: 401 | 403 | 500 | 503; code: string };
+  | { ok: false; kind: "not_configured" | "no_token" | "token_rejected" | "refused" | "rejected" | "error"; httpStatus: 400 | 401 | 403 | 500 | 503; code: string };
 
 export interface ForwardedRpcDeps { env?: NodeJS.ProcessEnv; fetch?: typeof fetch; }
 
@@ -55,6 +55,7 @@ export async function callAsSignedInUser(req: Pick<Request, "headers">, fn: stri
   if (!res.error) return { ok: true, data: res.data };
   const code = String(res.error.code ?? "");
   if (code === "42501") return { ok: false, kind: "refused", httpStatus: 403, code: "STAFF_IDENTITY_REFUSED" };               // the database refused: not a verified active administrator, or not permitted
+  if (code === "23514") return { ok: false, kind: "rejected", httpStatus: 400, code: "STAFF_ADMIN_REQUEST_REJECTED" };      // a database check or guard (for example the wildcard-value constraint) refused the request itself: a stable 400, never the database text
   // PGRST301 = token invalid (signature / no matching key), PGRST302 = no usable credential, PGRST303 = JWT claims validation failed (an EXPIRED token). A bare HTTP 401 from the API gateway (no PostgREST code) is the same class. 42501 is handled above and is never an authentication failure.
   if (code === "PGRST301" || code === "PGRST302" || code === "PGRST303" || res.status === 401) return { ok: false, kind: "token_rejected", httpStatus: 401, code: "STAFF_IDENTITY_TOKEN_REJECTED" };   // PostgREST rejected the token itself (signature, expiry)
   logger.error("Staff identity call failed", { fn, code: code || "unknown" });                                                  // fail closed; no database message is returned

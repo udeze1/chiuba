@@ -44,10 +44,9 @@ async function crashed(o: { debited: boolean; ageMinutes?: number; attempts?: Ar
   const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount: AMOUNT, expiresAt: new Date(Date.now() + 2 * 3600_000).toISOString() });
   const txId = randomUUID(); const withFacts = o.withFeeFacts !== false;
   const metadata = { account_id: acct.id, bank_code: "058", bank_account_number: "0123456789", beneficiary_name: "TEST", description: "Withdrawal", ...(withFacts ? { feeAmount: FEE, feeRuleId: null, narration: "Withdrawal to TEST", reserveId } : {}), ...(o.held ? { requiresManualReview: true, manualReviewReason: "risk_policy" } : {}) };
-  sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, metadata) values ('${txId}', 'WDR-CRASH-${txId.slice(0, 8)}', 'withdrawal', 'pending', ${AMOUNT}, 'NGN', '${u.userId}', '${JSON.stringify(metadata)}'::jsonb)`);
+  sql(`insert into transactions (id, reference, transaction_type, status, total_amount, currency, initiated_by, metadata, created_at, updated_at) values ('${txId}', 'WDR-CRASH-${txId.slice(0, 8)}', 'withdrawal', 'pending', ${AMOUNT}, 'NGN', '${u.userId}', '${JSON.stringify(metadata)}'::jsonb, now() - interval '${o.ageMinutes ?? 0} minutes', now() - interval '${o.ageMinutes ?? 0} minutes')`);   // Day 17: age supplied AT INSERT (creation time is immutable afterwards)
   if (o.debited) await debitAccount({ accountId: acct.id, transactionId: txId, amount: AMOUNT, description: "Withdrawal", referenceType: "withdrawal", firstMovementGuard: true });
   (o.attempts ?? []).forEach((a, i) => sql(`insert into transaction_attempts (transaction_id, attempt_number, status, error_code, metadata) values ('${txId}', ${i + 1}, '${a.status}', ${a.code ? `'${a.code}'` : "null"}, ${a.response ? `'${JSON.stringify({ response: a.response })}'::jsonb` : "null"})`));
-  if (o.ageMinutes) sql(`update transactions set created_at = now() - interval '${o.ageMinutes} minutes', updated_at = now() - interval '${o.ageMinutes} minutes' where id='${txId}'`);
   return { user: u.userId, accountId: acct.id, txId, reserveId, startBalance };
 }
 const neverSend = () => vi.spyOn(paymentProvider, "transfer").mockRejectedValue(new Error("recovery must NEVER send a payment"));

@@ -2,7 +2,8 @@ import { v4 as uuidv4 } from "uuid";
 import { recoverInterruptedUtilityPayments } from "./interruptedUtilityRecovery";
 import { recordAudit } from "./audit";
 import { supabase } from "./supabase";
-import { creditAccount, chargePlatformFee } from "./ledger";
+import { chargePlatformFee } from "./ledger";
+import { atomicKeys, postReversalCreditResilient, isDatabaseRefusal, AtomicPostingError } from "./atomicPosting";
 import { getChiubaOperatingAccount } from "./platformAccounts";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
@@ -15,6 +16,7 @@ import { triggerLiquidityEvent, releaseSettlementReserve } from "./treasury";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { writeAuditLog } from "./compliance";
 
+import { systemOrigin } from "./transactionOrigin";
 // ── Outward payments whose provider outcome is not known (D2) ────────────────────
 //
 // A withdrawal, airtime, data or bill payment debits the customer FIRST and then asks the provider to pay. The
@@ -106,10 +108,44 @@ async function loadTx(transactionId: string): Promise<Tx | null> {
 
 const nowIso = () => new Date().toISOString();
 
+/**
+ * F-OW-4 (Day 101): metadata is a jsonb document that several writers (the resolver, the poller, escalation, the webhook flag, the operator path) update. A plain read-then-write let one writer overwrite another's key
+ * (a flag, a provider outcome, a lease). Every write here is now a COMPARE-AND-SET on updated_at (the same pattern as claimForResolution): read the row, merge the patch into the CURRENT metadata, and write only if updated_at is
+ * still what was read (and, when asked, the status is still the expected one); on a lost race read again and re-merge, so no key written by another writer is ever dropped. updated_at always moves strictly forward, so a
+ * same-millisecond write cannot slip past the compare. No schema change, no function: the same table, the same columns.
+ * Returns whether THIS call wrote (false when the row is gone or its status is no longer the expected one).
+ */
+export async function updateTransactionMetadata(
+  transactionId: string, patch: Record<string, unknown>,
+  opts: { onlyStatus?: string; extra?: Record<string, unknown>; attempts?: number; ifAbsent?: string[] } = {},
+): Promise<{ updated: boolean }> {
+  const attempts = Math.max(1, opts.attempts ?? 12);
+  for (let i = 0; i < attempts; i++) {
+    const { data, error } = await supabase.from("transactions").select("status, metadata, updated_at").eq("id", transactionId).maybeSingle();
+    if (error) throw new Error(`Could not read ${transactionId} to update its metadata: ${error.message}`);
+    if (!data) return { updated: false };
+    if (opts.onlyStatus && data.status !== opts.onlyStatus) return { updated: false };
+    // EXCLUSIVE CLAIM (Day 104, DR-TL4): when ifAbsent is given, the write happens only if every named key is still absent (or null) in the FRESHLY read document; combined with the compare-and-set on updated_at, exactly one of any number of
+    // concurrent callers can write, so "claim, then act" is safe (used before emitting a customer-facing event: deduplication must happen before the event exists, because notification deduplication keys on the event id).
+    if (opts.ifAbsent && opts.ifAbsent.some((k) => ((data.metadata as Record<string, unknown> | null) ?? {})[k] != null)) return { updated: false };
+    const previous = data.updated_at ? Date.parse(String(data.updated_at)) : 0;
+    const next = new Date(Math.max(Date.now(), Number.isFinite(previous) ? previous + 1 : 0)).toISOString();
+    let q = supabase.from("transactions")
+      .update({ metadata: { ...((data.metadata as Record<string, unknown> | null) ?? {}), ...patch }, updated_at: next, ...(opts.extra ?? {}) })
+      .eq("id", transactionId).eq("updated_at", data.updated_at as string);
+    if (opts.onlyStatus) q = q.eq("status", opts.onlyStatus);
+    const { data: won, error: writeError } = await q.select("id");
+    if (writeError) throw new Error(`Could not update the metadata of ${transactionId}: ${writeError.message}`);
+    if (won && won.length === 1) return { updated: true };
+    // lost a race to another writer: read the new state and merge again
+  }
+  throw new Error(`Could not update the metadata of ${transactionId}: too many concurrent writers`);
+}
+
+/** Best-effort metadata merge (the earlier behaviour: a failure is logged, never thrown into a money path), now safe against concurrent writers. */
 async function mergeMetadata(transactionId: string, patch: Record<string, unknown>, extra: Record<string, unknown> = {}): Promise<void> {
-  const { data } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
-  const merged = { ...((data?.metadata as Record<string, unknown> | null) ?? {}), ...patch };
-  await supabase.from("transactions").update({ metadata: merged, updated_at: nowIso(), ...extra }).eq("id", transactionId);
+  try { await updateTransactionMetadata(transactionId, patch, { extra }); }
+  catch (err) { console.error("[OUTWARD] metadata update failed:", { transactionId, error: (err as Error).message }); }
 }
 
 // ── 1. Record an unknown outcome ─────────────────────────────────────────────────
@@ -189,7 +225,9 @@ export async function claimForResolution(transactionId: string): Promise<ClaimRe
 export type ResolveSource = "poller" | "webhook" | "ops";
 export type ResolveResult =
   | { result: "completed" | "reversed" }
-  | { result: "busy" | "already_resolved" | "not_applicable"; detail?: string };
+  | { result: "busy" | "already_resolved" | "not_applicable"; detail?: string }
+  // F-OW-1: the provider says SUCCESS but a reversal credit was already posted for this payment. Nothing is completed, nothing more is credited or debited: it waits for a person.
+  | { result: "held_for_review"; detail: string };
 
 async function accountIdFor(tx: Tx): Promise<string> {
   const fromMeta = (tx.metadata ?? {}).account_id;
@@ -240,11 +278,72 @@ async function resolveOutwardPaymentInner(p: {
 
   const by = { source: p.source, actorId: p.actorId ?? null };
   if (p.verdict === "success") {
+    // F-OW-1: a success verdict must never complete a payment whose reversal credit is already posted (the customer would be refunded AND the payment reported successful). Checked after the claim, before any side effect.
+    if (await reversalCreditPosted(tx.id)) return holdSuccessAfterReversal(tx, by, p.providerReference ?? null);
     await finishSuccess(tx, by, p.providerReference ?? null);
     return { result: "completed" };
   }
   await reverseFailed(tx, by);
   return { result: "reversed" };
+}
+
+/** True when a reversal CREDIT is already posted against this payment (the ledger is the truth, not the status). A read error is thrown: the resolver then does nothing and the payment stays pending. */
+async function reversalCreditPosted(transactionId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("ledger_entries").select("id").eq("reference_id", transactionId).eq("reference_type", "reversal").eq("entry_type", "credit").limit(1).maybeSingle();
+  if (error) throw new Error(`Could not check the ledger for an existing reversal of ${transactionId}: ${error.message}`);
+  return !!data;
+}
+
+/**
+ * F-OW-1: success reported after the reversal credit was posted. The payment stays PENDING with its provider outcome unknown (existing states only), is flagged for manual review (the same outcome/escalation conventions as maybeEscalate)
+ * and nothing else happens: no completion, no fee, no reserve release, no second credit, no automatic recovery of the refund, no retry. Recorded once; repeats only report it. A later definite "failed" verdict still closes the payment as reversed without a second credit.
+ */
+async function holdSuccessAfterReversal(tx: Tx, by: { source: ResolveSource; actorId: string | null }, providerReference: string | null): Promise<ResolveResult> {
+  const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+  const detail = "the provider reported success after the customer was already refunded: needs a person to decide";
+  if (meta.successAfterReversal) return { result: "held_for_review", detail };
+  await mergeMetadata(tx.id, { successAfterReversal: { detectedAt: nowIso(), source: by.source, providerReference, note: detail } });
+  await recordOutcome({
+    transactionId: tx.id, operationType: tx.transaction_type as OperationType, product: "daily_utilities", status: "pending_review", amount: tx.total_amount,
+    happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "success_after_reversal",
+  });
+  ingestSystemEvent({
+    event_type: "outward_payment_success_after_reversal", source_layer: 5, source_table: "transactions", entity_type: "transaction", entity_id: tx.id,
+    severity: "high", metadata: { operationType: tx.transaction_type, amount: tx.total_amount, source: by.source },
+  }).catch(err => console.error("[SYSTEM_INTELLIGENCE] outward_payment_success_after_reversal failed:", (err as Error).message));
+  await writeAuditLog({ action: "outward_payment_success_after_reversal", entityId: tx.id, entityType: "transaction", metadata: { source: by.source, amount: tx.total_amount, providerReference } });
+  return { result: "held_for_review", detail };
+}
+
+/**
+ * F-TL-1 (Day 100): a verified provider SUCCESS for an outward payment that is ALREADY `reversed` (the customer was refunded and the provider says it paid). The reversed state is preserved and nothing moves: no credit, no debit, no fee, no
+ * provider call, no retry, no recovery from the customer (founder policy, Day 100). The contradiction is flagged for a person with the SAME review conventions as holdSuccessAfterReversal (metadata `successAfterReversal`, one `pending_review` outcome
+ * with reason `success_after_reversal`, one system event, one audit row). Exactly once under repeated and concurrent callbacks: the flag is written by a compare-and-set on updated_at (the same pattern as claimForResolution); only the winner records
+ * the outcome, event and audit. Returns whether THIS call recorded it.
+ */
+export async function flagSuccessOnReversedPayment(p: { transactionId: string; providerReference?: string | null; source?: ResolveSource }): Promise<{ flagged: boolean }> {
+  const { data: row, error } = await supabase.from("transactions").select("id, status, transaction_type, total_amount, metadata, updated_at").eq("id", p.transactionId).maybeSingle();
+  if (error) throw new Error(`Could not read ${p.transactionId} to flag a late provider success: ${error.message}`);
+  if (!row || row.status !== "reversed" || !isOutwardPaymentType(row.transaction_type)) return { flagged: false };
+  const meta = (row.metadata ?? {}) as Record<string, unknown>;
+  if (meta.successAfterReversal) return { flagged: false };
+  const source = p.source ?? "webhook";
+  const detail = "the provider reported success after the customer was already refunded: needs a person to decide";
+  const { data: won, error: casError } = await supabase.from("transactions")
+    .update({ metadata: { ...meta, successAfterReversal: { detectedAt: nowIso(), source, providerReference: p.providerReference ?? null, note: detail, transactionStatus: "reversed" } }, updated_at: nowIso() })
+    .eq("id", p.transactionId).eq("status", "reversed").eq("updated_at", row.updated_at as string).select("id");
+  if (casError) throw new Error(`Could not flag ${p.transactionId}: ${casError.message}`);
+  if (!won || won.length !== 1) return { flagged: false };   // another delivery recorded it first
+  await recordOutcome({
+    transactionId: p.transactionId, operationType: row.transaction_type as OperationType, product: "daily_utilities", status: "pending_review", amount: Number(row.total_amount),
+    happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "success_after_reversal",
+  });
+  ingestSystemEvent({
+    event_type: "outward_payment_success_after_reversal", source_layer: 5, source_table: "transactions", entity_type: "transaction", entity_id: p.transactionId,
+    severity: "high", metadata: { operationType: row.transaction_type, amount: Number(row.total_amount), source, transactionStatus: "reversed" },
+  }).catch(err => console.error("[SYSTEM_INTELLIGENCE] outward_payment_success_after_reversal failed:", (err as Error).message));
+  await writeAuditLog({ action: "outward_payment_success_after_reversal", entityId: p.transactionId, entityType: "transaction", metadata: { source, amount: Number(row.total_amount), providerReference: p.providerReference ?? null, transactionStatus: "reversed" } });
+  return { flagged: true };
 }
 
 async function ensurePaymentReference(tx: Tx, status: "success" | "failed", providerReference: string | null): Promise<void> {
@@ -265,7 +364,7 @@ async function chargeFeeOnce(tx: Tx, accountId: string, feeAmount: number, feeRu
   let feeTxId = uuidv4();
   const ins = await insertIdempotentTransaction({
     id: feeTxId, reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-    transaction_type: "fee", status: "pending", total_amount: feeAmount, currency: "NGN", initiated_by: tx.initiated_by,
+    transaction_type: "fee", ...systemOrigin(), status: "pending", total_amount: feeAmount, currency: "NGN", initiated_by: tx.initiated_by,
     idempotency_key: `outward-fee-${tx.id}`, metadata: { originalTransactionId: tx.id, feeRuleId: feeRuleId ?? null, reason: "withdrawal_fee" },
   });
   if (ins.isReplay) feeTxId = ins.transaction.transactionId;
@@ -273,6 +372,133 @@ async function chargeFeeOnce(tx: Tx, accountId: string, feeAmount: number, feeRu
     await chargePlatformFee({ payerAccountId: accountId, operatingAccountId: operating.id, transactionId: feeTxId, amount: feeAmount, description: `Transfer fee for ${narration}` });
   }
   await supabase.from("transactions").update({ status: "success", updated_at: nowIso() }).eq("id", feeTxId).eq("status", "pending");
+}
+
+/**
+ * F-OW-3 (Day 101): the provider confirmed a withdrawal but its fee could not be collected (a database error, or the customer's wallet no longer covers the fee). The payment STAYS successful (a confirmed payment is never undone for a fee) and
+ * nothing is deducted twice (the fee row is keyed `outward-fee-<payment>` and the ledger is checked first). What changed: the miss is now a durable, visible record instead of a console line: `metadata.feeCollection` on the payment
+ * (status "failed", amount, first failure, attempts, last error) plus, once, a system event and an audit row. Whether and how to collect an uncollected fee later is a founder decision (see retryUncollectedOutwardFees, OFF by default).
+ */
+async function recordFeeNotCollected(tx: Tx, feeAmount: number, feeErr: unknown): Promise<void> {
+  const message = feeErr instanceof Error ? feeErr.message : String(feeErr);
+  console.error("[OUTWARD] fee charge failed after a confirmed withdrawal", { transactionId: tx.id, feeAmount, error: message });
+  try {
+    const { data } = await supabase.from("transactions").select("metadata").eq("id", tx.id).maybeSingle();
+    const current = ((data?.metadata ?? {}) as Record<string, unknown>).feeCollection as Record<string, unknown> | undefined;
+    const attempts = Number(current?.attempts ?? 0) + 1;
+    await updateTransactionMetadata(tx.id, { feeCollection: { status: "failed", reconciliationStatus: "open", expectedFee: feeAmount, amount: feeAmount, relatedTransactionId: tx.id, firstFailedAt: current?.firstFailedAt ?? nowIso(), lastFailedAt: nowIso(), attempts, lastError: message.slice(0, 300) } });
+    if (!current) {
+      ingestSystemEvent({
+        event_type: "outward_fee_not_collected", source_layer: 5, source_table: "transactions", entity_type: "transaction", entity_id: tx.id,
+        severity: "medium", metadata: { operationType: tx.transaction_type, amount: tx.total_amount, feeAmount },
+      }).catch(err => console.error("[SYSTEM_INTELLIGENCE] outward_fee_not_collected failed:", (err as Error).message));
+      await writeAuditLog({ action: "outward_fee_not_collected", entityId: tx.id, entityType: "transaction", metadata: { feeAmount, reason: message.slice(0, 200), paymentStatus: "success" } });
+    }
+  } catch (recordErr) { console.error("[OUTWARD] could not record the uncollected fee either:", { transactionId: tx.id, error: (recordErr as Error).message }); }
+}
+
+/**
+ * DR-OW3 Stage C (Day 104): an uncollected fee is an OPERATIONAL FEE EXCEPTION, not a receivable and not a ledger event. The record lives in the payment's metadata (feeCollection: expected fee, attempts, failure reason, related payment, reconciliation status,
+ * and, if decided, the write-off). Nothing here ever creates a ledger entry, a transaction, a suspense balance or a customer debit, and an uncollected fee is never recognised as collected revenue.
+ */
+export type UncollectedFee = { transactionId: string; userId: string | null; reference: string | null; paymentAmount: number; expectedFee: number; status: string; reconciliationStatus: string; attempts: number; reason: string | null; firstFailedAt: string | null; ageDays: number; writeOff: Record<string, unknown> | null };
+
+/** Read-only reconciliation list of fee exceptions (open and written off), oldest first, with totals. Reads only. */
+export async function listUncollectedOutwardFees(p: { status?: "open" | "written_off" | "all"; limit?: number; offset?: number } = {}): Promise<{ items: UncollectedFee[]; totals: { openCount: number; openAmount: number; writtenOffCount: number; writtenOffAmount: number } }> {
+  const read = async (st: string) => {
+    const { data, error } = await supabase.from("transactions").select("id, initiated_by, reference, total_amount, metadata, created_at")
+      .eq("status", "success").eq("transaction_type", "withdrawal").contains("metadata", { feeCollection: { status: st } }).order("created_at", { ascending: true }).limit(2000);
+    if (error) throw new Error(`Could not list fee exceptions: ${error.message}`);
+    return data ?? [];
+  };
+  const rows = [...(await read("failed")), ...(await read("written_off"))];
+  const all = rows.map((t) => {
+    const m = (t.metadata ?? {}) as Record<string, any>; const fc = (m.feeCollection ?? {}) as Record<string, any>;
+    return { transactionId: t.id as string, userId: (t.initiated_by as string | null) ?? null, reference: (t.reference as string | null) ?? null, paymentAmount: Number(t.total_amount), expectedFee: Number(fc.expectedFee ?? fc.amount ?? 0), status: String(fc.status ?? ""), reconciliationStatus: String(fc.reconciliationStatus ?? (fc.status === "written_off" ? "written_off" : "open")), attempts: Number(fc.attempts ?? 0), reason: (fc.lastError as string | undefined) ?? null, firstFailedAt: (fc.firstFailedAt as string | undefined) ?? null, ageDays: Math.floor((Date.now() - new Date(String(fc.firstFailedAt ?? t.created_at)).getTime()) / 86_400_000), writeOff: (m.feeWriteOff as Record<string, unknown> | undefined) ?? null } as UncollectedFee;
+  }).filter((x) => x.status === "failed" || x.status === "written_off");
+  const open = all.filter((x) => x.status === "failed"), done = all.filter((x) => x.status === "written_off");
+  const pick = p.status === "written_off" ? done : p.status === "all" ? all : open;
+  const off = Math.max(0, p.offset ?? 0); const lim = Math.min(200, Math.max(1, p.limit ?? 100));
+  return { items: pick.slice(off, off + lim), totals: { openCount: open.length, openAmount: open.reduce((n, x) => n + x.expectedFee, 0), writtenOffCount: done.length, writtenOffAmount: done.reduce((n, x) => n + x.expectedFee, 0) } };
+}
+
+export type WriteOffResult = { result: "written_off" | "already_written_off" | "not_applicable" | "refused"; detail?: string };
+
+/**
+ * An authorised human decision to write off ONE fee exception (the caller must already have checked the finance permission; the route does). It changes the operational status only: no ledger call, no transaction, no balance, no suspense, no customer
+ * debit or credit. Every write-off needs a reason (10+ characters), whatever the amount (there is no threshold and no automatic write-off). The audit record is REQUIRED: the write-off is claimed exclusively (compare-and-set, only one of any concurrent
+ * callers wins), the audit row is then written, and if the audit trail is unavailable the claim is undone and the error is raised (nothing is written off without its audit record).
+ */
+export async function writeOffUncollectedFee(p: { transactionId: string; actorId: string; reason: string }): Promise<WriteOffResult> {
+  const reason = (p.reason ?? "").trim();
+  if (reason.length < 10) return { result: "refused", detail: "a reason of at least 10 characters is required" };
+  const tx = await loadTx(p.transactionId);
+  if (!tx || tx.transaction_type !== "withdrawal" || tx.status !== "success") return { result: "not_applicable", detail: "not a successful withdrawal" };
+  const meta = (tx.metadata ?? {}) as Record<string, any>; const fc = (meta.feeCollection ?? {}) as Record<string, any>;
+  if (fc.status === "written_off") return { result: "already_written_off" };
+  if (fc.status !== "failed") return { result: "not_applicable", detail: "this payment has no uncollected fee" };
+  const amount = Number(fc.expectedFee ?? fc.amount ?? 0);
+  const at = nowIso();
+  const claim = await updateTransactionMetadata(tx.id, { feeCollection: { ...fc, status: "written_off", reconciliationStatus: "written_off" }, feeWriteOff: { amount, reason, approvedBy: p.actorId, approvedAt: at, paymentId: tx.id } }, { onlyStatus: "success", ifAbsent: ["feeWriteOff"] });
+  if (!claim.updated) return { result: "already_written_off" };
+  try {
+    await recordAudit({ action: "outward_fee_written_off", actorId: p.actorId, entityType: "transaction", entityId: tx.id, subjectUserId: tx.initiated_by, reason, outcome: "succeeded", transactionId: tx.id, metadata: { amount, expectedFee: amount, paymentAmount: tx.total_amount, previousStatus: "failed", movesMoney: false, ledgerEntryCreated: false, attempts: Number(fc.attempts ?? 0), lastError: fc.lastError ?? null } }, { required: true });
+  } catch (err) {
+    await updateTransactionMetadata(tx.id, { feeCollection: { ...fc }, feeWriteOff: null }, { onlyStatus: "success" }).catch(() => undefined);   // undo: nothing is written off without its audit record
+    throw err;
+  }
+  return { result: "written_off" };
+}
+
+export const FEE_RETRY_MAX_ATTEMPTS = 5;
+
+/** One retry at a time per payment: a compare-and-set on updated_at stamps feeCollection.retryClaimedAt (a lease of RESOLUTION_LEASE_MS). The database refuses a second movement on the same fee transaction as well; this keeps two pollers from even trying. */
+async function claimFeeRetry(transactionId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("transactions").select("metadata, updated_at").eq("id", transactionId).maybeSingle();
+  if (error || !data) return false;
+  const meta = (data.metadata ?? {}) as Record<string, any>; const fc = (meta.feeCollection ?? {}) as Record<string, unknown>;
+  const claimedAt = fc.retryClaimedAt ? new Date(String(fc.retryClaimedAt)).getTime() : 0;
+  if (claimedAt && Date.now() - claimedAt < RESOLUTION_LEASE_MS) return false;
+  const previous = data.updated_at ? Date.parse(String(data.updated_at)) : 0;
+  const { data: won, error: casError } = await supabase.from("transactions")
+    .update({ metadata: { ...meta, feeCollection: { ...fc, retryClaimedAt: nowIso() } }, updated_at: new Date(Math.max(Date.now(), previous + 1)).toISOString() })
+    .eq("id", transactionId).eq("updated_at", data.updated_at as string).select("id");
+  return !casError && !!won && won.length === 1;
+}
+
+/**
+ * F-OW-3: collecting an uncollected fee LATER debits the customer's wallet without a new customer action, so it is a founder decision and is OFF unless OUTWARD_FEE_RETRY_ENABLED=true. When on, each payment with a recorded miss is
+ * retried through the SAME keyed path (never twice: the key and the ledger check), at most FEE_RETRY_MAX_ATTEMPTS times; a collected fee is recorded as such, an exhausted one is marked for review once. A wallet that cannot cover the fee
+ * simply fails again (the ledger never goes negative for a customer). Never reverses, never touches the payment's status.
+ */
+export async function retryUncollectedOutwardFees(): Promise<{ checked: number; collected: number; exhausted: number }> {
+  const out = { checked: 0, collected: 0, exhausted: 0 };
+  if (process.env.OUTWARD_FEE_RETRY_ENABLED !== "true") return out;
+  const { data, error } = await supabase.from("transactions").select("id, status, transaction_type, total_amount, initiated_by, reference, metadata, updated_at")
+    .eq("status", "success").eq("transaction_type", "withdrawal").contains("metadata", { feeCollection: { status: "failed" } }).order("created_at", { ascending: true }).limit(50);
+  if (error) throw new Error(`Could not list uncollected fees: ${error.message}`);
+  for (const row of (data ?? []) as Tx[]) {
+    const meta = (row.metadata ?? {}) as Record<string, any>;
+    const fc = (meta.feeCollection ?? {}) as Record<string, unknown>;
+    if (Number(fc.attempts ?? 0) >= FEE_RETRY_MAX_ATTEMPTS) continue;
+    if (!(await claimFeeRetry(row.id))) continue;
+    out.checked += 1;
+    try {
+      await chargeFeeOnce(row, await accountIdFor(row), Number(meta.feeAmount ?? fc.amount ?? 0), meta.feeRuleId, String(meta.narration ?? "withdrawal"));
+      await updateTransactionMetadata(row.id, { feeCollection: { ...fc, status: "collected", collectedAt: nowIso() } });
+      out.collected += 1;
+    } catch (err) {
+      const attempts = Number(fc.attempts ?? 0) + 1;
+      await updateTransactionMetadata(row.id, { feeCollection: { ...fc, status: "failed", attempts, lastFailedAt: nowIso(), lastError: (err as Error).message.slice(0, 300) } });
+      if (attempts >= FEE_RETRY_MAX_ATTEMPTS) {
+        out.exhausted += 1;
+        ingestSystemEvent({ event_type: "outward_fee_uncollectable", source_layer: 5, source_table: "transactions", entity_type: "transaction", entity_id: row.id, severity: "medium", metadata: { feeAmount: fc.amount, attempts } })
+          .catch(e => console.error("[SYSTEM_INTELLIGENCE] outward_fee_uncollectable failed:", (e as Error).message));
+        await writeAuditLog({ action: "outward_fee_uncollectable", entityId: row.id, entityType: "transaction", metadata: { feeAmount: fc.amount, attempts } });
+      }
+    }
+  }
+  return out;
 }
 
 async function finishSuccess(tx: Tx, by: { source: ResolveSource; actorId: string | null }, providerReference: string | null): Promise<void> {
@@ -288,14 +514,11 @@ async function finishSuccess(tx: Tx, by: { source: ResolveSource; actorId: strin
   const feeAmount = Number(meta.feeAmount ?? 0);
   if (type === "withdrawal" && feeAmount > 0) {
     try { await chargeFeeOnce(tx, accountId, feeAmount, meta.feeRuleId, String(meta.narration ?? "withdrawal")); }
-    catch (feeErr) { console.error("[OUTWARD] fee charge failed after a confirmed withdrawal", { transactionId: tx.id, feeAmount, error: (feeErr as Error).message }); }
+    catch (feeErr) { await recordFeeNotCollected(tx, feeAmount, feeErr); }   // F-OW-3: the payment stays successful; the miss is RECORDED, never only logged
   }
 
-  const { data: flipped } = await supabase
-    .from("transactions")
-    .update({ status: "success", updated_at: nowIso(), metadata: { ...meta, providerOutcome: "resolved_success", providerOutcomeResolvedAt: nowIso(), providerOutcomeResolvedBy: by.source, providerOutcomeResolvedByAdmin: by.actorId } })
-    .eq("id", tx.id).eq("status", "pending").select("id");
-  if (!flipped || flipped.length === 0) return; // someone else finished it: do not repeat the side effects
+  const { updated: flipped } = await updateTransactionMetadata(tx.id, { providerOutcome: "resolved_success", providerOutcomeResolvedAt: nowIso(), providerOutcomeResolvedBy: by.source, providerOutcomeResolvedByAdmin: by.actorId }, { onlyStatus: "pending", extra: { status: "success" } });
+  if (!flipped) return; // someone else finished it: do not repeat the side effects
 
   if (typeof meta.reserveId === "string") await releaseSettlementReserve(meta.reserveId, "withdrawal_completed");
   const { data: acct } = await supabase.from("accounts").select("balance").eq("id", accountId).maybeSingle();
@@ -341,32 +564,37 @@ async function reverseFailed(tx: Tx, by: { source: ResolveSource; actorId: strin
   const amount = tx.total_amount;
   const type = tx.transaction_type as OutwardType;
 
-  // One reversal per original transaction, ever: the key is deterministic, and the ledger is checked before posting.
-  let reversalId = uuidv4();
-  const ins = await insertIdempotentTransaction({
-    id: reversalId, reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-    transaction_type: "reversal", status: "pending", total_amount: amount, currency: "NGN", initiated_by: tx.initiated_by,
-    idempotency_key: `outward-reversal-${tx.id}`, metadata: { originalTransactionId: tx.id, reason: "provider_failure_confirmed", resolvedBy: by.source },
-  });
-  if (ins.isReplay) reversalId = ins.transaction.transactionId;
-  if (!(await ledgerEntryExists(reversalId))) {
-    await creditAccount({
-      accountId, transactionId: reversalId, amount, description: `Reversal: ${meta.narration ?? meta.description ?? tx.reference ?? type}`,
-      referenceId: tx.id, referenceType: "reversal", metadata: { originalTransactionId: tx.id, reason: "provider_failure_confirmed" },
+  // Day 81: the reversal row and the compensating credit are ONE database transaction (post_reversal_credit), exactly like every other reversal writer. The database validates the original (an outward payment that is not
+  // successful, with a real customer debit on the credited account), that the account is this customer's wallet, takes the original-row lock and refuses (CG043) a reversal already posted through ANY other key family. The key stays
+  // outward-reversal-<original> (the one this resolver always used), so a half-done row left by the earlier version (a pending reversal row with or without its credit) is resumed or finished once, never repeated.
+  // A lost answer is retried with the SAME key. Any other database answer is definitive: it is recorded on the original for review and the payment is left pending and unknown (never retried blindly, never marked reversed).
+  let reversalId: string | null = null; let creditedElsewhere = false;
+  try {
+    const reversal = await postReversalCreditResilient({
+      accountId, originalId: tx.id, userId: tx.initiated_by!, amount, key: atomicKeys.outwardReversal(tx.id),
+      description: `Reversal: ${meta.narration ?? meta.description ?? tx.reference ?? type}`,
+      metadata: { originalTransactionId: tx.id, reason: "provider_failure_confirmed", resolvedBy: by.source },
     });
+    if (reversal.kind === "already_reversed") creditedElsewhere = true; else reversalId = reversal.transactionId;
+  } catch (err) {
+    if (isDatabaseRefusal(err)) {
+      const code = err instanceof AtomicPostingError ? err.atomicCode : null;
+      await mergeMetadata(tx.id, { reversalRefused: { code, message: err instanceof Error ? err.message.slice(0, 300) : "refused", at: nowIso(), by: by.source } });
+    }
+    throw err;
   }
-  await supabase.from("transactions").update({ status: "success", updated_at: nowIso() }).eq("id", reversalId).eq("status", "pending");
 
   await ensurePaymentReference(tx, "failed", null);
 
-  const { data: flipped } = await supabase
-    .from("transactions")
-    .update({ status: "reversed", updated_at: nowIso(), metadata: { ...meta, providerOutcome: "resolved_failed", providerOutcomeResolvedAt: nowIso(), providerOutcomeResolvedBy: by.source, providerOutcomeResolvedByAdmin: by.actorId, reversalTransactionId: reversalId } })
-    .eq("id", tx.id).eq("status", "pending").select("id");
-  if (!flipped || flipped.length === 0) return;
+  let flipped = false;
+  try {
+    ({ updated: flipped } = await updateTransactionMetadata(tx.id, { providerOutcome: "resolved_failed", providerOutcomeResolvedAt: nowIso(), providerOutcomeResolvedBy: by.source, providerOutcomeResolvedByAdmin: by.actorId, ...(reversalId ? { reversalTransactionId: reversalId } : { reversalAlreadyPostedElsewhere: true }) }, { onlyStatus: "pending", extra: { status: "reversed" } }));
+  } catch (flipError) { throw new Error(`Could not close ${tx.id} after its reversal: ${(flipError as Error).message}`); }   // the credit stands (one row, one posting); a retry resumes here
+  if (!flipped) return;
 
   if (typeof meta.reserveId === "string") await releaseSettlementReserve(meta.reserveId, "provider_transfer_failed");
 
+  if (creditedElsewhere) return;   // that path emitted its own events
   if (type === "withdrawal") {
     const ev = await emitEvent({
       eventType: "withdrawal_reversed", aggregateId: tx.initiated_by!, aggregateType: "user",
@@ -429,6 +657,7 @@ export async function runOutwardPaymentResolution(): Promise<ResolutionRun> {
   // F-C1: first give a debited purchase whose process died before its provider result was recorded an honest state (see lib/interruptedUtilityRecovery.ts), so the loop below settles it.
   const interrupted = await recoverInterruptedUtilityPayments();
   run.errors.push(...interrupted.errors);
+  try { await retryUncollectedOutwardFees(); } catch (e) { run.errors.push(`fee retry: ${(e as Error).message}`); }   // OFF unless OUTWARD_FEE_RETRY_ENABLED=true (founder decision)
   const now = new Date();
   // ONLY rows that are DUE. A row with no schedule yet is due; a row checked recently is pushed into the future; a dormant row is parked at DORMANT_NEXT_CHECK. This is what stops a pile of old
   // unanswered rows from filling the 200-row batch every run (the same shape as the R-3 and recovery-starvation defects) and from being polled every two minutes for ever.
@@ -449,6 +678,7 @@ export async function runOutwardPaymentResolution(): Promise<ResolutionRun> {
       const out = await verifyAndResolve(tx, "poller");
       if (out.result === "completed") run.completed += 1;
       else if (out.result === "reversed") run.reversed += 1;
+      else if (out.result === "held_for_review") { await scheduleNextCheck(tx, out.detail, now); }   // F-OW-1: flagged for a person; back off like any unanswered check
       else if (out.result === "still_unknown") {
         if (await maybeEscalate(tx, out.detail)) run.escalated += 1;
         if (await scheduleNextCheck(tx, out.detail, now)) run.wentDormant = (run.wentDormant ?? 0) + 1;
@@ -483,11 +713,13 @@ async function scheduleNextCheck(tx: Tx, detail: string, now: Date): Promise<boo
 /** Past ESCALATION_AFTER_MS still unverified: tell operations, once. Never reverses, never retries the payment. */
 async function maybeEscalate(tx: Tx, detail: string): Promise<boolean> {
   const meta = (tx.metadata ?? {}) as Record<string, unknown>;
-  if (meta.providerOutcomeEscalatedAt) return false;
+  if (meta.providerOutcomeEscalatedAt) { if (!meta.customerDelayNotifiedAt) await notifyCustomerOfDelay(tx); return false; }   // already escalated: only a delay message whose event could not be recorded is retried (it self-guards: exclusive claim, eligibility)
   const since = new Date(String(meta.providerOutcomeUnknownSince ?? "")).getTime();
   if (!Number.isFinite(since) || Date.now() - since < ESCALATION_AFTER_MS) return false;
 
-  await mergeMetadata(tx.id, { providerOutcomeEscalatedAt: nowIso(), providerOutcomeLastCheck: detail });
+  // Day 104: the escalation is an EXCLUSIVE claim (two pollers could both pass the read above). Only the caller that wins the write records the outcome, the event and the audit row, and may notify the customer.
+  const claim = await updateTransactionMetadata(tx.id, { providerOutcomeEscalatedAt: nowIso(), providerOutcomeLastCheck: detail }, { onlyStatus: "pending", ifAbsent: ["providerOutcomeEscalatedAt"] });
+  if (!claim.updated) return false;
   await recordOutcome({
     transactionId: tx.id, operationType: tx.transaction_type as OperationType, product: "daily_utilities", status: "pending_review", amount: tx.total_amount,
     happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "provider_outcome_unverified",
@@ -497,6 +729,30 @@ async function maybeEscalate(tx: Tx, detail: string): Promise<boolean> {
     severity: "high", metadata: { operationType: tx.transaction_type, amount: tx.total_amount, detail },
   }).catch(err => console.error("[SYSTEM_INTELLIGENCE] outward_payment_unverified_escalated failed:", (err as Error).message));
   await writeAuditLog({ action: "outward_payment_unverified_escalated", entityId: tx.id, entityType: "transaction", metadata: { detail, amount: tx.total_amount } });
+  await notifyCustomerOfDelay(tx);
+  return true;
+}
+
+/**
+ * DR-TL4 (Day 104): at the 30-minute escalation an UNRESOLVED airtime, data or bill payment tells the customer, once, that it is taking a little longer (existing frozen template MM-13: "... we are on it, and your money is safe").
+ * Withdrawals are NOT notified (MM-08 promises an update within the hour, which the poller cannot guarantee). The event is a dedicated, accurately named event type (outward_payment_delayed); it is never one of the "completed", "reversed" or "held for risk" names.
+ * Safety rules, all enforced here: only a payment that is still pending with an unknown outcome; never when the refund credit is already posted or the success-after-reversal contradiction is flagged (the money is back or a person is deciding: "taking longer" would be false);
+ * deduplicated BEFORE emission by an exclusive claim (customerDelayNotifiedAt); if the event could not be recorded the claim is released so the next poll can try again (nothing was sent), and a duplicate is never possible.
+ */
+async function notifyCustomerOfDelay(tx: Tx): Promise<boolean> {
+  const type = tx.transaction_type;
+  if (type !== "airtime" && type !== "data" && type !== "bill") return false;
+  if (!tx.initiated_by) return false;
+  if (await reversalCreditPosted(tx.id)) return false;
+  const claim = await updateTransactionMetadata(tx.id, { customerDelayNotifiedAt: nowIso() }, { onlyStatus: "pending", ifAbsent: ["customerDelayNotifiedAt", "successAfterReversal"] });
+  if (!claim.updated) return false;
+  const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+  const label = String(meta.billerLabel ?? (type === "bill" ? "your biller" : `${meta.network ?? ""} ${type}`.trim()));
+  let ev: { id: string | null };
+  try {
+    ev = await emitEvent({ eventType: "outward_payment_delayed", aggregateId: tx.initiated_by, aggregateType: "user", payload: { transactionId: tx.id, utilityType: type, biller_name: label, reason: "provider_outcome_unverified" }, amount: tx.total_amount, transactionId: tx.id, source: "utilities" });
+  } catch (err) { ev = { id: null }; console.error("[OUTWARD] delay event failed:", (err as Error).message); }
+  if (!ev.id) { await updateTransactionMetadata(tx.id, { customerDelayNotifiedAt: null }, { onlyStatus: "pending" }).catch(() => undefined); return false; }   // nothing was recorded or sent: release the claim
   return true;
 }
 
@@ -547,7 +803,7 @@ export async function listUnresolvedOutwardPayments(limit = 100, offset = 0, sea
     return {
       id: t.id, type: t.transaction_type, amount: t.total_amount, reference: t.reference, userId: t.initiated_by, createdAt: t.created_at,
       unknownSince, ageDays: Math.floor((Date.now() - new Date(String(unknownSince ?? t.created_at)).getTime()) / 86_400_000), reason: m.providerOutcomeReason ?? null, providerReference: m.providerReference ?? null,
-      escalatedAt: m.providerOutcomeEscalatedAt ?? null, lastCheck: m.providerOutcomeLastCheck ?? null,
+      escalatedAt: m.providerOutcomeEscalatedAt ?? null, lastCheck: m.providerOutcomeLastCheck ?? null, successAfterReversal: m.successAfterReversal ?? null,   // F-OW-1: the provider reported success after the customer was already refunded: shown to operators, decided by a person
       automatedChecks: m.providerOutcomeAutomatedChecks === "dormant" ? "dormant (awaiting human evidence)" : "active", checksMade: Number(m.providerOutcomeChecks ?? 0), nextCheckAt: m.providerOutcomeNextCheckAt === DORMANT_NEXT_CHECK ? null : (m.providerOutcomeNextCheckAt ?? null),
       operatorEvidence: evidence.map(e => ({ id: e.id, outcome: e.outcome, source: e.source, reference: e.reference, note: e.note, attachedBy: e.attachedBy, attachedAt: e.attachedAt })),
     };

@@ -73,7 +73,9 @@ vi.mock("../../src/lib/payments", () => ({
     parseWebhookEvent: (raw: Buffer) => JSON.parse(raw.toString()),
   }),
 }));
-vi.mock("../../src/lib/ledger", () => ({
+// R-01 (Day 106) test-only fix: modules the webhook route now imports (atomicPosting.ts) need the ledger module's other exports (LedgerCallError); the mock keeps every real export and replaces only creditAccount.
+vi.mock("../../src/lib/ledger", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/ledger")>()),
   creditAccount: async (p: { accountId: string; transactionId: string; amount: number }) => {
     await new Promise(r => setTimeout(r, DB_LATENCY_MS));
     if (faults.failNextCredit) { faults.failNextCredit = false; throw new Error("ledger unavailable"); }

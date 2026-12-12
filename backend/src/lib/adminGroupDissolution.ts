@@ -6,6 +6,7 @@ import { inspectLedgerEntries } from "./ledgerInspection";
 import { decideMoneyOutcome, closeAsFailedUnlessMoved, flagLedgerStateUnknown } from "./moneyOutcome";
 import { runChecked } from "./bookkeeping";
 
+import { adminOrigin } from "./transactionOrigin";
 // One member's refund when an admin dissolves a group.
 //
 // What was wrong: the route moved money with `transactionId: uuidv4()`, an id that has no row in `transactions`. ledger_entries.transaction_id is a
@@ -33,7 +34,7 @@ export async function refundMemberOnDissolution(p: {
   const inserted = await insertIdempotentTransaction({
     id: uuidv4(),
     reference: `GDR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-    transaction_type: "refund",
+    transaction_type: "refund", ...adminOrigin(p.adminId),
     status: "pending",
     total_amount: p.amount,
     currency: "NGN",

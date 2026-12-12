@@ -7,6 +7,7 @@ import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { getKYCProvider } from "../lib/kyc";
 import { claimIdentity, IDENTITY_REVIEW_MESSAGE } from "../lib/identityClaims";
+import { applyKycDecision, emitEventOnce, recordIdentityEvidence, kycStepComplete, kycAlert } from "../lib/kycDecision";
 import { runSanctionsScreening } from "../lib/sanctionsScreening";
 import { paymentProvider } from "../lib/payments";
 import { otpProvider } from "../lib/otpProvider";
@@ -16,7 +17,9 @@ import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/ref
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
 import { normalizeNigerianMobile, parseNigerianMobile, phoneRejectionMessage, toBareInternational, legacyPhoneForms } from "../lib/phone";
-import { checkLock, recordFailure, recordSuccess, lockedMessage } from "../lib/attemptGuard";
+import { checkLock, recordFailure, recordSuccess, lockedMessage, consumeAllowance } from "../lib/attemptGuard";
+import { normaliseEmail, requestEmailChange, verifyEmailChangeCode } from "../lib/emailChange";
+import { bearerToken } from "../lib/forwardedUserRpc";
 import { livenessJsonParser } from "../lib/bodyParsers";
 import { loadOnboardingState } from "../lib/onboardingState";
 import { sessionIdOf, sessionPinState, getPinRecord, createAccountPin, checkAccountPin, markPinVerified, recordOtpProof, attachDeviceToProof, peppersOrNull } from "../lib/pinService";
@@ -125,6 +128,12 @@ async function provisionChiubaAccount(input: {
   });
 
   if (rpcError) {
+    // A second simultaneous first-time request for the same customer loses the race on the account's primary key (Postgres rolled its attempt back, nothing was
+    // half-written, and the winning request is finishing the verification). Say that, instead of exposing the database's constraint name; the customer's retry
+    // takes the normal "already verified" path.
+    if ((rpcError as { code?: string }).code === "23505") {
+      return { success: false, statusCode: 409, error: "Your account is already being set up. Please wait a moment and try again." };
+    }
     return { success: false, statusCode: 500, error: `Onboarding failed: ${rpcError.message}` };
   }
 
@@ -177,9 +186,26 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     // "Already done" means the records SAY the identity was verified (a verified BVN/NIN), not merely that a profile row exists. The account is created before the
     // verification flags are written, so a profile without them is a half-finished earlier attempt: it must be completed, never reported as verified.
     const onboarding = await loadOnboardingState(userId);
+    // Stage 2 (FI-013): "verified" also means the KYC decision and the identity evidence were actually recorded. A customer whose verification flag was written but whose tier decision or
+    // evidence write failed is FINISHED here (no second provider call: that check was already paid for), never reported as verified over a missing decision.
+    let storedVerification: { verifiedFullName: string | null; providerReference: string } | null = null;
     if (onboarding.profileExists && onboarding.identityVerified) {
-      res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: "Identity already verified for this account" });
-      return;
+      const step = await kycStepComplete(userId);
+      if (step === null) { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+      if (step.complete) {
+        // crash-gap repair: the decision committed but the process stopped before the event. A LATER request emits it (once); a replay never emits twice.
+        if (step.tier >= 1 && await emitEventOnce(userId, "identity_verification_completed", { type }, userId, "onboarding")) {
+          creditReferralRewardIfEligible(userId, "kyc_verified").catch(err => console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message));
+        }
+        res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: step.tier >= 1 ? "Identity already verified for this account" : "Your details have been received. We will confirm your verification shortly." });
+        return;
+      }
+      const [ivRow, profRow] = await Promise.all([
+        supabase.from("identity_verification").select("provider_reference").eq("user_id", userId).maybeSingle(),
+        supabase.from("profiles").select("full_name").eq("user_id", userId).maybeSingle(),
+      ]);
+      if (ivRow.error || profRow.error) { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+      storedVerification = { verifiedFullName: (profRow.data as { full_name?: string | null } | null)?.full_name ?? null, providerReference: (ivRow.data as { provider_reference?: string | null } | null)?.provider_reference ?? "" };
     }
     const resumingPartial = onboarding.profileExists;
 
@@ -196,7 +222,9 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     const email = authUserData.user.email ?? `${toBareInternational(phoneNumber)}@chiuba.local`;
 
     const provider = getKYCProvider();
-    const result = type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value);
+    const result: { success: boolean; verifiedFullName: string | null; providerReference: string; matchScore?: number; message?: string } = storedVerification
+      ? { success: true, ...storedVerification }
+      : (type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value));
 
     if (!result.success) {
       res.status(422).json({ error: result.message ?? "We couldn't verify your identity. Please check your details and try again." });
@@ -272,6 +300,14 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       );
     }
 
+    // Stage 2 (FI-013, FI-026): evidence first (checked, idempotent), then the verification marker, then ONE atomic KYC decision. Nothing after a failed step reports success, emits an
+    // identity event or starts a reward; the customer retries and the step is finished from where it stopped (no second provider check, no duplicate rows).
+    const evidence = await recordIdentityEvidence({ userId, type: type as "BVN" | "NIN", valueHash, matchScore: result.matchScore ?? null });
+    if (!evidence.ok) {
+      kycAlert("identity evidence could not be recorded", { userId, type, message: evidence.message });
+      res.status(500).json({ error: "We couldn't save your verification just now. Please try again.", code: "IDENTITY_NOT_SAVED" });
+      return;
+    }
     // The verification record is what every later step relies on, so a failure to write it is a failure of this request (the customer retries and the step completes),
     // never silently ignored.
     const { error: ivError } = await supabase.from("identity_verification").upsert({
@@ -290,91 +326,36 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       return;
     }
 
-    const checksTable = type === "BVN" ? "bvn_checks" : "nin_checks";
-    const hashColumn = type === "BVN" ? "bvn_hash" : "nin_hash";
-    await supabase.from(checksTable).insert({
-      user_id:      userId,
-      [hashColumn]: valueHash,
-      match_score:  result.matchScore ?? null,
-      provider:     "vfd",
-      status:       "verified",
-    });
+    // IG-01 - KYC submitted: the provider confirmed the BVN/NIN and the verification record exists. Emitted once per customer (a retry never repeats it).
+    await emitEventOnce(userId, "kyc_submitted", { type }, userId, "onboarding");
 
-    await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
-
-    // IG-01 — KYC submitted. This is the real submission moment: the
-    // provider has confirmed the BVN/NIN and identity_verification just got
-    // its row. Fires regardless of whether sanctions screening below clears
-    // or holds — "submitted" describes this step, not the outcome.
-    await emitEvent({
-      eventType: "kyc_submitted",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { type },
-      initiatedBy: userId,
-      source: "onboarding",
-    }).catch(err => console.error("[EVENTS] kyc_submitted failed:", (err as Error).message));
-
-    // Sanctions/watchlist screening — must run before any tier is granted,
-    // on the provider-verified legal name (never a user-typed one). A match
-    // does NOT fail the request or reveal anything to the user (never tip
-    // off a screening subject) — it simply withholds the tier grant below
-    // and, via recomputeRiskProfile inside runSanctionsScreening, pushes
-    // risk_state to "restricted", which enforceRules() already blocks all
-    // money-moving actions for. The account and session still proceed
-    // normally from the user's point of view.
+    // Sanctions/watchlist screening runs on the provider-verified legal name before any tier is granted. A match never fails the request or tips off the customer: it withholds the tier.
     const screening = await runSanctionsScreening(userId, result.verifiedFullName ?? "");
 
-    // Successful BVN/NIN verification is CBN Tier 1 — never downgrades an
-    // already-higher tier (e.g. admin-approved Tier 2/3 via POST /admin/kyc/:id/approve).
-    const { data: existingKyc } = await supabase
-      .from("kyc_profiles")
-      .select("kyc_tier")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (screening.cleared && (!existingKyc || (existingKyc.kyc_tier ?? 0) < 1)) {
-      // profiles.kyc_tier/kyc_status is a denormalized copy the admin dashboard
-      // reads directly (admin.ts's GET /admin/kyc list and the approve/reject
-      // routes keep both tables in sync) — this self-serve path must too, or
-      // the dashboard shows a stale "unverified" user who is actually Tier 1.
-      await Promise.all([
-        supabase.from("kyc_profiles").upsert({
-          user_id:     userId,
-          kyc_tier:    1,
-          kyc_status:  "tier1_verified",
-          submitted_at: new Date().toISOString(),
-          approved_at:  new Date().toISOString(),
-        }),
-        supabase.from("profiles").update({ kyc_tier: 1, kyc_status: "tier1_verified" }).eq("user_id", userId),
-      ]);
-
-      // IG-06 — Identity verification completed. Only here, inside the
-      // genuinely-cleared branch — the sanctions-review-held branch below is
-      // explicitly NOT complete, it's pending, so it must not also fire this.
-      await emitEvent({
-        eventType: "identity_verification_completed",
-        aggregateId: userId,
-        aggregateType: "user",
-        payload: { type },
-        initiatedBy: userId,
-        source: "onboarding",
-      }).catch(err => console.error("[EVENTS] identity_verification_completed failed:", (err as Error).message));
-
-      // RW-05/RL-07/RW-07 — kyc_verified is one of the possible reward
-      // triggers (see referralRewardPolicy.ts). No-ops unless the active
-      // policy is configured for this exact trigger.
-      creditReferralRewardIfEligible(userId, "kyc_verified").catch(err =>
-        console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
-      );
-    } else if (!screening.cleared) {
-      // Held for compliance review — kyc_tier deliberately left untouched
-      // (never silently granted, never silently downgraded). Visible to
-      // compliance via kyc_profiles/profiles; invisible to the user, who
-      // still gets a normal-looking session below.
-      await Promise.all([
-        supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_status: "sanctions_review", submitted_at: new Date().toISOString() }),
-        supabase.from("profiles").update({ kyc_status: "sanctions_review" }).eq("user_id", userId),
-      ]);
+    // THE decision: one transaction for kyc_profiles, the profiles copy and the audit row (function installed) or a checked fallback (function pending). Idempotent by key.
+    const cleared = screening.cleared;
+    const decision = await applyKycDecision({
+      userId, action: cleared ? "verify_cleared" : "sanctions_hold", tier: cleared ? 1 : null, actor: null, notes: null,
+      key: cleared ? `kyc-verify:${userId}:${type}` : `kyc-hold:${userId}:${result.providerReference || type}`,
+    });
+    if (decision.kind === "error") {
+      res.status(500).json({ error: "We couldn't finish verifying your account right now. Please try again in a moment.", code: "KYC_DECISION_FAILED" });
+      return;
+    }
+    if (decision.kind === "diverged") {
+      res.status(409).json({ error: IDENTITY_REVIEW_MESSAGE, code: "IDENTITY_UNDER_REVIEW" });
+      return;
+    }
+    if (cleared && decision.changed && (decision.tierAfter ?? 0) >= 1) {
+      // IG-06 - identity verification completed. Only when the decision is recorded; once per customer (the event lookup is the source of truth, so a crash between commit and emit is
+      // repaired by the retry and a replay never emits twice). The referral reward follows only a NEW event; its own deterministic claim still protects the payment. The active policy
+      // trigger is first_contribution, so this call is a no-op today and nothing here activates the kyc_verified policy.
+      const emitted = await emitEventOnce(userId, "identity_verification_completed", { type }, userId, "onboarding");
+      if (emitted) {
+        creditReferralRewardIfEligible(userId, "kyc_verified").catch(err =>
+          console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
+        );
+      }
     }
 
     // No new session is issued here — the caller already authenticated at
@@ -383,14 +364,8 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     // where the frontend could navigate into an authenticated-only screen
     // (LivenessCheck) with no session, if this re-sign-in silently failed —
     // there is no re-sign-in left to fail.
-    await emitEvent({
-      eventType: "account_created",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { userId, accountNumber, phone: phoneNumber, referralCode },
-      initiatedBy: userId,
-      source: "onboarding",
-    });
+    // Once per customer: a resumed verification (the account was created by an earlier attempt) must not announce a second account creation.
+    await emitEventOnce(userId, "account_created", { userId, accountNumber, phone: phoneNumber, referralCode }, userId, "onboarding");
 
     await writeAuditLog({
       action:     "kyc_verified",
@@ -400,13 +375,14 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       metadata:   { type, provider: "vfd", providerReference: result.providerReference, ip: req.ip ?? null },
     });
 
+    // A customer held for screening is never told they are verified, and is not told why either (no tip-off): the response stays a success for the app's flow, with neutral wording.
     res.status(201).json({
       success:          true,
       userId,
       accountNumber,
       referralCode,
-      verifiedFullName: result.verifiedFullName,
-      message:          "Identity verified and account created",
+      verifiedFullName: cleared ? result.verifiedFullName : null,
+      message:          cleared ? "Identity verified and account created" : "Your details have been received. We will confirm your verification shortly.",
     });
   } catch (err: unknown) {
     // A provider outage or an unexpected failure: log the detail for operators, tell the customer something safe. (The raw message used to be returned, which could expose provider or
@@ -1453,48 +1429,88 @@ router.delete("/devices/:deviceId", authMiddleware, async (req, res) => {
   }
 });
 
-// POST /auth/change-email
-// Authenticated, immediate (no separate double-opt-in confirmation link —
-// this app has no real email-sending infrastructure yet, same "mock-mode
-// today, real provider later" position already taken for SMS/push/WhatsApp;
-// see notificationProviders.ts). Security control is the app's existing
-// re-enter-your-PIN gate, enforced client-side before this is ever called
-// (same pattern DeleteAccountScreen already uses for its own destructive
-// action) — this endpoint trusts the authenticated session, exactly like
-// every other authenticated mutation in this file.
-router.post("/change-email", authMiddleware, async (req, res) => {
-  const { newEmail } = req.body as { newEmail?: string };
-  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-    res.status(400).json({ error: "A valid email address is required" });
-    return;
-  }
+// POST /auth/change-email  and  POST /auth/change-email/confirm
+// Day 60: an email address is changed ONLY after the customer proves they hold the NEW address. The previous version called the Auth admin API with email_confirm: true, so any
+// signed-in session could claim any unused address as a CONFIRMED one with no proof (and an address that is not yet registered could be taken over before its real owner signed up).
+//   1. /change-email   (signed in) forwards the customer's own token to Auth, which records the new address as PENDING and sends a code to it. Nothing in Auth or the users table
+//      changes. An address that already belongs to another account gets the SAME answer as a free one and no code is sent (no account enumeration).
+//   2. /change-email/confirm   (signed in) Auth verifies the code; only when Auth itself then reports this account's address equal to the new one AND confirmed is the users table
+//      updated. A wrong, expired or reused code is one stable answer; a retry after success is idempotent.
+// The service-role client is used only to READ the account back from Auth and to copy the verified address into the users table. It never sets or confirms an address.
+// In development mock-OTP mode only (the triple-gated isMockOtpEnabled), the code 000000 is accepted so the flow can be exercised without an email provider; that path is impossible
+// in any other environment. Known follow-up: a server-checked PIN (requirePinVerified) is not yet required on this route (the PIN gate is still client-side).
+const EMAIL_CHANGE_GENERIC = { success: true, pending: true, message: "If that address can be used, we have sent a code to it. Enter the code to finish changing your email." };
+const EMAIL_CODE_BAD = { error: "That code didn't work or has expired. Please request a new one.", code: "EMAIL_CODE_INVALID" };
 
+async function emailInUseByAnother(email: string, userId: string): Promise<boolean> {
+  const { data } = await supabase.from("users").select("id").ilike("email", email.replace(/[\\%_]/g, "\\$&")).neq("id", userId).limit(1).maybeSingle();
+  return !!data;
+}
+
+router.post("/change-email", authMiddleware, async (req, res) => {
+  const newEmail = normaliseEmail((req.body as { newEmail?: unknown } | undefined)?.newEmail);
+  if (!newEmail) { res.status(400).json({ error: "A valid email address is required" }); return; }
   try {
-    const { data: existing } = await supabase
-      .from("users").select("id").eq("email", newEmail).neq("id", req.userId).maybeSingle();
-    if (existing) {
-      res.status(409).json({ error: "This email address is already in use" });
-      return;
+    const { data: me } = await supabase.from("users").select("email").eq("id", req.userId!).maybeSingle();
+    if (((me as { email?: string } | null)?.email ?? "").toLowerCase() === newEmail) { res.status(400).json({ error: "That is already your email address.", code: "EMAIL_UNCHANGED" }); return; }
+
+    const perUser = await consumeAllowance(`emailchange-req-user:${req.userId}`, 3600_000, 5);
+    const perAddress = await consumeAllowance(`emailchange-req-addr:${newEmail}`, 3600_000, 3);
+    if (!perUser.allowed || !perAddress.allowed) {
+      const retry = Math.max(perUser.retryAfterSeconds, perAddress.retryAfterSeconds); res.setHeader("Retry-After", String(retry));
+      res.status(429).json({ error: "Too many attempts. Please try again later.", code: "EMAIL_CHANGE_RATE_LIMITED", retryAfterSeconds: retry }); return;
     }
 
-    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
-      email: newEmail,
-      email_confirm: true,
-    });
-    if (authErr) throw authErr;
+    if (await emailInUseByAnother(newEmail, req.userId!)) { res.json(EMAIL_CHANGE_GENERIC); return; }     // same answer as a free address; nothing is sent
 
-    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId);
+    if (isMockOtpEnabled()) { res.json({ ...EMAIL_CHANGE_GENERIC, mockOtp: MOCK_OTP_CODE }); return; }     // development only; no address is stored or changed
+
+    const r = await requestEmailChange(bearerToken(req), newEmail);
+    if (!r.ok) {
+      if (r.kind === "already_registered") { res.json(EMAIL_CHANGE_GENERIC); return; }                   // Auth holds the address for another account: same answer, nothing sent
+      res.status(r.httpStatus).json({ error: "We couldn't start the email change. Please try again.", code: r.code }); return;
+    }
+    res.json(EMAIL_CHANGE_GENERIC);
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to start the email change") });
+  }
+});
+
+router.post("/change-email/confirm", authMiddleware, async (req, res) => {
+  const body = (req.body ?? {}) as { newEmail?: unknown; otp?: unknown };
+  const newEmail = normaliseEmail(body.newEmail);
+  if (!newEmail) { res.status(400).json({ error: "A valid email address is required" }); return; }
+  if (typeof body.otp !== "string" || !OTP_CODE_REGEX.test(body.otp)) { res.status(400).json({ error: "A valid 6-digit code is required" }); return; }
+  try {
+    const attempts = await consumeAllowance(`emailchange-confirm-user:${req.userId}`, 15 * 60_000, 8);
+    if (!attempts.allowed) { res.setHeader("Retry-After", String(attempts.retryAfterSeconds)); res.status(429).json({ error: "Too many attempts. Please try again later.", code: "EMAIL_CHANGE_RATE_LIMITED", retryAfterSeconds: attempts.retryAfterSeconds }); return; }
+
+    { const { data: me } = await supabase.from("users").select("email").eq("id", req.userId!).maybeSingle();       // a retry after success (lost response) is idempotent: the address is already this customer's own
+      if (((me as { email?: string } | null)?.email ?? "").toLowerCase() === newEmail) { res.json({ success: true, email: newEmail }); return; } }
+
+    if (!isMockOtpEnabled()) {
+      const v = await verifyEmailChangeCode(newEmail, body.otp);
+      if (!v.ok) { res.status(v.httpStatus).json(v.kind === "invalid_code" ? EMAIL_CODE_BAD : { error: "We couldn't confirm the change. Please try again.", code: v.code }); return; }
+    } else if (body.otp !== MOCK_OTP_CODE) { res.status(400).json(EMAIL_CODE_BAD); return; }
+
+    // The proof is Auth's own record, not this request: copy the address only if Auth now shows THIS account with the new address, confirmed, and nothing still pending.
+    if (!isMockOtpEnabled()) {
+      const { data: au } = await supabase.auth.admin.getUserById(req.userId!);
+      const u = au?.user as { email?: string | null; email_confirmed_at?: string | null; new_email?: string | null } | undefined;
+      if ((u?.email ?? "").toLowerCase() !== newEmail || !u?.email_confirmed_at) {
+        res.status(202).json({ success: false, pending: true, message: "Your new address is confirmed but the change is not complete yet. Check your current email for a second confirmation.", code: "EMAIL_CHANGE_PENDING_SECOND_CONFIRMATION" }); return;
+      }
+    }
+    if (await emailInUseByAnother(newEmail, req.userId!)) { res.status(409).json({ error: "This email address can't be used.", code: "EMAIL_CHANGE_NOT_POSSIBLE" }); return; }
+
+    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId!);
     if (userErr) throw userErr;
 
-    // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-22.
-    // This route previously wrote nothing to any audit trail on success — a
-    // real, confirmed gap (unlike change-pin, which already emits
-    // pin_changed). Fire-and-forget, matches pin_changed's exact convention.
     emitEvent({
       eventType: "email_changed",
       aggregateId: req.userId!,
       aggregateType: "user",
-      payload: {},
+      payload: { verified: true },
       initiatedBy: req.userId!,
       source: "auth",
     }).catch(err => console.error("[EVENTS] email_changed failed:", (err as Error).message));

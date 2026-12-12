@@ -101,6 +101,19 @@ export async function removeDefaultingMember(params: {
       }
     }
   } else {
+    // Pillar 5 / FI-048: ONE atomic, serialised removal (migration 20261201100000_remove_member_atomic, proposed) so that overlapping runs neither lose a group-count update nor announce the removal
+    // twice. When the function is not installed (an environment without that migration) the previous two-write path below runs unchanged.
+    const { data: atomic, error: atomicError } = await (supabase as any).rpc("remove_member_atomic", { p_group_id: groupId, p_member_id: memberId, p_removal_reason: reason });
+    const fnMissing = !!atomicError && (atomicError.code === "PGRST202" || atomicError.code === "42883" || /could not find the function|does not exist/i.test(atomicError.message ?? ""));
+    if (atomicError && !fnMissing) {
+      console.error("[GROUP_MEMBERSHIP] remove_member_atomic failed:", atomicError.message, { groupId, memberId });
+      return;   // nothing was changed; the next run decides again from the database
+    }
+    if (!atomicError) {
+      if (atomic !== "ok") return;   // 'already_removed' (a replay or an overlapping run won), 'not_found' or 'is_leader': nothing more to do, no second announcement
+      removedMember = { user_id: memberBeingRemoved.user_id };
+      groupCountsAlreadyUpdatedAtomically = true;   // the function updated current_member_count and total_defaults in the same transaction
+    } else {
     const removedAt = new Date().toISOString();
     const { data } = await supabase
       .from("group_members")
@@ -114,6 +127,7 @@ export async function removeDefaultingMember(params: {
       .select("user_id")
       .single();
     removedMember = data;
+    }
   }
 
   // Prediction Intelligence — if rules.ts's free-rider flag predicted this

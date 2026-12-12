@@ -182,6 +182,22 @@ describe("pending and reversed payments are not misrepresented", () => {
     expect(entries.map((e: any) => e.status)).toEqual(["reversed", "reversed"]);
   });
 
+  it("DAY 100: the refund credit reads as a refund of the payment 'Refund for ...', the original debit keeps its own description; the status keys (API contract) are unchanged", async () => {
+    seedUser(); provider.behavior = "declined"; await airtime();
+    const { entries } = await history();
+    const credit = entries.find((e: any) => e.entryType === "credit"); const debit = entries.find((e: any) => e.entryType === "debit");
+    expect(credit.description).toMatch(/^Refund/); expect(credit.description).not.toMatch(/^Reversal/); expect(debit.description).not.toMatch(/^Refund for /);
+    expect(credit.status).toBe("reversed"); expect(debit.status).toBe("reversed");
+  });
+
+  it("DAY 100: the refund wording is derived from the stored ledger description without rewriting it", async () => {
+    const { refundDescription } = await import("../../src/lib/statementData");
+    expect(refundDescription("Reversal: Airtime ₦500 → 08012345678")).toBe("Refund for Airtime ₦500 → 08012345678");
+    expect(refundDescription("Reversal:   Transfer to bank")).toBe("Refund for Transfer to bank");
+    expect(refundDescription(null)).toBe("Refund");
+    expect(refundDescription("")).toBe("Refund");
+  });
+
   it("a REFUNDED bill: the debit and its refund both read Reversed, and the totals net to zero", async () => {
     seedUser(); provider.behavior = "declined"; await bill();
     const body = await history();
@@ -219,7 +235,7 @@ describe("pending and reversed payments are not misrepresented", () => {
   it("a refund that itself failed (money held, flagged for manual review) reads Pending, once, never Successful", async () => {
     seedUser(); provider.behavior = "declined";
     const { faults } = await import("../helpers/fakeMoney");
-    (faults.ledger as Record<string, number>).credit = 1;
+    (faults.ledger as Record<string, number>).credit = 3;   // Day 100: the reversal writer retries an undecided answer up to 3 times with the same key (atomicPosting.ts), so the refund must keep failing for all 3 attempts to be "a refund that itself failed"
     await bill();
     const body = await history();
     expect(body.entries).toHaveLength(1);

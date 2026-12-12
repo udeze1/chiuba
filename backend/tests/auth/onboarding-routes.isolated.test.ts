@@ -11,7 +11,7 @@ import type { AddressInfo } from "net";
 // What it does NOT prove: Supabase's own OTP behaviour, SMS delivery, or anything on a physical phone (see docs/launch/ONBOARDING_STAGE_LEDGER.md).
 process.env.OTP_MOCK_MODE = "true"; process.env.APP_ENV = "development"; process.env.NODE_ENV = "test";
 
-const db = vi.hoisted(() => ({ usersRowExists: true, loginMatches: [] as { email: string }[], loginInArgs: [] as unknown[][], createdUserPhone: [] as string[] }));
+const db = vi.hoisted(() => ({ createError: false, usersRowExists: true, loginMatches: [] as { email: string }[], loginInArgs: [] as unknown[][], createdUserPhone: [] as string[] }));
 
 vi.mock("../../src/lib/supabase", () => {
   const builder = (table: string) => {
@@ -33,7 +33,7 @@ vi.mock("../../src/lib/supabase", () => {
   const client = { auth: { signInWithPassword: async () => ({ data: { session, user: { id: "u1" } }, error: null }), signInWithOtp: async () => ({ error: null }), verifyOtp: async () => ({ data: { user: null }, error: { message: "bad" } }) } };
   const supabase = {
     from: (t: string) => builder(t), rpc: async () => ({ data: null, error: null }),
-    auth: { admin: { createUser: async (a: { phone?: string }) => { if (a.phone) db.createdUserPhone.push(a.phone); return { data: { user: { id: "u1" } }, error: null }; }, updateUserById: async () => ({ error: null }), signOut: async () => ({}), getUserById: async () => ({ data: { user: null }, error: null }), listUsers: async () => ({ data: { users: [] }, error: null }) } },
+    auth: { admin: { createUser: async (a: { phone?: string }) => { if (db.createError) return { data: { user: null }, error: { message: 'duplicate key value violates unique constraint "users_phone_key"', code: "unexpected_failure" } }; if (a.phone) db.createdUserPhone.push(a.phone); return { data: { user: { id: "u1" } }, error: null }; }, updateUserById: async () => ({ error: null }), signOut: async () => ({}), getUserById: async () => ({ data: { user: null }, error: null }), listUsers: async () => ({ data: { users: [] }, error: null }) } },
   };
   return { supabase, createAuthClient: () => client };
 });
@@ -195,5 +195,20 @@ describe("app-to-backend OTP journey for each supported way of typing the same k
   });
   it("numbers the numbering data does not recognise are refused with a clear message, not a generic failure", async () => {
     const r = await post("/auth/request-otp", { phone: "09171234567" }); expect(r.status).toBe(400); expect(r.body.reason).toBe("not_assigned_range");
+  });
+});
+
+describe("Stage 3 error masking: a database error never reaches the customer (verify-otp)", () => {
+  it("when the phone user cannot be created, the customer gets a plain message with no constraint or column names; the operator log keeps the code only", async () => {
+    db.createError = true; db.usersRowExists = false; db.loginMatches = [];
+    const logged: unknown[][] = []; const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => { logged.push(a); });
+    try {
+      const r = await post("/auth/verify-otp", { phone: "08031234599", otp: "000000" });
+      expect(r.status).toBe(500);
+      expect(JSON.stringify(r.body)).not.toMatch(/duplicate|constraint|users_phone_key|unique/i);
+      expect(String((r.body as { error?: string }).error)).toContain("We couldn't verify your phone number right now");
+      expect(logged.flat().join(" ")).toContain("[AUTH] could not create the phone user:");
+      expect(logged.flat().join(" ")).not.toMatch(/constraint|users_phone_key/);
+    } finally { spy.mockRestore(); db.createError = false; db.usersRowExists = true; }
   });
 });

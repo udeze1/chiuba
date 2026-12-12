@@ -9,7 +9,7 @@ import http from "node:http";
 // every size and shape; the phone-side preparation is covered in image-prep.isolated.test.ts.
 process.env.OTP_MOCK_MODE = "true"; process.env.APP_ENV = "development"; process.env.NODE_ENV = "test"; process.env.VFD_MOCK_MODE = "true";
 
-const st = vi.hoisted(() => ({ providerCalls: 0, upserts: 0 }));
+const st = vi.hoisted(() => ({ providerCalls: 0, upserts: 0, upsertError: false }));
 vi.mock("../../src/middleware/auth", () => ({
   authMiddleware: (req: { headers: Record<string, string | undefined>; userId?: string }, res: { status: (n: number) => { json: (b: unknown) => void } }, next: () => void) => {
     const u = req.headers["x-user"]; if (!u) { res.status(401).json({ error: "Unauthorized" }); return; } req.userId = u; next();
@@ -18,11 +18,12 @@ vi.mock("../../src/middleware/auth", () => ({
 vi.mock("../../src/lib/supabase", () => {
   // the liveness route now requires a verified BVN/NIN first (the order is enforced on the server), so this customer has one
   const make = (table: string) => {
-    const row = table === "identity_verification" ? { bvn_verified: true, nin_verified: false, selfie_verified: false } : table === "profiles" ? { user_id: "x", pin_set: false } : null;
+    const row = table === "identity_verification" ? { bvn_verified: true, nin_verified: false, selfie_verified: false } : table === "profiles" ? { user_id: "x", pin_set: false } : table === "sanctions_checks" ? { result: "clear" } : table === "kyc_profiles" ? { kyc_tier: 1, kyc_status: "tier1_verified" } : null;
     const b: Record<string, unknown> = {};
     for (const m of ["select", "insert", "update", "delete", "eq", "neq", "in", "limit", "order", "or"]) b[m] = () => b;
-    b.upsert = () => { st.upserts++; return b; };
-    b.maybeSingle = async () => ({ data: row, error: null }); b.single = b.maybeSingle; b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: null, error: null }).then(res);
+    let upserted = false;
+    b.upsert = () => { st.upserts++; upserted = true; return b; };
+    b.maybeSingle = async () => ({ data: row, error: null }); b.single = b.maybeSingle; b.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: null, error: upserted && st.upsertError ? { message: 'duplicate key value violates unique constraint "identity_verification_user_id_key"', code: "23505" } : null }).then(res);
     return b;
   };
   return { supabase: { from: (t: string) => make(t), rpc: async () => ({ data: null, error: null }), auth: { admin: {} } }, createAuthClient: () => ({ auth: {} }) };
@@ -42,7 +43,7 @@ beforeAll(async () => {
   await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); port = (server.address() as AddressInfo).port;
 });
 afterAll(() => new Promise<void>(r => server.close(() => r())));
-beforeEach(() => { st.providerCalls = 0; st.upserts = 0; });
+beforeEach(() => { st.providerCalls = 0; st.upserts = 0; st.upsertError = false; });
 
 const jpegB64 = (n: number, marker = "") => { const b = Buffer.alloc(n, 7); b[0] = 0xff; b[1] = 0xd8; b[2] = 0xff; b[n - 2] = 0xff; b[n - 1] = 0xd9; if (marker) b.write(marker, 10); return b.toString("base64"); };
 let uid = 0; const newUser = () => `user-${++uid}`;
@@ -127,4 +128,19 @@ describe("malformed and unexpected payloads are refused safely, without echoing 
     expect(JSON.stringify([ok.body, bad.body, big.body])).not.toContain(marker); expect(seen.join("\n")).not.toContain(marker);
     expect(Buffer.from(jpegB64(20_000, marker), "base64").toString("latin1")).toContain(marker);     // sanity: the marker really was inside the image
   }, 30_000);
+});
+
+describe("Stage 3 error masking: a database error never reaches the customer (verify-liveness)", () => {
+  it("when recording the verification fails, the customer gets a plain message with no constraint, table or column names; the detail goes to the operator log only", async () => {
+    st.upsertError = true; const logged: unknown[][] = []; const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => { logged.push(a); });
+    try {
+      const r = await live(jpegB64(60_000), { user: newUser() });
+      expect(r.status).toBe(500);
+      const text = JSON.stringify(r.body);
+      expect(r.body.error).toBe("We couldn't record your verification right now. Please try again in a moment.");
+      expect(text).not.toMatch(/duplicate|constraint|identity_verification|23505|unique/i);
+      expect(logged.flat().join(" ")).toContain("[LIVENESS] could not record the verification:");
+      expect(logged.flat().join(" ")).not.toMatch(/constraint|identity_verification_user_id_key/);   // the log keeps the code only, never the message
+    } finally { spy.mockRestore(); }
+  });
 });

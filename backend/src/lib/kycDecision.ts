@@ -75,16 +75,13 @@ export async function emitEventOnce(userId: string, eventType: string, payload: 
 }
 
 // ── Identity evidence writes (checked, idempotent): the check row and the hash on the profile ───────────────────────────────────────────────────────────────────────────────
-export async function recordIdentityEvidence(p: { userId: string; type: "BVN" | "NIN"; valueHash: string; matchScore: number | null }): Promise<{ ok: true } | { ok: false; message: string }> {
-  const table = p.type === "BVN" ? "bvn_checks" : "nin_checks"; const col = p.type === "BVN" ? "bvn_hash" : "nin_hash";
-  const existing = await supabase.from(table).select("user_id").eq("user_id", p.userId).eq(col, p.valueHash).limit(1);
-  if (existing.error) return { ok: false, message: existing.error.message };
-  if ((existing.data ?? []).length === 0) {
-    const ins = await supabase.from(table).insert({ user_id: p.userId, [col]: p.valueHash, match_score: p.matchScore, provider: "vfd", status: "verified" });
-    if (ins.error) return { ok: false, message: ins.error.message };
-  }
-  const upd = await supabase.from("profiles").update({ [col]: p.valueHash }).eq("user_id", p.userId);
-  if (upd.error) return { ok: false, message: upd.error.message };
+// Stage 3 (Batch 5): the profile hash columns are protected by a database trigger, so the evidence row AND the profile hash are written together by ONE database function (record_identity_evidence),
+// never by a direct profile update. hashVersion 1 = legacy unkeyed hash; 2+ = keyed (dormant until a production key exists). Fails closed: if the function is not installed nothing is written.
+export async function recordIdentityEvidence(p: { userId: string; type: "BVN" | "NIN"; valueHash: string; hashVersion?: number; matchScore: number | null }): Promise<{ ok: true } | { ok: false; message: string }> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("record_identity_evidence", { p_user_id: p.userId, p_type: p.type, p_hash: p.valueHash, p_version: p.hashVersion ?? 1, p_match_score: p.matchScore });
+  if (error) return { ok: false, message: error.message };
+  if ((data as { outcome?: string } | null)?.outcome !== "recorded") return { ok: false, message: "identity evidence was not recorded" };
   return { ok: true };
 }
 

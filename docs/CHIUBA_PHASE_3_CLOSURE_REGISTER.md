@@ -1170,3 +1170,9 @@ Isolated, in-memory only. Passed today: transactions 514 (+6 expected fail), mon
 ## W59 STATUS (12 December 2026): approved correction done; local verification complete except two named limits; consolidation still gated
 
 The founder-approved three-byte SQL correction is applied to the three named integration files (+1 byte each, checksums recorded, 0 CR bytes remain, tests pass). The four slow in-memory-engine migration tests passed (FG-04 45, daily outflow 65, responsibility assignments 8, combined 8). App root-level typecheck 0 errors; ops-dashboard typecheck 0 errors; the literal whole-tree app typecheck still runs out of memory and is not a pass; ops-dashboard has no unit tests. Every registered test file is now covered by a run (W57-W59). The migration register is updated in place (hosted status NONE for every row; S2-1..S2-4 have no repository test: gap recorded). No Git mutation; consolidation not certified; the transition to application integration is prepared, not started. Details: `CHIUBA_CONSOLIDATION_PLAN_W54.md` (W59 record).
+
+---
+
+## W63 STATUS (12 December 2026): consolidated into Expo and pushed (see the W63 record in `CHIUBA_CONSOLIDATION_PLAN_W54.md`)
+
+All legitimate engineering from both lineages is committed on `expo-sdk-57-upgrade`. Evidence classes unchanged: simulated / in-memory engine only; nothing hosted-, provider-, device- or operationally verified. Migrations unapplied. Standing alert unchanged.

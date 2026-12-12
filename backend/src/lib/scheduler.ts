@@ -1,5 +1,7 @@
 import cron from "node-cron";
+import { STR_RECONCILE_JOB, STR_RECONCILE_WATCHDOG_JOB, STR_RECONCILE_CRON, STR_RECONCILE_WATCHDOG_CRON, runStrReconciliationJob, verifyStrReconciliationCoverage } from "./strReconciliation";
 import { runAuditOutcomeCheck } from "./auditOperations";
+import { replayAuditFallback } from "./auditReliable";
 import { runAsSystem } from "./requestContext";
 import os from "os";
 import { supabase } from "./supabase";
@@ -18,7 +20,7 @@ import { runEmergencyFundDebtReminders } from "./emergencyFundDebt";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
-import { runSanctionsRescreening } from "./sanctionsScreening";
+import { runSanctionsRescreening, rescreeningJobResult } from "./sanctionsScreening";
 import { runReconciliationGroup, verifyReconciliationCoverage, cleanupAbandonedReconciliationRuns } from "./reconciliation";
 import { RECONCILIATION_GROUPS, SETTLEMENT_BATCH_CRON, COVERAGE_WATCHDOG_CRON } from "./reconciliationSchedule";
 import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
@@ -368,11 +370,7 @@ const JOBS: JobDef[] = [
     description: "Compliance: re-screen verified users whose sanctions check is stale/missing — watchlists change after onboarding, a user cleared once isn't necessarily still clear",
     timeoutMs:   5 * 60 * 1000,
     run:         async () => {
-      const result = await runSanctionsRescreening();
-      return {
-        success: true,
-        errors: result.matched > 0 ? [`${result.matched} of ${result.screened} re-screened user(s) matched — see aml_cases`] : [],
-      };
+      return rescreeningJobResult(await runSanctionsRescreening());
     },
   },
   // Reconciliation, split into bounded groups (lib/reconciliationSchedule.ts). Each group has its own time budget, the run
@@ -400,6 +398,27 @@ const JOBS: JobDef[] = [
         success: report.ok,
         errors: report.ok ? [] : [`Reconciliation did NOT cover: ${report.missing.join(", ")} (no completed run in the last ${report.windowHours}h)`],
       };
+    },
+  },
+  // W46: missed-STR-draft reconciliation and its missed-run watchdog. INERT unless STR_RECONCILIATION_ENABLED === "true" (reported as "skipped"); cadence is a placeholder pending founder decision D-W44-1.
+  {
+    name:        STR_RECONCILE_JOB,
+    schedule:    STR_RECONCILE_CRON,
+    timezone:    "Africa/Lagos",
+    description: "Finds undecided critical auto-escalated AML cases with no STR draft and re-drafts them (drafts only; nothing is filed or sent); a case a person has decided is never re-drafted; fails when it cannot read its data or a gap remains. Skipped while STR_RECONCILIATION_ENABLED is not true",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runStrReconciliationJob(),
+  },
+  {
+    name:        STR_RECONCILE_WATCHDOG_JOB,
+    schedule:    STR_RECONCILE_WATCHDOG_CRON,
+    timezone:    "Africa/Lagos",
+    description: "Proves the STR reconciliation actually ran to the end within the window; a missed or never-completed run fails this job and pages the admins. Skipped while STR_RECONCILIATION_ENABLED is not true",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const r = await verifyStrReconciliationCoverage();
+      if (r.skipped) return { success: true, skipped: true, errors: [r.reason ?? "SKIPPED_FEATURE_DISABLED"] };
+      return { success: r.ok, errors: r.ok ? [] : [r.reason ?? "STR reconciliation not verified"] };
     },
   },
   {
@@ -596,6 +615,14 @@ const JOBS: JobDef[] = [
     description: "Audit foundation: detect_audit_discrepancies() — attempts without an outcome record and unknown outcomes still unsettled; records findings for operators (/admin/audit-ops), never treats a missing outcome as a failure",
     timeoutMs:   2 * 60 * 1000,
     run:         () => runAuditOutcomeCheck(),
+  },
+  {
+    name:        "audit_fallback_replay",
+    schedule:    "*/5 * * * *",      // every 5 minutes: only rows that are still unreplayed (a Tier B/C audit write that could not reach admin_actions); normally zero rows
+    timezone:    "Africa/Lagos",
+    description: "KYC Stage 3 Batch 3 (Decision 5): replays durable audit-fallback rows into admin_actions (idempotent by key; a row is marked replayed once and never deleted) and raises an alert for any row older than one hour",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => replayAuditFallback({ maxAgeMs: 60 * 60 * 1000 }),
   },
   {
     name:        "stranded_transaction_recovery",

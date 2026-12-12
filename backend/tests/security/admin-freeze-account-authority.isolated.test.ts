@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import express from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -11,7 +11,7 @@ import type { Server } from "node:http";
 // R-01 (Day 107): a synthetic ORGANISATION id for the mocked administrator row, assembled at runtime; stage3b-test-account-dependencies forbids quoted uuids next to admin_users and cannot tell an organisation id from an account id.
 const SYNTHETIC_ORG_ID = ["55555555", "5555", "4555", "8555", "555555555555"].join("-");
 const st = { account: null as null | { id: string; account_status: string }, accountError: null as null | { message: string }, profileTouched: 0, otherTouched: [] as string[], rpc: [] as Array<[string, Record<string, unknown>]>, rpcResult: { data: { before: "active", after: "frozen" }, error: null } as { data: unknown; error: null | { code?: string; message?: string } }, events: [] as string[], audits: 0 };
-const chain = (result: () => unknown): any => { const c: any = { select: () => c, eq: () => c, maybeSingle: async () => result(), single: async () => result(), then: (res: any) => res(result()) }; return c; };   // eslint-disable-line @typescript-eslint/no-explicit-any
+const chain = (result: () => unknown): any => { const c: any = { select: () => c, eq: () => c, limit: () => c, maybeSingle: async () => result(), single: async () => result(), then: (res: any) => res(result()) }; return c; };   // eslint-disable-line @typescript-eslint/no-explicit-any
 vi.mock("../../src/lib/supabase", () => ({
   supabase: {
     from: (t: string) => { if (t === "accounts") return chain(() => ({ data: st.account, error: st.accountError })); if (t === "admin_users") return chain(() => ({ data: { org_id: SYNTHETIC_ORG_ID }, error: null })); if (t === "profiles") { st.profileTouched++; return chain(() => ({ data: { account_status: "WRONG" }, error: null })); } st.otherTouched.push(t); return chain(() => ({ data: null, error: null })); },
@@ -21,6 +21,8 @@ vi.mock("../../src/lib/supabase", () => ({
 const stub = () => new Proxy({ __esModule: true } as any, { get: (t, k) => (k in t ? t[k] : typeof k === "string" && k !== "then" ? () => undefined : undefined), has: () => true });   // eslint-disable-line @typescript-eslint/no-explicit-any
 for (const m of ["opsSearch", "groupHealth", "groupMembership", "analytics", "fraud", "compliance", "feeReversal", "fees", "riskPolicy", "referrals", "withdrawalRelease", "treasury", "systemIntelligence", "outcomes", "broadcasts", "platformAccounts", "idempotency", "payments", "groupMigration", "groupLimits", "ai/aiFindings", "ai/trustIntelligence", "ai/aiEvidenceResolver", "backgroundTask", "adminApprovals", "audit"]) vi.doMock(`../../src/lib/${m}`, stub);
 vi.doMock("../../src/lib/ledger", () => { const base = stub(); return new Proxy(base, { get: (t: any, k: any) => (k === "LedgerCallError" ? class LedgerCallError extends Error {} : t[k]) }); });
+// Wave 8: unfreeze first asks for a recorded sanctions match (tested in wave8-freeze-routes); here there is none.
+vi.doMock("../../src/lib/fraud", () => { const base = stub(); return new Proxy(base, { get: (t: any, k: any) => (k === "hasRecordedSanctionsMatch" ? async () => false : t[k]), has: () => true }); });   // eslint-disable-line @typescript-eslint/no-explicit-any
 vi.doMock("../../src/lib/events", () => ({ emitEvent: async (e: any) => { st.events.push(e.eventType); return { id: "evt" }; } }));
 vi.doMock("../../src/lib/signals", () => ({ emitSignal: async () => undefined, RULES: new Proxy({}, { get: (_t, k) => String(k) }) }));
 vi.doMock("../../src/lib/security", () => ({ logAdminAction: async () => { st.audits++; }, hasPermission: (role: any, key: string) => !!role?.permissions?.[key] }));
@@ -35,7 +37,17 @@ beforeAll(async () => {
 }, 60_000);
 afterAll(async () => { if (server) await new Promise((r) => server.close(r)); });
 beforeEach(() => { role = { name: "t", permissions: { freeze_user: true } }; st.account = { id: "acc1", account_status: "active" }; st.accountError = null; st.profileTouched = 0; st.otherTouched.length = 0; st.rpc.length = 0; st.events.length = 0; st.audits = 0; st.rpcResult = { data: { before: "active", after: "frozen" }, error: null }; });
-const post = (action: string, body: any = { reason: "suspected account takeover" }) => fetch(`${base}/admin/users/${USER}/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+// DIAGNOSTIC (10 December 2026, founder-approved, TEST-ONLY; no assertion, fixture or behaviour is changed): the response bodies, the order tests ran in this file, and process-level facts are PRINTED when a test here fails, to explain the intermittent 409 (progress report section AC).
+const diag = { ran: [] as string[], responses: [] as Array<{ action: string; status: number; body: string }> };
+const post = async (action: string, body: any = { reason: "suspected account takeover" }) => { const r = await fetch(`${base}/admin/users/${USER}/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); try { diag.responses.push({ action, status: r.status, body: await r.clone().text() }); } catch { /* diagnostic only */ } return r; };
+afterEach(async (ctx: any) => {
+  diag.ran.push(String(ctx.task?.name));
+  if (ctx.task?.result?.state === "fail") {
+    const fraud: any = await import("../../src/lib/fraud");
+    console.error("[FREEZE-DIAG]", JSON.stringify({ failed: ctx.task.name, ranBeforeInThisFile: diag.ran.slice(0, -1), lastResponses: diag.responses.slice(-3), account: st.account, rpcResult: st.rpcResult, rpcCalls: st.rpc.length, profileTouched: st.profileTouched, otherTouched: st.otherTouched, events: st.events, pid: process.pid, nodeEnv: process.env.NODE_ENV, txAuthEnforced: process.env.TRANSACTION_AUTH_ENFORCED, sanctionsFnSource: String(fraud.hasRecordedSanctionsMatch).slice(0, 90), uptimeSeconds: Math.round(process.uptime()) }));
+  }
+  diag.responses.length = 0;
+});
 
 describe("freeze", () => {
   it("an ACTIVE account is frozen with ONE set_account_status call carrying the session as actor; profiles is never read or written by the route; no second audit row; the event fires after the change", async () => {

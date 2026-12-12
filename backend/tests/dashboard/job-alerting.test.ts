@@ -10,6 +10,7 @@ describe("job failure paging", () => {
     expect(shouldAlertJobFailure("recon_ledger", 1_000, m)).toBe(true);
     expect(shouldAlertJobFailure("birthday_tracking", 1_000, m)).toBe(false);
     expect(ESSENTIAL_JOBS.has("ledger_invariants")).toBe(true);
+    expect(ESSENTIAL_JOBS.has("audit_fallback_replay")).toBe(true);   // Stage 3: a failing audit replay must page
   });
   it("pages once per window, then again after it", () => {
     const m = new Map<string, number>();

@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { pinResetSafeguard, APPROVED_CONTACT_CHANNELS } from "../../src/lib/pinResetSafeguard";
+// The production refusal for unusable recovery has its own test (boot-config); it is switched off here so these tests reach the checks they are about.
+beforeEach(() => { pinResetSafeguard.reviewOnly = false; APPROVED_CONTACT_CHANNELS.splice(0, APPROVED_CONTACT_CHANNELS.length, "test_channel"); });
 
 // What the server refuses to boot with, and what it only warns about, in production. The real validateEnv() and
 // runProductionReadinessGate() run in-process with process.exit intercepted, so each refusal is observed without starting a server.
@@ -7,8 +10,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { validateEnv } from "../../src/lib/env";
 import { runProductionReadinessGate, ACTIVATION_SWITCHES, unapprovedActivations } from "../../src/lib/productionReadinessGate";
 import { isProductionEnvironment, normalizeProductionEnvironment } from "../../src/lib/productionEnvironment";
+import { keyCheckValue } from "../../src/lib/identityHash";
 
 const HEX64 = "a".repeat(64);
+// Stage 3 Batch 5: production now needs a valid, check-valued keyed identity-hash ring. These are placeholders made up for the test, never a real key.
+const HASH_KEY = "b".repeat(64); const HASH_KCV = keyCheckValue(Buffer.from(HASH_KEY, "hex"), 2);
 const ALL_IDS = [
   "separate-prod-supabase-project", "service-role-key-rotated", "schema-regenerated", "supabase-auth-sms-provider-enabled",
   "rls-reverified-on-prod-project", "vfd-credentials-tested-live", "database-backups-verified", "uptime-monitor-configured", "decision-snapshots-verified", "rollback-tag-created",
@@ -22,9 +28,10 @@ function productionEnv(over: Record<string, string | undefined> = {}) {
   const env: Record<string, string | undefined> = {
     NODE_ENV: "production", APP_ENV: "production", CHIUBA_ORG_ID: "11111111-2222-4333-8444-555555555555",   // R-01 (Day 107): production now requires the organisation uuid
     SUPABASE_URL: "https://abcdefghijklmnopqrst.supabase.co", SUPABASE_SERVICE_ROLE_KEY: "placeholder-not-a-key",
-    VFD_MOCK_MODE: "false", VFD_BASE_URL: "https://vfd.example.test", VFD_CLIENT_ID: "placeholder", VFD_CLIENT_SECRET: "placeholder", VFD_WEBHOOK_SECRET: "placeholder",
+    VFD_MOCK_MODE: "false", KYC_PROVIDER_HISTORY: "durable", VFD_BASE_URL: "https://vfd.example.test", VFD_CLIENT_ID: "placeholder", VFD_CLIENT_SECRET: "placeholder", VFD_WEBHOOK_SECRET: "placeholder",
     SUPPORT_CONTENT_ENCRYPTION_KEY: HEX64, STATEMENT_ENCRYPTION_KEY: HEX64, PIN_PEPPER_V1: HEX64, PIN_PEPPER_CURRENT: "1",
     OTP_MOCK_MODE: undefined, SMS_MOCK_MODE: undefined, EMAIL_MOCK_MODE: undefined, AI_MOCK_MODE: undefined, TRUST_PROXY: undefined, RATE_LIMIT_DEV_BYPASS: undefined,
+    IDENTITY_HASH_ACTIVE_VERSION: "2", IDENTITY_HASH_PEPPER_V2: HASH_KEY, IDENTITY_HASH_KCV_V2: HASH_KCV, IDENTITY_HASH_REQUIRE_KEYED: "true", IDENTITY_HASH_PEPPER_V3: undefined, IDENTITY_HASH_KCV_V3: undefined,
     PRODUCTION_READINESS_ATTESTED: ALL_IDS.join(","), DEV_TOOLS_ENABLED: undefined, ENABLE_DECISION_SNAPSHOTS: "true",
     // the founder rule: an activation switch that is on must ALSO be approved by name. Only the snapshot recorder is on (a standing release requirement) and it is approved; every other switch is unset.
     LAUNCH_ACTIVATIONS_APPROVED: "ENABLE_DECISION_SNAPSHOTS", ...Object.fromEntries(ACTIVATION_SWITCHES.filter(k => k !== "ENABLE_DECISION_SNAPSHOTS").map(k => [k, undefined])),
@@ -67,6 +74,16 @@ describe("validateEnv in production", () => {
     expect(refusal(validateEnv)?.code).toBe(1);
   });
 
+  it("live KYC provider mode REQUIRES KYC_PROVIDER_HISTORY=durable (founder decision 2026-12-01): refused when unset, in memory, or misspelled, in production", () => {
+    for (const v of [undefined, "", "memory", "true", "durable-ish"]) { productionEnv({ KYC_PROVIDER_HISTORY: v }); const r = refusal(validateEnv); expect(r?.code, String(v)).toBe(1); expect(r?.out).toMatch(/KYC_PROVIDER_HISTORY=durable/); }
+  });
+  it("live mode refuses to boot without the durable switch in a NON-production environment too (no silent in-memory live mode)", () => {
+    productionEnv({ NODE_ENV: "development", APP_ENV: "development", KYC_PROVIDER_HISTORY: undefined, VFD_MOCK_MODE: "false" }); const r = refusal(validateEnv); expect(r?.code).toBe(1); expect(r?.out).toMatch(/KYC_PROVIDER_HISTORY=durable/);
+  });
+  it("durable switch set: the KYC history check does not refuse; mock mode never needs it", () => {
+    productionEnv({ KYC_PROVIDER_HISTORY: "durable" }); expect(refusal(validateEnv)?.out ?? "").not.toMatch(/requires KYC_PROVIDER_HISTORY/);
+    productionEnv({ NODE_ENV: "development", APP_ENV: "development", KYC_PROVIDER_HISTORY: undefined, VFD_MOCK_MODE: "true" }); expect(refusal(validateEnv)?.out ?? "").not.toMatch(/requires KYC_PROVIDER_HISTORY/);
+  });
   it("VFD_MOCK_MODE must stay explicitly false in production (existing protection, unchanged)", () => {
     productionEnv({ VFD_MOCK_MODE: "true" });
     expect(refusal(validateEnv)?.code).toBe(1);
@@ -263,7 +280,52 @@ describe("activation approval: nothing may be on in production without an indivi
     expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "TRUE" })).toEqual([]); expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "1" })).toEqual([]);
     expect(unapprovedActivations({ TRUST_THREE_STATE_ENFORCEMENT: "true" })).toEqual(["TRUST_THREE_STATE_ENFORCEMENT"]); expect(unapprovedActivations({})).toEqual([]);
   });
+  it("consent withdrawal cannot be switched on in production without being named (counsel-blocked)", () => {
+    expect(unapprovedActivations({ CONSENT_WITHDRAWAL_ENABLED: "true" })).toEqual(["CONSENT_WITHDRAWAL_ENABLED"]);
+    expect(unapprovedActivations({ CONSENT_WITHDRAWAL_ENABLED: "true", LAUNCH_ACTIVATIONS_APPROVED: "CONSENT_WITHDRAWAL_ENABLED" })).toEqual([]);
+    productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: undefined, CONSENT_WITHDRAWAL_ENABLED: "true" }); expect(refusal(runProductionReadinessGate)?.out).toMatch(/CONSENT_WITHDRAWAL_ENABLED/);
+  });
+  it("SOURCE GUARD: a failing live-identity start-up check goes through the lifecycle shutdown (crash record and drain), not a bare exit", async () => {
+    const fs = await import("node:fs"); const path = await import("node:path");
+    const src = fs.readFileSync(path.resolve(__dirname, "../../src/index.ts"), "utf8"); const i = src.indexOf('import("./lib/kyc/providerCall")'); const block = src.slice(i, src.indexOf("app.listen(PORT", i));
+    expect(block).toMatch(/\.catch\([\s\S]*lifecycle\.beginShutdown\("unhandled_rejection", 1, err\)/);
+    expect(block.slice(block.indexOf(".catch("))).not.toMatch(/process\.exit/);
+  });
+  it("production REFUSES to start while account recovery is unusable, and no setting overrides it", () => {
+    productionEnv(); expect(refusal(runProductionReadinessGate)).toBeNull(); vi.unstubAllEnvs();
+    pinResetSafeguard.reviewOnly = true; productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: ACTIVATION_SWITCHES.join(",") });
+    expect(refusal(runProductionReadinessGate)?.out).toMatch(/Account recovery is unusable/);
+  });
+  it("production also refuses with the safeguard off but no accepted confirmation channel", () => { APPROVED_CONTACT_CHANNELS.splice(0, 9); productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: ACTIVATION_SWITCHES.join(",") }); expect(refusal(runProductionReadinessGate)?.out).toMatch(/Account recovery is unusable/); });
+  it("the safeguard ships ON", async () => { const fs = await import("node:fs"); const path = await import("node:path"); expect(fs.readFileSync(path.resolve(__dirname, "../../src/lib/pinResetSafeguard.ts"), "utf8")).toMatch(/pinResetSafeguard = \{ reviewOnly: true \}/); });
   it("outside production the check is a no-op (development is never blocked)", () => {
     vi.stubEnv("NODE_ENV", "development"); vi.stubEnv("APP_ENV", "development"); vi.stubEnv("INTELLIGENCE_AUTO_ACTIVATION", "true"); expect(refusal(runProductionReadinessGate)).toBeNull();
+  });
+});
+
+describe("identity-hash key ring at boot (Batch 5): fail closed, no secret printed, no startup write", () => {
+  it("production boots with a valid active key, its key check value and REQUIRE_KEYED", () => { productionEnv(); expect(refusal(validateEnv)).toBeNull(); });
+  it.each([
+    ["no key configured at all", { IDENTITY_HASH_ACTIVE_VERSION: undefined, IDENTITY_HASH_PEPPER_V2: undefined, IDENTITY_HASH_KCV_V2: undefined }, /no active keyed version/],
+    ["active version set but its key is missing", { IDENTITY_HASH_PEPPER_V2: undefined }, /no valid key is configured for that version/],
+    ["key too short or not hex/base64", { IDENTITY_HASH_PEPPER_V2: "abc" }, /not a hex or base64 value/],
+    ["key does not reproduce its key check value", { IDENTITY_HASH_KCV_V2: "0000000000000000" }, /key check value/],
+    ["key check value missing in production", { IDENTITY_HASH_KCV_V2: undefined }, /key check value. is required in production/],
+    ["REQUIRE_KEYED not true (a downgrade path)", { IDENTITY_HASH_REQUIRE_KEYED: undefined }, /IDENTITY_HASH_REQUIRE_KEYED must be/],
+    ["active version below 2 (reserved for the legacy hash)", { IDENTITY_HASH_ACTIVE_VERSION: "1" }, /integer of 2 or more/],
+  ])("production refuses: %s", (_label, over, pattern) => {
+    productionEnv(over as Record<string, string | undefined>); const r = refusal(validateEnv);
+    expect(r?.code).toBe(1); expect(r?.out).toMatch(pattern); expect(r?.out).toMatch(/Identity hashing is not configured safely/);
+    expect(r?.out).not.toContain(HASH_KEY); expect(r?.out).not.toContain(HASH_KCV);          // names and reasons only, never key material
+  });
+  it("outside production an absent key is allowed (legacy hashing, today everywhere) but an INVALID key never boots", () => {
+    productionEnv({ NODE_ENV: "test", APP_ENV: "development", IDENTITY_HASH_ACTIVE_VERSION: undefined, IDENTITY_HASH_PEPPER_V2: undefined, IDENTITY_HASH_KCV_V2: undefined, IDENTITY_HASH_REQUIRE_KEYED: undefined, VFD_MOCK_MODE: "true" });
+    expect(refusal(validateEnv)).toBeNull();
+    productionEnv({ NODE_ENV: "test", APP_ENV: "development", IDENTITY_HASH_PEPPER_V2: "abc", VFD_MOCK_MODE: "true" }); expect(refusal(validateEnv)?.code).toBe(1);
+  });
+  it("the check is pure: no database or network call and no write at boot (source guard)", () => {
+    const fs = require("node:fs") as typeof import("node:fs"); const src = fs.readFileSync(require("node:path").join(__dirname, "..", "..", "src", "lib", "identityHash.ts"), "utf8");
+    const body = src.slice(src.indexOf("export function identityHashBootIssue"), src.indexOf("let cached: Keyring"));
+    expect(["supabase", "fetch(", ".insert(", ".update(", ".rpc(", "writeFile"].filter(w => body.includes(w))).toEqual([]);
   });
 });

@@ -13,6 +13,9 @@ export const ESSENTIAL_JOBS: ReadonlySet<string> = new Set([
   "bookkeeping_failure_watch", "bookkeeping_failure_escalation",
   "financial_integrity_monitor", "financial_integrity_monitor_watchdog",
   "treasury_event_recovery",
+  "str_draft_reconciliation", "str_draft_reconciliation_watchdog",   // W46: inert (skipped) unless STR_RECONCILIATION_ENABLED; when on, a failure or a missed run pages
+  // Stage 3 Batch 3: unreplayed audit-fallback rows are administrator actions not yet in the audit trail; a failing replay must page.
+  "audit_fallback_replay",
 ]);
 
 export const JOB_ALERT_WINDOW_MS = 6 * 60 * 60 * 1000;

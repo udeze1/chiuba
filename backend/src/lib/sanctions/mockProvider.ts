@@ -1,8 +1,5 @@
-// Mock sanctions provider — active until a real screening provider (banking
-// partner or dedicated vendor) is integrated. Same discipline as vfd.ts and
-// kyc/vfdProvider.ts: mock mode active until real credentials arrive, never
-// silently faked as "real" — flip SANCTIONS_MOCK_MODE=false and implement
-// the real call when a provider is chosen.
+// Mock sanctions provider — development and test ONLY. It is never selected in production (index.ts decides by environment, and SANCTIONS_MOCK_MODE is ignored there), its results are
+// marked mode "mock", and the orchestrator refuses any non-live result in production. A real provider is added to LIVE_SANCTIONS_PROVIDERS in index.ts when one is chosen (S56-07).
 import type { SanctionsProvider, SanctionsScreeningResult } from "./types";
 
 const MOCK_MODE = process.env.SANCTIONS_MOCK_MODE !== "false";
@@ -21,6 +18,7 @@ export const mockSanctionsProvider: SanctionsProvider = {
       if (hit) {
         return {
           success: true,
+          mode: "mock",
           result: "match",
           riskLevel: "critical",
           matches: [{ listName: "MOCK-WATCHLIST", matchedName: hit, matchScore: 100 }],
@@ -30,6 +28,7 @@ export const mockSanctionsProvider: SanctionsProvider = {
 
       return {
         success: true,
+        mode: "mock",
         result: "no_match",
         riskLevel: "low",
         matches: [],

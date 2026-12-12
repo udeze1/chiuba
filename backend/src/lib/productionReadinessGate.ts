@@ -104,6 +104,7 @@ const REQUIRED_ATTESTATIONS: AttestationItem[] = [
 ];
 
 import { isProductionEnvironment } from "./productionEnvironment";
+import { pinResetSafeguard, APPROVED_CONTACT_CHANNELS } from "./pinResetSafeguard";
 
 // ── Activation approval (docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md) ─────────────────────────────────────────────────────────────────────────────────────────
 // Founder rule: no feature, intelligence consumer, financial-decision mechanism or optional capability may switch itself on because users started using Chiuba, and "no automatic activation is assumed to be
@@ -115,7 +116,10 @@ export const ACTIVATION_SWITCHES: readonly string[] = [
   "OBLIGATION_RESOLVER_REMOVAL", "OBLIGATION_RESOLVER_RANKING", "OBLIGATION_RESOLVER_GROUP_BEHAVIOR", "OBLIGATION_RESOLVER_GROUP_HEALTH", "OBLIGATION_RESOLVER_PROMOTION", "OBLIGATION_RESOLVER_EARLY_PAYOUT",
   "OBLIGATION_RESOLVER_OBSERVE", "TRUST_THREE_STATE_ENFORCEMENT",
   "ENABLE_DECISION_SNAPSHOTS", "ENABLE_DECISION_EXPLANATIONS", "INTELLIGENCE_EVALUATION_LOG", "AI_EXTERNAL_ESCALATION_ENABLED",
-  "OUTWARD_FEE_RETRY_ENABLED", "SUSPENSE_EXTERNAL_REFUND_ENABLED",   // R-01 (Day 107): fee retry (Day 104) and the corrected external suspense refund; both OFF by default, and in production neither may be on unless named in LAUNCH_ACTIVATIONS_APPROVED
+  "CONSENT_WITHDRAWAL_ENABLED",                                       // B2-04: counsel-blocked consent withdrawal route (routes/consentRights.ts); OFF by default
+  "OUTWARD_FEE_RETRY_ENABLED", "SUSPENSE_EXTERNAL_REFUND_ENABLED",
+  "STR_RECONCILIATION_ENABLED",                                        // W46: scheduled missed-STR-draft reconciliation; OFF by default; cadence and recipient are founder decision D-W44-1
+  "EMERGENCY_FUND_ENABLED",                                           // V1 scope: the Emergency Fund is NOT part of V1; OFF by default and never on in production without the founder's explicit approval   // R-01 (Day 107): fee retry (Day 104) and the corrected external suspense refund; both OFF by default, and in production neither may be on unless named in LAUNCH_ACTIVATIONS_APPROVED
 ];
 /** The activation switches that are ON but not individually approved. Pure. */
 export function unapprovedActivations(env: Record<string, string | undefined> = process.env): string[] {
@@ -252,6 +256,15 @@ export function runProductionReadinessGate(): void {
       "Set PRODUCTION_READINESS_ATTESTED once every item above is genuinely",
       "true, not before. Adding an id you haven't actually verified defeats",
       "the entire point of this gate.",
+    ]);
+  }
+
+  // Founder decision 8 December 2026: production must not run while account recovery is unusable. No environment variable or attestation overrides this.
+  if (pinResetSafeguard.reviewOnly || APPROVED_CONTACT_CHANNELS.length === 0) {
+    fail([
+      "Account recovery is unusable: every forgotten-PIN reset goes to review and no review can be approved",
+      "(lib/pinResetSafeguard.ts). A tested recovery route and the founder's decision are required before",
+      "production may start.",
     ]);
   }
 

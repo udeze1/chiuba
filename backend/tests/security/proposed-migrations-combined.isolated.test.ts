@@ -12,7 +12,7 @@ const OLD = read("supabase/migrations/20261108120000_new_device_cap_internal_tra
 const M41 = read("supabase/proposed/20261210100000_new_device_cap_trailing_window.sql"), D41 = read("supabase/proposed/20261210100000_new_device_cap_trailing_window.down.sql");
 const M30 = read("supabase/proposed/20261210110000_daily_outflow_reservation.sql"), D30 = read("supabase/proposed/20261210110000_daily_outflow_reservation.down.sql");
 const ME = read("supabase/proposed/20261211100000_confirmed_outflow_evidence_guard.sql"), DE = read("supabase/proposed/20261211100000_confirmed_outflow_evidence_guard.down.sql");
-const M04 = read("supabase/proposed/fg04_record_protection.sql"), D04 = read("supabase/proposed/fg04_record_protection.down.sql");
+const M04 = read("supabase/proposed/20261214130000_fg04_record_protection.sql"), D04 = read("supabase/proposed/20261214130000_fg04_record_protection.down.sql");
 const U = "11111111-1111-4111-8111-111111111111", ADMIN = "22222222-2222-4222-8222-222222222222";
 const FN_FP = `SELECT md5(regexp_replace(pg_get_functiondef(p.oid), '\\mextensions\\.', '', 'g')) AS h FROM pg_proc p WHERE p.proname='enforce_new_device_outflow_cap'`;
 const TRG_FP = `SELECT md5(regexp_replace(pg_get_triggerdef(t.oid), '\\mextensions\\.', '', 'g') || '|' || t.tgenabled::text) AS h FROM pg_trigger t WHERE t.tgname='transactions_new_device_outflow_cap'`;
@@ -35,7 +35,7 @@ beforeAll(async () => {
     CREATE TABLE public.kyc_profiles (user_id uuid PRIMARY KEY, kyc_tier int);
     CREATE TABLE public.risk_signals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, signal_type text NOT NULL, severity int NOT NULL DEFAULT 1, metadata jsonb DEFAULT '{}'::jsonb);
     CREATE TABLE public.fraud_flags (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, flag_type text NOT NULL, status text DEFAULT 'open', metadata jsonb DEFAULT '{}'::jsonb);
-    CREATE TABLE public.str_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, reason text, details jsonb DEFAULT '{}'::jsonb, status text DEFAULT 'draft', created_at timestamptz NOT NULL DEFAULT now(), reviewed_by uuid, reviewed_at timestamptz, review_notes text, submitted_by uuid, submitted_at timestamptz);
+    CREATE TABLE public.str_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, reason text, details jsonb DEFAULT '{}'::jsonb, status text DEFAULT 'draft', created_at timestamptz NOT NULL DEFAULT now(), reviewed_by uuid, reviewed_at timestamptz, review_notes text, submitted_by uuid, submitted_at timestamptz, submission_reference text);
     INSERT INTO public.kyc_profiles VALUES ('${U}', 1);
     INSERT INTO public.devices (user_id, is_bound, activation_kind, activated_at) VALUES ('${U}', true, 'replacement', now() - interval '30 minutes');
     INSERT INTO public.risk_signals (user_id, signal_type) VALUES ('${U}', 'velocity'); INSERT INTO public.fraud_flags (user_id, flag_type) VALUES ('${U}', 'velocity'); INSERT INTO public.str_reports (id, user_id, reason) VALUES ('${ADMIN}', '${U}', 'structuring');`);

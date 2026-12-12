@@ -6,7 +6,9 @@
 -- afterwards neither group can change. The application's two writers (admin.ts review and submit) already follow exactly this.
 -- COLLISION POLICY (founder-approved 10 December 2026): the migration refuses ONLY if one of the ten exact objects it creates already exists (three function signatures, seven trigger names on their own tables). It never uses CREATE OR REPLACE,
 -- never adopts an existing object, and allows unrelated triggers and differently-named or differently-typed function overloads (it prints a NOTICE listing the unrelated triggers, because they can run before or after these ones).
--- Every object it creates carries the ownership marker 'fg04:v1' (COMMENT). ROLLBACK: fg04_record_protection.down.sql drops only objects that carry the marker AND match the expected definition.
+-- Every object it creates carries the ownership marker 'fg04:v1' (COMMENT). ROLLBACK: 20261214130000_fg04_record_protection.down.sql drops only objects that carry the marker AND match the expected definition.
+-- REVISION (founder decision D2, 12 December 2026): str_reports.submission_reference (added by 20261214120000_str_submission_reference, which MUST be applied first) may be set ONCE, from NULL to a non-blank value,
+-- on a report that is ALREADY 'submitted', and can never be changed or cleared afterwards. It cannot be set in any other status or during a status transition. Nothing else about the lifecycle changes.
 BEGIN;
 SET LOCAL lock_timeout = '5s';
 LOCK TABLE public.str_reports IN SHARE ROW EXCLUSIVE MODE;
@@ -19,6 +21,9 @@ BEGIN
   SELECT string_agg(c, ', ') INTO v_missing FROM unnest(ARRAY['status','reviewed_by','reviewed_at','review_notes','submitted_by','submitted_at']) AS c
    WHERE NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'str_reports' AND column_name = c);
   IF v_missing IS NOT NULL THEN RAISE EXCEPTION 'FG-04 precheck: str_reports is missing the lifecycle columns: %', v_missing; END IF;
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'str_reports' AND column_name = 'submission_reference') THEN
+    RAISE EXCEPTION 'FG-04 precheck: str_reports.submission_reference is missing; apply 20261214120000_str_submission_reference first';
+  END IF;
 
   -- exact-object collisions only: the three function signatures and the seven trigger names on their own tables
   SELECT string_agg(f, ', ') INTO v_exists FROM unnest(ARRAY['public.protect_risk_record()', 'public.protect_risk_record_truncate()', 'public.str_reports_lifecycle()']) AS f WHERE to_regprocedure(f) IS NOT NULL;
@@ -37,6 +42,8 @@ BEGIN
   FOR r IN SELECT status, count(*) AS n FROM public.str_reports WHERE status IS NULL OR status NOT IN ('draft', 'pending_review', 'dismissed', 'submitted', 'closed') GROUP BY status LOOP
     RAISE EXCEPTION 'FG-04 precheck: % str_reports row(s) have an unknown status (%)', r.n, COALESCE(r.status, 'NULL');
   END LOOP;
+  SELECT count(*) INTO v_n FROM public.str_reports WHERE submission_reference IS NOT NULL AND (status NOT IN ('submitted', 'closed') OR btrim(submission_reference) = '');
+  IF v_n > 0 THEN RAISE EXCEPTION 'FG-04 precheck: % str_reports row(s) carry a blank submission_reference or one while not submitted', v_n; END IF;
   SELECT count(*) INTO v_n FROM public.str_reports WHERE status = 'draft' AND (reviewed_by IS NOT NULL OR reviewed_at IS NOT NULL OR review_notes IS NOT NULL OR submitted_by IS NOT NULL OR submitted_at IS NOT NULL);
   IF v_n > 0 THEN RAISE EXCEPTION 'FG-04 precheck: % draft str_reports row(s) already carry review or submission fields', v_n; END IF;
   SELECT count(*) INTO v_n FROM public.str_reports WHERE status IN ('pending_review', 'dismissed')
@@ -66,11 +73,16 @@ CREATE FUNCTION public.str_reports_lifecycle() RETURNS trigger LANGUAGE plpgsql 
 DECLARE
   v_review_same boolean := (NEW.reviewed_by, NEW.reviewed_at, NEW.review_notes) IS NOT DISTINCT FROM (OLD.reviewed_by, OLD.reviewed_at, OLD.review_notes);
   v_submit_same boolean := (NEW.submitted_by, NEW.submitted_at) IS NOT DISTINCT FROM (OLD.submitted_by, OLD.submitted_at);
+  v_ref_same boolean := NEW.submission_reference IS NOT DISTINCT FROM OLD.submission_reference;
 BEGIN
   IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
     IF NOT (v_review_same AND v_submit_same) THEN RAISE EXCEPTION 'str_reports review and submission fields cannot change without a permitted status transition, and never once recorded'; END IF;
+    IF NOT v_ref_same AND NOT (OLD.status = 'submitted' AND OLD.submission_reference IS NULL AND NEW.submission_reference IS NOT NULL AND btrim(NEW.submission_reference) <> '') THEN
+      RAISE EXCEPTION 'str_reports submission_reference can be set once, on a submitted report, and never changed';
+    END IF;
     RETURN NEW;
   END IF;
+  IF NOT v_ref_same THEN RAISE EXCEPTION 'str_reports submission_reference cannot change during a status transition'; END IF;
   IF OLD.status = 'draft' AND NEW.status IN ('pending_review', 'dismissed') THEN
     IF OLD.reviewed_by IS NOT NULL OR OLD.reviewed_at IS NOT NULL OR OLD.review_notes IS NOT NULL THEN RAISE EXCEPTION 'str_reports review fields are already recorded and cannot be set again'; END IF;
     IF NEW.reviewed_by IS NULL OR NEW.reviewed_at IS NULL OR NEW.review_notes IS NULL THEN RAISE EXCEPTION 'str_reports review requires the reviewer, the time and the notes together'; END IF;
@@ -88,7 +100,7 @@ END $f$;
 CREATE TRIGGER trg_risk_signals_protect BEFORE UPDATE OR DELETE ON public.risk_signals FOR EACH ROW EXECUTE FUNCTION public.protect_risk_record();
 CREATE TRIGGER trg_fraud_flags_protect BEFORE UPDATE OR DELETE ON public.fraud_flags FOR EACH ROW EXECUTE FUNCTION public.protect_risk_record('status', 'updated_at');
 CREATE TRIGGER trg_str_reports_protect BEFORE UPDATE OR DELETE ON public.str_reports FOR EACH ROW
-  EXECUTE FUNCTION public.protect_risk_record('status', 'reviewed_by', 'reviewed_at', 'review_notes', 'submitted_by', 'submitted_at', 'updated_at');
+  EXECUTE FUNCTION public.protect_risk_record('status', 'reviewed_by', 'reviewed_at', 'review_notes', 'submitted_by', 'submitted_at', 'submission_reference', 'updated_at');
 CREATE TRIGGER trg_str_reports_lifecycle BEFORE UPDATE ON public.str_reports FOR EACH ROW EXECUTE FUNCTION public.str_reports_lifecycle();
 CREATE TRIGGER trg_risk_signals_no_truncate BEFORE TRUNCATE ON public.risk_signals FOR EACH STATEMENT EXECUTE FUNCTION public.protect_risk_record_truncate();
 CREATE TRIGGER trg_fraud_flags_no_truncate BEFORE TRUNCATE ON public.fraud_flags FOR EACH STATEMENT EXECUTE FUNCTION public.protect_risk_record_truncate();

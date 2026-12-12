@@ -1,8 +1,9 @@
--- Rollback for the PROPOSED fg04_record_protection.sql (revised 10 December 2026, founder-approved collision and ownership policy). NOT APPLIED.
+-- Rollback for the PROPOSED 20261214130000_fg04_record_protection.sql (revised 10 December 2026, founder-approved collision and ownership policy). NOT APPLIED.
 -- Drops ONLY objects proven to belong to that migration: each of the ten expected objects must (a) exist under its exact identity, (b) carry the ownership marker 'fg04:v1', and (c) match its expected definition
 -- (functions: language, return type, search_path setting and the md5 of the stored body with carriage returns removed; triggers: table, function, timing/level/events and argument list).
 -- An expected object that EXISTS but has no marker or does not match makes the whole rollback REFUSE and change nothing. An expected object that is absent is skipped with a notice (so DOWN on a database where UP was never applied drops nothing).
 -- No DROP ... IF EXISTS, no CASCADE. No record is touched; no privilege is changed (nothing is revoked from service_role); no unrelated trigger or function is touched.
+-- REVISED 12 December 2026 (D2): the lifecycle body hash and the str_reports protection argument list include submission_reference, matching the revised UP file.
 -- The body hashes below must change together with the function bodies in the UP file (a test enforces that).
 BEGIN;
 SET LOCAL lock_timeout = '5s';
@@ -17,7 +18,7 @@ BEGIN
   FOR f IN SELECT * FROM (VALUES
       ('protect_risk_record',          '377c2f93ad7c19c7f27718631e2655e8'),
       ('protect_risk_record_truncate', '52d275805aaafd021009b14c6acadb91'),
-      ('str_reports_lifecycle',        'b4f911ebae12665594b8407a555fead5')) AS x(fname, body_md5) LOOP
+      ('str_reports_lifecycle',        'bf663f8330c1bc14632be6a33ce3db04')) AS x(fname, body_md5) LOOP
     v_oid := to_regprocedure('public.' || f.fname || '()');
     IF v_oid IS NULL THEN RAISE NOTICE 'FG-04 down: function public.%() is absent; skipped', f.fname; CONTINUE; END IF;
     v_found := v_found + 1;
@@ -33,7 +34,7 @@ BEGIN
       ('risk_signals', 'trg_risk_signals_no_truncate',  'protect_risk_record_truncate', 34, ''),
       ('fraud_flags',  'trg_fraud_flags_protect',       'protect_risk_record',          27, 'status|updated_at'),
       ('fraud_flags',  'trg_fraud_flags_no_truncate',   'protect_risk_record_truncate', 34, ''),
-      ('str_reports',  'trg_str_reports_protect',       'protect_risk_record',          27, 'status|reviewed_by|reviewed_at|review_notes|submitted_by|submitted_at|updated_at'),
+      ('str_reports',  'trg_str_reports_protect',       'protect_risk_record',          27, 'status|reviewed_by|reviewed_at|review_notes|submitted_by|submitted_at|submission_reference|updated_at'),
       ('str_reports',  'trg_str_reports_lifecycle',     'str_reports_lifecycle',        19, ''),
       ('str_reports',  'trg_str_reports_no_truncate',   'protect_risk_record_truncate', 34, '')) AS x(tbl, trg, fname, tgtype, args) LOOP
     SELECT tr.oid INTO v_oid FROM pg_trigger tr WHERE tr.tgrelid = ('public.' || t.tbl)::regclass AND tr.tgname = t.trg AND NOT tr.tgisinternal;

@@ -3,13 +3,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 
-// FG-04 (weak record protection): the PROPOSED, UNAPPLIED migration supabase/proposed/fg04_record_protection.sql, run against an in-memory real PostgreSQL ENGINE (PGlite) with the three tables reproduced from the 20 November schema baseline.
+// FG-04 (weak record protection): the PROPOSED, UNAPPLIED migration supabase/proposed/20261214130000_fg04_record_protection.sql, run against an in-memory real PostgreSQL ENGINE (PGlite) with the three tables reproduced from the 20 November schema baseline.
 // Evidence class: LOCAL IN-MEMORY ENGINE (stronger than mocks; NOT a disposable database, NOT hosted, NOT the real triggers, grants or data of any project). What it cannot show: hosted grants and existing triggers, true concurrency,
 // the owner's ability to disable triggers (stated in the SQL itself), account deletion against real data.
 // Revised 10 December 2026 (founder-approved FG-04 design): the SQL now carries the COALESCE correction, TRUNCATE protection, the STR lifecycle trigger and a legacy-data precheck; every former it.fails case is a passing test.
 const root = path.resolve(__dirname, "../../..");
-const UP = fs.readFileSync(path.join(root, "supabase/proposed/fg04_record_protection.sql"), "utf8");
-const DOWN = fs.readFileSync(path.join(root, "supabase/proposed/fg04_record_protection.down.sql"), "utf8");
+const UP = fs.readFileSync(path.join(root, "supabase/proposed/20261214130000_fg04_record_protection.sql"), "utf8");
+const DOWN = fs.readFileSync(path.join(root, "supabase/proposed/20261214130000_fg04_record_protection.down.sql"), "utf8");
 const U1 = "11111111-1111-4111-8111-111111111111", ADMIN = "22222222-2222-4222-8222-222222222222", ROW = "33333333-3333-4333-8333-333333333333";
 let db: PGlite;
 const refuses = (q: string, re: RegExp) => expect(db.exec(q)).rejects.toThrow(re);
@@ -17,7 +17,7 @@ const refuses = (q: string, re: RegExp) => expect(db.exec(q)).rejects.toThrow(re
 const DDL = `
     CREATE TABLE public.risk_signals (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, signal_type text NOT NULL, severity int NOT NULL DEFAULT 1, confidence int NOT NULL DEFAULT 50, metadata jsonb DEFAULT '{}'::jsonb, created_at timestamp DEFAULT now());
     CREATE TABLE public.fraud_flags (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid NOT NULL, flag_type text NOT NULL, severity int DEFAULT 1, status text DEFAULT 'open', linked_risk_score int, metadata jsonb DEFAULT '{}'::jsonb, created_at timestamp DEFAULT now());
-    CREATE TABLE public.str_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, risk_reference_id uuid, reason text, details jsonb DEFAULT '{}'::jsonb, status text DEFAULT 'pending', created_at timestamptz NOT NULL DEFAULT now(), reviewed_by uuid, reviewed_at timestamptz, review_notes text, submitted_by uuid, submitted_at timestamptz);
+    CREATE TABLE public.str_reports (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, risk_reference_id uuid, reason text, details jsonb DEFAULT '{}'::jsonb, status text DEFAULT 'pending', created_at timestamptz NOT NULL DEFAULT now(), reviewed_by uuid, reviewed_at timestamptz, review_notes text, submitted_by uuid, submitted_at timestamptz, submission_reference text);
     INSERT INTO public.risk_signals (id, user_id, signal_type) VALUES ('${ROW}', '${U1}', 'velocity');
     INSERT INTO public.fraud_flags (id, user_id, flag_type, metadata) VALUES ('${ROW}', '${U1}', 'sanctions_match', '{"evidence":["a"]}');
     INSERT INTO public.str_reports (id, user_id, reason, details, status) VALUES ('${ROW}', '${U1}', 'structuring', '{"lines":["x"]}', 'draft');`;
@@ -122,6 +122,22 @@ describe("STR lifecycle: every permitted and forbidden transition", () => {
     await db.exec(review("pending_review")); await refuses("UPDATE public.str_reports SET review_notes = 'rewritten'", /./); await refuses(`UPDATE public.str_reports SET reviewed_by = '${U1}'`, /./);
     const d = await bare(`INSERT INTO public.str_reports (id, user_id, status) VALUES ('${ROW}', '${U1}', 'draft')`); await tryUp(d); await d.exec(review("dismissed"));
     await expect(d.exec("UPDATE public.str_reports SET status = 'pending_review'")).rejects.toThrow(/not permitted/); await expect(d.exec("UPDATE public.str_reports SET status = 'draft'")).rejects.toThrow(/not permitted/);
+  });
+  it("submission_reference (D2): set ONCE on a submitted report, never in another status or transition, never changed or cleared afterwards", async () => {
+    await refuses("UPDATE public.str_reports SET submission_reference = 'X1'", /once, on a submitted/);
+    await db.exec(review("pending_review"));
+    await refuses("UPDATE public.str_reports SET submission_reference = 'X1'", /once, on a submitted/);
+    await refuses(`UPDATE public.str_reports SET status = 'submitted', submitted_by = '${ADMIN}', submitted_at = now(), submission_reference = 'X1'`, /cannot change during a status transition/);
+    await db.exec(submit);
+    await refuses("UPDATE public.str_reports SET submission_reference = '   '", /once, on a submitted/);
+    await db.exec("UPDATE public.str_reports SET submission_reference = 'NFIU-2026-001'");
+    expect((await db.query("SELECT submission_reference FROM public.str_reports")).rows).toEqual([{ submission_reference: "NFIU-2026-001" }]);
+    for (const set of ["submission_reference = 'CHANGED'", "submission_reference = NULL"]) await refuses(`UPDATE public.str_reports SET ${set}`, /once, on a submitted/);
+    await db.exec("UPDATE public.str_reports SET submission_reference = 'NFIU-2026-001'");   // writing the identical value is a no-op, not a change
+    await refuses("UPDATE public.str_reports SET reason = 'x'", /only the decision fields/);
+  });
+  it("precheck: refuses when F9 (submission_reference) has not been applied first", async () => {
+    const d = await bare("ALTER TABLE public.str_reports DROP COLUMN submission_reference"); expect(await tryUp(d)).toMatch(/submission_reference is missing/);
   });
   it("content stays fixed in every status (the general protection still applies after the lifecycle trigger)", async () => {
     await db.exec(review("pending_review")); await refuses("UPDATE public.str_reports SET reason = 'x'", /only the decision fields of str_reports/); await refuses("UPDATE public.str_reports SET details = '{}'", /only the decision fields/);

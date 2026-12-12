@@ -91,6 +91,7 @@
     "tests/guard/verify-scripts-syntax.isolated.test.ts",
     "tests/security/transaction-origin-writers.isolated.test.ts",
     "tests/groupSavings/activation-routes.isolated.test.ts",
+    "tests/groupSavings/member-cycle-status.isolated.test.ts",
     "tests/decisionSnapshots/decision-snapshots.isolated.test.ts",
     "tests/decisionSnapshots/eligibility-succession-gaps.isolated.test.ts",
     "tests/decisionSnapshots/payout-link.isolated.test.ts",

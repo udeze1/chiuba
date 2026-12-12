@@ -69,7 +69,8 @@ function NavigationRoot() {
       onPinRequired(() => {
         if (!navigationRef.isReady()) return;
         if (navigationRef.getCurrentRoute()?.name === "EnterPin") return;
-        navigationRef.navigate("EnterPin" as never);
+        // opened OVER the current screen, which stays as it was: after the PIN the customer returns to it and repeats the action themselves (nothing is re-sent for them)
+        (navigationRef.navigate as (name: string, params: object) => void)("EnterPin", { returnToPrevious: true });
       }),
     [],
   );

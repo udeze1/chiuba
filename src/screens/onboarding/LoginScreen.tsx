@@ -30,6 +30,7 @@ import { apiRequest } from "../../lib/apiClient";
 import { proveAccountPin } from "../../lib/pinApi";
 import { pinChangedElsewhereMessage } from "../../lib/pinFlow";
 import { fetchOnboardingStatus } from "../../lib/onboardingStatus";
+import { gateWhenDeviceCheckSkipped } from "../../lib/onboardingDecision";
 import { getBiometricStatus, biometricLabel, type BiometricStatus } from "../../lib/biometric";
 import { UserAvatar } from "../../components/UserAvatar";
 import { ChiubaLogoMark } from "../../components/branding/ChiubaLogoMark";
@@ -140,7 +141,15 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
   // typed PIN: if this sign-in session has not yet proven the PIN to the server, the PIN screen opens instead.
   const proceedToApp = useCallback(async (typedPin?: string) => {
     const bound = await ensureDeviceBound();
+    if (bound === "skipped") {
+      // G1: the device check could not be completed (no network, or a secure-store fault). Go on ONLY if the server answers and says this session is not waiting to replace the bound phone; no answer is a retry, never an entry.
+      const gate = gateWhenDeviceCheckSkipped((await fetchOnboardingStatus()).status);
+      if (gate === "retry") { setError("We couldn't check this phone with Chiuba. Please check your connection and try again."); return; }
+      if (gate === "enter_pin") { navigation.replace("EnterPin"); return; }
+    }
     if (bound === "verification_required") {
+      // G1: a session that is waiting to replace the bound phone is sent to the PIN screen, not signed out into an unlock loop.
+      if ((await fetchOnboardingStatus()).status?.deviceReplacementPending === true) { navigation.replace("EnterPin"); return; }
       await clearSession();
       Alert.alert(
         "Verify this device",
@@ -158,6 +167,7 @@ export function LoginScreen({ navigation, route }: RootStackScreenProps<"Login">
       // "error" (server unreachable): let the customer in; the server still refuses every money request until the PIN is proven, and the app then opens the PIN screen.
     } else {
       const { status } = await fetchOnboardingStatus();
+      if (status?.deviceReplacementPending === true) { navigation.replace("EnterPin"); return; }
       if (status && status.stage === "complete" && !(status.pinEnrolled && status.pinVerifiedThisSession)) { navigation.replace("EnterPin"); return; }
     }
     await resetPinFailures();

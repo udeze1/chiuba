@@ -15,7 +15,7 @@ type Person = {
   trust: { current: Row | null; history: Row[]; scale: string };
   financialIdentity: { current: Row | null; history: Row[]; evidence: Row[]; traits: Row[]; snapshots: Row[] };
   behaviour: Row | null; capacity: Row | null; risk: Row | null;
-  fraudFlags: Row[]; aml: Row[] | { restricted: true }; disputes: Row[]; groups: Row[]; emergencyFundDebts: Row[]; adminActions: Row[];
+  fraudFlags: Row[]; aml: Row[] | { restricted?: true; withheld?: true; reason?: string }; disputes: Row[]; groups: Row[]; emergencyFundDebts: Row[]; adminActions: Row[];
 };
 
 
@@ -147,7 +147,7 @@ export function PersonDetailPage() {
             {data.fraudFlags.length === 0 ? <Empty text="No fraud flags." /> : <table className="w-full text-sm"><tbody>{data.fraudFlags.map((f) => <tr key={f.id} className="border-t border-gray-50"><td className={td}>{f.flag_type}</td><td className={td}>sev {f.severity}</td><td className={td}><Badge tone={f.status === "open" ? "red" : "green"}>{f.status}</Badge></td><td className={td}>{ago(f.created_at)}</td></tr>)}</tbody></table>}
           </Card>
           <Card title="AML">
-            {Array.isArray(data.aml) ? (data.aml.length === 0 ? <Empty text="No AML cases." /> : <table className="w-full text-sm"><tbody>{data.aml.map((c) => <tr key={c.id} className="border-t border-gray-50"><td className={td}>P{c.priority}</td><td className={td}>{c.case_status}</td><td className={td}>{c.reason}</td></tr>)}</tbody></table>) : <Empty text="Restricted. AML information is only visible to roles that manage AML cases." />}
+            {Array.isArray(data.aml) ? (data.aml.length === 0 ? <Empty text="No AML cases." /> : <table className="w-full text-sm"><tbody>{data.aml.map((c) => <tr key={c.id} className="border-t border-gray-50"><td className={td}>P{c.priority}</td><td className={td}>{c.case_status}</td><td className={td}>{c.reason}</td></tr>)}</tbody></table>) : <Empty text={data.aml.withheld ? data.aml.reason ?? "AML cases are withheld because this view could not be logged." : "Restricted. AML information is only visible to roles that manage AML cases."} />}
           </Card>
           <Card title="Disputes">
             {data.disputes.length === 0 ? <Empty text="No disputes." /> : <table className="w-full text-sm"><tbody>{data.disputes.map((d) => <tr key={d.id} className="border-t border-gray-50"><td className={td}>{d.status}</td><td className={td}>{d.description}</td><td className={td}>{ago(d.created_at)}</td></tr>)}</tbody></table>}

@@ -1,5 +1,5 @@
 import { fetchOnboardingStatus, decideResume } from "./onboardingStatus";
-import { applyPinReset } from "./onboardingDecision";
+import { applyPinReset, isDeviceReplacementPending, readyDestination } from "./onboardingDecision";
 import { hasLocalPinFor, hasCompletedLiveness, getSession } from "./session";
 
 // After any onboarding step (and after the phone code is accepted), ask the SERVER what is still outstanding and open exactly that screen. This is what stops a returning
@@ -15,6 +15,8 @@ type Nav = {
 
 export async function nextScreenAfter(phone: string, opts: { pinReset?: boolean } = {}): Promise<NextScreen> {
   const { status, rejected } = await fetchOnboardingStatus();
+  // G1 Option B: a phone that holds a fresh code but is not the bound phone goes to the PIN screen to prove the Login PIN (server-derived, so it also resumes after an app restart). Never true while the server switch is off.
+  if (isDeviceReplacementPending(status)) return { name: "EnterPin", params: { phoneNumber: phone } };
   const session = await getSession();
   // The PIN on this phone counts only if it belongs to the account that just signed in; a different account chooses its own.
   const [livenessFlag, hasPin] = await Promise.all([hasCompletedLiveness(), session ? hasLocalPinFor(session.userId) : Promise.resolve(false)]);
@@ -26,7 +28,8 @@ export async function nextScreenAfter(phone: string, opts: { pinReset?: boolean 
   if (d.kind === "step") return { name: d.route, params: { phoneNumber: d.phone, ...(resetStyle ? { reset: true } : {}) } };
   if (d.kind === "ready") {
     // A phone code was just accepted, so this is a NEW session: the account PIN must be proven to the server before any money moves, even though this phone also holds a copy.
-    if (status && !(status.pinEnrolled && status.pinVerifiedThisSession)) return { name: "EnterPin", params: { phoneNumber: phone } };
+    // No server answer is NOT a reason to go into the app: the PIN screen checks again before it lets anyone through.
+    if (readyDestination(status) === "EnterPin") return { name: "EnterPin", params: { phoneNumber: phone } };
     return { name: "MainTabs" };
   }
   return { name: "VerifyIdentity", params: { phoneNumber: phone } };         // no usable answer: the identity step reports "already verified" if it is

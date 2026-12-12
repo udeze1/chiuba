@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { apiRequest } from "../lib/apiClient";
+import { apiRequest, openProtectedFile } from "../lib/apiClient";
 import { useLoad } from "../lib/useLoad";
 import { usePermissions } from "../lib/usePermissions";
 import { ago, when, shortId } from "../lib/format";
@@ -90,9 +90,9 @@ function KycTab() {
             <table className="w-full text-sm"><tbody>
               {docs.data!.map((d) => (
                 <tr key={d.id} className="border-t border-gray-50 first:border-0">
-                  <td className={td}>{d.document_type}</td><td className={td}>{d.document_number ?? "—"}</td>
+                  <td className={td}>{d.document_type}</td><td className={td}>{d.document_number_masked ?? "—"}</td>
                   <td className={td}><Badge tone={d.status === "approved" ? "green" : d.status === "rejected" ? "red" : "yellow"}>{d.status}</Badge></td>
-                  <td className={td}>{d.document_url ? <a className="text-chiuba-green-dark font-semibold" href={d.document_url} target="_blank" rel="noreferrer noopener">Open file</a> : "—"}</td>
+                  <td className={td}>{d.has_file ? <button className="text-chiuba-green-dark font-semibold" onClick={async () => { const reason = window.prompt("Why do you need to open this identity document? (10 to 500 characters; it is recorded)"); if (!reason) return; try { await openProtectedFile(`/admin/kyc/documents/${d.id}/content`, reason); } catch (e) { window.alert(e instanceof Error ? e.message : "The document could not be opened."); } }}>Open file</button> : "—"}</td>
                   <td className={`${td} space-x-3`}>
                     {d.status === "pending" || d.status === "uploaded" ? <>
                       <button className="text-chiuba-green-dark font-semibold" onClick={async () => { await apiRequest(`/admin/kyc/documents/${d.id}/review`, { method: "PATCH", body: { status: "approved" } }); void docs.reload(); }}>Approve</button>

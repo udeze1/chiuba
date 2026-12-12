@@ -4,6 +4,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { buildDeviceProof } from "../../lib/deviceKey";
 import { parsePhone, phoneProblem } from "../../lib/phoneCanonical";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
@@ -27,6 +28,7 @@ export function LostNumberScreen({ navigation, route }: RootStackScreenProps<"Lo
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [state, setState] = useState<string | null>(null);
+  const [phoneReference, setPhoneReference] = useState("");
 
   const oldParsed = parsePhone(oldPhone), newParsed = parsePhone(newPhone);
   const oldOk = oldParsed.ok, newOk = newParsed.ok && oldParsed.ok && newParsed.e164 !== oldParsed.e164;
@@ -46,7 +48,9 @@ export function LostNumberScreen({ navigation, route }: RootStackScreenProps<"Lo
     if (!oldParsed.ok || !newParsed.ok || busy) return;
     setBusy(true); setError("");
     try {
-      await apiRequest("/auth/lost-number/submit", { method: "POST", auth: false, body: { oldPhone: oldParsed.e164, replacementPhone: newParsed.e164, otp: code, identityType: idType, identityNumber: idNumber } });
+      const deviceProof = await buildDeviceProof(`lostnumber:${newParsed.e164}`);
+      const sent = await apiRequest<{ phoneReference?: string }>("/auth/lost-number/submit", { method: "POST", auth: false, body: { deviceProof, oldPhone: oldParsed.e164, replacementPhone: newParsed.e164, otp: code, identityType: idType, identityNumber: idNumber } });
+      setPhoneReference(sent.phoneReference ?? "");
       setStep("sent");
     } catch (e) { fail(e, "We couldn't send your request. Check your connection and try again."); } finally { setBusy(false); }
   }
@@ -65,7 +69,8 @@ export function LostNumberScreen({ navigation, route }: RootStackScreenProps<"Lo
     setBusy(true); setError(""); setNotice("");
     try {
       // a fresh code is needed for this step, so the screen asks again if the last one was used
-      const r = await apiRequest<{ message: string }>("/auth/lost-number/complete", { method: "POST", auth: false, body: { oldPhone: oldParsed.e164, replacementPhone: newParsed.e164, otp: code } });
+      const deviceProof = await buildDeviceProof(`lostnumber:${newParsed.e164}`);
+      const r = await apiRequest<{ message: string }>("/auth/lost-number/complete", { method: "POST", auth: false, body: { deviceProof, oldPhone: oldParsed.e164, replacementPhone: newParsed.e164, otp: code } });
       setState("completed"); setNotice(r.message);
     } catch (e) { fail(e, "We couldn't finish just now. Nothing has been lost. Please try again in a few minutes."); } finally { setBusy(false); }
   }
@@ -116,6 +121,8 @@ export function LostNumberScreen({ navigation, route }: RootStackScreenProps<"Lo
                   If your details match an account, the Chiuba team will review your request. This can take a little time. Your account and money stay safe in the meantime, and nothing changes on your account until the review is finished.
                 </Text>
                 <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 8 }]}>While you wait you can't sign in with your old number. You can check how it is going at any time.</Text>
+                {phoneReference ? <Text style={[typography.cardTitle, { color: tokens.primaryDark, marginTop: 12 }]}>This phone's reference: {phoneReference}</Text> : null}
+                {phoneReference ? <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 4 }]}>Show this screen when we check your ID. Finish your request on this same phone.</Text> : null}
               </Card>
               <Button label="Check my request" enabled onPress={() => { setMode("check"); setStep("details"); setCode(""); setCodeSent(false); setNotice(""); }} />
               <Button label="Back to start" enabled secondary onPress={() => navigation.reset({ index: 0, routes: [{ name: "Welcome" }] })} />

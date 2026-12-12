@@ -31,7 +31,7 @@ export type RootStackParamList = {
   /** reset: a forgotten-PIN reset that follows a successful phone code in the same sitting; the server is told via change-pin so the owner is alerted. */
   CreatePin: { phoneNumber: string; reset?: boolean };
   /** Prove the existing account PIN to the server (new phone, new sign-in session, or after the PIN was changed on another phone). */
-  EnterPin: { phoneNumber?: string } | undefined;
+  EnterPin: { phoneNumber?: string; returnToPrevious?: boolean } | undefined;
   /** For a customer who can no longer receive a code on their old number: ask for the number to be changed (mode "request"), or check / finish a request already sent (mode "check"). */
   LostNumber: { mode?: "request" | "check" } | undefined;
   /** Offered after a sign-in with a legacy 4-digit Login PIN: choose a 6-digit one (skippable). */
@@ -69,7 +69,7 @@ export type RootStackParamList = {
   GroupSettings: { groupId: string };
   GroupInvites: undefined;
   EmergencyFund: { groupId: string };
-  AddMoneyGroup: { groupId: string };
+  AddMoneyGroup: undefined;
   NotificationInbox: undefined;
   Receipt: {
     transactionType: string;

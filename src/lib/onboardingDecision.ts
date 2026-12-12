@@ -2,7 +2,17 @@
 export type OnboardingStage = "identity" | "liveness" | "pin" | "complete";
 export type OnboardingStatus = { stage: OnboardingStage; phone: string | null; identityVerified: boolean; livenessVerified: boolean; pinSet: boolean;
   /** the account has a PIN the SERVER can check (one PIN, any phone) / that PIN has been proven in THIS sign-in session. Absent from older servers: treated as false. */
-  pinEnrolled?: boolean; pinVerifiedThisSession?: boolean; pinLength?: number };
+  pinEnrolled?: boolean; pinVerifiedThisSession?: boolean; pinLength?: number;
+  /** G1 Option B (the server switch is off today, so this is false or absent): this session holds a fresh phone code but is NOT the bound phone. Server-derived, so it survives an app kill and restart. */
+  deviceReplacementPending?: boolean; deviceReplacementPath?: ReplacementPath };
+export type ReplacementPath = "pin" | "recovery" | "unavailable";
+
+/** PURE. A pending replacement must go to the PIN screen (never the ordinary resume): the new phone proves the Login PIN there. */
+export const isDeviceReplacementPending = (s: OnboardingStatus | null): boolean => s?.deviceReplacementPending === true;
+/** PURE. What to tell a customer whose phone cannot be set up with a PIN: nothing is claimed to be working, and nothing has changed. null = the PIN path (no message). */
+export const replacementMessageFor = (path: ReplacementPath | undefined): string | null =>
+  path === "recovery" ? "For your security, this phone needs a review before it can be used. Nothing has changed and your money is safe. Please contact Chiuba support."
+  : path === "unavailable" ? "This phone can't be set up for this account right now. Nothing has changed. Please contact Chiuba support." : null;
 
 export type ResumeDecision =
   | { kind: "signed_out" }                                           // no usable session: start at Welcome
@@ -21,6 +31,9 @@ export function decideResume(input: {
   const phone = status?.phone ?? session.phone;
 
   if (status) {
+    // G1 Option B: a session that holds a fresh phone code but is not the bound phone must prove the Login PIN to replace it, BEFORE anything else (never the ordinary unlock or the app). Server-derived: an app kill
+    // and relaunch reaches it again. Always false while the server switch is off.
+    if (status.deviceReplacementPending === true) return { kind: "step", route: "EnterPin", phone };
     // The server is the authority. Local notes can only ADD a step on this phone (a new phone has no PIN yet); they can never remove one.
     if (status.stage === "identity") return { kind: "step", route: "VerifyIdentity", phone };
     if (status.stage === "liveness") return { kind: "step", route: "LivenessCheck", phone };
@@ -41,6 +54,20 @@ export function decideResume(input: {
 export function routeForStage(stage: OnboardingStage): "VerifyIdentity" | "LivenessCheck" | "CreatePin" | null {
   return stage === "identity" ? "VerifyIdentity" : stage === "liveness" ? "LivenessCheck" : stage === "pin" ? "CreatePin" : null;
 }
+
+/**
+ * PURE. After a phone code was accepted: the PIN screen unless the SERVER says this session has already proved the PIN. An unreachable server (no status) also goes to the PIN screen, which then checks again before
+ * it lets anyone through: the answer is never "go into the app" just because nothing could be checked.
+ */
+export const readyDestination = (status: OnboardingStatus | null): "EnterPin" | "MainTabs" =>
+  !status || !(status.pinEnrolled && status.pinVerifiedThisSession) ? "EnterPin" : "MainTabs";
+
+/**
+ * PURE. The unlock screen could not complete its device check ("skipped": no network, or a secure-store fault). The customer may go on ONLY if the server answered and says this session is not waiting to replace
+ * the bound phone; no answer is a retry (never an entry), and a pending replacement goes to the PIN screen.
+ */
+export type EntryGate = "continue" | "enter_pin" | "retry";
+export const gateWhenDeviceCheckSkipped = (status: OnboardingStatus | null): EntryGate => (!status ? "retry" : status.deviceReplacementPending === true ? "enter_pin" : "continue");
 
 /**
  * PURE. A forgotten-PIN reset is honoured ONLY by the caller that has just seen a phone code accepted (nextStep.ts, after VerifyNumber). It turns "ready" into create-PIN

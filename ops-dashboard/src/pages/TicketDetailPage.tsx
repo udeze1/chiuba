@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { apiRequest, ApiError } from "../lib/apiClient";
+import { apiRequest, ApiError, openProtectedFile } from "../lib/apiClient";
 import { Card, Badge } from "../components/Card";
 
 type Ticket = {
@@ -18,7 +18,7 @@ type Ticket = {
 };
 
 type Message = { id: string; sender_id: string; sender_type: "user" | "agent"; message: string; created_at: string };
-type Attachment = { id: string; file_type: string | null; signedUrl: string | null };
+type Attachment = { id: string; file_type: string | null; contentPath?: string };
 type Escalation = { id: string; from_team: string; to_team: string; reason: string; created_at: string };
 type Chargeback = { id: string; status: string; amount: number | null; resolution_notes: string | null };
 type SLA = { slaStatus: "within_sla" | "at_risk" | "breached"; firstResponseBreached: boolean; resolutionBreached: boolean };
@@ -208,9 +208,9 @@ export function TicketDetailPage() {
             <Card title="Attachments">
               <div className="flex flex-wrap gap-2">
                 {data.attachments.map((a) => (
-                  <a key={a.id} href={a.signedUrl ?? "#"} target="_blank" rel="noreferrer" className="text-sm font-semibold text-chiuba-green-dark hover:underline">
+                  <button key={a.id} type="button" onClick={async () => { const reason = window.prompt("Why do you need to open this attachment? (10 to 500 characters; it is recorded)"); if (!reason || !a.contentPath) return; try { await openProtectedFile(a.contentPath, reason); } catch (e) { window.alert(e instanceof Error ? e.message : "The attachment could not be opened."); } }} className="text-sm font-semibold text-chiuba-green-dark hover:underline">
                     {a.file_type === "application/pdf" ? "📄 Document" : "🖼️ Image"}
-                  </a>
+                  </button>
                 ))}
               </div>
             </Card>

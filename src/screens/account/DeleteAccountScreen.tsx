@@ -8,6 +8,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { verifyPin, clearSession } from "../../lib/session";
+import { proveAccountPin } from "../../lib/pinApi";
 
 const CONSEQUENCES = [
   "Your account is permanently deactivated and cannot be recovered",
@@ -52,6 +53,15 @@ export function DeleteAccountScreen({ navigation }: RootStackScreenProps<"Delete
         setPin("");
         setShake(false);
       }, 600);
+      return;
+    }
+
+    // The server now requires a Login PIN proof made in the last 15 minutes before it deletes an account, so the PIN typed here is proven to the server as well as to this phone.
+    const proof = await proveAccountPin(entered, true);
+    if (proof.kind !== "verified") {
+      setShake(true);
+      setError(proof.kind === "wrong" ? "Wrong PIN. Try again." : proof.message);
+      setTimeout(() => { setPin(""); setShake(false); }, 600);
       return;
     }
 

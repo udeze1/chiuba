@@ -35,6 +35,8 @@ async function rawRequest(path: string, options: RequestOptions, token?: string)
   if (!res.ok) {
     throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data);
   }
+  // FG-15: an unrecorded view is stated to the operator, never left silent
+  if (data.auditRecorded === false && typeof data.auditWarning === "string" && typeof window !== "undefined") window.alert(data.auditWarning);
   return data;
 }
 
@@ -82,6 +84,34 @@ export async function apiRequest<T = unknown>(path: string, options: RequestOpti
       clearSession();
       window.location.assign("/login");
     }
+    throw err;
+  }
+}
+
+// Stage 3 (Batch 4): sensitive files (identity documents, ticket attachments) are released only by the backend, after a written reason, and are never given to the browser as a storage URL.
+// The tab is opened first (a popup after an await is blocked), then filled with the returned bytes as a temporary in-memory object URL.
+export async function openProtectedFile(path: string, reason: string): Promise<void> {
+  const token = getToken();
+  if (!token) throw new ApiError(401, "Not signed in");
+  const tab = window.open("", "_blank");
+  if (tab) tab.opener = null;
+  try {
+    const res = await fetch(`${API_BASE_URL}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ reason }),
+    });
+    if (!res.ok) {
+      const text = await res.text();
+      let data: Record<string, unknown> = {};
+      try { data = text ? JSON.parse(text) : {}; } catch { /* not JSON */ }
+      throw new ApiError(res.status, (data.error as string) ?? `Request failed (${res.status})`, data);
+    }
+    const url = URL.createObjectURL(await res.blob());
+    if (tab) tab.location.href = url; else window.location.assign(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+  } catch (err) {
+    tab?.close();
     throw err;
   }
 }

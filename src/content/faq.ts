@@ -1,4 +1,5 @@
 import { SUPPORT_PHONE_DISPLAY } from "../lib/supportContact";
+import { V1_SCOPE } from "../lib/v1Scope";
 
 // Static help content for the in-app FAQ (Help & Support → FAQs).
 //
@@ -67,12 +68,14 @@ export const FAQ_SECTIONS: FaqSection[] = [
         answer:
           "Contributing on time is what keeps the rotation fair for everyone. Missed contributions can affect your standing in the group and, if repeated, can lead to removal from it. If you're going to struggle to pay, tell your group leader and contact support early.",
       },
-      {
-        id: "emergency-fund",
-        question: "What is the Emergency Fund?",
-        answer:
-          "A small part of each contribution goes into the group's Emergency Fund. It exists to cover a shortfall so that the member whose turn it is still gets paid. You can see the fund inside your group.",
-      },
+      ...(V1_SCOPE.emergencyFund ? [
+        {
+          id: "emergency-fund",
+          question: "What is the Emergency Fund?",
+          answer:
+            "A small part of each contribution goes into the group's Emergency Fund. It exists to cover a shortfall so that the member whose turn it is still gets paid. You can see the fund inside your group.",
+        },
+      ] : []),
       {
         id: "leave-group",
         question: "Can I leave a group?",

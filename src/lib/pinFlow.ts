@@ -1,6 +1,6 @@
 // The phone's side of the ACCOUNT PIN. The PIN is now checked by the server (one PIN per account, usable on any phone); this phone also keeps a salted local copy so the lock
 // screen opens quickly and offline. Pure logic, with the network call injected, so every branch can be tested without a phone.
-export type PinCallResult = { ok: true; pinVersion: number; pinLength?: number; upgradeRequired?: boolean } | { ok: false; code: string; message: string };
+export type PinCallResult = { ok: true; pinVersion: number; pinLength?: number; upgradeRequired?: boolean; newDeviceRestrictedUntil?: string | null } | { ok: false; code: string; message: string };
 export type PinApi = (path: string, body: Record<string, unknown>) => Promise<PinCallResult>;
 
 export type EstablishOutcome =
@@ -31,6 +31,14 @@ export async function establishServerPin(pin: string, opts: { localVerified: boo
 async function establishAfterRace(pin: string, api: PinApi): Promise<EstablishOutcome> {
   const again = await api("/auth/pin/verify", { pin });
   return again.ok ? { kind: "verified", pinVersion: again.pinVersion, enrolled: false } : mapFailure(again);
+}
+
+/** G1: the answer of the replacement call (the Login PIN proved from a new phone), in the same outcomes as an ordinary PIN proof. */
+export function outcomeOfReplacement(r: PinCallResult): EstablishOutcome | { kind: "verified"; pinVersion: number; enrolled: false; newDeviceRestrictedUntil: string | null } {
+  if (r.ok) return { kind: "verified", pinVersion: r.pinVersion, enrolled: false, newDeviceRestrictedUntil: r.newDeviceRestrictedUntil ?? null };
+  if (r.code === "PIN_CHANGED") return { kind: "wrong", message: r.message };
+  if (r.code === "FRESH_OTP_REQUIRED") return { kind: "needs_reset", message: "For your security, please sign in again with a verification code." };
+  return mapFailure(r);
 }
 
 function mapFailure(r: Extract<PinCallResult, { ok: false }>): EstablishOutcome {

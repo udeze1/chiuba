@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { V1_SCOPE } from "../../lib/v1Scope";
 import {
   View,
   Text,
@@ -33,14 +34,8 @@ type ScheduleEntry = { cycle: number; dueDate: string; status: string };
 // so unlike a wallet deposit there's nothing for the member to choose here.
 export function AddMoneyGroupScreen({
   navigation,
-  route,
 }: RootStackScreenProps<"AddMoneyGroup">) {
   const { tokens } = useTheme();
-  const requestedGroupId = route.params?.groupId;
-  // True only when the load succeeded and the requested group is not in the member's list (or no id was passed) —
-  // never set on a failed load, and never replaced by another group.
-  const [groupMissing, setGroupMissing] = useState(false);
-  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [walletBalance, setWalletBalance] = useState(0);
@@ -52,23 +47,15 @@ export function AddMoneyGroupScreen({
 
   const loadData = useCallback(async () => {
     setLoading(true);
-    // No group id was passed: nothing to pay, and no request is made.
-    if (!requestedGroupId || typeof requestedGroupId !== "string") {
-      setGroupMissing(true);
-      setLoading(false);
-      return;
-    }
-    setLoadError(false);
     try {
       const [balanceRes, groupsRes] = await Promise.all([
         apiRequest<{ balance: number }>("/wallet/balance"),
         apiRequest<{ groups: MyGroup[] }>("/groups/mine"),
       ]);
-      // Exactly the group that was asked for — never another one.
-      const activeGroup = groupsRes.groups.find(g => g.groupId === requestedGroupId) ?? null;
+      setWalletBalance(balanceRes.balance);
+      const activeGroup = groupsRes.groups.find(g => g.status === "active") ?? groupsRes.groups[0] ?? null;
+      setGroup(activeGroup);
 
-      let nextDueDate: string | null = null;
-      let nextPlatformFee = 0;
       if (activeGroup) {
         const [scheduleRes, feeRes] = await Promise.all([
           apiRequest<{ schedule: ScheduleEntry[] }>(`/groups/${activeGroup.groupId}/schedule`),
@@ -78,23 +65,15 @@ export function AddMoneyGroupScreen({
           apiRequest<{ feeAmount: number }>(`/groups/contribution-fee?amount=${activeGroup.contributionAmount}`).catch(() => ({ feeAmount: 0 })),
         ]);
         const currentEntry = scheduleRes.schedule.find(s => s.cycle === activeGroup.currentCycle);
-        nextDueDate = currentEntry?.dueDate ?? null;
-        nextPlatformFee = feeRes.feeAmount;
+        setDueDate(currentEntry?.dueDate ?? null);
+        setPlatformFee(feeRes.feeAmount);
       }
-
-      // Nothing is shown until every request has succeeded, so a half-loaded screen is never drawn.
-      setWalletBalance(balanceRes.balance);
-      setDueDate(nextDueDate);
-      setPlatformFee(nextPlatformFee);
-      setGroup(activeGroup);
-      setGroupMissing(activeGroup === null);
     } catch {
-      // A failed load is its own state ("Couldn't load your group"), never "not in a group".
-      setLoadError(true);
+      // Leave group null — the empty state below handles it.
     } finally {
       setLoading(false);
     }
-  }, [requestedGroupId]);
+  }, []);
 
   useEffect(() => {
     loadData();
@@ -197,33 +176,15 @@ export function AddMoneyGroupScreen({
       </View>
 
       <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
-        {!group && groupMissing ? (
+        {!group ? (
           <View style={{ alignItems: "center", paddingTop: 60 }}>
             <Ionicons name="people-outline" size={48} color={tokens.textSecondary} />
             <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
-              You're no longer in this group
+              You're not in a group yet
             </Text>
-            <TouchableOpacity
-              onPress={() => navigation.goBack()}
-              activeOpacity={0.8}
-              style={{ marginTop: 16, backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 24 }}
-            >
-              <Text style={[typography.button, { color: tokens.onPrimary }]}>Go back</Text>
-            </TouchableOpacity>
-          </View>
-        ) : loadError || !group ? (
-          <View style={{ alignItems: "center", paddingTop: 60 }}>
-            <Ionicons name="cloud-offline-outline" size={48} color={tokens.textSecondary} />
-            <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
-              Couldn't load your group. Check your connection and try again.
+            <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 6, textAlign: "center" }]}>
+              Join or create a group savings circle to start contributing.
             </Text>
-            <TouchableOpacity
-              onPress={loadData}
-              activeOpacity={0.8}
-              style={{ marginTop: 16, backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 24 }}
-            >
-              <Text style={[typography.button, { color: tokens.onPrimary }]}>Try again</Text>
-            </TouchableOpacity>
           </View>
         ) : (
           <>
@@ -300,10 +261,12 @@ export function AddMoneyGroupScreen({
               )}
             </TouchableOpacity>
 
-            <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, color: tokens.textSecondary }]}>
-              3% of every contribution funds the group's Emergency Fund, which covers payout
-              shortfalls if another member defaults.
-            </Text>
+            {V1_SCOPE.emergencyFund && (
+              <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, color: tokens.textSecondary }]}>
+                3% of every contribution funds the group's Emergency Fund, which covers payout
+                shortfalls if another member defaults.
+              </Text>
+            )}
           </>
         )}
       </ScrollView>

@@ -14,7 +14,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-import { savePinHash } from "../../lib/session";
+import { savePinHash, clearSession } from "../../lib/session";
 import { nextScreenAfter, openScreen, isOrderError } from "../../lib/nextStep";
 import { ensureDeviceBound } from "../../lib/deviceKey";
 import { weakPinMessage } from "../../lib/pinPolicy";
@@ -159,7 +159,18 @@ export function CreatePinScreen({
           return;
         }
       }
-      else await apiRequest("/auth/set-pin", { method: "POST", body: { pin: pinValue } });
+      else {
+        // The server finishes onboarding only on a bound phone (FG-33), so bind first and say plainly if it did not work.
+        const bound = await ensureDeviceBound();
+        if (bound === "verification_required") {
+          await clearSession();
+          Alert.alert("Verify this device", "Please sign in again with a verification code to set up this phone.");
+          navigation.reset({ index: 0, routes: [{ name: "GetStarted" }] });
+          return;
+        }
+        if (bound === "skipped") { setError("We couldn't set up this phone just now. Check your connection and try again."); return; }
+        await apiRequest("/auth/set-pin", { method: "POST", body: { pin: pinValue } });
+      }
 
       await savePinHash(pinValue);
 

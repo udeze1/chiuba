@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
-import { hasExplicitPermission, logAdminAction } from "./security";
+import { newAuditKey, auditBestEffort } from "./auditReliable";
+import { hasExplicitPermission } from "./security";
 import { deriveAttribution, evidenceProblem, FAILURE_CAUSES, loadFailureAttributions, type AttributionRow, type DerivedAttribution, type FailureCause, type SubjectType } from "./failureAttribution";
 
 // Stage 3B D2 (F-DB-3): append-only WITHDRAWAL / CORRECTION of a member-responsibility finding that was later overturned.
@@ -97,7 +98,7 @@ export async function correctStep(p: { role: Role; actorId: string; subjectId: s
     if ((error as { code?: string }).code === "23505") return { ok: true, data: { replay: true, effective: await loadEffectiveAttribution(p.subjectId, subjectType) } };   // duplicate or concurrent request: the database already holds it
     return fail(/never confirmed|does not exist|only a member|supersede|supersedes_id/i.test(error.message) ? 409 : 500, error.message);
   }
-  await logAdminAction({ actorId: p.actorId, actionType: "failure_attribution_corrected", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.reason, metadata: { attribution_id: p.attributionId, kind: p.kind, new_cause: p.newCause ?? null, evidence_keys: Object.keys(p.evidence ?? {}) } });
+  await auditBestEffort({ key: newAuditKey(),  actorId: p.actorId, actionType: "failure_attribution_corrected", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.reason, metadata: { attribution_id: p.attributionId, kind: p.kind, new_cause: p.newCause ?? null, evidence_keys: Object.keys(p.evidence ?? {}) } });
   return { ok: true, data: { id: data?.id, replay: false, effective: await loadEffectiveAttribution(p.subjectId, subjectType) } };
 }
 

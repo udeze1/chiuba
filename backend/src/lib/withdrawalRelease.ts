@@ -11,6 +11,7 @@ import { callOutwardProvider, markOutwardPaymentUnknown } from "./outwardPayment
 import { calculateFee } from "./fees";
 import { triggerLiquidityEvent, lockSettlementReserve, releaseSettlementReserve } from "./treasury";
 import { writeAuditLog } from "./compliance";
+import { findReleaseHardStop, RELEASE_REFUSAL_TEXT } from "./withdrawalReleaseChecks";
 
 // ── Manual-review resolution — Intelligence Layer coverage audit ────────────
 //
@@ -57,6 +58,15 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
   const meta = tx.metadata as { account_id: string; bank_code: string; bank_account_number: string; description?: string | null };
   const amount = tx.total_amount;
 
+  // FG-01 / FG-06 (founder-approved 10 December 2026): re-check every CURRENT hard stop BEFORE the reserve, the claim and any debit. A refusal leaves the withdrawal held, records why, and moves no money.
+  // Unreadable checks refuse. This is NOT the ledger-level frozen-account guard (a separate, unapplied migration).
+  const hardStop = await findReleaseHardStop(tx.initiated_by, meta.account_id);
+  if (hardStop) {
+    await writeAuditLog({ action: "withdrawal_release_refused", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { hardStop, customerId: tx.initiated_by } })
+      .catch(err => console.error("[RELEASE] refusal could not be audited (the release is still refused):", err instanceof Error ? err.message : err));
+    throw new Error(`This withdrawal cannot be released: ${RELEASE_REFUSAL_TEXT[hardStop]}. It stays held and nothing was debited.`);
+  }
+
   const { data: account } = await supabase.from("accounts").select("id, balance").eq("id", meta.account_id).maybeSingle();
   if (!account) throw new Error("Account not found");
 
@@ -70,7 +80,6 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
 
   const narration = meta.description ?? `Withdrawal to ${nameEnquiry.accountName}`;
   const reference = `WDR-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-  await supabase.from("transactions").update({ reference }).eq("id", transactionId);
 
   const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
   const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
@@ -79,7 +88,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
   // movement while the hold is set, and two simultaneous releases must not both proceed: only the request that actually flips the
   // flag (still pending, hold still set) continues. The staff decision is preserved in metadata and in the audit record.
   const claim = await supabase.from("transactions")
-    .update({ metadata: { ...(tx.metadata as Record<string, unknown>), requiresManualReview: false, releasedBy: adminId, releasedAt: new Date().toISOString() }, updated_at: new Date().toISOString() })
+    .update({ reference, metadata: { ...(tx.metadata as Record<string, unknown>), requiresManualReview: false, releasedBy: adminId, releasedAt: new Date().toISOString() }, updated_at: new Date().toISOString() })
     .eq("id", transactionId).eq("status", "pending").eq("metadata->>requiresManualReview", "true")
     .select("id");
   if (claim.error || !claim.data || claim.data.length === 0) {
@@ -160,7 +169,7 @@ export async function releaseHeldWithdrawal(transactionId: string, adminId: stri
       // never wrote manualReviewReason — strandedTransactionRecovery.ts's
       // scheduled job queries transactions.metadata for exactly that key,
       // so it could never find a stranded row this branch produces.
-      await supabase.from("transactions").update({ status: "failed", metadata: { ...meta, requiresManualReview: true, reversalFailed: true, manualReviewReason: "reversal_failed_after_provider_failure" } }).eq("id", transactionId);
+      await supabase.from("transactions").update({ status: "failed", metadata: { ...meta, releasedBy: adminId, requiresManualReview: true, reversalFailed: true, manualReviewReason: "reversal_failed_after_provider_failure" } }).eq("id", transactionId);
     }
     await writeAuditLog({ action: "withdrawal_manual_review_released", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { outcome: "provider_failed" } });
     return { success: false, message: "Bank transfer failed after release. Funds have been reversed." };
@@ -214,7 +223,17 @@ export async function rejectHeldWithdrawal(transactionId: string, adminId: strin
   const tx = await getHeldWithdrawal(transactionId);
 
   // No debit ever happened for a held withdrawal — nothing to reverse, just close it out.
-  await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString(), metadata: { ...(tx.metadata as Record<string, unknown>), rejectedBy: adminId, rejectionReason: reason } }).eq("id", transactionId);
+  // FG-42: claim it exactly as release does (still pending AND still held). Whoever claims first decides; the loser changes nothing and is told so. A write that fails is an error, never a success.
+  const claim = await supabase.from("transactions")
+    .update({ status: "failed", updated_at: new Date().toISOString(), metadata: { ...(tx.metadata as Record<string, unknown>), rejectedBy: adminId, rejectionReason: reason, rejectedAt: new Date().toISOString() } })
+    .eq("id", transactionId).eq("status", "pending").eq("metadata->>requiresManualReview", "true")
+    .select("id");
+  if (claim.error) throw new Error("The rejection could not be saved. Nothing was changed; please check the withdrawal and try again.");
+  if (!claim.data || claim.data.length === 0) {
+    await writeAuditLog({ action: "withdrawal_manual_review_decision_refused", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { attempted: "reject", reason } });
+    throw new Error("This withdrawal has already been released or rejected. Nothing was changed.");
+  }
+  await writeAuditLog({ action: "withdrawal_manual_review_rejected", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { reason } });      // recorded as soon as the decision is committed
 
   const failedEvent = await emitEvent({
     eventType: "transfer_failed", aggregateId: tx.initiated_by, aggregateType: "user",
@@ -226,5 +245,4 @@ export async function rejectHeldWithdrawal(transactionId: string, adminId: strin
     emitSignalIfMemberCaused({ source: "admin_decision" }, { userId: tx.initiated_by, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.1, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] withdrawal reject failed:", (err as Error).message)),
   ]);
 
-  await writeAuditLog({ action: "withdrawal_manual_review_rejected", userId: adminId, entityId: transactionId, entityType: "transaction", metadata: { reason } });
 }

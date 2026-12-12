@@ -18,6 +18,7 @@ vi.mock("../../src/lib/supabase", () => ({ supabase: chain }));
 vi.mock("../../src/middleware/auditMoneyMovement", () => ({ auditMoneyMovement: () => pass }));
 vi.mock("../../src/middleware/maintenanceGate", () => ({ blockDuringMaintenance: pass }));
 vi.mock("../../src/middleware/requireBoundDevice", () => ({ requireBoundDevice: pass }));
+vi.mock("../../src/middleware/requireRecentPin", () => ({ requireRecentPin: pass }));
 vi.mock("../../src/middleware/requirePinVerified", () => ({ requirePinVerified: pass }));
 vi.mock("../../src/middleware/requireDeviceSignature", () => ({ requireDeviceSignature: pass }));
 vi.mock("../../src/middleware/auth", async (orig) => ({ ...(await orig<typeof import("../../src/middleware/auth")>()), authMiddleware: (req: any, _res: any, next: () => void) => { req.userId = "user-1"; next(); } }));

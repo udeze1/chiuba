@@ -5,6 +5,8 @@
 // clear message — no silent partial startup that looks healthy but is broken.
 
 import { otpModeConfigError } from "./otpMode";
+import { identityHashBootIssue } from "./identityHash";
+import { sanctionsReadiness } from "./sanctions";
 import { parseTrustProxy } from "./trustProxy";
 import { isProductionEnvironment } from "./productionEnvironment";
 
@@ -118,6 +120,14 @@ export function validateEnv(): void {
     process.exit(1);
   }
 
+  // Founder decision 2026-12-01: live KYC provider mode must not start without durable provider history. No fallback to memory; names only, no values.
+  if (process.env.VFD_MOCK_MODE === "false" && (process.env.KYC_PROVIDER_HISTORY ?? "").trim().toLowerCase() !== "durable") {
+    console.error("\n[ENV] ❌ Live KYC provider mode (VFD_MOCK_MODE=false) requires KYC_PROVIDER_HISTORY=durable.");
+    console.error("       Durable provider-call history prevents lost attempts and duplicate paid calls after a restart.");
+    console.error("       Set KYC_PROVIDER_HISTORY=durable (the kyc_provider_interactions table must exist) and restart.\n");
+    process.exit(1);
+  }
+
   // The mock OTP (000000), the mockOtp hint and registration auto-confirmation
   // are development-only. Refuse to boot a deployment whose OTP-related
   // environment is misconfigured or ambiguous (see otpMode.ts) — a sandbox or
@@ -163,6 +173,24 @@ export function validateEnv(): void {
     missing.forEach(k => console.error(`       ${k}`));
     console.error("\n  Add these to your .env file and restart.\n");
     process.exit(1);
+  }
+
+  // Stage 3 Batch 5: the identity-hash key ring. Fail closed: an invalid ring never boots; production also requires an active, check-valued key and REQUIRE_KEYED. Names only, never key material.
+  const hashIssue = identityHashBootIssue(process.env, isProductionEnvironment());
+  if (hashIssue) {
+    console.error("\n[ENV] ❌ Identity hashing is not configured safely:");
+    hashIssue.problems.forEach(p => console.error(`       ${p}`));
+    console.error("");
+    process.exit(1);
+  }
+
+  // Stage 5 (F5-7): sanctions provider readiness. NOT a boot failure: the application can run safely without it (restricted mode): the mock is never used in production, a missing live provider makes
+  // screening report "unavailable", and every sanctions-dependent clearance (onboarding, the Tier 1 grant) stays blocked. The report is loud so it cannot be missed.
+  const sanctions = sanctionsReadiness(process.env);
+  if (sanctions.production && !sanctions.ready) {
+    console.error("\n[SANCTIONS] ⚠️  Production is running in RESTRICTED mode for sanctions-dependent verification:");
+    sanctions.problems.forEach(p => console.error(`       ${p}`));
+    console.error("       Sanctions screening is unavailable; no customer will be cleared until a live provider is registered and configured.\n");
   }
 
   const orgIssue = orgIdConfigIssue(process.env, isProductionEnvironment());

@@ -8,6 +8,7 @@ import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { enforceRules } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
+import { requireRecoveryContact } from "../middleware/requireRecoveryContact";
 import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
@@ -16,11 +17,13 @@ import type { LedgerResult } from "../lib/ledger";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForReads } from "../middleware/requireBoundPhoneForReads";
 import { requirePinVerified } from "../middleware/requirePinVerified";
 import { auditMoneyMovement } from "../middleware/auditMoneyMovement";
 import { requireTransactionAuthorisation } from "../middleware/requireTransactionAuthorisation";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
+import { isDailyLimitExceeded } from "../lib/dailyLimit";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { createScheduledPayment, cancelScheduledPayment } from "../lib/scheduledPayments";
 import { normalizeNigerianMobile } from "../lib/phoneNumber";
@@ -267,6 +270,10 @@ async function holdUtilityPaymentForReview(params: {
       res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
       return;
     }
+    if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+      res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
+      return;
+    }
     console.error("[utilities] hold tx insert error:", (err as Error).message);
     res.status(500).json({ error: "Failed to create transaction record" });
     return;
@@ -312,7 +319,7 @@ const RECENT_NUMBERS_LIMIT = 8;
 // successful transaction history (metadata.phone, already stored on every
 // airtime/data purchase) — no new table. Empty until the user has actually
 // completed a purchase — never seeded or fabricated.
-router.get("/recent-numbers", async (req, res) => {
+router.get("/recent-numbers", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: txs, error } = await supabase
       .from("transactions")
@@ -345,7 +352,7 @@ router.get("/recent-numbers", async (req, res) => {
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
-router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime"), async (req, res) => {
+router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime"), async (req, res) => {
   const { phone: rawPhone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!rawPhone || !amount || !network) {
@@ -422,6 +429,10 @@ router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, r
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
         return;
       }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
+        return;
+      }
       console.error("[utilities/airtime] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;
@@ -492,7 +503,7 @@ router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, r
 // (scheduler.ts job) — these are just the create/list/cancel endpoints.
 // Creating a schedule authorises a FUTURE debit that the system job later runs without the customer present, so it needs the same proof as paying now: bound device, server-verified
 // PIN for this session, device signature. (It used to need only a signed-in session: a stolen session could queue airtime, timed after the new-device window, with no PIN.)
-router.post("/airtime/schedule", auditMoneyMovement("airtime_schedule"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime_schedule"), async (req, res) => {
+router.post("/airtime/schedule", auditMoneyMovement("airtime_schedule"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime_schedule"), async (req, res) => {
   const { phone, amount, network, scheduledFor } = req.body as { phone?: string; amount?: number; network?: string; scheduledFor?: string };
   if (!phone || !amount || !network || !scheduledFor) {
     res.status(400).json({ error: "phone, amount, network, and scheduledFor are required" });
@@ -507,7 +518,7 @@ router.post("/airtime/schedule", auditMoneyMovement("airtime_schedule"), blockDu
   }
 });
 
-router.get("/airtime/schedule", async (req, res) => {
+router.get("/airtime/schedule", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("scheduled_payments")
@@ -536,7 +547,7 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
 
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
-router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("data"), async (req, res) => {
+router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("data"), async (req, res) => {
   const { phone: rawPhone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!rawPhone || !planCode || !amount || !network) {
@@ -614,6 +625,10 @@ router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, require
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
         return;
       }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
+        return;
+      }
       console.error("[utilities/data] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;
@@ -682,7 +697,7 @@ router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, require
 // ─── POST /utilities/bill ─────────────────────────────────────────────────────
 // Body: { billType, customerId, amount, customerName? }
 // billType: "electricity" | "cable_tv" | "internet" | "betting"
-router.post("/bill", auditMoneyMovement("bill"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("bill"), async (req, res) => {
+router.post("/bill", auditMoneyMovement("bill"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("bill"), async (req, res) => {
   const { billType, customerId, amount, customerName, idempotencyKey: clientIdempotencyKey } = req.body;
 
   const validBillTypes = ["electricity", "cable_tv", "internet", "betting"];
@@ -755,6 +770,10 @@ router.post("/bill", auditMoneyMovement("bill"), blockDuringMaintenance, require
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[utilities/bill] tx insert error:", (err as Error).message);

@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { newAuditKey, auditBestEffort, auditIntentFirst, auditCompletion } from "../lib/auditReliable";
 import { validate as isUuid } from "uuid";
 import { finishChargebackFollowUps, type ChargebackFollowUp } from "../lib/chargebackFollowUps";
 import { memberAttributionView } from "../lib/attributionAuthority";
@@ -6,7 +7,9 @@ import { loadFailureAttributions } from "../lib/failureAttribution";
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
-import { logAdminAction, hasPermission } from "../lib/security";
+import { hasPermission } from "../lib/security";
+import { tierAIntent, requestKeyPart } from "../middleware/auditIntent";
+import { parseAccessReason, readPrivateFile, sendReleasedFile } from "../lib/sensitiveDocuments";
 import { getSupportAttention } from "../lib/supportAttention";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
@@ -693,8 +696,32 @@ router.get("/admin/tickets", async (req, res) => {
   }
 });
 
+// POST /support/admin/tickets/:ticketId/attachments/:attachmentId/content — staff opening a customer's attachment (Stage 3, Batch 4).
+// Needs manage_support (the existing agent gate) and a written reason; the access record is persisted BEFORE release (fail closed); the browser never receives a storage path or URL.
+router.post("/admin/tickets/:ticketId/attachments/:attachmentId/content", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_support")) { res.status(403).json({ error: "Missing permission: manage_support" }); return; }
+  const reason = parseAccessReason((req.body as { reason?: unknown } | undefined)?.reason);
+  if (!reason) { res.status(400).json({ error: "A reason of 10 to 500 characters is required to open an attachment.", code: "REASON_REQUIRED" }); return; }
+  const { ticketId, attachmentId } = req.params;
+  try {
+    const { data: att } = await supabase.from("ticket_attachments").select("id, ticket_id, file_url, file_type").eq("id", attachmentId).eq("ticket_id", ticketId).maybeSingle();
+    if (!att || !att.file_url) { res.status(404).json({ error: "Attachment not found" }); return; }
+    const { data: tk } = await supabase.from("support_tickets").select("user_id").eq("id", ticketId).maybeSingle();
+    const auditP = { actorId: req.userId, actionType: "ticket_attachment_content_released", targetEntityType: "ticket_attachment", targetEntityId: String(attachmentId), reason, afterState: { ticketId, customerUserId: tk?.user_id ?? null, fileType: att.file_type }, key: `attfile:${req.userId}:${attachmentId}:${requestKeyPart(req)}` };
+    const intent = await auditIntentFirst(auditP);
+    if (!intent.ok) { res.status(503).json({ error: "The attachment cannot be opened right now because the access could not be recorded. Nothing was released.", code: "AUDIT_UNAVAILABLE" }); return; }
+    const file = await readPrivateFile("ticket-attachments", att.file_url);
+    if (!file.ok) { await auditCompletion(auditP, "failed", { error: file.reason }); res.status(file.reason === "missing" ? 404 : 502).json({ error: "The attachment could not be retrieved." }); return; }
+    sendReleasedFile(res, file);
+    await auditCompletion(auditP, "completed", { bytes: file.bytes.length, contentType: file.contentType });
+  } catch (err: unknown) {
+    console.error("[SUPPORT] attachment release failed:", err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ error: "The attachment could not be opened right now." });
+  }
+});
+
 // GET /support/admin/tickets/:ticketId — full ticket detail for agent
-router.get("/admin/tickets/:ticketId", async (req, res) => {
+router.get("/admin/tickets/:ticketId", tierAIntent("view_ticket_customer_context", { targetType: "support_ticket" }), async (req, res) => {
   const { ticketId } = req.params;
   try {
     const [ticketRes, messagesRes, attachmentsRes, escalationsRes, chargebackRes, assignmentHistoryRes] = await Promise.all([
@@ -718,7 +745,8 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
     const t = ticketRes.data;
     // A. Compute SLA for admin view
     const sla = await computeTicketSLA({ ticketId, priority: t.priority, status: t.status, createdAt: t.created_at! });
-    const attachments = await signAttachmentUrls(attachmentsRes.data ?? []);
+    // Stage 3 (Batch 4): staff never receive a storage path or a signed URL. Each attachment is opened through POST /support/admin/tickets/:ticketId/attachments/:attachmentId/content (reason + audit first).
+    const attachments = (attachmentsRes.data ?? []).map((a: { id: string; file_type: string | null; created_at: string | null }) => ({ id: a.id, file_type: a.file_type, created_at: a.created_at, contentPath: `/support/admin/tickets/${ticketId}/attachments/${a.id}/content` }));
 
     // Minimum customer context an agent needs to resolve a ticket safely.
     // Deliberately excludes BVN/NIN hashes, DOB, address, PIN state and
@@ -736,7 +764,7 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
           .limit(5),
       ]);
       // Reading a customer's personal context is itself an auditable action.
-      await logAdminAction({
+      await auditBestEffort({ key: newAuditKey(), 
         actorId: req.userId, actionType: "view_ticket_customer_context",
         targetEntityType: "support_ticket", targetEntityId: ticketId,
         metadata: { customerUserId: t.user_id },
@@ -838,7 +866,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
       source: "support",
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "update_ticket_status",
       targetEntityType: "support_ticket",
@@ -909,7 +937,7 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
       source: "support",
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "assign_ticket",
       targetEntityType: "support_ticket", targetEntityId: ticketId,
       afterState: { assigned_to: agentId, status: "in_progress" },
@@ -1047,7 +1075,7 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
       source: "support",
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "escalate_ticket",
       targetEntityType: "support_ticket", targetEntityId: ticketId,
       afterState: { from_team: fromTeam, to_team: toTeam, priority: "high" },
@@ -1097,7 +1125,7 @@ router.get("/admin/chargebacks", async (req, res) => {
 });
 
 // POST /support/admin/chargebacks — manually open a chargeback for any transaction
-router.post("/admin/chargebacks", async (req, res) => {
+router.post("/admin/chargebacks", tierAIntent("open_chargeback", { targetType: "chargeback" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "resolve_chargebacks")) {
     res.status(403).json({ error: "Missing permission: resolve_chargebacks" });
     return;
@@ -1177,7 +1205,7 @@ router.post("/admin/chargebacks", async (req, res) => {
 
     if (error) throw error;
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "open_chargeback",
       targetEntityType: "transaction", targetEntityId: transactionId,
       afterState: { chargeback_id: chargeback.id, amount: tx.total_amount, status: "open" },

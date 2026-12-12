@@ -707,7 +707,8 @@ async function finishInboundCredit(provider: PaymentProvider, c: InboundCreditCo
       userId,
       entityId: transactionId,
       entityType: "transaction",
-      metadata: { reason: depositRule.reason, decision: depositRule.decision, amount },
+      // D-K5: the credit is recorded and kept; the customer simply cannot spend it until the verification conditions are met (see lib/spendability.ts). restricted:true is the audit marker.
+      metadata: { reason: depositRule.reason, decision: depositRule.decision, amount, restricted: true, credited: true, spendable: false },
     });
   }
 

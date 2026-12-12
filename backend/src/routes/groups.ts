@@ -4,7 +4,7 @@ import { trustStateFromStored, isTrustThreeStateEnforced } from "../lib/trustThr
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { creditAccountsSplit } from "../lib/ledger";
+import { creditAccountsSplit, transferBetweenAccounts } from "../lib/ledger";
 import { atomicKeys, postFeeChargeResilient } from "../lib/atomicPosting";
 import { calculateFee } from "../lib/fees";
 import { getChiubaOperatingAccount } from "../lib/platformAccounts";
@@ -14,6 +14,7 @@ import { triggerGroupHealth } from "../lib/groupHealth";
 import { triggerGroupBehavior } from "../lib/groupBehavior";
 import { enforceRules, rankPayoutOrder } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
+import { requireRecoveryContact } from "../middleware/requireRecoveryContact";
 import { generateUniqueCode } from "../lib/codes";
 import { claimCycleContribution, claimFailureResponse } from "../lib/contributionClaim";
 import { runChecked, reportBookkeepingFailure } from "../lib/bookkeeping";
@@ -24,7 +25,12 @@ import { generateCycleSchedule, openCycle, openCycleOrThrow, rollbackFailedActiv
 import { classifyContributionTiming } from "../lib/groupCalendar";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForReads } from "../middleware/requireBoundPhoneForReads";
 import { requirePinVerified } from "../middleware/requirePinVerified";
+import { restoredWithinGrace } from "../lib/lockoutProtection";
+import { writeAuditLog } from "../lib/compliance";
+import { requireRecentPin } from "../middleware/requireRecentPin";
+import { sensitiveActionGuards } from "../middleware/sensitiveAction";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { blockIfInvitationsDisabled } from "../middleware/groupInvitationGate";
 import { blockIfPublicJoiningDisabled } from "../middleware/publicJoiningGate";
@@ -74,6 +80,8 @@ import {
   getGroupEmergencyFundAccount,
   generateGroupAccountNumber,
   EMERGENCY_FUND_CONTRIBUTION_RATE,
+  effectiveEmergencyFundRate,
+  emergencyFundEnabled,
 } from "../lib/groupAccounts";
 import { getGroupEmergencyFundOwnership } from "../lib/groupOwnership";
 import { decisionSnapshotsEnabled, decidePayoutOrderRecorded, enforceRulesRecorded, decideSuccessor, DecisionSnapshotError } from "../lib/decisionSnapshots";
@@ -86,7 +94,7 @@ const snapshotUnavailable = (res: { status: (n: number) => { json: (b: unknown) 
 
 // ─── POST /groups/create ──────────────────────────────────────────────────────
 // Creates group + pool account + leader membership atomically via Postgres RPC
-router.post("/create", async (req, res) => {
+router.post("/create", requireRecoveryContact, ...sensitiveActionGuards, async (req, res) => {
   const { name, location, contributionAmount, frequency, maxMembers, startDate, visibility } = req.body;
 
   if (!name || !contributionAmount || !frequency || !maxMembers || !startDate) {
@@ -177,7 +185,7 @@ router.post("/create", async (req, res) => {
 });
 
 // ─── POST /groups/join ────────────────────────────────────────────────────────
-router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
+router.post("/join", blockIfPublicJoiningDisabled, requireRecoveryContact, ...sensitiveActionGuards, async (req, res) => {
   const { inviteCode } = req.body;
 
   if (!inviteCode) {
@@ -310,7 +318,7 @@ router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
 
 // ─── POST /groups/contribute ──────────────────────────────────────────────────
 // Member contributes to their group's pool. Amount must exactly match contribution_amount.
-router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
+router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireRecentPin, async (req, res) => {
   const { groupId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
@@ -404,8 +412,10 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
       res.status(404).json({ error: "Group pool account not found" });
       return;
     }
-    const emergencyFundAccount = await getGroupEmergencyFundAccount(groupId);
-    if (!emergencyFundAccount) {
+    // V1: the Emergency Fund is not part of the product, so its account is neither required nor touched while it is off.
+    const efEnabled = emergencyFundEnabled();
+    const emergencyFundAccount = efEnabled ? await getGroupEmergencyFundAccount(groupId) : null;
+    if (efEnabled && !emergencyFundAccount) {
       res.status(404).json({ error: "Group emergency fund account not found" });
       return;
     }
@@ -509,11 +519,19 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
     // before this schedule existed) falls back to "on time" rather than
     // guessing — never invent a due date after the fact.
     const now = new Date();
-    const contributionStatus = classifyContributionTiming({
+    let contributionStatus = classifyContributionTiming({
       dueDate: cycleRow?.due_date ?? null,
       wasMissed: cycleContribution?.status === "missed",
       now,
     });
+    // Founder (8 December 2026): after a verified lockout, a payment inside the restarted grace period is on time. The lockout dates are recorded. Unreadable = normal rule, logged.
+    if (contributionStatus === "paid_late") {
+      const lockout = await restoredWithinGrace(req.userId, cycleRow?.grace_ends_at, now).catch(err => { console.error("[LOCKOUT] on-time check failed:", (err as Error).message); return null; });
+      if (lockout) {
+        contributionStatus = "paid_on_time";
+        await writeAuditLog({ action: "contribution_on_time_after_lockout", userId: req.userId, entityId: groupId, entityType: "group", metadata: { cycle: currentCycle, ...lockout, paidAt: now.toISOString() } });
+      }
+    }
     const eventType: "contribution_paid_early" | "contribution_paid_on_time" | "contribution_paid_late" | "contribution_recovered" =
       contributionStatus === "paid_early" ? "contribution_paid_early"
       : contributionStatus === "paid_late" ? "contribution_paid_late"
@@ -537,7 +555,7 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
     // Emergency Fund skim: 3% of every contribution, computed first so
     // poolAmount + efAmount always sums exactly to amount (no rounding drift
     // between what's debited and what's credited).
-    const efAmount = Math.round(amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
+    const efAmount = Math.round(amount * effectiveEmergencyFundRate());      // 0 in V1: the pool receives the whole contribution
     const poolAmount = amount - efAmount;
 
     // 1. Create transaction record
@@ -558,7 +576,7 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
           member_id: member.id,
           user_account_id: userAccount.id,
           pool_account_id: poolAccount.id,
-          emergency_fund_account_id: emergencyFundAccount.id,
+          emergency_fund_account_id: emergencyFundAccount?.id ?? null,
           cycle: currentCycle,
           emergency_fund_amount: efAmount,
         },
@@ -605,22 +623,28 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
     // "failed" transaction status, never changes what the caller sees.
     let result: { senderBalanceBefore: number; senderBalanceAfter: number; poolBalanceBefore: number; poolBalanceAfter: number; emergencyFundBalanceBefore: number; emergencyFundBalanceAfter: number };
     try {
-      result = await creditAccountsSplit({
-        senderAccountId: userAccount.id,
-        poolAccountId: poolAccount.id,
-        emergencyFundAccountId: emergencyFundAccount.id,
-        transactionId,
-        totalAmount: amount,
-        poolAmount,
-        emergencyFundAmount: efAmount,
-        description: `Contribution to ${group.name}`,
-      });
+      if (emergencyFundAccount) {
+        result = await creditAccountsSplit({
+          senderAccountId: userAccount.id,
+          poolAccountId: poolAccount.id,
+          emergencyFundAccountId: emergencyFundAccount.id,
+          transactionId,
+          totalAmount: amount,
+          poolAmount,
+          emergencyFundAmount: efAmount,
+          description: `Contribution to ${group.name}`,
+        });
+      } else {
+        // V1: a plain two-party atomic transfer member -> pool for the whole amount (a zero-amount Emergency Fund ledger entry is not allowed by the ledger's amount > 0 rule).
+        const t = await transferBetweenAccounts({ senderAccountId: userAccount.id, recipientAccountId: poolAccount.id, transactionId, amount, description: `Contribution to ${group.name}` });
+        result = { senderBalanceBefore: t.senderBalanceBefore, senderBalanceAfter: t.senderBalanceAfter, poolBalanceBefore: t.recipientBalanceBefore, poolBalanceAfter: t.recipientBalanceAfter, emergencyFundBalanceBefore: 0, emergencyFundBalanceAfter: 0 };
+      }
     } catch (err) {
       // A thrown ledger call does not say whether money moved (the database may have committed and the answer been lost). The immutable ledger
       // decides, never the error (lib/moneyOutcome.ts): SUCCEEDED -> carry on as completed; FAILED (no entry and a definitive database refusal)
       // -> the cleanup below; UNKNOWN -> keep the transaction pending and the claim in place, flag it, and let the reconciliation job settle it.
       const verdict = await decideMoneyOutcome(transactionId, [
-        { accountId: userAccount.id, entryType: "debit" }, { accountId: poolAccount.id, entryType: "credit" }, { accountId: emergencyFundAccount.id, entryType: "credit" },
+        { accountId: userAccount.id, entryType: "debit" }, { accountId: poolAccount.id, entryType: "credit" }, ...(emergencyFundAccount ? [{ accountId: emergencyFundAccount.id, entryType: "credit" as const }] : []),
       ], err);
       if (verdict.kind === "succeeded") {
         console.error("[groups/contribute] split call errored but the ledger shows it posted; continuing as completed", { transactionId });
@@ -628,7 +652,7 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
         result = {
           senderBalanceBefore: Number(debit.balance_before), senderBalanceAfter: Number(debit.balance_after),
           poolBalanceBefore: Number(poolCredit.balance_before), poolBalanceAfter: Number(poolCredit.balance_after),
-          emergencyFundBalanceBefore: Number(efCredit.balance_before), emergencyFundBalanceAfter: Number(efCredit.balance_after),
+          emergencyFundBalanceBefore: efCredit ? Number(efCredit.balance_before) : 0, emergencyFundBalanceAfter: efCredit ? Number(efCredit.balance_after) : 0,
         };
       } else if (verdict.kind === "unknown") {
         await flagLedgerStateUnknown({ transactionId, operationType: "contribution", product: "group_savings", amount, accountId: userAccount.id, reason: `contribution_ledger_state_unknown: ${verdict.reason}` });
@@ -790,7 +814,7 @@ router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuring
       source: "groups",
     });
 
-    await emitEvent({
+    if (emergencyFundAccount) await emitEvent({
       eventType: "emergency_fund_credited",
       aggregateId: groupId,
       aggregateType: "group",
@@ -1017,7 +1041,7 @@ router.post("/:groupId/request-early-payout", async (req, res) => {
 // pattern real payout/contribution routes already have, so a duplicate
 // request/replay/spam attempt is handled here exactly like everywhere else,
 // ready the moment real payment is wired in.
-router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, earlyAccessLimiter, async (req, res) => {
+router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, earlyAccessLimiter, ...sensitiveActionGuards, async (req, res) => {
   // Explicit string cast: chaining two middlewares before this handler
   // changes which Express route-typing overload TS picks, and the less
   // specific one types params as `string | string[]` even though a single
@@ -1137,7 +1161,7 @@ router.post("/:groupId/early-access/mark-paid", blockIfPaidEarlyAccessDisabled, 
 
 // ─── POST /groups/:groupId/activate ──────────────────────────────────────────
 // Leader activates the group, opening contributions. Moves status forming → active.
-router.post("/:groupId/activate", async (req, res) => {
+router.post("/:groupId/activate", ...sensitiveActionGuards, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -1331,7 +1355,7 @@ router.post("/:groupId/activate", async (req, res) => {
 // rankPayoutOrder already uses for payout order) and then removes the
 // departing leader, atomically. If no eligible successor exists, leaving is
 // blocked with a clear error — the group is never auto-dissolved.
-router.post("/:groupId/leave", async (req, res) => {
+router.post("/:groupId/leave", ...sensitiveActionGuards, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -1496,7 +1520,7 @@ router.post("/:groupId/leave", async (req, res) => {
 // Leader-only, only allowed before the cycle starts — see
 // docs/GROUP_MANAGEMENT_MODEL.md §6. Dissolving an active group with real
 // money and members mid-rotation is deliberately NOT a self-service action.
-router.post("/:groupId/dissolve", async (req, res) => {
+router.post("/:groupId/dissolve", ...sensitiveActionGuards, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -1562,7 +1586,7 @@ router.post("/:groupId/dissolve", async (req, res) => {
 // payout order) are only editable before the cycle starts — see
 // docs/GROUP_MANAGEMENT_MODEL.md §4. Cosmetic fields (name, location) are
 // always editable.
-router.patch("/:groupId", async (req, res) => {
+router.patch("/:groupId", ...sensitiveActionGuards, async (req, res) => {
   const { groupId } = req.params;
   const body = req.body ?? {};
 
@@ -1685,7 +1709,7 @@ router.patch("/:groupId", async (req, res) => {
 // Leader-only. Invalidates the old shareable link — plain overwrite, no
 // separate revocation table needed since /groups/join looks up the current
 // invite_code column directly.
-router.post("/:groupId/invite-link/regenerate", async (req, res) => {
+router.post("/:groupId/invite-link/regenerate", ...sensitiveActionGuards, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -1719,7 +1743,7 @@ router.post("/:groupId/invite-link/regenerate", async (req, res) => {
 // Leader-only. Reopens a COMPLETED group for another rotation (lib/groupRenewal.ts):
 // members re-confirm by accepting a pending invitation, then the ordinary
 // activation ranks them on the latest trust data. Off until approved.
-router.post("/:groupId/renew", async (req, res) => {
+router.post("/:groupId/renew", ...sensitiveActionGuards, async (req, res) => {
   if (!ENABLE_GROUP_RENEWAL) {
     res.status(404).json({ error: "Renewing a group isn't available yet.", code: "GROUP_RENEWAL_DISABLED" });
     return;
@@ -1733,14 +1757,14 @@ router.post("/:groupId/renew", async (req, res) => {
 // One reusable link per group, valid for 24 hours. POST generates it, and generating again
 // replaces it (the old link stops working): that is how a leader "regenerates". The raw link is
 // returned only here, once; only its hash is stored.
-router.post("/:groupId/invitation-links", blockIfInvitationsDisabled, async (req, res) => {
+router.post("/:groupId/invitation-links", blockIfInvitationsDisabled, ...sensitiveActionGuards, async (req, res) => {
   const result = await createInvitationLink({ groupId: String(req.params.groupId), leaderUserId: req.userId });
   if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
   res.status(201).json({ success: true, token: result.token, path: result.path, expiresAt: result.expiresAt, maxAdmissions: result.maxAdmissions });
 });
 
 // What the leader's screen shows about the current link (never the link itself).
-router.get("/:groupId/invitation-link", blockIfInvitationsDisabled, async (req, res) => {
+router.get("/:groupId/invitation-link", blockIfInvitationsDisabled, requireBoundPhoneForReads, async (req, res) => {
   const result = await getInvitationLinkStatus({ groupId: String(req.params.groupId), leaderUserId: req.userId });
   if (!result.ok) { res.status(result.httpStatus).json({ error: result.error, code: result.code }); return; }
   res.json({ success: true, state: result.state, link: result.link ?? null });
@@ -1917,7 +1941,7 @@ router.get("/invites/mine", blockIfInvitationsDisabled, async (req, res) => {
 });
 
 // ─── POST /groups/invites/:memberId/accept ───────────────────────────────────
-router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, async (req, res) => {
+router.post("/invites/:memberId/accept", blockIfInvitationsDisabled, ...sensitiveActionGuards, async (req, res) => {
   const { memberId } = req.params;
 
   try {
@@ -2039,7 +2063,7 @@ router.post("/invites/:memberId/decline", blockIfInvitationsDisabled, async (req
 // been ambiguous).
 
 // ─── POST /groups/join-request ────────────────────────────────────────────────
-router.post("/join-request", blockIfPublicJoiningDisabled, async (req, res) => {
+router.post("/join-request", blockIfPublicJoiningDisabled, requireRecoveryContact, ...sensitiveActionGuards, async (req, res) => {
   const { inviteCode } = req.body;
 
   if (!inviteCode) {
@@ -2123,7 +2147,7 @@ router.post("/join-request", blockIfPublicJoiningDisabled, async (req, res) => {
 // Leader-only. No notification exists for "a request just arrived" (the
 // Canonical Registry has no such event for the leader) — this list is how
 // they actually find out.
-router.get("/:groupId/join-requests", async (req, res) => {
+router.get("/:groupId/join-requests", requireBoundPhoneForReads, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -2168,7 +2192,7 @@ router.get("/:groupId/join-requests", async (req, res) => {
 });
 
 // ─── POST /groups/join-requests/:memberId/approve ─────────────────────────────
-router.post("/join-requests/:memberId/approve", blockIfPublicJoiningDisabled, async (req, res) => {
+router.post("/join-requests/:memberId/approve", blockIfPublicJoiningDisabled, ...sensitiveActionGuards, async (req, res) => {
   const { memberId } = req.params;
 
   try {
@@ -2313,7 +2337,7 @@ router.post("/join-requests/:memberId/reject", async (req, res) => {
 
 // ─── POST /groups/:groupId/transfer-leadership ───────────────────────────────
 // Immediate, no accept/decline step — see docs/GROUP_MANAGEMENT_MODEL.md §5.
-router.post("/:groupId/transfer-leadership", async (req, res) => {
+router.post("/:groupId/transfer-leadership", ...sensitiveActionGuards, async (req, res) => {
   const { groupId } = req.params;
   const { newLeaderUserId } = req.body;
 
@@ -2448,7 +2472,7 @@ router.get("/contribution-fee", async (req, res) => {
 // The caller's own active/forming group memberships — resolves "which group
 // am I in" for the frontend instead of a hardcoded groupId. Registered
 // before GET /:groupId for the same param-route-ordering reason as /discover.
-router.get("/mine", async (req, res) => {
+router.get("/mine", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: memberships, error } = await supabase
       .from("group_members")
@@ -2647,7 +2671,7 @@ router.get("/:groupId/public-preview", async (req, res) => {
 // ─── GET /groups/:groupId/schedule ────────────────────────────────────────────
 // Full calendar/payout-schedule view — powers both the payout-schedule list
 // and a calendar UI. Member-only, same gate as GET /:groupId.
-router.get("/:groupId/schedule", async (req, res) => {
+router.get("/:groupId/schedule", requireBoundPhoneForReads, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -2716,7 +2740,7 @@ router.get("/:groupId/schedule", async (req, res) => {
 // consecutive_missed_cycles > 0 (Phase 5's missed-contribution detection),
 // replacing the mock ACTION_QUEUE. daysOverdue is computed from the current
 // cycle's due_date so it stays accurate without a separate counter.
-router.get("/:groupId/follow-ups", async (req, res) => {
+router.get("/:groupId/follow-ups", requireBoundPhoneForReads, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -2792,7 +2816,7 @@ router.get("/:groupId/follow-ups", async (req, res) => {
 // ─── GET /groups/:groupId/members/:memberId/history ──────────────────────────
 // Cycle-by-cycle contribution history for one member — powers the Follow-Ups
 // history modal. Leader-only (same audience as the queue above).
-router.get("/:groupId/members/:memberId/history", async (req, res) => {
+router.get("/:groupId/members/:memberId/history", requireBoundPhoneForReads, async (req, res) => {
   const { groupId, memberId } = req.params;
 
   try {
@@ -2856,7 +2880,7 @@ router.get("/:groupId/members/:memberId/history", async (req, res) => {
 // from group_cycle_contributions/group_cycles/group_emergency_fund_debts —
 // no new table, nothing cached. See lib/groupReputation.ts for the full
 // component definitions.
-router.get("/:groupId/my-reputation", async (req, res) => {
+router.get("/:groupId/my-reputation", requireBoundPhoneForReads, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -2876,7 +2900,7 @@ router.get("/:groupId/my-reputation", async (req, res) => {
 // group leader viewing any member's standing (same audience as the
 // /history endpoint above), or a member re-confirming their own via their
 // own memberId. Never exposes another member's reputation to a non-leader.
-router.get("/:groupId/members/:memberId/reputation", async (req, res) => {
+router.get("/:groupId/members/:memberId/reputation", requireBoundPhoneForReads, async (req, res) => {
   const { groupId, memberId } = req.params;
 
   try {
@@ -2923,7 +2947,9 @@ router.get("/:groupId/members/:memberId/reputation", async (req, res) => {
 // with cycle bonuses" mock concept. This fund exists to cover payout
 // shortfalls caused by defaulting members (3% of every contribution funds
 // it automatically); there is no member-facing request/bonus mechanism.
-router.get("/:groupId/emergency-fund", async (req, res) => {
+router.get("/:groupId/emergency-fund", requireBoundPhoneForReads, async (req, res) => {
+  // V1 scope: the Emergency Fund is not part of the product, so its customer view is unavailable while it is off (history and tables are untouched).
+  if (!emergencyFundEnabled()) { res.status(404).json({ error: "The Emergency Fund is not available.", code: "EMERGENCY_FUND_NOT_AVAILABLE" }); return; }
   const { groupId } = req.params;
 
   try {
@@ -3074,7 +3100,7 @@ router.post("/:groupId/emergency-fund/repay", auditMoneyMovement("emergency_fund
 });
 
 // ─── GET /groups/:groupId ─────────────────────────────────────────────────────
-router.get("/:groupId", async (req, res) => {
+router.get("/:groupId", requireBoundPhoneForReads, async (req, res) => {
   const { groupId } = req.params;
 
   try {
@@ -3174,7 +3200,8 @@ router.get("/migration-confirmation/:checkpointId", async (req, res) => {
   }
 });
 
-router.post("/migration-confirmation/:checkpointId/confirm", async (req, res) => {
+// W33 (founder-approved): confirming a migrated claim activates the member and commits them to the group's obligations, so it carries the same sensitive-action guards as join and accept (bound phone, server PIN, signature, 15-minute PIN).
+router.post("/migration-confirmation/:checkpointId/confirm", ...sensitiveActionGuards, async (req, res) => {
   const result = await confirmOwnClaim(req.userId, req.params.checkpointId);
   if (!result.ok) {
     res.status(400).json({ error: result.error });

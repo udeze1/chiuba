@@ -1,3 +1,4 @@
+import { requireBoundPhoneForStageBReads } from "../middleware/requireBoundPhoneForStageBReads";
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { authMiddleware } from "../middleware/auth";
@@ -74,7 +75,7 @@ router.post("/invite", async (req, res) => {
 
 // GET /referrals — the current user's own sent invitations/referrals and
 // what's been earned from them.
-router.get("/", async (req, res) => {
+router.get("/", requireBoundPhoneForStageBReads, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("referrals")

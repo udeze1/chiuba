@@ -6,6 +6,7 @@ import path from "node:path";
 let rows: any[] = []; const inserts: any[] = []; const audits: any[] = []; let insertPlan: Array<{ error: any } > = [];
 vi.mock("../../src/lib/failureAttribution", async () => ({ ...(await vi.importActual<any>("../../src/lib/failureAttribution")), loadFailureAttributions: async () => rows }));
 vi.mock("../../src/lib/security", async () => ({ ...(await vi.importActual<any>("../../src/lib/security")), logAdminAction: async (a: any) => { audits.push(a); } }));
+vi.mock("../../src/lib/auditReliable", () => ({ newAuditKey: () => "adm:test-key", auditBestEffort: async (a: any) => { audits.push(a); }, auditAsync: () => undefined, auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined }));
 vi.mock("../../src/lib/obligationExemptions", async () => ({ loadObligationExemptions: async () => [], recordObligationExemption: async () => ({ ok: true }) }));
 vi.mock("../../src/lib/signals", () => ({ emitSignal: async () => undefined, RULES: new Proxy({}, { get: (_t, k) => `rule:${String(k)}` }) }));
 vi.mock("../../src/lib/supabase", () => ({ supabase: { from: (t: string) => ({

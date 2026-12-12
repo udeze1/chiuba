@@ -6,6 +6,8 @@ import { EVENT_REGISTRY } from "../lib/eventRegistry";
 import { PREFERENCE_GATED_CHANNELS } from "../lib/notificationDecisionEngine";
 import type { NotificationCategory } from "../lib/notificationTypes";
 import { safeClientMessage } from "../lib/customerErrors";
+import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForStageBReads } from "../middleware/requireBoundPhoneForStageBReads";
 
 // ── Notification Inbox — user-facing read API ──────────────────────────────
 //
@@ -83,7 +85,7 @@ export function resolveDeepLink(
 }
 
 // GET /notifications — paginated list, newest first
-router.get("/", async (req, res) => {
+router.get("/", requireBoundPhoneForStageBReads, async (req, res) => {
   const { page: rawPage, limit: rawLimit, unreadOnly, category } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(50, parseInt(rawLimit ?? "20") || 20);
@@ -154,7 +156,7 @@ router.get("/", async (req, res) => {
 });
 
 // GET /notifications/unread-count — lightweight, for a badge that polls independently of the full list
-router.get("/unread-count", async (req, res) => {
+router.get("/unread-count", requireBoundPhoneForStageBReads, async (req, res) => {
   try {
     const { count, error } = await supabase
       .from("notifications")
@@ -172,7 +174,7 @@ router.get("/unread-count", async (req, res) => {
 // GET /notifications/:id/deep-link — where a tapped push notification should go.
 // Same resolver the inbox list uses (resolveDeepLink); scoped to the caller's
 // own notifications so a push payload id can never reveal someone else's target.
-router.get("/:id/deep-link", async (req, res) => {
+router.get("/:id/deep-link", requireBoundPhoneForStageBReads, async (req, res) => {
   const { id } = req.params;
   if (!UUID_REGEX.test(id)) {
     res.status(404).json({ error: "Notification not found" });
@@ -388,7 +390,7 @@ function hashReleaseSecret(secret: string): string {
 
 const EXPO_PUSH_TOKEN_REGEX = /^Expo(nent)?PushToken\[[^\]\s]+\]$/;
 
-router.post("/push-token", async (req, res) => {
+router.post("/push-token", requireBoundDevice, async (req, res) => {
   const { token, platform } = req.body as { token?: string; platform?: string };
   if (!token || typeof token !== "string" || !EXPO_PUSH_TOKEN_REGEX.test(token)) {
     res.status(400).json({ error: "A valid Expo push token is required" });
@@ -419,7 +421,7 @@ router.post("/push-token", async (req, res) => {
 
 // Deactivates (never deletes) this user's row for the given token — used on
 // logout so a signed-out phone stops receiving the previous user's pushes.
-router.delete("/push-token", async (req, res) => {
+router.delete("/push-token", requireBoundDevice, async (req, res) => {
   const { token } = req.body as { token?: string };
   if (!token || typeof token !== "string") {
     res.status(400).json({ error: "token is required" });

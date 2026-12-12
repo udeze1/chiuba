@@ -3,6 +3,9 @@ import express from "express";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
+// These tests exercise the Emergency Fund ENABLED payout path (97% net contributions, shortfall cover, debt). The V1 default (off) is tested in v1-emergency-fund-scope.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // Same-group renewal, end to end. ISOLATED: the REAL /groups router, the REAL rule engine, ranking, admission,
 // activation, payout engine, completion check and renewal over an in-memory database and fake ledger. Stubbed:
 // side-effect services and the Emergency Fund debt lookup (policy out of scope). The atomic admission function is the
@@ -47,6 +50,7 @@ vi.mock("../../src/middleware/maintenanceGate", () => ({ blockDuringMaintenance:
 vi.mock("../../src/middleware/requireBoundDevice", () => ({ requireBoundDevice: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireDeviceSignature", () => ({ requireDeviceSignature: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requirePinVerified", () => ({ requirePinVerified: (_q: any, _s: any, n: any) => n() }));   // the account-PIN gate has its own tests (tests/auth/pin-routes); these tests are about the money rules
+vi.mock("../../src/middleware/requireRecentPin", () => ({ requireRecentPin: (_q: any, _s: any, n: any) => n() }));   // the PIN age gate has its own tests (tests/security/recent-pin and sensitive-action-guards)
 vi.mock("../../src/middleware/requireTransactionAuthorisation", () => ({ requireTransactionAuthorisation: () => (_q: any, _s: any, n: any) => n() }));   // payment authorisation has its own tests; these tests are about the money rules
 vi.mock("../../src/middleware/groupInvitationGate", () => ({ blockIfInvitationsDisabled: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/paidEarlyAccessGate", () => ({ blockIfPaidEarlyAccessDisabled: (_q: any, _s: any, n: any) => n() }));

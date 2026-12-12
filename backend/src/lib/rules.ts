@@ -2,6 +2,7 @@ import { trustStateFromStored, rankingBandsForSet, isTrustThreeStateEnforced } f
 import { assessMemberObligations, consumerActive, decideFromResolved, effectiveCountersFor, isResolverObserving, memberKey, observe } from "./obligationAssessment";
 import { supabase } from "./supabase";
 import { evaluateRiskPolicy } from "./riskPolicy";
+import { hasRecordedSanctionsMatch } from "./fraud";
 import { logPrediction } from "./predictions";
 import { scoreToBand } from "./trust";
 import { getGroupComposition } from "./groupHealth";
@@ -20,6 +21,7 @@ import { drawKey, payoutDrawSeed } from "./payoutDraw";
 import { getRotationInfo } from "./groupRotation";
 import { runInBackground } from "./backgroundTask";
 import { getNewDeviceRestriction, getRestrictedOutflowSince, NEW_DEVICE_OUTFLOW_CAP, NEW_DEVICE_WINDOW_HOURS } from "./deviceBinding";
+import { sumConfirmedReversedOutflow } from "./confirmedOutflow";
 
 // ── Fixed enforcement rule IDs ────────────────────────────────────────────────
 // Seed these in rule_definitions before go-live.
@@ -64,6 +66,11 @@ const RESTRICTED_ACTIONS = new Set<RuleAction>([
   "airtime", "bill", "data",
 ]);
 
+/** Stage 4: the verified-identity money gate. Always on in production (no override); elsewhere only when KYC_TIER_GATE_ENFORCED=true. */
+export function kycTierGateEnforced(env: Record<string, string | undefined> = process.env): boolean {
+  return env.NODE_ENV === "production" || env.KYC_TIER_GATE_ENFORCED === "true";
+}
+
 // ── CBN Tier Limits (regulatory — always enforced) ────────────────────────────
 // Exported so anything showing limits to the user (GET /wallet/account-limits)
 // reads the exact same numbers enforceRules() enforces against — never a
@@ -105,6 +112,8 @@ export type RuleResult = {
   // (pending, no external provider call yet) rather than auto-complete it.
   // Only ever true when allowed=true.
   requiresManualReview?: boolean;
+  // FG-07: true only on a refusal caused by a TEMPORARY inability to read the risk state or policy. A caller that can try again later (the scheduled airtime run) must not treat it as a permanent failure.
+  retryable?: boolean;
 };
 
 // ── Data helpers ──────────────────────────────────────────────────────────────
@@ -118,13 +127,45 @@ export async function getUserKycTier(userId: string): Promise<number> {
   return data?.kyc_tier ?? 1; // default to most restrictive
 }
 
+// FG-07 (founder-approved 10 December 2026): a READ ERROR is not "normal". It is returned as this value so the outward actions can refuse; an ABSENT row still means nothing to restrict.
+const UNREADABLE_RISK_STATE = "unreadable";
+/** The five actions that move money out of the customer's control. FG-07 refuses these when the risk state cannot be read; deposit, contribution, payout and early payout are deliberately unchanged. */
+const OUTWARD_ACTIONS = new Set<RuleAction>(["transfer", "withdraw", "airtime", "data", "bill"]);
+
 async function getUserRiskState(userId: string): Promise<string> {
-  const { data } = await supabase
+  const { data, error } = await supabase
     .from("risk_profiles")
     .select("risk_state")
     .eq("user_id", userId)
     .maybeSingle();
+  if (error) { console.error("[RULES] getUserRiskState: risk_profiles could not be read:", error.message); return UNREADABLE_RISK_STATE; }
   return data?.risk_state ?? "normal"; // no risk profile yet = nothing to restrict
+}
+
+// FG-05 (founder-APPROVED 10 December 2026, decision D-05a): a SCORE-driven restricted state blocks only the five outward actions; a SANCTIONS-driven one keeps all nine. risk_profiles records no source, so the source is read from the
+// sanctions records: a recorded sanctions match (lib/fraud.ts hasRecordedSanctionsMatch: a sanctions_checks row OR a sanctions_match fraud flag), or a sanctions hold on the identity record (kyc_status = sanctions_review). A source that CANNOT BE READ counts as sanctions (fail closed). Only evaluated for a customer
+// whose state is already restricted. This does not change lib/spendability.ts (group admission) or any other rule.
+async function isSanctionsDrivenRestriction(userId: string): Promise<boolean> {
+  try {
+    const [match, kyc] = await Promise.all([
+      hasRecordedSanctionsMatch(userId),      // the AUTHORITATIVE check (lib/fraud.ts): a sanctions_checks row OR a sanctions_match fraud flag; true = match, null = unreadable, false = none
+      supabase.from("kyc_profiles").select("kyc_status").eq("user_id", userId).maybeSingle(),
+    ]);
+    if (match !== false) return true;                      // a match, or null (unreadable or unknown): counts as sanctions
+    if (kyc.error) return true;
+    return (kyc.data as { kyc_status?: string } | null)?.kyc_status === "sanctions_review";      // the identity-record sanctions hold is preserved
+  } catch { return true; }
+}
+
+function unreadableRefusal(): RuleResult {
+  return {
+    allowed: false,
+    decision: "block",
+    reason: "We couldn't check your account just now. Nothing has been taken. Please try again in a moment.",
+    ruleId: ENFORCEMENT_RULES.RISK_STATE_RESTRICTED,   // the existing Rule 0 id: no new rule row
+    riskSeverity: "high",
+    retryable: true,
+  };
 }
 
 // Fail-closed, deliberately, unlike getUserRiskState above: a missing row
@@ -198,15 +239,20 @@ async function getDailyOutflow(userId: string): Promise<number> {
   const startOfDay = new Date();
   startOfDay.setHours(0, 0, 0, 0);
 
-  const { data } = await supabase
+  // FG-30 (founder-approved 10 December 2026): payments still in flight (pending, processing) count with the successful ones, so a request made while another is in flight cannot spend the same budget twice. Failed and reversed payments do not
+  // count. One row has one status, so a payment moving pending -> processing -> success is counted once, and one that fails frees its amount. An unreadable history THROWS into the engine's existing fail-safe catch: a read failure is never read as zero spent.
+  const { data, error } = await supabase
     .from("transactions")
     .select("total_amount")
     .eq("initiated_by", userId)
-    .eq("status", "success")
+    .in("status", ["pending", "processing", "success"])
     .in("transaction_type", ["transfer", "withdrawal", "contribution", "airtime", "bill", "data"])
     .gte("created_at", startOfDay.toISOString());
+  if (error) throw new Error(`daily outflow lookup failed: ${error.message}`);
 
-  return (data ?? []).reduce((sum, t) => sum + (t.total_amount ?? 0), 0);
+  // Founder decision, 11 December 2026: an outflow the provider confirmed after the payment was reversed (Day-100 policy keeps it reversed and flagged) counts too. It is a different status, so it is never counted twice.
+  const confirmedReversed = await sumConfirmedReversedOutflow(userId, ["transfer", "withdrawal", "contribution", "airtime", "bill", "data"], startOfDay.toISOString());
+  return (data ?? []).reduce((sum, t) => sum + (t.total_amount ?? 0), 0) + confirmedReversed;
 }
 
 async function getUserWalletBalance(userId: string): Promise<number> {
@@ -260,7 +306,11 @@ export async function enforceRules(
 
       // Rule 0.
       const riskState = await riskStatePromise;
-      if (riskState === "restricted") {
+      if (riskState === UNREADABLE_RISK_STATE && OUTWARD_ACTIONS.has(action)) {
+        logBlock(userId, action, ENFORCEMENT_RULES.RISK_STATE_RESTRICTED, "high", eventId, groupId, "risk_state could not be read — outward action refused (FG-07), nothing taken");
+        return unreadableRefusal();
+      }
+      if (riskState === "restricted" && (OUTWARD_ACTIONS.has(action) || await isSanctionsDrivenRestriction(userId))) {
         logBlock(userId, action, ENFORCEMENT_RULES.RISK_STATE_RESTRICTED, "critical", eventId, groupId,
           `risk_state=restricted — action blocked pending compliance review`);
         return {
@@ -284,6 +334,28 @@ export async function enforceRules(
           ruleId: ENFORCEMENT_RULES.LIVENESS_VERIFICATION_REQUIRED,
           riskSeverity: "high",
         };
+      }
+
+      // Rule 0.6 (KYC Stage 4, KYC-06, D-K5): the recorded verified-identity decision. Tier 0 (no BVN/NIN decision) cannot move money, whatever its liveness flag says; a customer under a sanctions hold cannot
+      // move money even with a tier. Unreadable = blocked (fail closed). Always on in production; elsewhere it is opt-in (KYC_TIER_GATE_ENFORCED=true) so
+      // the seeded development accounts keep working. Reuses the liveness rule id on purpose: no new rule row is needed and the customer wording is the same.
+      if (kycTierGateEnforced()) {
+        const { data: kycRow, error: kycErr } = await supabase.from("kyc_profiles").select("kyc_tier, kyc_status").eq("user_id", userId).maybeSingle();
+        const row = kycRow as { kyc_tier?: number; kyc_status?: string } | null;
+        // A tier of 1 or more can only be written with a verified BVN/NIN and selfie (database guard), so the tier plus a status that is not a hold is the verified-identity decision. A customer
+        // verified at Tier 1 whose later Tier 2 request was rejected keeps tier 1 and stays able to use it.
+        const verified = !kycErr && !!row && (row.kyc_tier ?? 0) >= 1 && row.kyc_status !== "sanctions_review";
+        if (!verified) {
+          logBlock(userId, action, ENFORCEMENT_RULES.LIVENESS_VERIFICATION_REQUIRED, "high", eventId, groupId,
+            "no recorded verified-identity decision (tier 0, unverified status, or unreadable) — action blocked");
+          return {
+            allowed: false,
+            decision: "block",
+            reason: "Please complete your identity verification to continue.",
+            ruleId: ENFORCEMENT_RULES.LIVENESS_VERIFICATION_REQUIRED,
+            riskSeverity: "high",
+          };
+        }
       }
     }
 
@@ -366,15 +438,17 @@ export async function enforceRules(
     if (["withdraw", "airtime", "data", "bill", "transfer"].includes(action) && amount > 0) {
       const restriction = await getNewDeviceRestriction(userId);
       if (restriction) {
-        const used = await getRestrictedOutflowSince(userId, restriction.windowStartedAt);
+        // FG-41: counting "since activation" gave a fresh allowance at every re-binding. While a restriction is active, count everything sent in the trailing window. Same amount, same transaction types.
+        // The database trigger still counts since activation until a migration is approved.
+        const used = await getRestrictedOutflowSince(userId, new Date(Date.now() - NEW_DEVICE_WINDOW_HOURS * 3_600_000).toISOString());
         if (used + amount > NEW_DEVICE_OUTFLOW_CAP) {
           const remaining = Math.max(0, NEW_DEVICE_OUTFLOW_CAP - used);
           logBlock(userId, action, ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP, "high", eventId, groupId,
-            `New-device cap. Restricted outflow since activation: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
+            `New-device cap. Restricted outflow in the last ${NEW_DEVICE_WINDOW_HOURS} hours: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
           return {
             allowed: false,
             decision: "block",
-            reason: `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total out of your wallet (to bank accounts, other Chiuba accounts, airtime, data and bills) during its first ${NEW_DEVICE_WINDOW_HOURS} hours. You have ₦${remaining.toLocaleString()} left until ${new Date(restriction.windowEndsAt).toUTCString()}. Group savings contributions aren't affected.`,
+            reason: `For your security after a phone change, you can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total out of your wallet in any ${NEW_DEVICE_WINDOW_HOURS} hours (to bank accounts, other Chiuba accounts, airtime, data and bills). You have ₦${remaining.toLocaleString()} left. This limit ends ${new Date(restriction.windowEndsAt).toUTCString()}. Group savings contributions aren't affected.`,
             ruleId: ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP,
             riskSeverity: "high",
           };
@@ -395,6 +469,7 @@ export async function enforceRules(
     // fields at this call site, not a new decision path.
     if (action === "withdraw" && amount > 0) {
       const riskState = await getUserRiskState(userId);
+      if (riskState === UNREADABLE_RISK_STATE) return unreadableRefusal();     // FG-07: a second read can fail after the first succeeded
       const policyEvaluation = await evaluateRiskPolicy("withdrawal_manual_review", { amount, riskState });
 
       if (policyEvaluation.requiresReview) {
@@ -429,6 +504,7 @@ export async function enforceRules(
     // the three RuleAction values utilities.ts already calls this with.
     if ((action === "airtime" || action === "data" || action === "bill") && amount > 0) {
       const riskState = await getUserRiskState(userId);
+      if (riskState === UNREADABLE_RISK_STATE) return unreadableRefusal();     // FG-07
       const policyEvaluation = await evaluateRiskPolicy("utility_manual_review", { amount, riskState });
 
       if (policyEvaluation.requiresReview) {
@@ -437,7 +513,7 @@ export async function enforceRules(
           user_id:        userId,
           event_id:       eventId ?? null,
           group_id:       groupId ?? null,
-          decision:       "flag",
+          decision:       "block",
           risk_severity:  "high",
           execution_note: policyEvaluation.reason,
           executed_at:    new Date().toISOString(),
@@ -445,13 +521,15 @@ export async function enforceRules(
           if (error) console.error("[RULES] Failed to write execution log:", error.message);
         });
 
+        // FG-07: the policy itself could not be read. Refused before any debit, and retryable (a later attempt may read it).
+        if (policyEvaluation.unreadable) return unreadableRefusal();
+        // FG-25 (founder, 8 December 2026): a utility hold could never be released or cancelled, so the payment is REFUSED before any debit instead of being left pending.
         return {
-          allowed: true,
-          decision: "flag",
-          reason: "Your payment is being held for a quick review before it's sent. We'll update you shortly.",
+          allowed: false,
+          decision: "block",
+          reason: "We can't complete this payment right now. Nothing has been taken from your wallet. Please contact Chiuba support.",
           ruleId: ENFORCEMENT_RULES.UTILITY_MANUAL_REVIEW,
           riskSeverity: "high",
-          requiresManualReview: true,
         };
       }
     }

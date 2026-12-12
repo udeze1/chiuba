@@ -7,6 +7,7 @@ import path from "node:path";
 let rows: any[] = []; let insertResult: any = { data: { id: 1 }, error: null }; const inserts: any[] = [];
 vi.mock("../../src/lib/failureAttribution", async () => ({ ...(await vi.importActual<any>("../../src/lib/failureAttribution")), loadFailureAttributions: async () => rows }));
 vi.mock("../../src/lib/security", async () => ({ ...(await vi.importActual<any>("../../src/lib/security")), logAdminAction: async () => undefined }));
+vi.mock("../../src/lib/auditReliable", () => ({ newAuditKey: () => "adm:test-key", auditBestEffort: async () => undefined, auditAsync: () => undefined, auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined }));
 vi.mock("../../src/lib/supabase", () => ({ supabase: { from: (t: string) => ({
   insert: (v: any) => { inserts.push({ t, v }); return { select: () => ({ maybeSingle: async () => insertResult }) }; },
   select: () => ({ in: () => ({ order: async () => ({ data: [], error: null }) }) }),

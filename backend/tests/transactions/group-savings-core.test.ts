@@ -3,6 +3,9 @@ import express from "express";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
 
+// W58: this file tests the Emergency Fund behaviour (3% skim, shortfall cover, debt). The Emergency Fund is NOT part of V1 and is OFF by default (founder decision, 14 December 2026), so the switch is set ON here for the tests that are about it. The V1 (switch off) behaviour is covered by tests/groupSavings/v1-emergency-fund-scope and contribute-route.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // Focused regression check of the money-critical Group Savings journeys: contributions, payouts, the payout
 // schedule, and the failure / retry / concurrency loopholes around them. It mounts the REAL /groups router, the REAL
 // payout engine and the REAL cycle logic over an in-memory database and ledger (see helpers/fakeMoney.ts), so nothing
@@ -40,6 +43,7 @@ vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: any, _res: a
 vi.mock("../../src/middleware/maintenanceGate", () => ({ blockDuringMaintenance: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireBoundDevice", () => ({ requireBoundDevice: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireDeviceSignature", () => ({ requireDeviceSignature: (_q: any, _s: any, n: any) => n() }));
+vi.mock("../../src/middleware/requireRecentPin", () => ({ requireRecentPin: (_q: any, _s: any, n: any) => n() }));   // the PIN age gate has its own tests (tests/security/recent-pin)
 vi.mock("../../src/middleware/requirePinVerified", () => ({ requirePinVerified: (_q: any, _s: any, n: any) => n() }));   // the account-PIN gate has its own tests (tests/auth/pin-routes); these tests are about the money rules
 vi.mock("../../src/middleware/requireTransactionAuthorisation", () => ({ requireTransactionAuthorisation: () => (_q: any, _s: any, n: any) => n() }));   // payment authorisation has its own tests; these tests are about the money rules
 vi.mock("../../src/middleware/groupInvitationGate", () => ({ blockIfInvitationsDisabled: (_q: any, _s: any, n: any) => n() }));

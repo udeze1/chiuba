@@ -15,6 +15,7 @@ import { insertIdempotentTransaction } from "./idempotency";
 import { triggerLiquidityEvent, releaseSettlementReserve } from "./treasury";
 import { ingestSystemEvent } from "./systemIntelligence";
 import { writeAuditLog } from "./compliance";
+import { chooseConfirmedAt, nextUpdatedAt } from "./confirmedOutflow";
 
 import { systemOrigin } from "./transactionOrigin";
 // ── Outward payments whose provider outcome is not known (D2) ────────────────────
@@ -321,16 +322,18 @@ async function holdSuccessAfterReversal(tx: Tx, by: { source: ResolveSource; act
  * with reason `success_after_reversal`, one system event, one audit row). Exactly once under repeated and concurrent callbacks: the flag is written by a compare-and-set on updated_at (the same pattern as claimForResolution); only the winner records
  * the outcome, event and audit. Returns whether THIS call recorded it.
  */
-export async function flagSuccessOnReversedPayment(p: { transactionId: string; providerReference?: string | null; source?: ResolveSource }): Promise<{ flagged: boolean }> {
-  const { data: row, error } = await supabase.from("transactions").select("id, status, transaction_type, total_amount, metadata, updated_at").eq("id", p.transactionId).maybeSingle();
+export async function flagSuccessOnReversedPayment(p: { transactionId: string; providerReference?: string | null; source?: ResolveSource; providerTimestamp?: string | null }): Promise<{ flagged: boolean }> {
+  const { data: row, error } = await supabase.from("transactions").select("id, status, transaction_type, total_amount, metadata, updated_at, created_at").eq("id", p.transactionId).maybeSingle();
   if (error) throw new Error(`Could not read ${p.transactionId} to flag a late provider success: ${error.message}`);
   if (!row || row.status !== "reversed" || !isOutwardPaymentType(row.transaction_type)) return { flagged: false };
   const meta = (row.metadata ?? {}) as Record<string, unknown>;
   if (meta.successAfterReversal) return { flagged: false };
   const source = p.source ?? "webhook";
   const detail = "the provider reported success after the customer was already refunded: needs a person to decide";
+  // WHEN THE MONEY LEFT (founder decision, 11 December 2026): a valid provider timestamp if one is supplied by the verified event (none is extracted today: the webhook event type carries no timestamp field), otherwise the moment this verified confirmation is received and recorded. Never a customer value.
+  const receivedAt = nowIso(); const when = chooseConfirmedAt({ providerTimestamp: p.providerTimestamp ?? null, receivedAt, paymentCreatedAt: (row as { created_at?: string | null }).created_at ?? null });
   const { data: won, error: casError } = await supabase.from("transactions")
-    .update({ metadata: { ...meta, successAfterReversal: { detectedAt: nowIso(), source, providerReference: p.providerReference ?? null, note: detail, transactionStatus: "reversed" } }, updated_at: nowIso() })
+    .update({ metadata: { ...meta, successAfterReversal: { detectedAt: receivedAt, confirmedAt: when.confirmedAt, confirmedAtSource: when.confirmedAtSource, source, providerReference: p.providerReference ?? null, note: detail, transactionStatus: "reversed" } }, updated_at: nextUpdatedAt(row.updated_at as string | null, Date.parse(receivedAt)) })
     .eq("id", p.transactionId).eq("status", "reversed").eq("updated_at", row.updated_at as string).select("id");
   if (casError) throw new Error(`Could not flag ${p.transactionId}: ${casError.message}`);
   if (!won || won.length !== 1) return { flagged: false };   // another delivery recorded it first
@@ -345,6 +348,8 @@ export async function flagSuccessOnReversedPayment(p: { transactionId: string; p
   await writeAuditLog({ action: "outward_payment_success_after_reversal", entityId: p.transactionId, entityType: "transaction", metadata: { source, amount: Number(row.total_amount), providerReference: p.providerReference ?? null, transactionStatus: "reversed" } });
   return { flagged: true };
 }
+
+// RETURN OF A CONFIRMED OUTFLOW: the single-step function that lived here was REMOVED (W29): one person could request and execute it. It is now the two-person, permission-gated, audit-first process in lib/confirmedOutflowReturn.ts (no route calls it).
 
 async function ensurePaymentReference(tx: Tx, status: "success" | "failed", providerReference: string | null): Promise<void> {
   const { data: existing } = await supabase.from("payment_references").select("id").eq("transaction_id", tx.id).limit(1).maybeSingle();

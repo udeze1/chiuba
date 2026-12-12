@@ -5,6 +5,7 @@ import path from "node:path";
 // Change A (EV001 route correction): the duplicate-contribution claim must tell "the query succeeded and matched nothing" (a genuine duplicate,
 // 409) from "the query failed" (503 CONTRIBUTION_TEMPORARILY_UNAVAILABLE, never alreadyContributed). Isolated over the in-memory database.
 
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });   // these tests exercise the split path; the V1 default (off) is tested in contribute-route
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
 
 import { claimCycleContribution, claimFailureResponse, classifyClaimResult } from "../../src/lib/contributionClaim";

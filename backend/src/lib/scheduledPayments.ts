@@ -123,12 +123,25 @@ export async function cancelScheduledPayment(userId: string, id: string): Promis
   if (!existing) return { success: false, error: "Scheduled payment not found" };
   if (existing.status !== "pending") return { success: false, error: `Cannot cancel a payment that is already ${existing.status}` };
 
-  const { error } = await supabase.from("scheduled_payments").update({ status: "cancelled" }).eq("id", id);
+  // Founder-approved 10 December 2026: cancellation is conditional on the purchase STILL being pending, and a row that changed in the meantime (a run executed or failed it) is reported, never silently overwritten.
+  const { data: changed, error } = await supabase.from("scheduled_payments").update({ status: "cancelled" }).eq("id", id).eq("user_id", userId).eq("status", "pending").select("id");
   if (error) return { success: false, error: error.message };
+  if (!changed || changed.length !== 1) return { success: false, error: "This scheduled payment could not be cancelled because it has just been processed. Please check your payment history." };
   return { success: true };
 }
 
 const SCHEDULE_REPLAY_LEASE_MS = 15 * 60 * 1000;
+
+/**
+ * MAXIMUM LATENESS of a scheduled airtime top-up, measured from its ORIGINAL scheduled time (a deferral does not reset it). THE VALUE IS A FOUNDER DECISION AND HAS NOT BEEN MADE: this reads
+ * SCHEDULED_AIRTIME_MAX_LATENESS_MINUTES and, while it is unset, empty, not a positive whole number or not finite, there is NO expiry (today's behaviour). No default is built in on purpose.
+ */
+export function scheduledAirtimeMaxLatenessMs(env: Record<string, string | undefined> = process.env): number | null {
+  const raw = env.SCHEDULED_AIRTIME_MAX_LATENESS_MINUTES;
+  if (raw === undefined || !/^[0-9]+$/.test(raw.trim())) return null;
+  const minutes = Number(raw.trim());
+  return Number.isSafeInteger(minutes) && minutes > 0 ? minutes * 60_000 : null;
+}
 
 /**
  * F-C1. A schedule whose purchase was already attempted. What the schedule says must follow what the LEDGER proves:
@@ -184,6 +197,13 @@ async function executeOne(payment: {
     return;
   }
 
+  // Founder-approved 10 December 2026. (a) Cancellation must take effect before the next run: if the customer cancelled (or anything else closed it) after this run selected the row, do nothing. Only an explicit non-pending status stops the run; an unreadable status does not (the row was pending when selected). A run that selected the row an instant before a cancel can still proceed: the window is narrowed, not closed (an atomic claim would need a new status value).
+  const current = await supabase.from("scheduled_payments").select("status").eq("id", payment.id).maybeSingle();
+  if (!current.error && current.data && (current.data as { status?: string }).status !== "pending") return;
+  // (b) Maximum lateness from the ORIGINAL scheduled time, only when the founder has set the value (none is built in). An expired schedule is closed with the existing failure event and a plain reason; nothing was taken.
+  const maxLate = scheduledAirtimeMaxLatenessMs();
+  if (maxLate !== null && Date.now() - new Date(payment.scheduled_for).getTime() > maxLate) return failScheduled("This top-up could not be made in time, so it was not made. Nothing was taken from your wallet.");
+
   // The customer approved this instruction when they created it; it runs automatically, with no new prompt, but only if it is still exactly what they approved.
   if (!(await hasValidScheduleApproval(payment))) return failScheduled("This schedule has no valid approval on record (or was changed after it). Please create it again.");
 
@@ -191,6 +211,8 @@ async function executeOne(payment: {
   if (!account) return failScheduled("Active wallet not found");
 
   const rule = await enforceRules(payment.user_id, "airtime", { amount: payment.amount });
+  // FG-07 option B (founder-approved 10 December 2026): a refusal caused only by a TEMPORARY failure to read the risk state or policy must not permanently fail the schedule. The row stays pending for the next run; nothing was debited and no transaction was created. The idempotency key above still prevents a second purchase if a later run overlaps.
+  if (!rule.allowed && rule.retryable) { console.warn(`[SCHEDULED] deferred (risk state or policy unreadable), left pending: ${payment.id}`); return; }
   if (!rule.allowed) return failScheduled(rule.reason ?? "Blocked by rule engine");
   if (rule.requiresManualReview) return failScheduled("Requires manual review — please purchase airtime manually this once");
 

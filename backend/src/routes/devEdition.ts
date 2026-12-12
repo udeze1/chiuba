@@ -1,7 +1,8 @@
 import { Router, type Request, type Response, type NextFunction } from "express";
+import { newAuditKey, auditAsync } from "../lib/auditReliable";
 import { v4 as uuidv4 } from "uuid";
 import { developerToolsAllowed, environmentSummary } from "../lib/environmentIsolation";
-import { hasPermission, logAdminAction } from "../lib/security";
+import { hasPermission } from "../lib/security";
 import { supabase } from "../lib/supabase";
 import {
   createSimUser, fundWallet, createSimGroup, addSimMembers, activateSimGroup, contribute, runCycle, repayEmergencyFundDebt,
@@ -29,7 +30,7 @@ function requireDevTools(req: Request, res: Response, next: NextFunction): void 
 router.use(requireDevTools);
 
 const audit = (req: Request, action: string, target: string | undefined, detail: Record<string, unknown>) =>
-  logAdminAction({ actorId: req.userId, actionType: `dev_tool_${action}`, targetEntityType: "dev_simulation", targetEntityId: target, afterState: detail, reason: "Developer Edition simulation (test money)" });
+  auditAsync({ key: newAuditKey(),  actorId: req.userId, actionType: `dev_tool_${action}`, targetEntityType: "dev_simulation", targetEntityId: target, afterState: detail, reason: "Developer Edition simulation (test money)" });
 
 const fail = (res: Response, err: unknown, status = 400) => {
   if (err instanceof DeveloperToolsDisabledError) { res.status(404).json({ error: "Not found" }); return; }

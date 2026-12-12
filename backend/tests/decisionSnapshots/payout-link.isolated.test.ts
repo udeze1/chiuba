@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+// W58: the Emergency Fund is NOT part of V1 and is OFF by default (founder decision, 14 December 2026). These tests build pools on the 97% contribution split, so the switch is set ON here; the V1 behaviour is covered by tests/groupSavings/v1-emergency-fund-scope and contribute-route.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // Stage 2 review: the payout transaction's link to the ranking decision that fixed its slot (lib/payoutEngine.ts + decisionSnapshots.findOriginatingRankingDecision).
 // ISOLATED over the in-memory database and ledger (same harness as business-state-error-handling). It proves: the link is metadata ONLY (the payout moves exactly the
 // same money in the same order with the switch off and on), the ORIGINAL snapshot is never rewritten by a later slot swap or a later snapshot, a swap is visible

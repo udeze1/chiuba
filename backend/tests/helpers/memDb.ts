@@ -43,11 +43,13 @@ export class MemDb {
     b.update = (p: Row) => { op = "update"; payload = p; return b; };
     b.upsert = (p: Row, o?: { onConflict?: string }) => { op = "upsert"; payload = p; conflict = o?.onConflict; return b; };
     b.delete = () => { op = "delete"; return b; };
-    b.eq = (c: string, v: unknown) => { filters.push(r => r[c] === v); return b; };
+    b.eq = (c: string, v: unknown) => { const [col, key] = c.split("->>"); filters.push(key ? r => String((r[col] as Row | undefined)?.[key]) === String(v) : r => r[c] === v); return b; };
     b.neq = (c: string, v: unknown) => { filters.push(r => r[c] !== v); return b; };
     b.is = (c: string, v: unknown) => { filters.push(r => (r[c] ?? null) === v); return b; };
+    b.gte = (c: string, v: unknown) => { filters.push(r => r[c] !== undefined && r[c] !== null && String(r[c]) >= String(v)); return b; };      // ISO timestamps compare as strings
     b.lt = (c: string, v: unknown) => { filters.push(r => Number(r[c]) < Number(v)); return b; };
-    b.gt = (c: string, v: unknown) => { filters.push(r => Number(r[c]) > Number(v)); return b; };
+    b.gt = (c: string, v: unknown) => { filters.push(r => (typeof v === "string" && Number.isNaN(Number(v)) ? typeof r[c] === "string" && (r[c] as string) > v : Number(r[c]) > Number(v))); return b; };   // timestamps compare as ISO text
+    b.not = (c: string, op: string, v: unknown) => { if (op !== "is") throw new Error("memDb.not supports only is"); filters.push(r => (r[c] ?? null) !== v); return b; };
     b.in = (c: string, vs: unknown[]) => { filters.push(r => vs.includes(r[c])); return b; };
     b.order = (col: string, o?: { ascending?: boolean }) => { order = { col, asc: o?.ascending !== false }; return b; };
     b.limit = (n: number) => { lim = n; return b; };

@@ -30,6 +30,7 @@ import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import { authMiddleware, requireAdmin } from "./middleware/auth";
+import consentRightsRoutes from "./routes/consentRights";
 import { generalLimiter, authLimiter, adminLimiter } from "./middleware/rateLimiter";
 import { requestId, requestLogger } from "./middleware/requestLogger";
 import { requestContextMiddleware } from "./lib/requestContext";
@@ -43,6 +44,7 @@ import { supabase } from "./lib/supabase";
 
 import authRoutes from "./routes/auth";
 import authPinRoutes from "./routes/authPin";
+import deviceReplacementRoutes from "./routes/deviceReplacement";
 import phoneChangeRoutes from "./routes/phoneChange";
 import adminRecoveryRoutes from "./routes/adminRecovery";
 import adminTraceRoutes from "./routes/adminTrace";
@@ -59,7 +61,6 @@ import transactionPinRoutes from "./routes/transactionPin";
 import transactionAuthRoutes from "./routes/transactionAuth";
 import walletRoutes from "./routes/wallet";
 import groupRoutes from "./routes/groups";
-import groupCycleStatusRoutes from "./routes/groupCycleStatus";
 import invitePublicRoutes from "./routes/invitePublic";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
@@ -94,7 +95,8 @@ import {
   getOpenMismatches,
   type RunType,
 } from "./lib/reconciliation";
-import { logAdminAction, getAdminActions, hasPermission } from "./lib/security";
+import { getAdminActions, hasPermission } from "./lib/security";
+import { newAuditKey, auditBestEffort } from "./lib/auditReliable";
 import { unknownComponents } from "./lib/healthScoring";
 import { installAdminGuards } from "./middleware/adminGuard";
 import { requireAdminPermission } from "./middleware/requireAdminPermission";
@@ -375,7 +377,7 @@ app.post("/reconciliation/mismatches/:mismatchId/resolve", async (req, res) => {
   }
   try {
     await resolveMismatch(req.params.mismatchId, req.userId, reason);
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "resolve_reconciliation_mismatch", targetEntityType: "reconciliation_mismatch",
       targetEntityId: req.params.mismatchId, afterState: { resolved: true }, reason,
     });
@@ -920,34 +922,10 @@ app.get("/security/admin-actions/:entityId", requireAdminPermission("log_actions
   }
 });
 
-app.post("/security/admin-actions", async (req, res) => {
-  const { actionType, targetEntityType, targetEntityId, beforeState, afterState, reason, metadata } =
-    req.body as {
-      actionType: string; targetEntityType: string; targetEntityId?: string;
-      beforeState?: Record<string, unknown>; afterState?: Record<string, unknown>;
-      reason?: string; metadata?: Record<string, unknown>;
-    };
-
-  if (!actionType || !targetEntityType) {
-    res.status(400).json({ error: "actionType and targetEntityType are required" });
-    return;
-  }
-
-  // Only admins with "log_actions" or superadmin permission can write
-  if (!hasPermission(req.adminRole, "log_actions")) {
-    res.status(403).json({ error: "Insufficient permission: log_actions required" });
-    return;
-  }
-
-  try {
-    await logAdminAction({
-      actorId: req.userId, actionType, targetEntityType,
-      targetEntityId, beforeState, afterState, reason, metadata,
-    });
-    res.json({ success: true });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to log action" });
-  }
+// Stage 3 (Batch 3): this route is CLOSED. It let any holder of log_actions write an arbitrary audit entry (a caller-chosen action type), i.e. forge the audit trail. Audit entries are
+// written only by the system, at the moment an action happens. Nothing in the repository or the apps called it. The reads above are unchanged.
+app.post("/security/admin-actions", async (_req, res) => {
+  res.status(410).json({ error: "Writing audit entries by hand is not permitted. Audit entries are recorded by the system when an action happens.", code: "AUDIT_WRITE_CLOSED" });
 });
 
 // ── Scheduler endpoints (internal / admin use only) ──────────────────────────
@@ -1448,13 +1426,13 @@ app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, ad
 // PIN and phone-change routes are authenticated and have their own per-account lockout / allowances; they are mounted ahead of /auth, but note the blanket per-IP
 // authLimiter (app.use("/auth", authLimiter)) is registered earlier and still applies to them unless exempted there.
 app.use("/auth/pin", authPinRoutes);
+app.use("/auth/device-replacement", deviceReplacementRoutes);   // G1 Option B and B2: both switches in lib/deviceReplacementPolicy.ts are OFF, so every route answers "unavailable" until a separately approved edit
 app.use("/auth/phone-change", phoneChangeRoutes);
 app.use("/auth/tx-pin", transactionPinRoutes);          // Transaction PIN (separate from the Login PIN)
 app.use("/auth/tx-auth", transactionAuthRoutes);        // authorising one payment
 app.use("/auth/lost-number", lostNumberRoutes);      // unauthenticated by design (the customer cannot sign in); stays under the blanket per-IP authLimiter and has its own allowances
 app.use("/auth", authRoutes);
 app.use("/wallet", walletRoutes);
-app.use("/groups", groupCycleStatusRoutes);   // GET /groups/:groupId/my-cycle-status (read-only); auth is on the route itself
 app.use("/groups", groupRoutes);
 app.use("/utilities", utilitiesRoutes);
 app.use("/product-analytics", productAnalyticsRoutes);
@@ -1485,6 +1463,8 @@ app.use("/support", authMiddleware, supportRoutes);
 // then); authenticated by proof of possession of the token — see notifications.ts.
 app.use("/notifications/push-token/release", pushTokenReleaseRouter);
 app.use("/notifications", authMiddleware, notificationRoutes);
+// B2-04: consent withdrawal, prepared and INERT unless explicitly configured (BLOCKED — COUNSEL). See routes/consentRights.ts.
+app.use("/consent", authMiddleware, consentRightsRoutes);
 app.use("/referrals", referralRoutes);
 // Provider webhooks — authenticated by request signature (see webhooks.ts),
 // never by user JWT. The caller is the payment provider, not a CHiUBA user.
@@ -1496,6 +1476,17 @@ app.use("/hooks", supabaseHookRoutes);
 app.use(globalErrorHandler);
 
 // ── Layer 19: Server startup ───────────────────────────────────────────────────
+// Founder decision 2026-12-01: in LIVE KYC mode, prove the durable history is usable at startup; refuse to keep running if it is not (per-call gating also refuses every provider call regardless).
+if (process.env.VFD_MOCK_MODE === "false") {
+  void import("./lib/kyc/providerCall").then(async ({ liveHistoryProblem }) => {
+    const { resolveProviderCallStore } = await import("./lib/kyc/providerCallStoreDb");
+    const problem = await liveHistoryProblem("live", resolveProviderCallStore(), false);
+    if (problem) { console.error("[KYC] ❌ Live provider mode refused: " + problem + ". Fix the configuration or the kyc_provider_interactions table and restart."); process.exit(1); }
+  }).catch((err: unknown) => {            // a start-up proof that cannot be run is a refusal: record it and drain through the one shutdown path (lib/lifecycle.ts), never a bare exit
+    console.error("[KYC] ❌ Live provider mode refused: the durable history could not be checked: " + (err instanceof Error ? err.message : String(err)));
+    return lifecycle.beginShutdown("unhandled_rejection", 1, err);
+  });
+}
 const server = app.listen(PORT, () => {
   logger.info("CHiUBA backend started", {
     port:    PORT,

@@ -1,7 +1,7 @@
 import { evaluateMigrationKycEligibility } from "./kycEligibility";
+import { newAuditKey, auditBestEffort } from "./auditReliable";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { logAdminAction } from "./security";
 import { generateGroupAccountNumber } from "./groupAccounts";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
 import { generateCycleSchedule, openCycleOrThrow, rollbackFailedActivation } from "./groupCycles";
@@ -112,7 +112,7 @@ export async function createCheckpoint(params: CreateCheckpointParams): Promise<
     return { ok: false, error: error.message };
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: params.initiatedByAdminId,
     actionType: "migrate_group_checkpoint_created",
     targetEntityType: "group_migration_checkpoint",
@@ -174,7 +174,7 @@ export async function addMemberClaim(params: AddMemberClaimParams): Promise<{ ok
     return { ok: false, error: error.message };
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: params.actorAdminId,
     actionType: "migrate_group_member_claim_added",
     targetEntityType: "group_migration_checkpoint",
@@ -209,7 +209,7 @@ export async function submitForConfirmation(checkpointId: string, actorAdminId: 
     .eq("status", "draft");
   if (error) return { ok: false, error: error.message };
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_submitted_for_confirmation",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
   });
@@ -279,7 +279,7 @@ export async function resolveLeader(checkpointId: string, leaderUserId: string, 
       await supabase.from("group_migration_checkpoints").update({ designated_leader_user_id: checkpoint.designated_leader_user_id ?? null, updated_at: new Date().toISOString() }).eq("id", checkpointId);
       if (!restored) {
         // The one case where the group really is left without a leader: say so, and leave a durable record rather than only a log line.
-        await logAdminAction({
+        await auditBestEffort({ key: newAuditKey(), 
           actorId: actorAdminId, actionType: "migrate_group_leader_restore_failed",
           targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
           afterState: { groupId: checkpoint.group_id, attemptedLeaderUserId: leaderUserId, previousLeaderUserId: checkpoint.designated_leader_user_id ?? null, demotedMemberIds: demotedIds },
@@ -307,7 +307,7 @@ export async function resolveLeader(checkpointId: string, leaderUserId: string, 
   });
   if (rpcError) return { ok: false, error: `Failed to create migrated group: ${rpcError.message}` };
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_leader_resolved",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { leaderUserId, groupId },
@@ -401,7 +401,7 @@ export async function linkMember(checkpointId: string, memberClaimId: string, us
   const { data: groupRow } = await supabase.from("groups").select("current_member_count").eq("id", checkpoint.group_id).maybeSingle();
   await supabase.from("groups").update({ current_member_count: (groupRow?.current_member_count ?? 0) + 1 }).eq("id", checkpoint.group_id);
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_member_linked",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { memberClaimId, userId, groupMemberId },
@@ -531,7 +531,7 @@ export async function resolveDispute(checkpointId: string, memberClaimId: string
     }
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: action === "clear" ? "migrate_group_dispute_cleared" : "migrate_group_member_excluded",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { memberClaimId, action, reason: reason ?? null },
@@ -827,7 +827,7 @@ export async function activateMigration(checkpointId: string, actorAdminId: stri
 
   triggerGroupHealth(groupId).catch(err => console.error("[GROUP_HEALTH] migration activate trigger failed:", (err as Error).message));
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_activated",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { groupId, firstLiveCycleNumber, totalCyclesPlanned },

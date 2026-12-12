@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// These tests exercise the Emergency Fund ENABLED payout path (97% net contributions, shortfall cover, debt). The V1 default (off) is tested in v1-emergency-fund-scope.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // Rotation completion. ISOLATED: the pure completion rule, and the REAL payout engine driven through a whole
 // rotation over the in-memory database and fake ledger. Proves a rotation completes only when every turn is shown to
 // have been paid, never because the last cycle number was reached; that an incomplete rotation stays active and

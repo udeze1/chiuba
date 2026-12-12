@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { protectedByLockout } from "./lockoutProtection";
 import { runChecked, reportBookkeepingFailure } from "./bookkeeping";
 import { readAll } from "./pagedRead";
 import { emitEvent } from "./events";
@@ -314,6 +315,14 @@ export async function runMissedContributionDetection(opts: { groupIds?: string[]
             reportBookkeepingFailure({ operation: "missed_detection.release_dead_claim", moneyMoved: false, next: "retry_next_run", entityType: "group_cycle_contributions", entityId: row.id, transactionId: row.transaction_id, detail: released.error ?? "unknown" });
             continue;
           }
+        }
+
+        // Wave 8 (founder): no miss is recorded for a member locked out by account recovery; the row stays pending, so no counter, removal or Emergency Fund claim follows. Unknown = do not record this run.
+        try {
+          if (await protectedByLockout(row.user_id, cycleRow.grace_ends_at, now)) continue;
+        } catch (err) {
+          reportBookkeepingFailure({ operation: "missed_detection.lockout_check", moneyMoved: false, next: "retry_next_run", entityType: "group_cycle_contributions", entityId: row.id, detail: (err as Error).message });
+          continue;
         }
 
         // Atomic claim: the WHERE status='pending' makes this conditional

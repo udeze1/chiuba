@@ -6,6 +6,8 @@ import { requirePinVerified } from "../middleware/requirePinVerified";
 import { getBoundDevice } from "../lib/deviceBinding";
 import { sessionIdOf } from "../lib/pinService";
 import { consumeAllowance } from "../lib/attemptGuard";
+import { invalidateLostNumberRequests } from "../lib/lostNumberInvalidation";
+import { checkTransactionPinAgainstLoginPin, reportOverlapCheckFailure } from "../lib/loginPinGuard";
 import { emitEvent } from "../lib/events";
 import { writeAuditLog } from "../lib/compliance";
 import { lockedMessage } from "../lib/attemptGuard";
@@ -72,6 +74,15 @@ router.post("/confirm", ...guards, async (req, res) => {
         res.setHeader("Retry-After", String(out.lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(out.lock), code: "TX_PIN_LOCKED", retryAfterSeconds: out.lock.retryAfterSeconds }); return;
       }
       if (out.kind === "wrong") { res.status(401).json({ error: "That Transaction PIN isn't right.", code: "TX_PIN_INCORRECT" }); return; }
+      // FG-39: "the Transaction PIN is not part of the Login PIN" is applied HERE, only to someone who has just entered the correct Transaction PIN, so the answer tells them nothing new about it.
+      // It can only be judged while this session holds the keyed record of its Login PIN (lib/loginPinGuard.ts). FG-39 (9 December 2026): when it CANNOT be judged the payment is refused, never allowed:
+      // no record -> ask for the Login PIN again (the app opens its normal PIN check); lookup failure or missing server key -> refuse as unavailable and record it. Nothing about the overlap is revealed.
+      const overlap = await checkTransactionPinAgainstLoginPin(sessionId, userId, pin, { ignoreExpiry: true });
+      if (overlap === "no_guard") { res.status(403).json({ error: "For your security, please enter your Login PIN to continue.", code: "PIN_VERIFICATION_REQUIRED" }); return; }
+      if (overlap === "lookup_failed" || overlap === "key_missing") { reportOverlapCheckFailure(overlap, userId); res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "TRANSACTION_AUTH_UNAVAILABLE" }); return; }
+      if (overlap === "conflict") {
+        res.status(403).json({ error: "For your security, choose a new Transaction PIN before paying. It must not be part of your Login PIN (Settings, Change Transaction PIN).", code: "TX_PIN_UPDATE_REQUIRED" }); return;
+      }
       method = "pin"; txPinVersion = out.record.pin_version;
     } else {
       const allowance = await consumeAllowance(`txauth-sig:${userId}`, 60_000, 30);
@@ -79,6 +90,7 @@ router.post("/confirm", ...guards, async (req, res) => {
       const key = await getActiveBiometricKey(userId, device.device_id);
       if (!key || typeof signature !== "string") { res.status(409).json({ error: "Fingerprint or Face ID isn't set up on this phone. Please use your Transaction PIN.", code: "BIOMETRIC_NOT_REGISTERED" }); return; }
       if (!verifyBiometricSignature(key.public_key, signingMessage(row.challenge, row.payload_hash), signature)) { res.status(401).json({ error: "We couldn't confirm that. Please use your Transaction PIN.", code: "BIOMETRIC_SIGNATURE_INVALID" }); return; }
+      await invalidateLostNumberRequests(userId);             // a fingerprint or Face ID confirmation is use of the old access too
       method = "biometric";
     }
     const marked = await markAuthorised({ authId, userId, sessionId, deviceId: device.device_id, method, txPinVersion });

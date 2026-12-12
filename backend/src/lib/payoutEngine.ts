@@ -22,6 +22,8 @@ import {
   getGroupPoolAccount,
   getGroupEmergencyFundAccount,
   EMERGENCY_FUND_CONTRIBUTION_RATE,
+  effectiveEmergencyFundRate,
+  emergencyFundEnabled,
 } from "./groupAccounts";
 import { scoreToBand } from "./trust";
 import { rankByCriteria, payoutRankCriteria } from "./payoutRanking";
@@ -258,7 +260,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
       };
     }
 
-    const netPerMemberContribution = group.contribution_amount - Math.round(group.contribution_amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
+    const netPerMemberContribution = group.contribution_amount - Math.round(group.contribution_amount * effectiveEmergencyFundRate());
     const payoutAmount = netPerMemberContribution * (group.current_member_count ?? 0);
     payoutAmountForFailureReport = payoutAmount;
 
@@ -283,7 +285,8 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     }
 
     let emergencyFundToppedUp = 0;
-    if (!moneyAlreadyMoved && poolAccount.balance < payoutAmount) {
+    // V1 scope: no Emergency Fund cover is claimed or paid while the Emergency Fund is off (an obligation is not stamped as "covered" when nothing can cover it).
+    if (emergencyFundEnabled() && !moneyAlreadyMoved && poolAccount.balance < payoutAmount) {
       // Emergency Fund reliability fix, Bug A (2026-10-03): the old version
       // computed topUpAmount from the POOL'S AGGREGATE shortfall and
       // disbursed unconditionally on every call -- a retry of a still-
@@ -341,7 +344,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
         const amountNeededForNewClaims = claimedIds.length * netPerMemberContribution;
         const emergencyFundAccount = await getGroupEmergencyFundAccount(groupId);
         const efBalance = emergencyFundAccount?.balance ?? 0;
-        const topUpAmount = emergencyFundAccount ? Math.min(amountNeededForNewClaims, efBalance) : 0;
+        const topUpAmount = emergencyFundAccount && emergencyFundEnabled() ? Math.min(amountNeededForNewClaims, efBalance) : 0;      // V1: no Emergency Fund cover is ever paid, so no debt can be created
 
         if (emergencyFundAccount && topUpAmount > 0) {
           const efTransactionId = uuidv4();
@@ -471,7 +474,7 @@ export async function executeGroupPayout(params: ExecuteGroupPayoutParams): Prom
     // self-healing on the very next retry. A reconciliation failure must
     // never block the payout itself — fire-and-forget-with-await, same
     // posture as triggerGroupHealth/triggerGroupBehavior below.
-    try {
+    if (emergencyFundEnabled()) try {
       await reconcileEmergencyFundDebtsForCycle({
         groupId, groupName: group.name, cycleNumber: currentCycle, contributionAmount: group.contribution_amount,
       });

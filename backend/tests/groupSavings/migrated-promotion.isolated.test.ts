@@ -1,5 +1,8 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
+// These tests exercise the Emergency Fund ENABLED payout path (97% net contributions, shortfall cover, debt). The V1 default (off) is tested in v1-emergency-fund-scope.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // Promotion-on-default must not reshuffle a migrated group's initial rotation, and must keep working for ordinary
 // groups. ISOLATED: the REAL payout engine, payout ranking and cycle logic over the in-memory database and fake
 // ledger (tests/helpers/fakeMoney.ts). Only eligibility (enforceRules) and side-effect services are stubbed, so the

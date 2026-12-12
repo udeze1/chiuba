@@ -12,6 +12,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 vi.mock("../../src/lib/supabase", async () => ({ supabase: (await import("../helpers/fakeMoney")).fakeSupabase }));
 vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "evt" }) }));
+vi.mock("../../src/lib/auditReliable", () => ({ newAuditKey: () => "adm:test-key", auditAsync: () => undefined, auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined,
+  auditBestEffort: async (a: unknown) => { (((db as any).__admin_actions) ??= []).push(a); } }));   // Stage 3 Batch 3: migration audit rows now go through auditBestEffort
 vi.mock("../../src/lib/security", async () => {
   const { db } = await import("../helpers/fakeMoney");
   return { logAdminAction: async (a: unknown) => { (((db as any).__admin_actions) ??= []).push(a); } };   // recorded so tests can see the audit entry

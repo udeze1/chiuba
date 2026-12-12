@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
-import { hasExplicitPermission, logAdminAction } from "./security";
+import { newAuditKey, auditBestEffort } from "./auditReliable";
+import { hasExplicitPermission } from "./security";
 import { RULES } from "./signals";
 import {
   deriveAttribution, loadFailureAttributions, recordFailureAttribution, emitSignalIfMemberCaused, evidenceProblem,
@@ -39,7 +40,7 @@ export async function recordStep(p: { role: Role; actorId: string; subjectId: st
   const subjectType = p.subjectType ?? "transaction";
   const rec = await recordFailureAttribution({ transactionId: p.subjectId, subjectType, cause: p.cause, basis: p.basis, evidence: p.evidence, recordedBy: p.actorId });
   if (!rec.ok) return fail(rec.error?.includes("needs:") || rec.error?.includes("required") ? 400 : 500, rec.error ?? "could not record");
-  await logAdminAction({ actorId: p.actorId, actionType: "failure_attribution_recorded", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.basis, metadata: { cause: p.cause, evidence_keys: Object.keys(p.evidence ?? {}), record_id: rec.id ?? null } });
+  await auditBestEffort({ key: newAuditKey(),  actorId: p.actorId, actionType: "failure_attribution_recorded", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.basis, metadata: { cause: p.cause, evidence_keys: Object.keys(p.evidence ?? {}), record_id: rec.id ?? null } });
   const derived = deriveAttribution(await loadFailureAttributions(p.subjectId, subjectType));
   const exemption = await applyExemptionIfEffective(derived, p.subjectId, subjectType, p.actorId);
   return { ok: true, data: { id: rec.id, derived, exemption } };
@@ -61,7 +62,7 @@ export async function confirmStep(p: { role: Role; actorId: string; recordId: nu
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { error } = await (supabase as any).from("failure_attributions").insert({ transaction_id: p.subjectId, subject_type: subjectType, action: "confirm", confirms_id: p.recordId, cause: "member", basis: `confirmed: ${target.basis}`.slice(0, 500), evidence: p.evidence, recorded_by: p.actorId, idempotency_key: `${subjectType}:${p.subjectId}:confirm:${p.recordId}` });
   if (error) return fail((error as { code?: string }).code === "23505" ? 409 : 500, error.message);
-  await logAdminAction({ actorId: p.actorId, actionType: "failure_attribution_confirmed", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: target.basis, metadata: { record_id: p.recordId, evidence_keys: Object.keys(p.evidence) } });
+  await auditBestEffort({ key: newAuditKey(),  actorId: p.actorId, actionType: "failure_attribution_confirmed", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: target.basis, metadata: { record_id: p.recordId, evidence_keys: Object.keys(p.evidence) } });
   const derived = deriveAttribution(await loadFailureAttributions(p.subjectId, subjectType));
   const signal = !before.chargesMember && derived.chargesMember ? await emitMemberSignal(derived, p.subjectId, subjectType, p.userIdForSignal) : "not emitted: responsibility not newly established";
   return { ok: true, data: { derived, signal } };
@@ -94,12 +95,12 @@ export async function resolveStep(p: { role: Role; actorId: string; subjectId: s
     const code = (error as { code?: string }).code;
     if (code === "40001" || code === "23505") {
       // the losing reviewer: an explicit conflict result, and the attempt is kept in the admin audit trail (the rejected row itself cannot be stored)
-      await logAdminAction({ actorId: p.actorId, actionType: "failure_attribution_resolution_lost_race", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.reason, metadata: { attempted_cause: p.cause, basis_id: seen, evidence_keys: Object.keys(p.evidence), db_code: code } });
+      await auditBestEffort({ key: newAuditKey(),  actorId: p.actorId, actionType: "failure_attribution_resolution_lost_race", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.reason, metadata: { attempted_cause: p.cause, basis_id: seen, evidence_keys: Object.keys(p.evidence), db_code: code } });
       return fail(409, "Another reviewer changed or resolved this attribution while you were deciding. Nothing was saved. Reload it and decide again.");
     }
     return fail(500, error.message);
   }
-  await logAdminAction({ actorId: p.actorId, actionType: "failure_attribution_conflict_resolved", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.reason, metadata: { cause: p.cause, evidence_keys: Object.keys(p.evidence) } });
+  await auditBestEffort({ key: newAuditKey(),  actorId: p.actorId, actionType: "failure_attribution_conflict_resolved", targetEntityType: subjectType, targetEntityId: p.subjectId, reason: p.reason, metadata: { cause: p.cause, evidence_keys: Object.keys(p.evidence) } });
   const derived = deriveAttribution(await loadFailureAttributions(p.subjectId, subjectType));
   const exemption = await applyExemptionIfEffective(derived, p.subjectId, subjectType, p.actorId);
   const signal = !before.chargesMember && derived.chargesMember ? await emitMemberSignal(derived, p.subjectId, subjectType, p.userIdForSignal) : "not emitted";

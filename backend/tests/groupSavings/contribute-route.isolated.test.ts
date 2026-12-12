@@ -1,7 +1,10 @@
-import { describe, it, expect, vi, beforeAll, afterAll, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from "vitest";
 import express from "express";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
+
+// The tests below that describe the 97% / 3% split exercise the Emergency Fund ENABLED path (the switch is off in V1; see the V1 describe at the end). The switch is read on every request.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
 
 // Route-level tests for POST /groups/contribute: the REAL /groups router, the REAL handler, the REAL rule engine, the REAL claim module and
 // the REAL idempotency helpers, over an in-memory database and an in-memory ledger that posts the same 97% / 3% split and the same fee.
@@ -40,6 +43,7 @@ vi.mock("../../src/middleware/auth", () => ({ authMiddleware: (req: any, _res: a
 vi.mock("../../src/middleware/maintenanceGate", () => ({ blockDuringMaintenance: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireBoundDevice", () => ({ requireBoundDevice: (_q: any, _s: any, n: any) => n() }));
 vi.mock("../../src/middleware/requireDeviceSignature", () => ({ requireDeviceSignature: (_q: any, _s: any, n: any) => n() }));
+vi.mock("../../src/middleware/requireRecentPin", () => ({ requireRecentPin: (_q: any, _s: any, n: any) => n() }));   // the PIN age gate has its own tests (tests/security/recent-pin)
 vi.mock("../../src/middleware/requirePinVerified", () => ({ requirePinVerified: (_q: any, _s: any, n: any) => n() }));   // the account-PIN gate has its own tests (tests/auth/pin-routes); these tests are about the money rules
 vi.mock("../../src/middleware/requireTransactionAuthorisation", () => ({ requireTransactionAuthorisation: () => (_q: any, _s: any, n: any) => n() }));   // payment authorisation has its own tests; these tests are about the money rules
 vi.mock("../../src/middleware/groupInvitationGate", () => ({ blockIfInvitationsDisabled: (_q: any, _s: any, n: any) => n() }));
@@ -366,5 +370,29 @@ describe("ambiguous money movement", () => {
       expect(src).not.toMatch(/from\(["']ledger_entries["']\)\s*\.(insert|update|upsert|delete)/);
       expect(src).not.toMatch(/\.rpc\(|creditAccount|debitAccount|transferBetween|creditAccountsSplit|PaymentProvider/);
     });
+  });
+});
+
+describe("V1 scope (founder decision, 14 December 2026): the Emergency Fund is NOT part of V1 (EMERGENCY_FUND_ENABLED unset)", () => {
+  beforeEach(() => { delete process.env.EMERGENCY_FUND_ENABLED; });
+  afterEach(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+  it("nothing is skimmed: the whole contribution reaches the pool, the Emergency Fund account is not touched, no Emergency Fund total is recorded for the member, and the fee still goes to chiuba_operating", async () => {
+    fee.amount = 100; const r = await contribute();
+    expect(r.status).toBe(201); expect(r.body.success).toBe(true);
+    expect(balances()).toEqual({ wallet: 5000 - 1000 - 100, pool: 1000, ef: 0, operating: 100 });
+    const tx = contributionTxs(); expect(tx).toHaveLength(1); expect(tx[0].status).toBe("success"); expect(tx[0].total_amount).toBe(1000); expect(tx[0].metadata).toMatchObject({ emergency_fund_amount: 0, emergency_fund_account_id: null });
+    expect(row()).toMatchObject({ status: "paid_early", transaction_id: tx[0].id });
+    expect(T("group_members")[0]).toMatchObject({ total_contributions_made: 1, total_amount_contributed: 1000, emergency_fund_contributed: 0 });
+    expect(T("ledger_entries").filter(e => e.account_id === "ef")).toHaveLength(0);
+  });
+  it("a group with NO Emergency Fund account still accepts contributions (the account is neither required nor touched)", async () => {
+    const i = T("accounts").findIndex(a => a.id === "ef"); T("accounts").splice(i, 1);
+    const r = await contribute(); expect(r.status).toBe(201); expect(acct("pool").balance).toBe(1000);
+  });
+  it("a second contribution for the same cycle is still refused as a duplicate and moves nothing (protection preserved)", async () => {
+    await contribute(); const again = await contribute({ idempotency_key: "other-key" }); expect(again.status).not.toBe(201); expect(balances().pool).toBe(1000);
+  });
+  it("the Emergency Fund customer view answers 404 EMERGENCY_FUND_NOT_AVAILABLE", async () => {
+    const r = await fetch(base + "/groups/g1/emergency-fund"); const body = await r.json() as { code?: string }; expect(r.status).toBe(404); expect(body.code).toBe("EMERGENCY_FUND_NOT_AVAILABLE");
   });
 });

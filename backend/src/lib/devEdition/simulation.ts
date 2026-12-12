@@ -89,7 +89,11 @@ export async function createSimUser(name: string): Promise<SimUser> {
     p_referral_code: `DEV-${unique.slice(-4)}${Math.random().toString(36).slice(2, 6).toUpperCase()}`,
   });
   if (rpcError) {
-    await supabase.auth.admin.deleteUser(userId);   // nothing ledger-bearing exists yet, so this is safe
+    // Stage 3 (Batch 1): identity records are never hard-deleted, and deleting the auth user would cascade into them. Only an EMPTY identity (no users row, so nothing protected exists)
+    // is removed; if a row exists the identity is left in place and reported.
+    const { data: existing } = await supabase.from("users").select("id").eq("id", userId).maybeSingle();
+    if (!existing) await supabase.auth.admin.deleteUser(userId);
+    else console.error("[DEV SIMULATION] onboarding failed but a users row exists; the identity was NOT deleted (protected records are never hard-deleted)");
     throw new Error(`Could not onboard the test user: ${rpcError.message}`);
   }
   // A simulated user is fully verified, so a flow is not blocked by an onboarding step it is not testing.

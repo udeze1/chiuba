@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
+// These tests exercise the Emergency Fund ENABLED payout path (97% net contributions, shortfall cover, debt). The V1 default (off) is tested in v1-emergency-fund-scope.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // Business-state error handling (docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md §15.5): the checked-write helper, the missed-contribution job's
 // claim / release / repair writes, and the Emergency Fund coverage claim in the payout engine. ISOLATED over the in-memory database and ledger.
 // The contribution route's own cases are in contribute-route.isolated.test.ts.
@@ -287,6 +290,24 @@ describe("payout and Emergency Fund cover: the ledger decides, never the error",
     expect(r.ok).toBe(false); expect(r.httpStatus).toBe(500);
     expect(emitted.events.filter(e => e.eventType === "payout_failed")).toHaveLength(1);
     expect(T("ledger_entries")).toHaveLength(0);
+  });
+
+  it("V1 SCOPE (Emergency Fund off): a short pool is NOT topped up from the Emergency Fund: nothing is claimed, no disbursement or ledger entry exists, the Emergency Fund balance is untouched, so no Emergency Fund debt can arise", async () => {
+    delete process.env.EMERGENCY_FUND_ENABLED;
+    try {
+      seedPayout(1940); const r: any = await pay();
+      expect(r.ok).toBe(false); expect(String(r.error)).toMatch(/Insufficient pool balance/);
+      expect(efTxs()).toHaveLength(0); expect(c3().ef_coverage_claimed_at ?? null).toBeNull(); expect(T("ledger_entries")).toHaveLength(0);
+      expect(T("accounts").find(a => a.id === "ef").balance).toBe(500); expect(T("accounts").find(a => a.id === "pool").balance).toBe(1940);
+    } finally { process.env.EMERGENCY_FUND_ENABLED = "true"; }
+  });
+  it("V1 SCOPE (Emergency Fund off): a full pool pays the whole contribution total (no 3% skim was taken), once, and no Emergency Fund transaction exists", async () => {
+    delete process.env.EMERGENCY_FUND_ENABLED;
+    try {
+      seedPayout(3000); const r: any = await pay();
+      expect(r.ok).toBe(true); expect(T("accounts").find(a => a.id === "w1").balance).toBe(3000); expect(T("accounts").find(a => a.id === "pool").balance).toBe(0);
+      expect(efTxs()).toHaveLength(0); expect(T("accounts").find(a => a.id === "ef").balance).toBe(500); expect(payoutTxs()).toHaveLength(1);
+    } finally { process.env.EMERGENCY_FUND_ENABLED = "true"; }
   });
 
   it("EMERGENCY FUND COVER: a lost answer after the transfer moved the money is a SUCCESS: the cover stands, the claim is kept, nothing is covered twice", async () => {

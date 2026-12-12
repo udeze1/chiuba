@@ -1,3 +1,4 @@
+import { getSpendability } from "../lib/spendability";
 import { Router } from "express";
 import { runChecked } from "../lib/bookkeeping";
 import { customerSafeTransaction } from "../lib/heldDepositReview";
@@ -20,6 +21,7 @@ import {
   markForecastFailed,
 } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
+import { requireRecoveryContact } from "../middleware/requireRecoveryContact";
 import { transferLimiter, statementLimiter } from "../middleware/rateLimiter";
 import { paymentProvider } from "../lib/payments";
 import { fetchStatementEntries, fetchPeriodBalances, getAccountCreatedAt, summarize, watMonthRange, type StatementCategory, type StatementStatus } from "../lib/statementData";
@@ -37,11 +39,13 @@ import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForReads } from "../middleware/requireBoundPhoneForReads";
 import { requirePinVerified } from "../middleware/requirePinVerified";
 import { auditMoneyMovement } from "../middleware/auditMoneyMovement";
 import { requireTransactionAuthorisation } from "../middleware/requireTransactionAuthorisation";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
+import { isDailyLimitExceeded } from "../lib/dailyLimit";
 import { endDateIsInFuture } from "../lib/lagosDate";
 
 import { customerOrigin } from "../lib/transactionOrigin";
@@ -65,16 +69,22 @@ async function getUserAccount(userId: string) {
 }
 
 // ─── GET /wallet/balance ─────────────────────────────────────────────────────
-router.get("/balance", async (req, res) => {
+router.get("/balance", requireBoundPhoneForReads, async (req, res) => {
   try {
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
       return;
     }
+    // D-K5: `balance` stays the RECORDED ledger balance (unchanged). `spendableBalance` is what the customer may use right now: the same balance when verification conditions are met, 0 while a restriction
+    // holds (money received before verification is kept and shown, never spendable until then). Derived on read; nothing is journalled.
+    const spend = await getSpendability(req.userId);
     res.json({
       success: true,
       balance: account.balance,
+      spendableBalance: spend.spendable ? account.balance : 0,
+      restricted: !spend.spendable,
+      restrictedReason: spend.reason,
       accountNumber: account.account_number,
       accountId: account.id,
       status: account.account_status,
@@ -93,7 +103,7 @@ router.get("/balance", async (req, res) => {
 // a frontend production-readiness pass: no existing route exposed
 // accounts.provider/provider_reference, so the Add Money screen had no way
 // to show a real bank name without hardcoding one.
-router.get("/account-details", async (req, res) => {
+router.get("/account-details", requireBoundPhoneForReads, async (req, res) => {
   try {
     const [account, profileRes] = await Promise.all([
       getUserAccount(req.userId),
@@ -130,7 +140,7 @@ router.get("/account-details", async (req, res) => {
 // logic, just a pre-flight preview of what would happen anyway.
 
 // GET /wallet/resolve-recipient?accountNumber=  — CHiUBA-to-CHiUBA preview
-router.get("/resolve-recipient", async (req, res) => {
+router.get("/resolve-recipient", requireBoundDevice, async (req, res) => {
   const { accountNumber } = req.query as { accountNumber?: string };
   if (!accountNumber) {
     res.status(400).json({ error: "accountNumber is required" });
@@ -172,7 +182,7 @@ router.get("/resolve-recipient", async (req, res) => {
 });
 
 // GET /wallet/resolve-bank-account?bankCode=&accountNumber=  — other-bank preview
-router.get("/resolve-bank-account", async (req, res) => {
+router.get("/resolve-bank-account", requireBoundDevice, async (req, res) => {
   const { bankCode, accountNumber } = req.query as { bankCode?: string; accountNumber?: string };
   if (!bankCode || !accountNumber) {
     res.status(400).json({ error: "bankCode and accountNumber are required" });
@@ -197,7 +207,7 @@ const RECENT_RECIPIENTS_LIMIT = 8;
 // GET /wallet/recent-recipients — real past CHiUBA-to-CHiUBA transfer recipients,
 // most recent first, deduped by account number. Empty until the user has
 // actually completed a transfer — never seeded or fabricated.
-router.get("/recent-recipients", async (req, res) => {
+router.get("/recent-recipients", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: txs, error } = await supabase
       .from("transactions")
@@ -257,7 +267,7 @@ router.get("/recent-recipients", async (req, res) => {
 // GET /wallet/recent-external-recipients — real past other-bank withdrawal
 // recipients, deduped by (bankCode, accountNumber). Same empty-until-real-
 // history rule as above.
-router.get("/recent-external-recipients", async (req, res) => {
+router.get("/recent-external-recipients", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: txs, error } = await supabase
       .from("transactions")
@@ -294,7 +304,7 @@ router.get("/recent-external-recipients", async (req, res) => {
 // Powers the Account Limits screen — reads the same CBN_LIMITS/getUserKycTier
 // that enforceRules() enforces against, so what's shown can never drift from
 // what's actually allowed.
-router.get("/account-limits", async (req, res) => {
+router.get("/account-limits", requireBoundPhoneForReads, async (req, res) => {
   try {
     const [account, tier, profileRes] = await Promise.all([
       getUserAccount(req.userId),
@@ -325,7 +335,7 @@ router.get("/account-limits", async (req, res) => {
 
 // ─── GET /wallet/transactions ─────────────────────────────────────────────────
 // Query params: ?page=1&limit=20
-router.get("/transactions", async (req, res) => {
+router.get("/transactions", requireBoundPhoneForReads, async (req, res) => {
   const page  = Math.max(1, parseInt(req.query.page as string) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
   const offset = (page - 1) * limit;
@@ -363,7 +373,7 @@ router.get("/transactions", async (req, res) => {
 // ─── GET /wallet/ledger ───────────────────────────────────────────────────────
 // Raw immutable ledger entries — the source of financial truth
 // Query params: ?page=1&limit=20
-router.get("/ledger", async (req, res) => {
+router.get("/ledger", requireBoundPhoneForReads, async (req, res) => {
   const page  = Math.max(1, parseInt(req.query.page as string) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
   const offset = (page - 1) * limit;
@@ -404,7 +414,7 @@ router.get("/ledger", async (req, res) => {
 // because a group payout's initiator is the group leader, not the recipient —
 // account_id is the only correct lens for "what happened to *my* money."
 // Query params: ?month=1-12&year=YYYY&category=&status= (defaults to current month, all/all)
-router.get("/statement", async (req, res) => {
+router.get("/statement", requireBoundDevice, async (req, res) => {
   const now = new Date();
   const month = Math.min(12, Math.max(1, parseInt(req.query.month as string) || now.getMonth() + 1));
   const year = parseInt(req.query.year as string) || now.getFullYear();
@@ -464,7 +474,7 @@ router.get("/statement", async (req, res) => {
 // Body: { startDate, endDate (YYYY-MM-DD), category?, format, includeBalance?, includeAddress?, passwordProtect? }
 const MAX_STATEMENT_RANGE_DAYS = 366 * 2;
 
-router.post("/statement/download-request", statementLimiter, async (req, res) => {
+router.post("/statement/download-request", requireBoundDevice, statementLimiter, async (req, res) => {
   const { startDate, endDate, category, format, includeBalance, includeAddress, passwordProtect } = req.body;
 
   if (!startDate || !endDate || !format || (format !== "pdf" && format !== "csv")) {
@@ -545,7 +555,7 @@ router.post("/statement/download-request", statementLimiter, async (req, res) =>
 
 // ─── GET /wallet/statement/download-request/:id ──────────────────────────────
 // Status poll. Never exposes another user's request — always scoped to req.userId.
-router.get("/statement/download-request/:id", async (req, res) => {
+router.get("/statement/download-request/:id", requireBoundDevice, async (req, res) => {
   try {
     const { data: request, error } = await supabase
       .from("statement_requests")
@@ -579,7 +589,7 @@ router.get("/statement/download-request/:id", async (req, res) => {
 // ─── GET /wallet/statement/download-request/:id/file ─────────────────────────
 // Decrypts server-side and streams — the client never sees a raw storage URL
 // or the encryption key. Ownership + expiry re-checked here, not just at poll time.
-router.get("/statement/download-request/:id/file", async (req, res) => {
+router.get("/statement/download-request/:id/file", requireBoundDevice, async (req, res) => {
   try {
     const { data: request, error } = await supabase
       .from("statement_requests")
@@ -799,7 +809,7 @@ router.post("/deposit", mockFundingOnly, auditMoneyMovement("deposit"), blockDur
 // identity — deliberately not built in this pass.
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
-router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("transfer"), async (req, res) => {
+router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("transfer"), async (req, res) => {
   const { recipientAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -895,6 +905,10 @@ router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockD
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {          // the database trigger refused this insert: a newly replaced device is over its 24-hour cap
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[wallet/transfer] tx insert error:", (err as Error).message);
@@ -1051,7 +1065,7 @@ router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockD
 // ─── POST /wallet/withdraw ────────────────────────────────────────────────────
 // Withdraw to a Nigerian bank account via VFD
 // Body: { bankCode, bankAccountNumber, amount, description? }
-router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("withdraw"), async (req, res) => {
+router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("withdraw"), async (req, res) => {
   const { bankCode, bankAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -1123,6 +1137,10 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
       } catch (err) {
         if (isNewDeviceCapExceeded(err)) {
           res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+          return;
+        }
+        if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+          res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
           return;
         }
         console.error("[wallet/withdraw] hold tx insert error:", (err as Error).message);
@@ -1204,6 +1222,10 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[wallet/withdraw] tx insert error:", (err as Error).message);
@@ -1448,7 +1470,7 @@ router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance,
 // ─── POST /wallet/verify-account ─────────────────────────────────────────────
 // Resolve a Nigerian bank account number to account name
 // Body: { bankCode, accountNumber }
-router.post("/verify-account", async (req, res) => {
+router.post("/verify-account", requireBoundDevice, async (req, res) => {
   const { bankCode, accountNumber } = req.body;
   if (!bankCode || !accountNumber) {
     res.status(400).json({ error: "Bank code and account number are required" });

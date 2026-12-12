@@ -125,14 +125,14 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "SR-15": { copy: "Fingerprint login is now {status} on your account.", variables: ["status"] },
   "SR-16": { copy: "There’s a new sign-in to your account from {location} — all good if that was you, reach us anytime if it wasn’t.", variables: ["location"] },
   "SR-17": { copy: "For your safety, please sign in again to continue.", variables: [] },
-  "SR-18": { copy: "We’ve put a pause on your account while we double-check something. This isn’t permanent — reach us and we’ll walk you through it.", variables: [] },
+  "SR-18": { copy: "We’ve paused some actions on your account while we complete a check. If you need help, please contact Chiuba support.", variables: [] },
   "SR-23": { copy: "Your phone number on Chiuba was just changed. If this wasn’t you, reach us immediately.", variables: [] },
   "SR-25": { copy: "Your Transaction PIN is set. You’ll use it to approve payments. If this wasn’t you, reach us immediately.", variables: [] },
   "SR-26": { copy: "Your Transaction PIN was just changed. If this wasn’t you, reach us immediately.", variables: [] },
   "SR-27": { copy: "Your Transaction PIN was just reset. If this wasn’t you, reach us immediately.", variables: [] },
   "SR-28": { copy: "The wrong Transaction PIN was entered several times, so we’ve paused payment approvals for a little while. If this wasn’t you, reach us immediately.", variables: [] },
   "SR-24": { copy: "The wrong PIN was entered several times, so we’ve paused PIN attempts for a little while. If this wasn’t you, reach us immediately.", variables: [] },
-  "SR-19": { copy: "We need one more quick check to keep your account secure. It only takes a minute, and nothing is wrong.", variables: [] },
+  "SR-19": { copy: "We’re completing a security check on your account. If you need help, please contact Chiuba support.", variables: [] },
 
   // ── E · Support & Care (SC) ───────────────────────────────────────────────
   "SC-01": { copy: "Your support request is logged — reference #{ticket_id}. We typically respond within a few hours.", variables: ["ticket_id"] },

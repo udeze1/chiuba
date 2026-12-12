@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 import fs from "node:fs";
 import path from "node:path";
 
+// These tests exercise the Emergency Fund ENABLED payout path (97% net contributions, shortfall cover, debt). The V1 default (off) is tested in v1-emergency-fund-scope.
+vi.hoisted(() => { process.env.EMERGENCY_FUND_ENABLED = "true"; });
+
 // A4 (Day 78): a payout to a member whose wallet is restricted is HELD before any money-moving step. ISOLATED over the in-memory database and ledger (same harness as business-state-error-handling).
 // Pins: no Emergency Fund claim or top-up, no payout transaction or ledger entry, rotation untouched, exactly one durable hold row and one notification however often the scheduler retries or races,
 // fail-closed on an unreadable status, release only when the account is active again and then exactly one payout. Proves OUR logic over fakes; the table itself is a PROPOSED migration (20261126100000).
@@ -157,7 +160,7 @@ describe("release: only when the account is active again, then exactly one payou
 });
 
 describe("source guarantees", () => {
-  const eng = fs.readFileSync(path.join(ROOT, "src/lib/payoutEngine.ts"), "utf8");
+  const eng = fs.readFileSync(path.join(ROOT, "src/lib/payoutEngine.ts"), "utf8").replace(/\r\n/g, "\n"); // platform-independent: a Windows (CRLF) working copy must not change what the source-order assertions see
   it("the hold check runs BEFORE the pool lookup, every Emergency Fund claim/top-up and the payout transaction, and only when money has not already moved", () => {
     const at = eng.indexOf("evaluatePayoutHold({ groupId");
     expect(at).toBeGreaterThan(0);

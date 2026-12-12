@@ -1,4 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
+import { pinResetSafeguard, APPROVED_CONTACT_CHANNELS } from "../../src/lib/pinResetSafeguard";
+// The production refusal for unusable recovery has its own test (boot-config); it is switched off here so these tests reach the checks they are about.
+beforeEach(() => { pinResetSafeguard.reviewOnly = false; APPROVED_CONTACT_CHANNELS.splice(0, APPROVED_CONTACT_CHANNELS.length, "test_channel"); });
 import express from "express";
 import fs from "node:fs";
 import os from "node:os";
@@ -127,6 +130,7 @@ describe("the production boot gate", () => {
     vi.resetModules();
     vi.doMock("../../src/config/groupSavingsConfig", async (orig) => ({ ...(await orig<typeof import("../../src/config/groupSavingsConfig")>()), ENABLE_GROUP_INVITATIONS: true }));
     const gate = await import("../../src/lib/productionReadinessGate");
+    { const sg = await import("../../src/lib/pinResetSafeguard"); sg.pinResetSafeguard.reviewOnly = false; sg.APPROVED_CONTACT_CHANNELS.splice(0, 9, "test_channel"); }      // fresh modules: switch the unusable-recovery refusal off again (tested in boot-config)
     productionEnv(FULL_LINK_ENV);
     expect(() => gate.runProductionReadinessGate()).not.toThrow();
   });

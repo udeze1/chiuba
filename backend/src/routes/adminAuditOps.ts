@@ -1,7 +1,8 @@
 import { Router } from "express";
+import { newAuditKey, auditBestEffort } from "../lib/auditReliable";
 import { validate as isUuid } from "uuid";
 import { supabase } from "../lib/supabase";
-import { hasPermission, logAdminAction } from "../lib/security";
+import { hasPermission } from "../lib/security";
 import { recordAudit, AuditUnavailableError } from "../lib/audit";
 import { detectAuditDiscrepancies } from "../lib/auditOperations";
 
@@ -61,7 +62,7 @@ router.post("/discrepancies/:id/claim", async (req, res) => {
     const { data, error } = await supabase.from("audit_discrepancies").update({ status: "investigating", investigator_id: req.userId }).eq("id", id).neq("status", "resolved").select("id, status").maybeSingle();
     if (error) throw error;
     if (!data) { res.status(409).json({ error: "Already resolved" }); return; }
-    await logAdminAction({ actorId: req.userId, actionType: "claim_audit_discrepancy", targetEntityType: "audit_discrepancy", targetEntityId: id, beforeState: { status: b.status }, afterState: { status: "investigating" } });
+    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: "claim_audit_discrepancy", targetEntityType: "audit_discrepancy", targetEntityId: id, beforeState: { status: b.status }, afterState: { status: "investigating" } });
     res.json({ success: true, status: "investigating" });
   } catch (err) { if (err instanceof AuditUnavailableError) { auditDown(res); return; } res.status(500).json({ error: err instanceof Error ? err.message : "Claim failed" }); }
 });
@@ -81,7 +82,7 @@ router.post("/discrepancies/:id/resolve", async (req, res) => {
     const { data, error } = await supabase.from("audit_discrepancies").update({ status: "resolved", resolution, resolution_note: note.trim().slice(0, 1000), resolved_by: req.userId, resolved_at: new Date().toISOString() }).eq("id", id).neq("status", "resolved").select("id").maybeSingle();
     if (error) throw error;
     if (!data) { res.status(409).json({ error: "Already resolved" }); return; }
-    await logAdminAction({ actorId: req.userId, actionType: "resolve_audit_discrepancy", targetEntityType: "audit_discrepancy", targetEntityId: id, beforeState: { status: b.status }, afterState: { status: "resolved", resolution }, reason: note.trim().slice(0, 500) });
+    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: "resolve_audit_discrepancy", targetEntityType: "audit_discrepancy", targetEntityId: id, beforeState: { status: b.status }, afterState: { status: "resolved", resolution }, reason: note.trim().slice(0, 500) });
     res.json({ success: true, status: "resolved", resolution });
   } catch (err) { if (err instanceof AuditUnavailableError) { auditDown(res); return; } res.status(500).json({ error: err instanceof Error ? err.message : "Resolve failed" }); }
 });

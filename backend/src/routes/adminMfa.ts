@@ -1,7 +1,7 @@
 import { Router } from "express";
+import { newAuditKey, auditBestEffort, auditAsync } from "../lib/auditReliable";
 import { authMiddleware } from "../middleware/auth";
 import { supabase } from "../lib/supabase";
-import { logAdminAction } from "../lib/security";
 import { adminMfaRequired, decodeJwtClaims, listFactors, enrollTotp, verifyTotp } from "../lib/adminMfa";
 
 // Admin MFA endpoints. Mounted at /admin-mfa (NOT under /admin) because an admin
@@ -59,10 +59,10 @@ router.post("/verify", async (req, res) => {
   }
   try {
     const session = await verifyTotp(bearer(req), factorId, String(code));
-    await logAdminAction({ actorId: req.userId, actionType: "mfa_verified", targetEntityType: "admin_user", targetEntityId: req.userId, metadata: { factorId } });
+    await auditAsync({ key: newAuditKey(),  actorId: req.userId, actionType: "mfa_verified", targetEntityType: "admin_user", targetEntityId: req.userId, metadata: { factorId } });
     res.json({ success: true, ...session });
   } catch (err: unknown) {
-    await logAdminAction({ actorId: req.userId, actionType: "mfa_failed", targetEntityType: "admin_user", targetEntityId: req.userId, metadata: { factorId } });
+    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: "mfa_failed", targetEntityType: "admin_user", targetEntityId: req.userId, metadata: { factorId } });
     res.status(401).json({ error: err instanceof Error ? err.message : "That code was not accepted" });
   }
 });

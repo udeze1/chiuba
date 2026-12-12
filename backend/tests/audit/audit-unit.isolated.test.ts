@@ -6,7 +6,17 @@ import type { AddressInfo } from "net";
 // the trace function, real routes and ledger) is proved in audit-evidence.live.test.ts; this file proves the logic that must hold whatever the database does: fail-closed, honest outcomes, redaction.
 const h = vi.hoisted(() => ({ inserts: [] as { table: string; row: any }[], mode: "ok" as "ok" | "fail" | "legacy_columns", failTables: new Set<string>(), txRow: null as null | Record<string, unknown> }));
 vi.mock("../../src/lib/supabase", () => ({
-  supabase: { from: (table: string) => ({
+  supabase: {
+    // OW-94 option B (RL-10): a lost audit row is recorded ONLY through the restricted wrapper; any other function name is refused, as the database would refuse it.
+    rpc: async (fn: string, a: any) => {
+      if (fn !== "record_audit_write_failure") return { error: { message: "permission denied for function " + fn, code: "42501" } };
+      // mirrors the checks in 20261120110000_audit_failure_writer_restricted.sql (object with a text action, at most 64 kB) and the three arguments
+      const bad = typeof a?.p_pk !== "string" || typeof a?.p_message !== "string" || !a?.p_attempted || typeof a.p_attempted !== "object" || typeof a.p_attempted.action !== "string" || JSON.stringify(a.p_attempted).length > 65536;
+      if (bad) return { error: { message: "attempted audit row must be a JSON object with an action", code: "22023" } };
+      if (h.failTables.has("evidence_capture_failures")) return { error: { message: "simulated outage", code: "08006" } };
+      h.inserts.push({ table: "evidence_capture_failures", row: { source_table: "audit_logs", attempted_event: a.p_attempted, message: a.p_message } }); return { error: null };
+    },
+    from: (table: string) => ({
     insert: async (row: any) => {
       if (h.failTables.has(table)) return { error: { message: "simulated outage", code: "08006" } };
       if (table === "audit_logs" && h.mode === "fail") return { error: { message: "simulated outage", code: "08006" } };

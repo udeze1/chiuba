@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { logAdminAction } from "./security";
+import { newAuditKey, auditBestEffort } from "./auditReliable";
 
 // Maker-checker for the admin actions that move the most money.
 //
@@ -92,7 +92,7 @@ export async function checkApproval(params: {
   if (st.state === "pending") {
     return { blocked: true, status: 409, body: { error: `${note} A request is already waiting for another admin to approve it in Money, Approvals.`, approvalRequired: true, approvalStatus: "pending" } };
   }
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: params.requesterId, actionType: "approval_requested", targetEntityType: params.targetType, targetEntityId: params.targetId,
     reason: params.reason, metadata: { action: params.action, amount: params.amount },
   });
@@ -101,7 +101,7 @@ export async function checkApproval(params: {
 
 export async function consumeApproval(gate: { requestId: string | null }, params: { action: ApprovableAction; targetType: string; targetId: string; actorId: string }): Promise<void> {
   if (!gate.requestId) return;
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: params.actorId, actionType: "approval_consumed", targetEntityType: params.targetType, targetEntityId: params.targetId,
     metadata: { action: params.action, requestId: gate.requestId },
   });

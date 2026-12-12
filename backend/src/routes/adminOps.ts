@@ -1,11 +1,14 @@
 import { Router } from "express";
+import { newAuditKey, auditBestEffort } from "../lib/auditReliable";
+import { recordSensitiveView, flagViewAudit, VIEW_REFUSED } from "../lib/viewAudit";
 import { supabase } from "../lib/supabase";
 import { buildOpsOverview, loadProviderCalls } from "../lib/opsOverview";
 import { isUuid, sanitizeSearchTerm, clampInt, parseAmount, parseDateBound } from "../lib/opsSearch";
 import { getOpenMismatches, getRecentRuns } from "../lib/reconciliation";
 import { getCurrentHealth, getActiveReserves, getPendingForecasts, getTreasuryAccounts, getRecentLiquidityEvents } from "../lib/treasury";
 import { paymentProvider } from "../lib/payments";
-import { hasPermission, logAdminAction, grantsWildcard } from "../lib/security";
+import { hasPermission, grantsWildcard } from "../lib/security";
+import { tierAIntent } from "../middleware/auditIntent";
 import { environmentSummary } from "../lib/environmentIsolation";
 import { buildInfo } from "../lib/buildInfo";
 import { getCategory, getExecutive, getGroupEconomics, listInputs, clearBusinessCache, CATEGORIES, type CategoryKey } from "../lib/businessMetrics";
@@ -297,7 +300,11 @@ router.get("/people/:userId", async (req, res) => {
       aml = data ?? [];
     }
     const wallet = (wallets.data ?? []).find((w: any) => w.account_type === "user_main") ?? null;
+    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_customer_overview", targetEntityType: "user", targetEntityId: userId });
+    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
+    if (view !== "recorded" && Array.isArray(aml)) aml = { withheld: true, reason: VIEW_REFUSED.error };      // cases are never shown unlogged; the rest is flagged as unaudited
     res.json({
+      ...flagViewAudit(view),
       success: true,
       profile: profile.data, wallet, accounts: wallets.data ?? [], kyc: kyc.data, adminState: adminState.data,
       transactions: { recent: recentTx.data ?? [], total: txCount ? (txCount as any).count ?? null : null },
@@ -398,7 +405,7 @@ async function writeInput(req: import("express").Request, res: import("express")
     res.status(missing ? 503 : 400).json({ error: missing ? "The business-input tables are not set up in this database yet (migration 20261009150000)." : error.message });
     return;
   }
-  await logAdminAction({ actorId: req.userId, actionType: action, targetEntityType: table, targetEntityId: (data as any).id, afterState: row, reason: typeof req.body?.notes === "string" ? req.body.notes : undefined });
+  await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: action, targetEntityType: table, targetEntityId: (data as any).id, afterState: row, reason: typeof req.body?.notes === "string" ? req.body.notes : undefined });
   clearBusinessCache();
   res.json({ success: true, row: data });
 }
@@ -473,7 +480,7 @@ async function decideApproval(req: import("express").Request, res: import("expre
     const { data: decided } = await supabase.from("admin_actions").select("id").in("action_type", ["approval_granted", "approval_rejected", "approval_consumed"]).contains("metadata", { requestId }).limit(1);
     if (decided && decided.length > 0) { res.status(409).json({ error: "This request has already been decided." }); return; }
     const meta = (request.metadata ?? {}) as Record<string, unknown>;
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: decision === "approve" ? "approval_granted" : "approval_rejected",
       targetEntityType: request.target_entity_type as string, targetEntityId: request.target_entity_id as string, reason,
       metadata: { action: meta.action, amount: meta.amount, requestId, requestedBy: request.actor_id },
@@ -485,8 +492,8 @@ async function decideApproval(req: import("express").Request, res: import("expre
 }
 // decideApproval handles its own failures, but a promise dropped with `void` would end the process if anything outside its try ever threw:
 // pass any rejection to the error handler instead.
-router.post("/approvals/:requestId/approve", (req, res, next) => { decideApproval(req, res, "approve").catch(next); });
-router.post("/approvals/:requestId/reject", (req, res, next) => { decideApproval(req, res, "reject").catch(next); });
+router.post("/approvals/:requestId/approve", tierAIntent("approval_approve", { targetType: "approval_request" }), (req, res, next) => { decideApproval(req, res, "approve").catch(next); });
+router.post("/approvals/:requestId/reject", tierAIntent("approval_reject", { targetType: "approval_request" }), (req, res, next) => { decideApproval(req, res, "reject").catch(next); });
 
 // ── Provider & infrastructure ───────────────────────────────────────────────
 
@@ -677,7 +684,7 @@ router.get("/payments/:transactionId/history", async (req, res) => {
 // definite answer: provider says paid -> the payment is completed; provider says failed -> the customer is refunded;
 // anything else -> nothing changes. An operator therefore cannot complete a payment the provider says failed, refund
 // one it says succeeded, or cause either twice (one claim at a time, keyed reversal and fee, ledger checked first).
-router.post("/payments/:transactionId/resolve", async (req, res) => {
+router.post("/payments/:transactionId/resolve", tierAIntent("outward_payment_resolve", { targetType: "transaction" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
   const transactionId = String(req.params.transactionId);
   if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
@@ -685,7 +692,7 @@ router.post("/payments/:transactionId/resolve", async (req, res) => {
   if (!reason) { res.status(400).json({ error: "A reason is required" }); return; }
   try {
     const out = await resolveOutwardPaymentByOperator({ transactionId, actorId: req.userId, reason });
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "outward_payment_resolve", targetEntityType: "transaction", targetEntityId: transactionId,
       afterState: { result: out.result }, reason, metadata: { detail: "detail" in out ? out.detail : undefined },
     });
@@ -706,7 +713,7 @@ router.post("/payments/:transactionId/resolve", async (req, res) => {
 // POST /admin/ops/payments/:transactionId/evidence   { outcome: "provider_paid" | "provider_not_paid", source, reference, note }
 // Step 1 of resolving a payment the provider can no longer answer for: a person ATTACHES evidence (a provider statement line, the provider's written confirmation, a bank statement). This changes no status and moves
 // no money. A REQUIRED audit record is written first; if the audit trail is unavailable nothing happens.
-router.post("/payments/:transactionId/evidence", async (req, res) => {
+router.post("/payments/:transactionId/evidence", tierAIntent("outward_payment_evidence", { targetType: "transaction" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
   const transactionId = String(req.params.transactionId);
   if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
@@ -714,7 +721,7 @@ router.post("/payments/:transactionId/evidence", async (req, res) => {
   try {
     const out = await attachOperatorEvidence({ transactionId, actorId: req.userId, outcome: b.outcome as "provider_paid" | "provider_not_paid", source: String(b.source ?? ""), reference: String(b.reference ?? ""), note: String(b.note ?? "") });
     if (!out.ok) { res.status(400).json({ error: out.reason }); return; }
-    await logAdminAction({ actorId: req.userId, actionType: "outward_payment_evidence_attach", targetEntityType: "transaction", targetEntityId: transactionId, afterState: { evidenceId: out.evidenceId }, reason: String(b.note ?? "").slice(0, 300), metadata: { source: b.source, outcome: b.outcome } });
+    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: "outward_payment_evidence_attach", targetEntityType: "transaction", targetEntityId: transactionId, afterState: { evidenceId: out.evidenceId }, reason: String(b.note ?? "").slice(0, 300), metadata: { source: b.source, outcome: b.outcome } });
     res.status(201).json({ success: true, evidenceId: out.evidenceId, message: "Evidence recorded. It has NOT changed the payment: a different authorised person must now approve a resolution from it." });
   } catch (err: unknown) {
     if (err instanceof AuditUnavailableError) { res.status(503).json({ error: "The audit trail is unavailable, so nothing was recorded. Try again shortly." }); return; }
@@ -725,14 +732,14 @@ router.post("/payments/:transactionId/evidence", async (req, res) => {
 // POST /admin/ops/payments/:transactionId/resolve-with-evidence   { evidenceId, reason }
 // Step 2: a DIFFERENT authorised person approves a resolution from the attached evidence. The provider's own definite answer still decides if it can give one; evidence that contradicts it refuses and
 // changes nothing. Uses the same single-claim, keyed refund and keyed fee as every other path, so it can happen at most once.
-router.post("/payments/:transactionId/resolve-with-evidence", async (req, res) => {
+router.post("/payments/:transactionId/resolve-with-evidence", tierAIntent("outward_payment_resolve_with_evidence", { targetType: "transaction" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) { res.status(403).json({ error: "Missing permission: reverse_transactions" }); return; }
   const transactionId = String(req.params.transactionId);
   if (!isUuid(transactionId)) { res.status(400).json({ error: "Transaction id must be a UUID" }); return; }
   const b = (req.body ?? {}) as Record<string, unknown>;
   try {
     const out = await resolveWithOperatorEvidence({ transactionId, actorId: req.userId, evidenceId: String(b.evidenceId ?? ""), reason: String(b.reason ?? "") });
-    await logAdminAction({ actorId: req.userId, actionType: "outward_payment_resolve_with_evidence", targetEntityType: "transaction", targetEntityId: transactionId, afterState: { result: out.result }, reason: String(b.reason ?? "").slice(0, 300), metadata: { evidenceId: b.evidenceId, detail: "detail" in out ? out.detail : undefined } });
+    await auditBestEffort({ key: newAuditKey(),  actorId: req.userId, actionType: "outward_payment_resolve_with_evidence", targetEntityType: "transaction", targetEntityId: transactionId, afterState: { result: out.result }, reason: String(b.reason ?? "").slice(0, 300), metadata: { evidenceId: b.evidenceId, detail: "detail" in out ? out.detail : undefined } });
     switch (out.result) {
       case "completed": res.json({ success: true, result: "completed", message: "Completed from the attached evidence." }); return;
       case "reversed": res.json({ success: true, result: "reversed", message: "The customer has been refunded from the attached evidence." }); return;

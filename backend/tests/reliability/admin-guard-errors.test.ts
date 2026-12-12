@@ -7,8 +7,10 @@ import type { Server } from "node:http";
 // whole process) and the request never got a response. It must now reach Express's error handler. Real HTTP, real Express 5, the real
 // guard; only the authentication middleware (needs a database) and the audit write are replaced.
 
-const logAdminAction = vi.fn(async (_p: Record<string, unknown>) => undefined);
-vi.mock("../../src/lib/security", async (orig) => ({ ...(await orig<typeof import("../../src/lib/security")>()), logAdminAction: (p: Record<string, unknown>) => logAdminAction(p) }));
+const best = vi.fn(async (_p: Record<string, unknown>) => undefined);
+const intent = vi.fn(async (_p: Record<string, unknown>) => ({ ok: true }));
+const completion = vi.fn(async (_p: Record<string, unknown>, _o: string, _d?: Record<string, unknown>) => undefined);
+vi.mock("../../src/lib/auditReliable", () => ({ auditBestEffort: (p: Record<string, unknown>) => best(p), auditIntentFirst: (p: Record<string, unknown>) => intent(p), auditCompletion: (p: Record<string, unknown>, o: string, d?: Record<string, unknown>) => completion(p, o, d) }));
 vi.mock("../../src/middleware/auth", () => ({
   authMiddleware: (req: any, _res: any, next: any) => { req.userId = "admin-1"; next(); },
   requireAdmin:   (req: any, _res: any, next: any) => { req.adminRole = (globalThis as any).__role; next(); },
@@ -34,7 +36,7 @@ function appWithGuards() {
 const listen = (app: express.Express) => new Promise<string>(resolve => { server = app.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server!.address() as AddressInfo).port}`)); });
 
 beforeEach(() => {
-  logAdminAction.mockReset().mockResolvedValue(undefined);
+  best.mockReset().mockResolvedValue(undefined); intent.mockReset().mockResolvedValue({ ok: true }); completion.mockReset().mockResolvedValue(undefined);
   (globalThis as any).__role = { name: "support_admin", permissions: { manage_disputes: true } };
   unhandled.length = 0;
   process.on("unhandledRejection", onUnhandled);
@@ -49,7 +51,7 @@ afterEach(async () => {
 
 describe("admin guard error propagation", () => {
   it("a failure inside requireManageSystem reaches the error handler: a 500 response, no unhandled rejection, no hang", async () => {
-    logAdminAction.mockRejectedValue(new Error("audit store exploded"));       // the denial path awaits this
+    best.mockRejectedValue(new Error("audit store exploded"));       // the denial path awaits this
     const { app, seen } = appWithGuards();
     const base = await listen(app);
     const res = await fetch(`${base}/scheduler/trigger/x`, { method: "POST", signal: AbortSignal.timeout(3000) });
@@ -64,7 +66,7 @@ describe("admin guard error propagation", () => {
     const { app } = appWithGuards();
     const res = await fetch(`${await listen(app)}/scheduler/trigger/x`, { method: "POST" });
     expect(res.status).toBe(403);
-    expect(logAdminAction).toHaveBeenCalledWith(expect.objectContaining({ actionType: "system_operation_denied" }));
+    expect(best).toHaveBeenCalledWith(expect.objectContaining({ actionType: "system_operation_denied" }));
   });
 
   it("an allowed mutation runs, and its audit write happens after the response", async () => {
@@ -73,7 +75,8 @@ describe("admin guard error propagation", () => {
     const res = await fetch(`${await listen(app)}/scheduler/trigger/x`, { method: "POST" });
     expect(res.status).toBe(200);
     await waitForBackgroundTasks(1000);
-    expect(logAdminAction).toHaveBeenCalledWith(expect.objectContaining({ actionType: "system_operation", metadata: expect.objectContaining({ status: 200 }) }));
+    expect(intent).toHaveBeenCalledWith(expect.objectContaining({ actionType: "system_operation" }));
+    expect(completion).toHaveBeenCalledWith(expect.objectContaining({ actionType: "system_operation" }), "completed", expect.objectContaining({ http: 200 }));
   });
 
   it("reads are not gated by manage_system", async () => {
@@ -83,7 +86,7 @@ describe("admin guard error propagation", () => {
 
   it("if the AFTER-response audit write fails it is logged (not an unhandled rejection) and the response was unaffected", async () => {
     (globalThis as any).__role = { name: "risk_officer", permissions: { manage_system: true } };
-    logAdminAction.mockRejectedValue(new Error("audit down"));
+    completion.mockRejectedValue(new Error("audit down"));
     const { app } = appWithGuards();
     const res = await fetch(`${await listen(app)}/scheduler/trigger/x`, { method: "POST" });
     expect(res.status).toBe(200);

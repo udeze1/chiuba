@@ -193,11 +193,12 @@ describe("4. the administrator audit-trail reads are gated by log_actions", () =
   it("CONTROL: log_actions and the owner wildcard pass the gate", async () => {
     for (const caller of ["auditor", "owner"]) expect([caller, (await call("GET", "/gate/log_actions", as(caller))).json.through]).toEqual([caller, true]);
   });
-  it("source guard: both GET /security/admin-actions routes in index.ts use requireAdminPermission(\"log_actions\"); the POST keeps its own log_actions check", () => {
+  it("source guard: both GET /security/admin-actions routes in index.ts use requireAdminPermission(\"log_actions\"); the POST is closed (Stage 3 Batch 3)", () => {
     const src = text("index.ts");
     expect([...src.matchAll(/app\.get\(\s*"\/security\/admin-actions(\/:entityId)?"\s*,\s*requireAdminPermission\(\s*"log_actions"\s*\)/g)].length).toBe(2);
     expect([...src.matchAll(/app\.get\(\s*"\/security\/admin-actions/g)].length).toBe(2);                 // no third, ungated read
-    expect(src).toContain("Insufficient permission: log_actions required");
+    expect(src).not.toContain("Insufficient permission: log_actions required");   // the writing handler no longer exists; the POST only answers 410
+    expect(src).toContain("AUDIT_WRITE_CLOSED");
   });
 });
 

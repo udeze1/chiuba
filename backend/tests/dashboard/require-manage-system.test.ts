@@ -1,10 +1,12 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const logged: Record<string, unknown>[] = [];
-vi.mock("../../src/lib/security", async (orig) => {
-  const actual = await orig<typeof import("../../src/lib/security")>();
-  return { ...actual, logAdminAction: vi.fn(async (p: Record<string, unknown>) => { logged.push(p); }) };
-});
+const intents: Record<string, unknown>[] = []; const completions: Array<{ outcome: string; detail?: Record<string, unknown> }> = []; let auditDown = false;
+vi.mock("../../src/lib/auditReliable", () => ({
+  auditBestEffort: async (p: Record<string, unknown>) => { logged.push(p); },
+  auditIntentFirst: async (p: Record<string, unknown>) => { if (auditDown) return { ok: false, error: "down" }; intents.push(p); return { ok: true }; },
+  auditCompletion: async (_p: Record<string, unknown>, outcome: string, detail?: Record<string, unknown>) => { completions.push({ outcome, detail }); },
+}));
 import { requireManageSystem } from "../../src/middleware/requireManageSystem";
 
 async function run(role: unknown, method = "POST", url = "/scheduler/trigger/x?y=1") {
@@ -16,7 +18,7 @@ async function run(role: unknown, method = "POST", url = "/scheduler/trigger/x?y
 }
 
 describe("requireManageSystem", () => {
-  beforeEach(() => { logged.length = 0; });
+  beforeEach(() => { logged.length = 0; intents.length = 0; completions.length = 0; auditDown = false; });
 
   it("refuses an admin without manage_system with 403 and records the refusal", async () => {
     const { res, next } = await run({ name: "support_admin", permissions: { manage_disputes: true } });
@@ -34,13 +36,20 @@ describe("requireManageSystem", () => {
 
   it("allows manage_system and the superadmin wildcard, then audits the outcome on finish", async () => {
     for (const role of [{ name: "risk_officer", permissions: { manage_system: true } }, { name: "super_admin", permissions: { "*": true } }]) {
-      logged.length = 0;
+      intents.length = 0; completions.length = 0;
       const { next, finish } = await run(role, "POST", "/reconciliation/run");
       expect(next).toHaveBeenCalledOnce();
-      expect(logged).toHaveLength(0);
-      finish();
-      expect(logged[0]).toMatchObject({ actionType: "system_operation", metadata: { method: "POST", path: "/reconciliation/run", status: 200 } });
+      expect(logged).toHaveLength(0);   // no denial
+      expect(intents[0]).toMatchObject({ actionType: "system_operation", metadata: { method: "POST", path: "/reconciliation/run" } });   // intent recorded BEFORE next()
+      finish(); await Promise.resolve();
+      expect(completions[0]).toMatchObject({ outcome: "completed", detail: { http: 200 } });
     }
+  });
+
+  it("if the intent cannot be recorded the operation is refused 503 and next() is never called (Tier A)", async () => {
+    auditDown = true;
+    const { res, next } = await run({ name: "x", permissions: { manage_system: true } }, "POST", "/reconciliation/run");
+    expect(res.statusCode).toBe(503); expect(next).not.toHaveBeenCalled();
   });
 
   it("does not treat a false permission value as granted", async () => {

@@ -45,6 +45,14 @@ describe("mark submitted", () => {
     expect((await post("mark-submitted", {})).status).toBe(400); expect((await post("mark-submitted", { notes: "ref" })).status).toBe(200); expect(report().status).toBe("submitted");
     expect((await post("mark-submitted", { notes: "ref" })).status).toBe(409);
   });
+  it("F9/F10 (D2): an optional submissionReference is trimmed and recorded ONCE on the submitted row, in a second statement; without it nothing new is written", async () => {
+    seed("pending_review"); expect((await post("mark-submitted", { notes: "n", submissionReference: "  NFIU-2026-77 " })).status).toBe(200);
+    expect(report()).toMatchObject({ status: "submitted", submission_reference: "NFIU-2026-77" });
+    mem.db.reset(); seed("pending_review"); expect((await post("mark-submitted", { notes: "n" })).status).toBe(200); expect(report().submission_reference).toBeUndefined();
+  });
+  it("F9/F10 (D2): a blank, oversized or non-text submissionReference is refused with 400 BEFORE anything changes", async () => {
+    for (const bad of ["   ", "x".repeat(201), 12345]) { mem.db.reset(); seed("pending_review"); expect((await post("mark-submitted", { notes: "n", submissionReference: bad })).status).toBe(400); expect(report().status).toBe("pending_review"); }
+  });
   it("KNOWN LIMIT (FG-14): the submission reference is not stored on the report, only in the staff action log; nothing proves anything was sent", async () => {
     seed("pending_review"); await post("mark-submitted", { notes: "CBN ref 123" }); expect(JSON.stringify(report())).not.toContain("CBN ref 123");
   });

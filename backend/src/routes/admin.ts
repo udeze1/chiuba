@@ -2921,11 +2921,20 @@ router.post("/str-reports/:reportId/mark-submitted", tierAIntent("submit_str_rep
   }
 
   const { reportId } = req.params;
-  const { notes } = req.body as { notes: string };
+  const { notes, submissionReference: rawSubmissionReference } = req.body as { notes: string; submissionReference?: unknown };
 
   if (!notes) {
     res.status(400).json({ error: "notes (confirmation details — e.g. CBN reference) are required" });
     return;
+  }
+  // OPTIONAL: the regulator filing reference a person typed (F9, str_reports.submission_reference). CHiUBA transmits nothing; this only records what the person entered. Validated here so a bad value never fails a submission after the fact.
+  let submissionReference: string | null = null;
+  if (rawSubmissionReference !== undefined && rawSubmissionReference !== null && rawSubmissionReference !== "") {
+    if (typeof rawSubmissionReference !== "string" || rawSubmissionReference.trim() === "" || rawSubmissionReference.trim().length > 200) {
+      res.status(400).json({ error: "submissionReference must be a non-blank text of at most 200 characters" });
+      return;
+    }
+    submissionReference = rawSubmissionReference.trim();
   }
 
   try {
@@ -2954,15 +2963,23 @@ router.post("/str-reports/:reportId/mark-submitted", tierAIntent("submit_str_rep
     if (updateError) throw updateError;
     if (!changed || changed.length !== 1) { res.status(409).json({ error: "This report changed while you were working. Please reload it.", code: "STR_CHANGED" }); return; }
 
+    // The filing reference is recorded in a SECOND statement, on the already-submitted row: the approved FG-04 lifecycle (migration 20261214130000) lets submission_reference be set ONCE on a submitted report and refuses it during the status transition itself. Guarded by IS NULL so it can never overwrite. The submission above is already final, so a failure here (for example an environment without migration 20261214120000) is reported, never turned into a failed submission; the person's text is also kept in the audit record below.
+    let submissionReferenceRecorded: boolean | null = null;
+    if (submissionReference !== null) {
+      const { data: refSet, error: refError } = await supabase.from("str_reports").update({ submission_reference: submissionReference }).eq("id", reportId).eq("status", "submitted").is("submission_reference", null).select("id");
+      submissionReferenceRecorded = !refError && !!refSet && refSet.length === 1;
+      if (!submissionReferenceRecorded) console.error("[STR] submission reference for " + reportId + " was NOT recorded on the row (" + (refError?.message ?? "no row matched") + "); it is in the audit record");
+    }
+
     await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "submit_str_report",
       targetEntityType: "str_report", targetEntityId: reportId,
       beforeState: { status: "pending_review" },
-      afterState:  { status: "submitted" },
+      afterState:  { status: "submitted", ...(submissionReference !== null ? { submissionReference, submissionReferenceRecorded } : {}) },
       reason: notes,
     });
 
-    res.json({ success: true, message: "STR report marked submitted." });
+    res.json({ success: true, message: "STR report marked submitted.", ...(submissionReferenceRecorded === null ? {} : { submissionReferenceRecorded }) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark submitted" });
   }

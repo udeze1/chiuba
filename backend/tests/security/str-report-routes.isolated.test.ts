@@ -50,6 +50,20 @@ describe("mark submitted", () => {
     expect(report()).toMatchObject({ status: "submitted", submission_reference: "NFIU-2026-77" });
     mem.db.reset(); seed("pending_review"); expect((await post("mark-submitted", { notes: "n" })).status).toBe(200); expect(report().submission_reference).toBeUndefined();
   });
+  it("W71: if the reference cannot be saved the answer is NOT success (500 STR_REFERENCE_NOT_RECORDED, submitted:true); the same request again records it once; it is never overwritten", async () => {
+    const origFrom = mem.db.from.bind(mem.db); let failRef = true;
+    mem.db.from = ((t: string) => { const b = origFrom(t) as Record<string, any>; if (t === "str_reports") { const upd = b.update; b.update = (p: Record<string, unknown>) => { if (failRef && "submission_reference" in p) { const chain: Record<string, any> = { eq: () => chain, is: () => chain, select: () => Promise.resolve({ data: null, error: { message: "column does not exist" } }) }; return chain; } return upd(p); }; } return b; }) as typeof mem.db.from;
+    try {
+      seed("pending_review"); const first = await post("mark-submitted", { notes: "n", submissionReference: "NFIU-9" });
+      expect(first.status).toBe(500); expect(first.body).toMatchObject({ success: false, submitted: true, code: "STR_REFERENCE_NOT_RECORDED" });
+      expect(report()).toMatchObject({ status: "submitted", submitted_by: "staff-1" }); expect(report().submission_reference).toBeUndefined();
+      expect((await post("mark-submitted", { notes: "n" })).status).toBe(409);                                        // without a reference a submitted report is still a conflict
+      failRef = false; const retry = await post("mark-submitted", { notes: "retry", submissionReference: "NFIU-9" });
+      expect(retry.status).toBe(200); expect(report()).toMatchObject({ status: "submitted", submission_reference: "NFIU-9" });
+      expect((await post("mark-submitted", { notes: "again", submissionReference: "OTHER" })).status).toBe(409); expect(report().submission_reference).toBe("NFIU-9");   // never overwritten
+      expect(mem.audits.map(a => a.actionType)).toEqual(expect.arrayContaining(["submit_str_report", "record_str_submission_reference"]));
+    } finally { mem.db.from = origFrom as typeof mem.db.from; }
+  });
   it("F9/F10 (D2): a blank, oversized or non-text submissionReference is refused with 400 BEFORE anything changes", async () => {
     for (const bad of ["   ", "x".repeat(201), 12345]) { mem.db.reset(); seed("pending_review"); expect((await post("mark-submitted", { notes: "n", submissionReference: bad })).status).toBe(400); expect(report().status).toBe("pending_review"); }
   });

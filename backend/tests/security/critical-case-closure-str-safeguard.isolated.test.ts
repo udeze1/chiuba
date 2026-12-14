@@ -9,7 +9,7 @@ const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb"
 vi.mock("../../src/lib/supabase", async () => {
   const { MemDb } = await import("../helpers/memDb"); mem.db = new MemDb();
   const from = (t: string) => { const b = mem.db.from(t) as Record<string, any>; if (t === "str_reports") { const orig = b.then; b.then = (res: any, rej: any) => (mem.strReadFails ? Promise.resolve({ data: null, error: { message: "read failed" } }).then(res, rej) : orig((v: any) => { if (mem.hook) { const h = mem.hook; mem.hook = null; h(); } return res(v); }, rej)); } return b; };
-  const supabase = { from, rpc: async () => ({ data: null, error: null }), auth: { admin: {} } };
+  const supabase = { from, rpc: (fn: string, args: Record<string, unknown>) => mem.db.rpc(fn, args), auth: { admin: {} } };
   return { supabase, createAuthClient: () => supabase };
 });
 vi.mock("../../src/lib/auditReliable", () => ({ auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined, auditAsync: () => undefined, newAuditKey: () => "k", auditBestEffort: async () => undefined, auditViewRecord: async () => "recorded", pageAuditFailure: () => true }));

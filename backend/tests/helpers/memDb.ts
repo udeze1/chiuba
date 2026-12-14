@@ -8,7 +8,26 @@ export class MemDb {
   /** extra uniqueness predicate for partial unique indexes: return true if inserting `row` into `existing` would violate */
   partialUnique: Record<string, (existing: Row[], row: Row) => boolean> = {};
   rows(t: string): Row[] { if (!this.tables.has(t)) this.tables.set(t, []); return this.tables.get(t)!; }
-  reset() { this.tables.clear(); }
+  reset() { this.tables.clear(); this.rpcError = null; this.rpcCalls = []; }
+  /** SIMULATED rpc: only public.aml_case_transition (migration 20261204100000), with the same outcomes and the same single-transaction effect (status and event together, or neither). */
+  rpcError: { message: string; code?: string } | null = null; rpcCalls: { fn: string; args: Record<string, unknown> }[] = [];
+  async rpc(fn: string, args: Record<string, unknown> = {}): Promise<{ data: unknown; error: { message: string; code?: string } | null }> {
+    this.rpcCalls.push({ fn, args });
+    if (this.rpcError) return { data: null, error: this.rpcError };
+    if (fn !== "aml_case_transition") return { data: null, error: null };
+    const { p_case_id, p_expected_status, p_new_status, p_actor, p_reason, p_assign_to } = args as Record<string, string | null | undefined>;
+    if (!p_actor || !p_reason || p_reason.trim().length === 0) return { data: { outcome: "actor_and_reason_required" }, error: null };
+    const c = this.rows("aml_cases").find(r => r.id === p_case_id); if (!c) return { data: { outcome: "not_found" }, error: null };
+    if (c.case_status !== p_expected_status) return { data: { outcome: "stale", status: c.case_status }, error: null };
+    if (!["open", "investigating", "escalated"].includes(String(c.case_status))) return { data: { outcome: "already_decided", status: c.case_status }, error: null };
+    if (!["investigating", "escalated", "cleared", "closed"].includes(String(p_new_status))) return { data: { outcome: "invalid_status" }, error: null };
+    const type = p_assign_to ? "assigned" : "resolution";
+    if (type === "resolution" && p_new_status === c.case_status) return { data: { outcome: "no_change" }, error: null };
+    const id = crypto.randomUUID(); const from = c.case_status;
+    c.case_status = p_new_status; if (p_assign_to) c.assigned_to = p_assign_to; c.updated_at = new Date().toISOString();
+    this.rows("aml_case_events").push({ id, case_id: c.id, event_type: type, actor_id: p_actor, from_status: from, to_status: p_new_status, reason: p_reason, payload: p_assign_to ? { assigned_to: p_assign_to } : {} });
+    return { data: { outcome: "recorded", event_id: id, status: p_new_status }, error: null };
+  }
 
   from(table: string) {
     const db = this;

@@ -2075,3 +2075,9 @@ The canonical destination is `expo-sdk-57-upgrade` (the founder's main branch). 
 ## FOUNDER APPROVAL RECORDED (12 December 2026, W59): three-byte SQL correction
 
 Approved for ONLY `20261210100000_new_device_cap_trailing_window.down.sql`, `20261212110000_recovery_rejection_per_phone.down.sql` and `20261212110000_recovery_rejection_per_phone.sql`: replace the single literal CR byte with the two-character escape `\r`. Executed in W59 (byte-level record and checksums in `CHIUBA_CONSOLIDATION_PLAN_W54.md`, W59 record). It does not authorise migration execution, Git operations or database changes. The founder's general instruction to consolidate and commit all legitimate work into `expo-sdk-57-upgrade` is recorded as the intended destination; it does NOT waive the source-preservation gate or the requirement for approval of the exact Git operations and commit groups.
+
+---
+
+## FOUNDER APPROVAL RECORDED (14 December 2026): integrate critical AML case closure with `aml_case_transition()`
+
+Approved: the application's AML assign and resolve routes change case status only through the installed database function `aml_case_transition()` (no direct-update fallback), with every existing check, permission, STR safeguard and audit row preserved. Implemented in W71 (see `CHIUBA_CONSOLIDATION_PLAN_W54.md`, W71 record). It does NOT authorise any hosted change: a database trigger forcing use of the function, a payload-carrying function overload and an atomic STR-submit function were identified as possible improvements and each needs its own approval. M1-M3 remain deferred and incomplete.

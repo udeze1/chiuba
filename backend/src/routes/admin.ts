@@ -13,6 +13,7 @@ import { hasPermission } from "../lib/security";
 import { tierAIntent, requestKeyPart } from "../middleware/auditIntent";
 import { parseAccessReason, readPrivateFile, sendReleasedFile, maskDocumentNumber } from "../lib/sensitiveDocuments";
 import { auditIntentFirst, auditCompletion, newAuditKey, auditBestEffort, auditAsync } from "../lib/auditReliable";
+import { transitionAmlCase, amlTransitionHttp } from "../lib/amlCaseTransition";
 import { recordSensitiveView, flagViewAudit, VIEW_REFUSED } from "../lib/viewAudit";
 import { randomUUID } from "node:crypto";
 import { recordStep, confirmStep, resolveStep } from "../lib/attributionAuthority";
@@ -2588,6 +2589,10 @@ router.post("/aml/cases/:caseId/assign", tierAIntent("assign_aml_case", { target
     res.status(400).json({ error: "assignTo (userId) is required" });
     return;
   }
+  if (typeof assignTo !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignTo)) {
+    res.status(400).json({ error: "assignTo must be a user id (uuid)", code: "AML_ASSIGN_INVALID" });
+    return;
+  }
 
   try {
     const { data: amlCase } = await supabase.from("aml_cases").select("user_id, case_status").eq("id", caseId).maybeSingle();
@@ -2601,14 +2606,10 @@ router.post("/aml/cases/:caseId/assign", tierAIntent("assign_aml_case", { target
       res.status(409).json({ error: `This case is already '${prior}' and cannot be assigned.`, code: "AML_CASE_DECIDED" });
       return;
     }
-    const nextStatus = prior === "escalated" ? "escalated" : "investigating";
-    const { data: changed, error: assignError } = await supabase.from("aml_cases").update({
-      assigned_to:  assignTo,
-      case_status:  nextStatus,
-      updated_at:   new Date().toISOString(),
-    }).eq("id", caseId).eq("case_status", prior).select("id");
-    if (assignError) throw new Error(assignError.message);
-    if (!changed || changed.length !== 1) { res.status(409).json({ error: "This case changed while you were working. Please reload it.", code: "AML_CASE_CHANGED" }); return; }
+    const nextStatus: "escalated" | "investigating" = prior === "escalated" ? "escalated" : "investigating";
+    // Status, assignee and the add-only history row change together in ONE database transaction (aml_case_transition, migration 20261204100000); there is no direct UPDATE fallback.
+    const moved = await transitionAmlCase({ caseId, expectedStatus: prior, newStatus: nextStatus, actorId: req.userId, reason: `Assigned to ${assignTo}`, assignTo });
+    if (!moved.ok) { const h = amlTransitionHttp(moved); if (moved.kind === "error" || moved.kind === "unavailable") console.error("[ADMIN] AML assign refused by the database function:", moved.kind, moved.message); res.status(h.status).json(h.body); return; }
 
     await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "assign_aml_case",
@@ -2688,13 +2689,28 @@ router.post("/aml/cases/:caseId/resolve", tierAIntent("resolve_aml_case", { targ
     const existing = (amlCase.metadata && typeof amlCase.metadata === "object" ? amlCase.metadata : {}) as Record<string, unknown>;
     const history = Array.isArray(existing.decision_history) ? existing.decision_history : [];
     const decision = { from: prior, to: resolution, reason, by: req.userId, at, ...(dispositionRecord ? { strDisposition: dispositionRecord } : {}) };
-    const { data: changed, error: updateError } = await supabase.from("aml_cases").update({
-      case_status: resolution,
-      updated_at:  at,
-      metadata:    { ...existing, decision_history: [...history, decision] },
-    }).eq("id", caseId).eq("case_status", prior).select("id");
-    if (updateError) throw new Error(updateError.message);
-    if (!changed || changed.length !== 1) { res.status(409).json({ error: "This case changed while you were working. Please reload it.", code: "AML_CASE_CHANGED" }); return; }
+    // ATOMIC STATUS CHANGE: aml_case_transition() (migration 20261204100000) locks the case, checks the status this request saw, changes it and writes the add-only history row in ONE transaction. There is no direct
+    // UPDATE fallback: a refusal or an error leaves the case exactly as it was. The function cannot carry the structured STR disposition, so the person's reason AND the disposition (who, why, which open STR reports) are
+    // written INTO the history row's reason text, which makes that row complete evidence on its own; the structured copy in metadata.decision_history is appended afterwards (the evidence trigger only allows appends).
+    const eventReason = dispositionRecord
+      ? `${reason} [STR disposition recorded by ${req.userId}: ${(dispositionRecord as { reason: string }).reason}; open STR reports: ${((dispositionRecord as { openStrReports: { id: string; status: string }[] }).openStrReports).map(x => `${x.id}=${x.status}`).join(", ")}; the STR report itself was not changed]`
+      : reason;
+    const moved = await transitionAmlCase({ caseId, expectedStatus: prior, newStatus: resolution, actorId: req.userId, reason: eventReason });
+    if (!moved.ok) { const h = amlTransitionHttp(moved); if (moved.kind === "error" || moved.kind === "unavailable") console.error("[ADMIN] AML resolve refused by the database function:", moved.kind, moved.message); res.status(h.status).json(h.body); return; }
+    // The case is now decided and its history row exists. Append the structured decision to metadata from a FRESH read (so nothing concurrently added is dropped; the trigger refuses any removal or edit of earlier evidence).
+    let decisionHistoryRecorded = false;
+    try {
+      const { data: fresh, error: freshError } = await supabase.from("aml_cases").select("metadata").eq("id", caseId).maybeSingle();
+      if (freshError || !fresh) throw new Error(freshError?.message ?? "case not readable");
+      const freshMeta = (fresh.metadata && typeof fresh.metadata === "object" ? fresh.metadata : {}) as Record<string, unknown>;
+      const freshHistory = Array.isArray(freshMeta.decision_history) ? freshMeta.decision_history : [];
+      const { data: appended, error: appendError } = await supabase.from("aml_cases").update({ metadata: { ...freshMeta, decision_history: [...freshHistory, { ...decision, eventId: moved.eventId }] } }).eq("id", caseId).eq("case_status", resolution).select("id");
+      if (appendError || !appended || appended.length !== 1) throw new Error(appendError?.message ?? "no row matched");
+      decisionHistoryRecorded = true;
+    } catch (e) {
+      console.error(`[ADMIN] AML case ${caseId} is ${resolution} and its history row ${moved.eventId} exists, but metadata.decision_history was NOT appended: ${(e as Error).message}`);
+      await writeAuditLog({ action: "aml_decision_history_append_failed", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { eventId: moved.eventId, resolution, error: (e as Error).message } }).catch(() => undefined);
+    }
 
     if (resolution === "escalated") {
       ingestSystemEvent({
@@ -2783,7 +2799,7 @@ router.post("/aml/cases/:caseId/resolve", tierAIntent("resolve_aml_case", { targ
       } catch (strLookupErr) { console.error("[ADMIN] open-STR lookup after case decision failed:", (strLookupErr as Error).message); }
     }
 
-    res.json({ success: true, message: sanctionsHeld ? `AML case ${resolution}. The restriction stays: a sanctions match cannot be released here.` : `AML case ${resolution}.`, restrictionKept: sanctionsHeld, ...(lateOpenStr ? { lateOpenStr: true } : {}), ...(openStrReports.length > 0 ? { openStrReports, note: "This case still has an STR report that has not been dismissed or submitted. Deciding the case does not dispose of it." } : {}) });
+    res.json({ success: true, message: sanctionsHeld ? `AML case ${resolution}. The restriction stays: a sanctions match cannot be released here.` : `AML case ${resolution}.`, restrictionKept: sanctionsHeld, eventId: moved.eventId, decisionHistoryRecorded, ...(lateOpenStr ? { lateOpenStr: true } : {}), ...(openStrReports.length > 0 ? { openStrReports, note: "This case still has an STR report that has not been dismissed or submitted. Deciding the case does not dispose of it." } : {}) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Resolution failed" });
   }
@@ -2938,9 +2954,21 @@ router.post("/str-reports/:reportId/mark-submitted", tierAIntent("submit_str_rep
   }
 
   try {
-    const { data: report } = await supabase.from("str_reports").select("status").eq("id", reportId).maybeSingle();
+    // select("*"), not a column list: the row may or may not have submission_reference (migration 20261214120000), and this read must work either way.
+    const { data: report } = await supabase.from("str_reports").select("*").eq("id", reportId).maybeSingle();
     if (!report) {
       res.status(404).json({ error: "STR report not found" });
+      return;
+    }
+    // RECORD-ONLY RETRY: the status change and the reference are two statements (the approved FG-04 lifecycle refuses the reference during the transition itself; a single transaction would need a database function, which is not installed). If a
+    // previous call submitted the report but could not save the reference, the same request again, with the reference, saves it ONCE on the already-submitted row. It never changes the status, never overwrites a reference, and needs the same permission.
+    if (report.status === "submitted" && submissionReference !== null && (report as { submission_reference?: unknown }).submission_reference == null) {
+      const { data: late, error: lateError } = await supabase.from("str_reports").update({ submission_reference: submissionReference }).eq("id", reportId).eq("status", "submitted").is("submission_reference", null).select("id");
+      const lateRecorded = !lateError && !!late && late.length === 1;
+      await auditBestEffort({ key: newAuditKey(), actorId: req.userId, actionType: "record_str_submission_reference", targetEntityType: "str_report", targetEntityId: reportId,
+        beforeState: { status: "submitted", submission_reference: null }, afterState: { status: "submitted", submissionReference, submissionReferenceRecorded: lateRecorded }, reason: notes });
+      if (!lateRecorded) { res.status(500).json({ success: false, submitted: true, code: "STR_REFERENCE_NOT_RECORDED", error: "The report is submitted but the reference could not be saved. Try again." }); return; }
+      res.json({ success: true, message: "STR submission reference recorded.", submissionReferenceRecorded: true });
       return;
     }
     // Enforces the real lifecycle at the application layer too (not just the
@@ -2979,6 +3007,11 @@ router.post("/str-reports/:reportId/mark-submitted", tierAIntent("submit_str_rep
       reason: notes,
     });
 
+    if (submissionReferenceRecorded === false) {
+      // The submission itself is final and recorded; only the reference is missing. Do NOT claim success for the whole request: say exactly what happened and how to finish.
+      res.status(500).json({ success: false, submitted: true, code: "STR_REFERENCE_NOT_RECORDED", error: "The report IS marked submitted, but the filing reference could not be saved on it (it is kept in the audit record). Send the same request again with the reference to record it." });
+      return;
+    }
     res.json({ success: true, message: "STR report marked submitted.", ...(submissionReferenceRecorded === null ? {} : { submissionReferenceRecorded }) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark submitted" });

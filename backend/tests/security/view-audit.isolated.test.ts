@@ -9,7 +9,7 @@ const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb"
 vi.mock("../../src/lib/supabase", async () => {
   const { MemDb } = await import("../helpers/memDb"); mem.db = new MemDb();
   const from = (t: string) => { if (t === "admin_audit_fallback" && mem.fallbackDown) return { insert: async () => ({ error: { message: "down", code: "08006" } }) }; if (t === "admin_actions" && mem.auditDown) return { insert: () => ({ then: (r: (v: unknown) => unknown) => Promise.resolve({ error: { message: "down", code: "08006" } }).then(r), select: () => ({ maybeSingle: async () => ({ data: null, error: { message: "down", code: "08006" } }), single: async () => ({ data: null, error: { message: "down", code: "08006" } }) }) }) }; return mem.db.from(t); };
-  const supabase = { from, rpc: async () => ({ data: null, error: null }), auth: { admin: {} } };
+  const supabase = { from, rpc: (fn: string, args: Record<string, unknown>) => mem.db.rpc(fn, args), auth: { admin: {} } };
   return { supabase, createAuthClient: () => supabase };
 });
 vi.mock("../../src/lib/opsAlerts", () => ({ alertOpsAdmins: async (...a: unknown[]) => { mem.pages.push(a); return { reachedAnyone: !mem.alertUnreachable }; } }));

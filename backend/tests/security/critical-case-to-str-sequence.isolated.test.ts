@@ -11,7 +11,7 @@ const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb"
 vi.mock("../../src/lib/supabase", async () => {
   const { MemDb } = await import("../helpers/memDb"); mem.db = new MemDb();
   const from = (t: string) => { const b = mem.db.from(t) as Record<string, any>; const insert = b.insert; b.insert = (p: Row) => insert({ id: p.id ?? `${t}-${mem.db.rows(t).length + 1}`, ...p }); return b; };
-  const supabase = { from, rpc: async () => ({ data: null, error: null }), auth: { admin: {} } };
+  const supabase = { from, rpc: (fn: string, args: Record<string, unknown>) => mem.db.rpc(fn, args), auth: { admin: {} } };
   return { supabase, createAuthClient: () => supabase };
 });
 vi.mock("../../src/lib/auditReliable", () => ({ auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined, auditAsync: () => undefined, newAuditKey: () => "k",
@@ -47,7 +47,7 @@ describe("critical detection to human decision", () => {
     await evaluateForAml("u1", [det("structuring_detected", 4)]); await new Promise(r => setTimeout(r, 20)); expect(cases()).toHaveLength(1); expect(strs()).toHaveLength(1);       // duplicate detection: nothing new
 
     const caseId = String(cases()[0].id);
-    expect((await call(`/admin/aml/cases/${caseId}/assign`, { assignTo: "analyst-1" })).status).toBe(200); expect(cases()[0].case_status).toBe("investigating");
+    expect((await call(`/admin/aml/cases/${caseId}/assign`, { assignTo: "00000000-0000-4000-8000-0000000000a1" })).status).toBe(200); expect(cases()[0].case_status).toBe("investigating");
 
     // W52 (D-W45-2 Option B): a critical case cannot be cleared while its STR is open unless a human records a disposition reason
     const refused = await call(`/admin/aml/cases/${caseId}/resolve`, { resolution: "cleared", reason: "explained by trade pattern" }); expect(refused.status).toBe(409); expect(refused.body.code).toBe("AML_CASE_OPEN_STR"); expect(cases()[0].case_status).toBe("investigating");
@@ -71,6 +71,6 @@ describe("critical detection to human decision", () => {
   });
   it("a decided case cannot be reassigned, reopened or re-decided by a late request (compare-and-set)", async () => {
     await evaluateForAml("u1", [det("velocity_breach", 3)]); const id = String(cases()[0].id); await call(`/admin/aml/cases/${id}/resolve`, { resolution: "cleared", reason: "ok" });
-    expect((await call(`/admin/aml/cases/${id}/assign`, { assignTo: "x" })).status).toBe(409); expect((await call(`/admin/aml/cases/${id}/resolve`, { resolution: "closed", reason: "late" })).status).toBe(409); expect(cases()[0].case_status).toBe("cleared");
+    expect((await call(`/admin/aml/cases/${id}/assign`, { assignTo: "00000000-0000-4000-8000-0000000000a1" })).status).toBe(409); expect((await call(`/admin/aml/cases/${id}/resolve`, { resolution: "closed", reason: "late" })).status).toBe(409); expect(cases()[0].case_status).toBe("cleared");
   });
 });

@@ -47,7 +47,10 @@ export async function handleSendSmsHook(rawBody: Buffer | undefined, headers: Re
   if (!phone || !/^\+?234\d{10}$/.test(phone) || !otp || !/^\d{4,8}$/.test(otp)) return { status: 400, body: { error: { http_code: 400, message: "Invalid phone or code" } } };
   const expiry = Number(env.SMS_OTP_EXPIRY_MINUTES);
   if (!Number.isFinite(expiry) || expiry <= 0) return { status: 500, body: { error: { http_code: 500, message: "SMS_OTP_EXPIRY_MINUTES must match the Supabase OTP expiry" } } };   // never state an expiry we have not been told
-  const result = await send({ phoneNumber: phone.startsWith("+") ? phone : `+${phone}`, message: buildOtpMessage({ code: otp, expiryMinutes: expiry }) });
+  // The provider can THROW (for example live mode without an API key). An unhandled rejection here would end the process (see lib/lifecycle.ts), so it is caught and answered as a failed send; the reason is logged without the code or the number.
+  let result: ChannelSendResult;
+  try { result = await send({ phoneNumber: phone.startsWith("+") ? phone : `+${phone}`, message: buildOtpMessage({ code: otp, expiryMinutes: expiry }) }); }
+  catch (err) { console.error("[SMS_HOOK] provider threw:", (err as Error).message); return { status: 502, body: { error: { http_code: 502, message: "Verification code could not be sent" } } }; }
   // "success" here means Termii ACCEPTED the message. It is not a delivery confirmation.
   if (!result.success) return { status: 502, body: { error: { http_code: 502, message: "Verification code could not be sent" } } };
   return { status: 200, body: {} };

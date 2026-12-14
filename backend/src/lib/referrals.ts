@@ -22,7 +22,7 @@ import { getActiveReferralRewardPolicy, computeReferralRewardAmount, type Referr
 // which milestone qualifies; that's referralRewardPolicy.ts, deliberately
 // kept out of code because the commercial terms aren't finalized with VFD.
 
-export async function sendReferralInvitation(referrerUserId: string, phone: string): Promise<{ success: boolean; error?: string }> {
+export async function sendReferralInvitation(referrerUserId: string, phone: string): Promise<{ success: boolean; error?: string; providerFailure?: boolean }> {
   const { data: referrer } = await supabase
     .from("profiles")
     .select("referral_code, full_name")
@@ -38,9 +38,12 @@ export async function sendReferralInvitation(referrerUserId: string, phone: stri
   const inviterName = referrer.full_name?.split(" ")[0] ?? "A friend";
   const message = `${inviterName} invited you to Chiuba. Use code ${referrer.referral_code} when you sign up.`;
 
-  await notificationProviders.sendSMS({ phoneNumber: phone, message }).catch(err =>
-    console.error("[REFERRALS] invitation SMS failed:", (err as Error).message)
-  );
+  // The send RESULT decides the answer: sendSMS reports a provider refusal or timeout as { success: false } (it does not throw), and the old code ignored that, so the customer
+  // was told "Invitation sent" and an invitation row was stored although nothing was sent. Now a failed send is reported, and nothing is recorded or emitted for it.
+  let sent: { success: boolean; failedReason?: string | null };
+  try { sent = await notificationProviders.sendSMS({ phoneNumber: phone, message }); }
+  catch (err) { console.error("[REFERRALS] invitation SMS failed:", (err as Error).message); sent = { success: false }; }
+  if (!sent.success) { console.error("[REFERRALS] invitation SMS not sent:", sent.failedReason ?? "provider error"); return { success: false, error: "The invitation could not be sent. Please try again in a few minutes.", providerFailure: true }; }
 
   const { error } = await supabase.from("referrals").insert({ referrer_user_id: referrerUserId, referred_phone: phone });
   if (error) return { success: false, error: error.message };

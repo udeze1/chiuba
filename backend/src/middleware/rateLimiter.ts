@@ -116,6 +116,19 @@ export const earlyAccessLimiter = rateLimit({
   message: { error: "Early access request rate limit exceeded. Only 1 request per 10 minutes." },
 });
 
+// ── Referral invitation SMS — per USER ────────────────────────────────────────
+// Each invitation is a real SMS (Termii) to a number the caller typed, paid by CHiUBA. Without a bound, one signed-in account could send unlimited SMS to arbitrary numbers
+// (cost and harassment abuse). DEFAULT, for the founder to confirm: 10 invitations per user per hour.
+export const referralInviteLimiter = rateLimit({
+  windowMs:     60 * 60 * 1000,
+  max:          10,
+  keyGenerator: userKey,
+  skip:         isDevBypassActive,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Too many invitations. Please try again later." },
+});
+
 // ── Statement generation — per USER ───────────────────────────────────────────
 // PDF/CSV generation is comparatively expensive (queries a full date range,
 // renders a document, encrypts, uploads) — bounded well below transfer-level

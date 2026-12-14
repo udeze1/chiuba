@@ -1,4 +1,5 @@
 import { requireBoundPhoneForStageBReads } from "../middleware/requireBoundPhoneForStageBReads";
+import { referralInviteLimiter } from "../middleware/rateLimiter";
 import { Router } from "express";
 import { supabase } from "../lib/supabase";
 import { authMiddleware } from "../middleware/auth";
@@ -54,7 +55,8 @@ router.get("/me", async (req, res) => {
 
 // POST /referrals/invite (RW-04, Roadmap continuation Feature 8/9)
 // Body: { phone }
-router.post("/invite", async (req, res) => {
+// referralInviteLimiter: every invitation is a real SMS to a number the caller chose, paid by CHiUBA, so it is bounded per user (SMS-cost abuse).
+router.post("/invite", referralInviteLimiter, async (req, res) => {
   const { phone } = req.body as { phone?: string };
   if (!phone) {
     res.status(400).json({ error: "phone is required" });
@@ -64,7 +66,7 @@ router.post("/invite", async (req, res) => {
   try {
     const result = await sendReferralInvitation(req.userId!, phone);
     if (!result.success) {
-      res.status(400).json({ error: result.error });
+      res.status(result.providerFailure ? 502 : 400).json({ error: result.error, ...(result.providerFailure ? { code: "INVITE_SMS_NOT_SENT" } : {}) });
       return;
     }
     res.status(201).json({ success: true, message: "Invitation sent" });

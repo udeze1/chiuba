@@ -64,6 +64,13 @@ export function toTermiiPhoneFormat(phone: string): string {
   return phone;
 }
 
+/** Every Termii call is bounded: a stalled provider must not hang an OTP hook (Supabase gives a Send-SMS hook only a few seconds) or the notification worker. Default 4000 ms; TERMII_TIMEOUT_MS may set 500-20000. */
+export function termiiTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.TERMII_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 500 && n <= 20000 ? n : 4000;
+}
+const isTimeout = (err: unknown) => err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+
 /** Termii's own account of a message, by the message_id sendSMS returned. "accepted" is ALL a send result proves; only a delivery report proves "delivered". */
 export type SMSDeliveryStatus = "delivered" | "failed" | "pending" | "unknown";
 
@@ -196,6 +203,7 @@ export const notificationProviders = {
       const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
       const response = await fetch(`${baseUrl}/api/sms/send`, {
         method: "POST",
+        signal: AbortSignal.timeout(termiiTimeoutMs()),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           api_key: apiKey,
@@ -223,6 +231,8 @@ export const notificationProviders = {
 
       return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
     } catch (err) {
+      // A timeout does NOT prove the message was not accepted: Termii may have queued it. The reason says so, so nobody reads "failed" as "certainly not sent".
+      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii SMS send timed out after ${termiiTimeoutMs()} ms (the message may still have been accepted)` };
       return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
     }
   },
@@ -233,7 +243,7 @@ export const notificationProviders = {
     if (SMS_MOCK_MODE || !apiKey || !messageId) return { status: "unknown", raw: null };
     try {
       const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
-      const response = await fetch(`${baseUrl}/api/sms/inbox?api_key=${encodeURIComponent(apiKey)}&message_id=${encodeURIComponent(messageId)}`);
+      const response = await fetch(`${baseUrl}/api/sms/inbox?api_key=${encodeURIComponent(apiKey)}&message_id=${encodeURIComponent(messageId)}`, { signal: AbortSignal.timeout(termiiTimeoutMs()) });
       const data = await response.json().catch(() => null) as unknown;
       const row = (Array.isArray(data) ? data[0] : (data as { data?: unknown[] } | null)?.data?.[0]) as { status?: string } | undefined;
       const raw = row?.status ?? null; if (!raw) return { status: "unknown", raw: null };

@@ -245,6 +245,8 @@
     "tests/security/first-debit-guard.isolated.test.ts",
     "tests/launch/trigger-register.isolated.test.ts",
     "tests/launch/termii-sms.isolated.test.ts",
+    "tests/launch/termii-local-server.isolated.test.ts",
+    "tests/launch/referral-invite-sms.isolated.test.ts",
     "tests/launch/real-sms-env.isolated.test.ts",
     "tests/auth/phone-normalization.isolated.test.ts",
     "tests/auth/phone-contract.isolated.test.ts",

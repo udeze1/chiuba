@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { evidenceConfidence, toStoredConfidence } from "./evidenceSufficiency";
 
 // ── Financial Identity — Final Fusion Layer ───────────────────────────────────
 //
@@ -28,6 +29,9 @@ const CLASS_ORDER: IdentityClass[] = [
   "emerging", "developing", "established", "trusted", "institutional",
 ];
 
+// FD-04: LEGACY COMPOSITE. reputation_strength / identity_class below read every missing input as 0 and re-weight signals Trust already contains. They are kept unchanged for
+// history and compatibility and are read only by operator views and analytics. The authoritative design is lib/financialIdentityRecord.ts (verified facts, observed behaviour,
+// calculated assessments, unknown). Retirement is a dual-run and cut-over decision (docs/stage3-review/STAGE3_FOLLOWUP_2026-11-03.md FD-04), not done here.
 const WEIGHTS = {
   trust:      0.30,
   behavioral: 0.25,
@@ -79,28 +83,16 @@ function deriveTrustBand(trustScore: number): string {
   return "emerging";
 }
 
+// Stage 3 / Phase 9 (F-26, settled decision 1): confidence reflects the QUANTITY, RECENCY and QUALITY of the evidence, not the mere existence of a row. Previously one
+// deposit, two signals and no group scored "high" (15+15+15+10 points for rows existing). Now: quantity = the signals available (minimum 5, the existing cold-start floor),
+// recency = the age of the newest signal, quality = the share of the four evidence layers (behaviour, Trust, capacity, group) that are missing or unknown. Weakest link wins.
 function computeConfidenceLevel(params: {
-  groupCount:    number;
-  totalContribs: number;
-  hasBehavioral: boolean;
-  hasSignals:    boolean;
-  hasTrust:      boolean;
-  hasCapacity:   boolean;
+  signalCount:   number;
+  daysSinceLatestSignal: number | null;
+  missingLayers: number;      // of 4: behaviour, trust, capacity (known), group behaviour
 }): ConfidenceLevel {
-  let points = 0;
-  if (params.groupCount >= 3)          points += 25;
-  else if (params.groupCount >= 1)     points += 12;
-  if (params.totalContribs >= 20)      points += 20;
-  else if (params.totalContribs >= 5)  points += 10;
-  if (params.hasBehavioral)            points += 15;
-  if (params.hasSignals)               points += 15;
-  if (params.hasTrust)                 points += 15;
-  if (params.hasCapacity)              points += 10;
-
-  if (points >= 70) return "very_high";
-  if (points >= 45) return "high";
-  if (points >= 20) return "moderate";
-  return "low";
+  const c = evidenceConfidence({ count: params.signalCount, minimum: 5, daysSinceLatest: params.daysSinceLatestSignal, problemShare: params.missingLayers / 4 });
+  return toStoredConfidence(c.level);
 }
 
 // Uses class position first, falls back to trust score delta within the same class.
@@ -171,7 +163,7 @@ export async function computeFinancialIdentity(
     // behavioral_signals — raw per-event signals (defaults, utility, gaming, churn, intent)
     supabase
       .from("behavioral_signals")
-      .select("id,user_default_count,user_default_rate,user_default_recovery_rate,utility_attempt_count,utility_failure_count,utility_failure_rate,utility_recovery_rate,utility_insufficient_funds_streak,free_rider_score,churn_risk_score,debt_interference_detected,intent_class,signal_direction,signal_weight")
+      .select("id,created_at,user_default_count,user_default_rate,user_default_recovery_rate,utility_attempt_count,utility_failure_count,utility_failure_rate,utility_recovery_rate,utility_insufficient_funds_streak,free_rider_score,churn_risk_score,debt_interference_detected,intent_class,signal_direction,signal_weight")
       .eq("user_id", userId)
       .order("created_at", { ascending: false })
       .limit(100),
@@ -309,13 +301,11 @@ export async function computeFinancialIdentity(
   ));
 
   const identityClass   = classifyIdentity(compositeScore);
+  const newest = signals[0]?.created_at as string | undefined;
   const confidenceLevel = computeConfidenceLevel({
-    groupCount:    groupsJoined,
-    totalContribs: circlesCompletedCount,
-    hasBehavioral: !!behavioral,
-    hasSignals:    signals.length > 0,
-    hasTrust:      !!trust,
-    hasCapacity:   !!capacity,
+    signalCount:   signals.length,
+    daysSinceLatestSignal: newest ? (Date.now() - new Date(newest).getTime()) / 86400000 : null,
+    missingLayers: [!behavioral, !trust, !capacity || capacity.capacity_score == null, !gbmLifetime].filter(Boolean).length,
   });
   const trajectory = computeTrajectory(
     identityClass,

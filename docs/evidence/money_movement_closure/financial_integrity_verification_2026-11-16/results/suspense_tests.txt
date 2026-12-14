@@ -1,0 +1,63 @@
+migration sha256: c46c3007d032aa15d7c9eb2d7a8aaee95eb8b581b83a9715a5e7d6d5b5d761fd
+rollback  sha256: 2cee54d2bb47c38fa7e65306c7b734a4962dde27530dd0df75f129650bd87283
+
+### T0 target identity (all disposable)
+opfund_verify_h | accounts=4 | suspense rows=0
+opfund_verify_u | accounts=24086 | suspense rows=1
+
+### T1 FRESH database H (no suspense account): first apply the founder-reviewed correction 20261116120000 (hash-checked), then the suspense proposal
+COMMIT
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: NOTICE:  suspense account created (0000000001)
+CREATE INDEX
+COMMIT
+rows=1 | 0000000001 suspense system owner_null=true active NGN balance=0 | CHiUBA Suspense Account (unmatched inbound credits)
+ledger entries on it: 0
+
+### T2 IDEMPOTENT: apply it again (twice) -> still exactly one row, same id and created_at
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: NOTICE:  suspense account already exists (1 row(s)); nothing created or changed
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:36: NOTICE:  relation "accounts_one_active_suspense" already exists, skipping
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: NOTICE:  suspense account already exists (1 row(s)); nothing created or changed
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:36: NOTICE:  relation "accounts_one_active_suspense" already exists, skipping
+suspense rows after 3 applies: 1
+same id and created_at after re-apply: YES
+
+### T5 the database enforces ONE ACTIVE suspense account: a second active one is refused; the index exists
+CREATE UNIQUE INDEX accounts_one_active_suspense ON public.accounts USING btree (account_type) WHERE ((account_type = 'suspense'::account_type) AND (account_status = 'active'::account_status))
+ERROR:  duplicate key value violates unique constraint "accounts_one_active_suspense"
+
+### T5b the account is born empty, non-negative and cannot be given a balance directly (the correction's rules apply to it)
+ERROR:  account 9cc71d15-eba2-440e-949a-3d3691d85fcc balance changed from 0 to 500 but the ledger holds no entry for it: a balance is derived from the ledger and cannot be set directly
+balance still 0
+
+### T6 ROLLBACK removes the unused account and the index; then re-apply works (round trip)
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.down.sql:15: NOTICE:  unused suspense account removed
+suspense rows after rollback: 0 | index present: false
+suspense rows after rollback (count): 0
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: NOTICE:  suspense account created (0000000001)
+suspense rows after re-apply: 1
+
+### T3 DEV-LIKE database U (existing suspense account with balance and ledger entries): apply must change NOTHING
+before: suspense 0edebcb8-6453-4327-a494-960851aba6b6 | balance 1296702 | label: Ledger Integrity Test Suspense Account | ledger entries 288
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: NOTICE:  suspense account already exists (1 row(s)); nothing created or changed
+COMMIT
+after : suspense 0edebcb8-6453-4327-a494-960851aba6b6 | balance 1296702 | label: Ledger Integrity Test Suspense Account | ledger entries 288
+accounts fingerprint before: 24086 accounts | md5=296ad1b3a01990ddfc217361f4ce3c11
+accounts fingerprint after : 24086 accounts | md5=296ad1b3a01990ddfc217361f4ce3c11
+UNCHANGED on the dev-like database: YES
+index present on U: true
+
+### T3b rollback on the dev-like database must NOT delete the existing (used, differently-labelled) account
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.down.sql:15: NOTICE:  no unused suspense account created by this migration: nothing removed
+suspense rows after rollback: 1
+accounts identical to before the migration after its rollback: YES
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: NOTICE:  suspense account already exists (1 row(s)); nothing created or changed
+
+### T4 COLLISION: account number 0000000001 already used by a NON-suspense account and no suspense exists -> the migration must refuse and change nothing
+opfund_verify_s | suspense rows=0
+collision fixture inserted
+INSERT 0 1
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261116130000_platform_suspense_account.sql:33: ERROR:  cannot create the suspense account: account number 0000000001 is already used by an account of type user_main
+exit status of the migration run: 3
+after the refused run: suspense rows=0 | index present=false | accounts=1
+
+DONE

@@ -1,0 +1,10 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+NOTICE:  relation "zz_live_marker" already exists, skipping
+
+ Test Files  1 passed (1)
+      Tests  26 passed (26)
+   Start at  17:15:46
+   Duration  113.13s (transform 1.94s, setup 149ms, import 2.97s, tests 109.48s, environment 0ms)
+

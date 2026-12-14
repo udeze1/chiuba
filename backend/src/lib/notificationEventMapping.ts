@@ -235,6 +235,12 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       // added complexity. Considered "fixing" this during the Notification
       // Inbox pass before finding that prior decision — reverted, not a bug.
       return { userId: event.aggregate_id, canonicalEventId: "MM-07", templateVariables: { amount: fmtAmount(event.amount) } };
+    // DR-TL4 (Day 104): an unresolved airtime/data/bill payment past the 30-minute escalation: the existing frozen MM-13 wording. Withdrawals map to nothing (MM-08 promises an update within the hour, which the poller cannot guarantee).
+    case "outward_payment_delayed": {
+      const t = String(payload.utilityType ?? "");
+      if (t !== "airtime" && t !== "data" && t !== "bill") return null;
+      return { userId: event.aggregate_id, canonicalEventId: "MM-13", templateVariables: { biller_name: String(payload.biller_name ?? "your biller") } };
+    }
     case "withdrawal_manual_review_required":
       return { userId: event.aggregate_id, canonicalEventId: "MM-08", templateVariables: { amount: fmtAmount(event.amount) } };
 
@@ -661,6 +667,22 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     case "pin_changed":
       return { userId: event.aggregate_id, canonicalEventId: "SR-13", templateVariables: {} };
 
+    // SR-23 — phone number changed (customer-facing from 2026-11-08, verified phone change). SR-24 — PIN locked after wrong attempts.
+    case "phone_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-23", templateVariables: {} };
+    case "pin_locked":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-24", templateVariables: {} };
+
+    // SR-25..28 — Transaction PIN created / changed / reset / locked (founder decision 2026-11-09). No variables: nothing about the PIN or the approval ever reaches a notification.
+    case "transaction_pin_created":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-25", templateVariables: {} };
+    case "transaction_pin_changed":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-26", templateVariables: {} };
+    case "transaction_pin_reset":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-27", templateVariables: {} };
+    case "transaction_pin_locked":
+      return { userId: event.aggregate_id, canonicalEventId: "SR-28", templateVariables: {} };
+
     // SR-15 — biometric setting changed (Notification Roadmap Phase 1.3).
     case "biometric_setting_changed":
       return { userId: event.aggregate_id, canonicalEventId: "SR-15", templateVariables: { status: String(payload.status ?? "updated") } };
@@ -698,8 +720,18 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
     // GS-13 — group pool insufficient, payout blocked. Emitted once per
     // recipient (recipient + leader, per the Canonical Registry) — aggregate_id
     // is already the correct recipient at each of those individual emits.
-    case "payout_pool_insufficient":
-      return { userId: event.aggregate_id, canonicalEventId: "GS-13", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+    case "payout_pool_insufficient": {
+      // The shortfall (payout amount minus what the pool holds after Emergency Fund cover) is exact at emit time. No
+      // payout date is given: release depends on members paying, so no date can be promised reliably.
+      const shortfall = Number(payload.shortfall);
+      return {
+        userId: event.aggregate_id, canonicalEventId: "GS-13",
+        templateVariables: {
+          group_name: String(payload.groupName ?? "your group"),
+          shortfall_note: Number.isFinite(shortfall) && shortfall > 0 ? `the pool is ₦${fmtAmount(shortfall)} short` : "the pool is not fully funded yet",
+        },
+      };
+    }
 
     // MM-23 — chargeback opened.
     case "chargeback_opened":
@@ -721,6 +753,10 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
       return { userId: event.aggregate_id, canonicalEventId: "RT-07", templateVariables: { run_id: String(payload.runId ?? ""), critical_count: String(payload.criticalCount ?? "") } };
     case "treasury_liquidity_critical":
       return { userId: event.aggregate_id, canonicalEventId: "RT-08", templateVariables: { health_status: String(payload.healthStatus ?? ""), liquidity_ratio: String(payload.liquidityRatio ?? "") } };
+
+    // RT-09 — an essential scheduled job failed. Same per-admin fan-out as RT-07/RT-08.
+    case "scheduled_job_failure_alert":
+      return { userId: event.aggregate_id, canonicalEventId: "RT-09", templateVariables: { job_name: String(payload.jobName ?? "") } };
 
     // AI-02 — AI Operational Layer V1, Phase 2. Fired only by
     // aiEscalation.ts, only for a validated finding whose own severity is

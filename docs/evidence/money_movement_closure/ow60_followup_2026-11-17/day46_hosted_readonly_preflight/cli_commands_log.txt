@@ -1,0 +1,4 @@
+2026-11-20T23:39:23+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/q1_auth_access_and_claims_support.sql
+2026-11-20T23:39:33+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/q2_preconditions.sql
+2026-11-20T23:39:40+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/q3_functions_tables_grants.sql
+2026-11-20T23:40:03+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/q4_schema_fingerprint.sql

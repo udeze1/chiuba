@@ -1,0 +1,56 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+ ✓ tests/security/admin-step1-routes.isolated.test.ts (20 tests) 4157ms
+ ✓ tests/security/staff-activation-jwt-redemption.isolated.test.ts (42 tests) 1167ms
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > REQUIRED: a failed write throws AuditUnavailableError (the caller must stop)
+[2026-11-21T07:47:13.455Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"must_have","requestId":null,"transactionId":null,"error":"simulated outage","required":true}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BEST EFFORT: a failed write returns false, does not throw, and keeps a failure record naming the lost action
+[2026-11-21T07:47:13.458Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"nice_to_have","requestId":null,"transactionId":null,"error":"simulated outage","required":false}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BOTH failing: still never throws for best-effort (and the loss is logged)
+[2026-11-21T07:47:13.460Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"doubly_lost","requestId":null,"transactionId":null,"error":"simulated outage","required":false}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BOTH failing: still never throws for best-effort (and the loss is logged)
+[2026-11-21T07:47:13.460Z] [ERROR] [AUDIT FAILURE] failure record could not be kept either  {"action":"doubly_lost","error":"simulated outage"}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > money-route audit middleware (fake data layer) > FAIL CLOSED: if the attempt cannot be recorded the handler never runs and the customer gets 503 AUDIT_UNAVAILABLE
+[2026-11-21T07:47:13.647Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"payment_attempted","requestId":"req-mw-0.021959592163539043","transactionId":null,"error":"simulated outage","required":true}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > money-route audit middleware (fake data layer) > an outcome that cannot be recorded does not change or delay the customer's answer; the attempt record still stands
+[2026-11-21T07:47:13.763Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"payment_outcome","requestId":"req-mw-0.9705481849851569","transactionId":"tx-2","error":"simulated outage","required":false}
+
+ ✓ tests/audit/audit-unit.isolated.test.ts (29 tests) 888ms
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > publishable key missing -> 503 configuration error and NOTHING is sent (no fallback to the secret key)
+[2026-11-21T07:47:15.486Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > publishable key equal to the secret key -> refused, nothing sent
+[2026-11-21T07:47:15.491Z] [ERROR] Staff identity call refused: configuration  {"reason":"looks_like_secret"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > missing SUPABASE_URL -> 503, nothing sent
+[2026-11-21T07:47:15.492Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing_url"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a 403 without a code is NOT treated as an authentication failure
+[2026-11-21T07:47:15.512Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"unknown"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > any other database error
+[2026-11-21T07:47:15.514Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"XX000"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a 404 (function missing)
+[2026-11-21T07:47:15.517Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"PGRST202"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a transport failure fails closed (500), it does not retry as another identity
+[2026-11-21T07:47:15.528Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"unknown"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > pilot routes (real router, stubbed network) > publishable key missing -> 503 STAFF_IDENTITY_NOT_CONFIGURED and no database call (no fallback)
+[2026-11-21T07:47:15.675Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+ ✓ tests/security/forwarded-user-rpc.isolated.test.ts (55 tests) 413ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts (13 tests) 357ms
+
+ Test Files  5 passed (5)
+      Tests  159 passed (159)
+   Start at  08:47:03
+   Duration  13.54s (transform 3.25s, setup 195ms, import 3.71s, tests 6.98s, environment 1ms)
+

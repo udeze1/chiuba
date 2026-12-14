@@ -122,6 +122,8 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 
 ## 9. Backups — ⚪ DECISION NEEDED / UNKNOWN
 
+> **UPDATE 2026-10-31: HIGH-PRIORITY PRE-LAUNCH BLOCKER.** The founder has decided to subscribe to a suitable Supabase plan before launch (the plan decision is closed; the work is not done). Real customer financial operations must not launch until managed backups + PITR are enabled, independent encrypted logical backups exist, and a restoration has been verified end to end (balances, ledger integrity, Stage 1 evidence, trigger modes, permissions, function security). Requirements, objects to protect, procedure and checklist: `docs/BACKUP_AND_RECOVERY_RUNBOOK.md` section 8. Not complete until verified on the subscribed production project; the boot gate attestation `database-backups-verified` stays required.
+
 **Current:** no repo-level backup automation exists, and whether Supabase's own managed backups/PITR (point-in-time recovery) are enabled for Chiuba-dev is a dashboard/billing-plan setting entirely invisible from the codebase (`docs/INFRASTRUCTURE_ARCHITECTURE.md` §9.3).
 
 **Needed:** a human needs to check the Supabase dashboard directly and confirm the production project's plan tier includes PITR with a retention window that actually satisfies CLAUDE.md §14's "financial records must be reproducible during audits" requirement — this matters considerably more for CHiUBA than for a typical app, and shouldn't be left at whatever the default free/starter tier happens to offer.
@@ -158,6 +160,10 @@ Alternatives considered and why they're not the recommendation: **Railway** — 
 **Current:** the Onboarding Remediation Phase 1/2/3 work (live-verified — `backend/scripts/verify_onboarding_remediation_phase1.ts`, 24/24 checks) confirmed production OTP delegates entirely to **Supabase Auth's own native phone-OTP mechanism** (`signInWithOtp`/`verifyOtp`), not Termii — that architectural question is answered, not open.
 
 **What's actually missing:** Supabase's own SMS provider is present in config but disabled — `supabase/config.toml` shows Twilio scaffolded with `enabled = false`. This is a Supabase-dashboard-level setting, not a repo code change.
+
+**UPDATE 2026-11-06 (Termii, interim sender ID):** the delivery half is built — `POST /hooks/supabase/send-sms` (Supabase Auth "Send SMS" hook, Standard-Webhooks signature verified, fail-closed) sends the code through Termii; Supabase keeps generating/expiring/rate-limiting/verifying it, so no auth control changes. Not yet wired in any hosted project; no real SMS has been sent (no controlled test number supplied; Termii account has no sender ID registered). Details and the post-launch sender-ID migration: `docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md` section 2.x.
+
+**Status 2026-11-06 (later):** Termii account has no sender ID and the Chiuba-dev hook is not configured (no public HTTPS URL, no hook secret, hosted OTP expiry unread); default channel corrected from `generic` to `dnd` per Termii's docs; real delivery untested. Full live onboarding is deferred to device testing. See register sections 2.x and 2.y.
 
 **Needed:** enable a real SMS provider inside Supabase Auth's own settings (Twilio is already scaffolded, or any other Supabase-supported provider) with real credentials and cost approval — without this, `signInWithOtp({ phone })` in production has no real SMS channel to send through.
 
@@ -269,6 +275,8 @@ Mobile side: `src/lib/apiConfig.ts` now throws immediately, instead of silently 
 
 ## 22. Consolidated Go-Live Blocker List
 
+> **Also a mandatory release gate (not yet met): Decision Snapshots.** See `docs/CHiUBA_REAL_DEVICE_TESTING.md`, "Decision Snapshots — Mandatory Pre-Release Verification", and register D-S2-12. The production boot gate refuses to start unless `ENABLE_DECISION_SNAPSHOTS=true` and the attestation `decision-snapshots-verified` is present.
+
 🔴 **Critical — blocks a real launch:**
 1. Choose and provision production hosting for backend + ops-dashboard — §2
 2. Provision a genuinely separate production Supabase project — §5, §7
@@ -311,6 +319,61 @@ Same scope discipline as `docs/INFRASTRUCTURE_ARCHITECTURE.md` §10: this pass d
 
 ---
 
+## 25. Update 2026-10-27 (Task 12, production reliability)
+
+Full detail, evidence and the five-way status split: `docs/PRODUCTION_RELIABILITY_2026-10-27.md`. What changed in this checklist:
+
+- **§4 Health checks** now has two routes: `GET /health` (readiness, bounded to 5 s, never returns the database's error text) and `GET /health/live` (liveness, no database). Point the uptime monitor at `/health`, the host's restart check at `/health/live`.
+- **§6 / env:** `TRUST_PROXY` (set to `1` behind a load balancer, otherwise every customer shares one rate-limit bucket), `SUPABASE_READ_TIMEOUT_MS`, and the production templates now list every variable the server requires. The two encryption keys are format-checked at production boot.
+- **§9 Backups:** still unverified for managed backups (the CLI lists none; the plan is unknown). A manual, restore-tested procedure exists: `docs/BACKUP_AND_RECOVERY_RUNBOOK.md`.
+- **§17 Monitoring:** unchanged in substance (nothing external watches the app). The gate now requires the attestation `uptime-monitor-configured`.
+- **§18 CI/CD:** corrected. A workflow exists (`.github/workflows/ci.yml`: typechecks, the environment-isolation test, the production-config check) and now has an offline test-suite job (its first GitHub run is not yet observed). There is still no deployment pipeline.
+- **§20 EAS:** `eas.json` exists at the repository root (this section's "no eas.json" is out of date; its profiles were not reviewed in this task).
+- **§21a gate:** the attested list is now **nine** ids; two were added: `database-backups-verified` and `uptime-monitor-configured`.
+- **`docs/INFRASTRUCTURE_ARCHITECTURE.md` is partly out of date** (it predates the CORS allowlist, the crash recorder and CI); this checklist and the reliability document are current.
+
 ## Change Policy
 
 Same convention as `docs/INFRASTRUCTURE_ARCHITECTURE.md`: update this document only when a real production decision actually gets made (a host is chosen, VFD sandbox arrives, a production Supabase project is provisioned) — not speculatively. When an item in §22 is resolved, move it here with a done-date, the same way `docs/RECOMMENDATIONS.md` tracks implemented recommendations.
+
+
+## Stage 1 final remediation status (2026-10-31)
+R-053, the transaction-status guard and the ledger movement key are applied on Chiuba-dev only. Backups: none exist (`backups: []`, PITR off); a local restore rehearsal passed but the attestation `database-backups-verified` must remain unset until a managed-backup restoration passes. See `docs/stage1-review/FINAL_REMEDIATION_REPORT.md`.
+
+
+## Stage 1 outstanding items status (2026-10-31, later)
+Admin group-dissolution refunds fixed and tested (local PostgreSQL); orphan EF record resolved; MFB mirror duplicate and counter analysis documented (`docs/stage1-review/LEDGER_AND_COUNTER_FINDINGS.md`). **Still open and mandatory before launch:** (1) managed backups + PITR and a real hosted restoration rehearsal (procedure and scripts prepared in `docs/BACKUP_AND_RECOVERY_RUNBOOK.md` section 9; `database-backups-verified` stays unattested); (2) provider-backed transaction protection requires VFD answers and sandbox wiring (`docs/VFD_PROVIDER_TRANSACTION_PROTECTION.md`).
+
+
+## Stage 2 (Decision Snapshots) status (2026-11-01)
+Implemented and tested on local engines only (`docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md`); the migration `20261101100000_decision_snapshots.sql` is NOT applied to Chiuba-dev (register D-S2-01) and `ENABLE_DECISION_SNAPSHOTS` is off. Stage 2 changed no financial or intelligence policy. The Stage 1 launch blockers (hosted backup + restoration, provider-backed transaction protection) remain OPEN: see `docs/FOUNDER_DECISION_REGISTER.md` section A.
+
+> **HIGHEST-PRIORITY LAUNCH-CONTROL DOCUMENT: `docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md`.** Every switch, scheduled job, hook and database trigger that can activate or change functionality is listed there with its state and who may approve it. Before opening Chiuba to real customers, review every entry and explicitly approve each permitted activation; no automatic activation is assumed to be authorised. In production the system refuses to boot if an activation switch is on without a named approval (`LAUNCH_ACTIVATIONS_APPROVED`).
+
+## Launch blockers: OPEN (maintained here and in the register; unchanged by Stage 2)
+1. **Hosted managed backups/PITR and a successful hosted restoration** (register D-S1-01). `database-backups-verified` stays unset.
+2. **Provider-backed transaction protection against delayed first-debit requests** (register D-S1-02; scope D-S1-06). UPDATE 2026-11-06: the database first-debit guard is implemented and applied to Chiuba-dev; the provider-backed half stays open under item 3.
+3. **Outstanding VFD requirements, sandbox verification and provider integration** (register D-S1-08; `docs/VFD_PROVIDER_TRANSACTION_PROTECTION.md`).
+4. **B-SEC-01 (added 2026-11-06): API-role table privileges. UPDATE 2026-11-06: fixed and live-verified on Chiuba-dev; production must be built from the fixed baseline and verified (grant query returns no rows) before any customer.** Original finding: The API roles `anon` and `authenticated` hold ALL privileges on 151 of 166 public tables on Chiuba-dev, and 14 row-level policies let a logged-in customer change their own row without a column restriction; reproduced on a catalog-identical local database: a customer can raise `profiles.kyc_tier`, mark KYC verified, un-freeze their account and replace `authentication.recovery_email` using only the app's public key and a normal login. The fix is tested (`supabase/proposed/20261106100000_revoke_api_role_table_writes.sql`, 10 real-engine tests) but is **NOT applied** (the permission layer declined the shared-database change; it needs the founder's go) and **production has not been checked**. Before real customers: apply to Chiuba-dev, audit production's grants, apply the same change there (details: `docs/stage3-review/STAGE3_FOLLOWUP_2026-11-03.md` Part XVI section 7).
+None of these is complete, and none is moved into a Stage 2 completion list. Stage 2 (decision snapshots) is a separate track: see `docs/STAGE2_DECISION_SNAPSHOTS_DESIGN.md` section 6. Stage 3 (full intelligence-pipeline audit) has not begun: `docs/FOUNDER_DECISION_REGISTER.md` section E.
+
+## Stage 2 status update (2026-11-01, after founder decisions)
+Decision-snapshot infrastructure is applied to Chiuba-dev (not production) and verified; `ENABLE_DECISION_SNAPSHOTS` stays OFF. Not complete: promotion/early-payout snapshots (Stage 3), Group Health and Financial Identity decision interfaces, remaining callers, detector scheduling, retention (legal review) and explanation access. The three launch blockers above (hosted backup + restoration, first-debit protection, VFD requirements) are unchanged and OPEN. See `docs/FOUNDER_DECISION_REGISTER.md` section H.
+
+## 21c. Decision Snapshots: mandatory production release gate (2026-11-01)
+Production must not ship without Decision Snapshots enabled and verified, and must not silently ship with them off. Requirements, procedures and the bundling rule: `docs/CHiUBA_REAL_DEVICE_TESTING.md` section "Decision Snapshots — Mandatory Pre-Release Verification". Enforcement in code: `backend/src/lib/productionReadinessGate.ts` (automated: `ENABLE_DECISION_SNAPSHOTS` must be exactly `true`; attested: `decision-snapshots-verified`). Current state: switch OFF everywhere (development included); migration applied and verified on Chiuba-dev only; gate NOT met. Separate from, and in addition to, the three Stage 1 launch blockers (hosted backup + restoration, first-debit protection, VFD requirements), which remain OPEN.
+
+## Stage 2 status update (2026-11-01, completion pass)
+Remaining agreed callers wired behind the (off) switch; gap detector scheduled; audited explanation route built but disabled; application decision paths verified in a local controlled environment (8 of 8); Decision Snapshots made a mandatory release gate with a production boot gate (section 21c). Stage 2 is NOT complete: see `docs/FOUNDER_DECISION_REGISTER.md` section H for the exact classification and remaining blockers. Stage 1 launch blockers unchanged and OPEN.
+
+## Stage 2 formal closure (2026-11-02) — NOT launch readiness
+Stage 2 (Decision Snapshots) is formally closed as implementation: 60 test files / 1,099 tests passing, TypeScript clean, mutation checks detected every deliberately reverted safeguard. Both Decision Snapshots switches remain OFF; `VFD_MOCK_MODE=true`; no migration, deployment or production change. Founder-approved: automatic leader removal proceeds when its snapshot cannot be recorded; the gap stays detectable and reconcilable; outstanding limitations (no durable retry of a failed removal; if the audit write and the system-event write both fail only a log line remains) are documented in the register, section H.
+
+**Still OPEN and blocking production (unchanged, not downgraded):**
+- D-S1-01 hosted managed backup/PITR and an independent restore verification.
+- D-S1-02 provider-backed first-debit protection.
+- D-S1-08 outstanding VFD requirements and live integration.
+- Decision Snapshots release gate (D-S2-12): production database migration, release-candidate verification of every path (Procedures B2 and C2), live gap-monitor operation, explicit release approval to enable the switch.
+- The `decision-snapshots-verified` attestation is a bare name, not bound to a release, commit or database (separate founder decision).
+- D-S2-06 retention (not approved; legal/privacy review) and D-S2-07 explanation access (endpoint must stay off).
+- Production environment configuration: `NODE_ENV=production` and `APP_ENV=production`, separate production database, every readiness attestation, `ENABLE_DECISION_SNAPSHOTS=true` through the release procedure.

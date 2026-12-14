@@ -1,4 +1,8 @@
 import cron from "node-cron";
+import { STR_RECONCILE_JOB, STR_RECONCILE_WATCHDOG_JOB, STR_RECONCILE_CRON, STR_RECONCILE_WATCHDOG_CRON, runStrReconciliationJob, verifyStrReconciliationCoverage } from "./strReconciliation";
+import { runAuditOutcomeCheck } from "./auditOperations";
+import { replayAuditFallback } from "./auditReliable";
+import { runAsSystem } from "./requestContext";
 import os from "os";
 import { supabase } from "./supabase";
 import { runDailyAnalytics, checkLedgerInvariants } from "./analytics";
@@ -16,15 +20,30 @@ import { runEmergencyFundDebtReminders } from "./emergencyFundDebt";
 import { runTrustPipeline } from "./trust";
 import { processNotificationQueue } from "./notificationQueue";
 import { runStatementGeneration, runStatementCleanup } from "./statementGenerator";
-import { runSanctionsRescreening } from "./sanctionsScreening";
-import { runReconciliation, cleanupAbandonedReconciliationRuns } from "./reconciliation";
+import { runSanctionsRescreening, rescreeningJobResult } from "./sanctionsScreening";
+import { runReconciliationGroup, verifyReconciliationCoverage, cleanupAbandonedReconciliationRuns } from "./reconciliation";
+import { RECONCILIATION_GROUPS, SETTLEMENT_BATCH_CRON, COVERAGE_WATCHDOG_CRON } from "./reconciliationSchedule";
 import { createOrUpdateSettlementBatch, finalizeSettlementBatch } from "./settlementBatch";
 import { runProductAnalytics } from "./productAnalytics";
 import { runExperimentAnalytics } from "./experiments";
 import { runSLABreachDetection } from "./supportIntelligence";
+import { runSupportDeliveryHealthCheck } from "./supportDeliveryHealth";
+import { runMoneyNotificationHealthCheck } from "./notificationDeliveryHealth";
+import { runSupportStaffAttentionCheck, SUPPORT_ORG_ID } from "./supportAttention";
+import { processPushReceipts } from "./notificationQueue";
 import { processPendingEvents } from "./eventProcessor";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { alertOpsAdmins } from "./opsAlerts";
+import { shouldAlertJobFailure } from "./jobAlerting";
+import { reconcileUnresolvedGroupMoney } from "./groupMoneyReconciliation";
+import { runPendingTransactionEscalation } from "./pendingEscalation";
+import { runOperatingFundsCheck } from "./operatingFunds";
+import { retryMirrorGaps } from "./mirrorControls";
+import { runBookkeepingFailureWatch, runBookkeepingFailureEscalation, BOOKKEEPING_WATCH_JOB, BOOKKEEPING_ESCALATION_JOB } from "./bookkeepingWatch";
+import { runDecisionSnapshotGapCheck, verifyGapCheckCoverage, SNAPSHOT_GAP_CHECK_JOB, SNAPSHOT_GAP_WATCHDOG_JOB } from "./decisionSnapshotMonitor";
+import { runEvidenceDivergenceMonitor, verifyEvidenceMonitorCoverage, EVIDENCE_CHECK_JOB, EVIDENCE_WATCHDOG_JOB } from "./evidenceMonitor";
 import { runSecuritySetupReminders } from "./securitySetup";
+import { runOutwardPaymentResolution } from "./outwardPayments";
 import { runDormantAccountReengagement } from "./reengagement";
 import { runAnniversaryTracking } from "./anniversaryTracking";
 import { runMonthlyMoneySummary } from "./moneySummary";
@@ -33,6 +52,7 @@ import { runKycIncompleteReminders } from "./kycReminder";
 import { runScheduledPayments } from "./scheduledPayments";
 import { runBirthdayTracking } from "./birthdayTracking";
 import { recoverStrandedTransactions } from "./strandedTransactionRecovery";
+import { recoverChargebackFollowUps } from "./chargebackFollowUps";
 import { runCapitalRetentionPipeline, reconcileCapitalIntelligence } from "./capitalIntelligence";
 import { detectRecurringObligations } from "./obligations";
 import { runCrossAccountIntelligence } from "./crossAccountIntelligence";
@@ -40,6 +60,8 @@ import { expireStaleCheckpoints } from "./groupMigration";
 import { processAiRelevantEvents } from "./ai/aiEventConsumer";
 import { runFraudAmlSweep } from "./ai/fraudAmlIntelligence";
 import { runSecurityCorrelationSweep } from "./ai/securityIntelligence";
+import { processTreasuryEventOutbox } from "./treasury";
+import { runFinancialIntegrityMonitor, checkMonitorFreshness, MONITOR_JOB, MONITOR_WATCHDOG_JOB, MONITOR_CRON, MONITOR_WATCHDOG_CRON, MONITOR_TIMEOUT_MS } from "./financialIntegrityMonitor";
 
 // ── Layer 15 / Infrastructure — Automated Job Scheduler ───────────────────────
 //
@@ -55,7 +77,8 @@ import { runSecurityCorrelationSweep } from "./ai/securityIntelligence";
 
 const INSTANCE_ID = `${os.hostname()}-${process.pid}`;
 
-type JobResult = { success: boolean; errors: string[] };
+// `skipped`: the job deliberately did no work (a disabled feature). Recorded as status "skipped" (never "completed"), not a failure, never paged.
+type JobResult = { success: boolean; skipped?: boolean; errors: string[] };
 
 interface JobDef {
   name:        string;
@@ -347,25 +370,170 @@ const JOBS: JobDef[] = [
     description: "Compliance: re-screen verified users whose sanctions check is stale/missing — watchlists change after onboarding, a user cleared once isn't necessarily still clear",
     timeoutMs:   5 * 60 * 1000,
     run:         async () => {
-      const result = await runSanctionsRescreening();
+      return rescreeningJobResult(await runSanctionsRescreening());
+    },
+  },
+  // Reconciliation, split into bounded groups (lib/reconciliationSchedule.ts). Each group has its own time budget, the run
+  // stops itself at the budget and records a failure, and the coverage watchdog below proves every required check completed.
+  ...RECONCILIATION_GROUPS.map((group): JobDef => ({
+    name:        group.name,
+    schedule:    group.cron,
+    timezone:    "Africa/Lagos",
+    description: `Reconciliation group (${group.types.join(", ")}): each check isolated; a check that fails, times out or cannot read its data FAILS the job with the reason`,
+    timeoutMs:   group.timeoutMs,
+    run:         async () => {
+      const result = await runReconciliationGroup(group.types, { budgetMs: group.budgetMs });
+      return { success: result.success, errors: result.errors };
+    },
+  })),
+  {
+    name:        "reconciliation_coverage_watchdog",
+    schedule:    COVERAGE_WATCHDOG_CRON,
+    timezone:    "Africa/Lagos",
+    description: "Proves the reconciliation actually covered everything: every required check must have COMPLETED within the last 30 hours; any that was skipped, timed out, failed or never scheduled fails this job and pages the admins",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const report = await verifyReconciliationCoverage();
       return {
-        success: true,
-        errors: result.matched > 0 ? [`${result.matched} of ${result.screened} re-screened user(s) matched — see aml_cases`] : [],
+        success: report.ok,
+        errors: report.ok ? [] : [`Reconciliation did NOT cover: ${report.missing.join(", ")} (no completed run in the last ${report.windowHours}h)`],
       };
     },
   },
+  // W46: missed-STR-draft reconciliation and its missed-run watchdog. INERT unless STR_RECONCILIATION_ENABLED === "true" (reported as "skipped"); cadence is a placeholder pending founder decision D-W44-1.
   {
-    name:        "reconciliation_run",
-    schedule:    "0 2 * * *",        // 2am WAT daily
+    name:        STR_RECONCILE_JOB,
+    schedule:    STR_RECONCILE_CRON,
     timezone:    "Africa/Lagos",
-    description: "Full reconciliation pass (ledger balance, transaction state, group pools, provider settlement) — this system existed with zero scheduled or manual trigger anywhere until this job",
-    timeoutMs:   10 * 60 * 1000,
+    description: "Finds undecided critical auto-escalated AML cases with no STR draft and re-drafts them (drafts only; nothing is filed or sent); a case a person has decided is never re-drafted; fails when it cannot read its data or a gap remains. Skipped while STR_RECONCILIATION_ENABLED is not true",
+    timeoutMs:   5 * 60 * 1000,
+    run:         () => runStrReconciliationJob(),
+  },
+  {
+    name:        STR_RECONCILE_WATCHDOG_JOB,
+    schedule:    STR_RECONCILE_WATCHDOG_CRON,
+    timezone:    "Africa/Lagos",
+    description: "Proves the STR reconciliation actually ran to the end within the window; a missed or never-completed run fails this job and pages the admins. Skipped while STR_RECONCILIATION_ENABLED is not true",
+    timeoutMs:   2 * 60 * 1000,
     run:         async () => {
-      const result = await runReconciliation("full");
-      return {
-        success: result.status === "completed" && result.criticalCount === 0,
-        errors: result.criticalCount > 0 ? [`${result.criticalCount} critical mismatch(es) found — see reconciliation_mismatches`] : [],
-      };
+      const r = await verifyStrReconciliationCoverage();
+      if (r.skipped) return { success: true, skipped: true, errors: [r.reason ?? "SKIPPED_FEATURE_DISABLED"] };
+      return { success: r.ok, errors: r.ok ? [] : [r.reason ?? "STR reconciliation not verified"] };
+    },
+  },
+  {
+    name:        "treasury_event_recovery",
+    schedule:    "*/5 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "OW-90: re-drives every open treasury-event intent (event + counter in one transaction, then the mirror entry; idempotent), and fails when an intent has failed permanently or a recent ledger-success transaction has no treasury event and no intent. Skips (does nothing) until the outbox migration exists.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const r = await processTreasuryEventOutbox();
+      if (!r.available) return { success: true, skipped: true, errors: [] };
+      return { success: r.errors.length === 0, errors: r.errors };
+    },
+  },
+  {
+    name:        MONITOR_JOB,
+    schedule:    MONITOR_CRON,
+    timezone:    "Africa/Lagos",
+    description: "LR-016: runs the READ-ONLY financial-integrity monitor (financial_integrity_report), requires every declared check to have executed, records one reconciliation_runs record (what check F21 looks for), and alerts the active admins when the set of CRITICAL findings changes. Never repairs or edits anything.",
+    timeoutMs:   MONITOR_TIMEOUT_MS,
+    run:         async () => runFinancialIntegrityMonitor(),
+  },
+  {
+    name:        MONITOR_WATCHDOG_JOB,
+    schedule:    MONITOR_WATCHDOG_CRON,
+    timezone:    "Africa/Lagos",
+    description: "LR-016: proves the monitor is current. Fails (and pages through the essential-job path) when no completed monitor run exists within 30 hours, when the latest scheduled run failed or timed out, or when a run started and never completed.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => checkMonitorFreshness(),
+  },
+  {
+    name:        "group_money_outcome_reconciliation",
+    schedule:    "*/10 * * * *",     // every 10 minutes
+    timezone:    "Africa/Lagos",
+    description: "Group money: settles contributions / Emergency Fund covers / Emergency Fund repayments / payouts (judged by ledger amounts; a held payout whose ledger shows nothing moved only has its hold lifted, never failed) whose outcome was UNKNOWN, from the immutable ledger only (success -> recorded once; no ledger entry after the 10-minute lease -> failed and the claim released; partial or unreadable -> left and escalated). Never moves money",
+    timeoutMs:   4 * 60 * 1000,
+    run:         () => reconcileUnresolvedGroupMoney(),
+  },
+  {
+    name:        "pending_transaction_escalation",
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "D-MF-07: MONITORING ONLY. Pages the ops admins while any transaction has stayed pending past its provisional per-type threshold (transfers/withdrawals 24h, bills 4h, payouts 30 min, deposits 2h; override with PENDING_ALERT_THRESHOLDS_JSON). Never fails, refunds, reverses, retries or releases anything",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { const r = await runPendingTransactionEscalation(); return { success: r.success, errors: r.errors }; },
+  },
+  {
+    name:        "mfb_mirror_retry",
+    schedule:    "*/30 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "D-MF-04: finds float cash movements whose bank-mirror posting is missing and retries them with the same idempotent, movement-keyed posting (never doubled). A debit the mirror cannot cover is NOT forced; it stays a visible gap until a verified opening balance exists. Fails (and pages) only on an unexpected posting error. Never touches customer money",
+    timeoutMs:   4 * 60 * 1000,
+    run:         async () => { const r = await retryMirrorGaps(); return { success: r.success, errors: r.errors }; },
+  },
+  {
+    name:        "operating_funds_check",
+    schedule:    "*/30 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "D-MF-05: pages the ops admins when CHiUBA's own operating funds (chiuba_operating) are negative or below OPERATING_FUNDS_FLOOR_NAIRA. Read-only; no float amount is assumed",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { const r = await runOperatingFundsCheck(); return { success: r.success, errors: r.errors }; },
+  },
+  {
+    name:        BOOKKEEPING_WATCH_JOB,
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Pages the ops admins (existing scheduled_job_failure_alert path) while an OPEN bookkeeping_write_failed system event needs a person: any needs_reconciliation failure, or a retry_next_run failure that has not healed in 2 hours. Acknowledge via PATCH /system/events/:id/status",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runBookkeepingFailureWatch(),
+  },
+  {
+    name:        BOOKKEEPING_ESCALATION_JOB,
+    schedule:    "5 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Escalation: fails (and pages again, on its own throttle) while any open bookkeeping failure is older than 24 hours, i.e. unacknowledged",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runBookkeepingFailureEscalation(),
+  },
+  {
+    name:        EVIDENCE_CHECK_JOB,
+    schedule:    "20 * * * *",       // hourly at :20 (off the :00 and :05 analytics/treasury starts)
+    timezone:    "Africa/Lagos",
+    description: "Stage 1 evidence: runs run_evidence_divergence_check() and reports unexplained divergence and known capture failures apart; a check that fails is reported as NOT VERIFIED, never as clean. Read-only apart from appending findings",
+    timeoutMs:   4 * 60 * 1000,
+    run:         () => runEvidenceDivergenceMonitor(),
+  },
+  {
+    name:        EVIDENCE_WATCHDOG_JOB,
+    schedule:    "50 */3 * * *",     // every 3 hours at :50: proves the hourly check actually executed
+    timezone:    "Africa/Lagos",
+    description: "Stage 1 evidence: fails (and pages the admins) if the divergence check has not demonstrably executed in the last 3 hours",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const report = await verifyEvidenceMonitorCoverage();
+      return { success: report.ok, errors: report.ok ? [] : [report.reason ?? "the evidence divergence check is not running"] };
+    },
+  },
+  {
+    name:        SNAPSHOT_GAP_CHECK_JOB,
+    schedule:    "35 */3 * * *",     // every 3 hours at :35 (Stage 2: Trust band changes without a decision snapshot; inert while ENABLE_DECISION_SNAPSHOTS is off)
+    timezone:    "Africa/Lagos",
+    description: "Stage 2 decision snapshots: reports recorded Trust-capture failures and Trust bands that changed without a snapshot (read-only); a check that cannot run is reported as NOT VERIFIED, never as clean",
+    timeoutMs:   4 * 60 * 1000,
+    run:         () => runDecisionSnapshotGapCheck(),   // switch off: reports status "skipped" (feature disabled), never completed/clean
+  },
+  {
+    name:        SNAPSHOT_GAP_WATCHDOG_JOB,
+    schedule:    "50 */6 * * *",     // every 6 hours at :50: proves the gap check actually executed (inert while the switch is off)
+    timezone:    "Africa/Lagos",
+    description: "Stage 2 decision snapshots: fails (and pages the admins) if the gap check has not demonstrably executed in the last 6 hours",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => {
+      const report = await verifyGapCheckCoverage();
+      if (report.state === "disabled") return { success: true, skipped: true, errors: [report.reason ?? "SKIPPED_FEATURE_DISABLED"] };   // disabled: skipped, not failed, not clean
+      return { success: report.ok, errors: report.ok ? [] : [report.reason ?? "the decision-snapshot gap check is not running"] };
     },
   },
   {
@@ -441,12 +609,44 @@ const JOBS: JobDef[] = [
     run:         () => runScheduledPayments(),
   },
   {
+    name:        "audit_outcome_check",
+    schedule:    "*/5 * * * *",      // every 5 minutes: finds payment attempts with no outcome (past the grace period) and unresolved unknown provider outcomes; one finding and one alert per unresolved attempt
+    timezone:    "Africa/Lagos",
+    description: "Audit foundation: detect_audit_discrepancies() — attempts without an outcome record and unknown outcomes still unsettled; records findings for operators (/admin/audit-ops), never treats a missing outcome as a failure",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runAuditOutcomeCheck(),
+  },
+  {
+    name:        "audit_fallback_replay",
+    schedule:    "*/5 * * * *",      // every 5 minutes: only rows that are still unreplayed (a Tier B/C audit write that could not reach admin_actions); normally zero rows
+    timezone:    "Africa/Lagos",
+    description: "KYC Stage 3 Batch 3 (Decision 5): replays durable audit-fallback rows into admin_actions (idempotent by key; a row is marked replayed once and never deleted) and raises an alert for any row older than one hour",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => replayAuditFallback({ maxAgeMs: 60 * 60 * 1000 }),
+  },
+  {
     name:        "stranded_transaction_recovery",
     schedule:    "*/30 * * * *",     // every 30 minutes — a rare, narrow edge case (debit succeeded, provider failed, the automatic reversal ALSO failed); no urgency benefit to a tighter cadence, and running later gives a transient DB error room to have resolved
     timezone:    "Africa/Lagos",
     description: "Financial Integrity Audit (2026-08-05), §6: deterministic, idempotent recovery for withdrawal/airtime/data/bill transactions stuck at status='failed' with metadata.requiresManualReview after a compensating credit itself failed — a state the generic admin reversal tool structurally can't reach (status != 'success')",
     timeoutMs:   5 * 60 * 1000,
     run:         () => recoverStrandedTransactions(),
+  },
+  {
+    name:        "chargeback_followup_recovery",
+    schedule:    "*/10 * * * *",     // every 10 minutes: only cases resolved 2 minutes to 7 days ago whose follow-up (ticket message, ticket resolution, events, audit row) was interrupted
+    timezone:    "Africa/Lagos",
+    description: "OW-84 (Day 62): finishes the post-commit follow-ups of resolved chargeback cases (chargeback_resolved and support_ticket_resolved events, ticket message and resolution, administrator audit row) that a failed or interrupted request left undone. Never moves money, never changes a case; idempotent (deterministic event identity, claim on the ticket row).",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { const r = await recoverChargebackFollowUps(); return { success: r.errors.length === 0, errors: r.errors }; },
+  },
+  {
+    name:        "outward_payment_resolution",
+    schedule:    "*/2 * * * *",      // every 2 minutes: an unknown provider outcome (D2) should not leave a customer waiting
+    timezone:    "Africa/Lagos",
+    description: "Settles outward payments (withdrawal/airtime/data/bill) whose provider outcome was unknown: asks the provider for the definite status, then finishes (success) or reverses (failed) exactly once. Never refunds or resends on an unverified answer; escalates to operations after 30 minutes",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runOutwardPaymentResolution(),
   },
   {
     name:        "birthday_tracking",
@@ -466,7 +666,7 @@ const JOBS: JobDef[] = [
   },
   {
     name:        "settlement_batch_processing",
-    schedule:    "30 2 * * *",       // 2:30am WAT daily — after reconciliation_run so batch finalization has fresh settlement_states
+    schedule:    SETTLEMENT_BATCH_CRON, // 4:05am WAT daily — after the last reconciliation group (03:55 + its 7 min timeout) so batch finalization has fresh settlement_states
     timezone:    "Africa/Lagos",
     description: "Groups yesterday's externally-settled transactions (deposits/withdrawals) into a settlement_batches row, then finalizes it against reconciliation's per-transaction verdict",
     timeoutMs:   5 * 60 * 1000,
@@ -489,6 +689,38 @@ const JOBS: JobDef[] = [
     run:         () => runSLABreachDetection(),
   },
   {
+    name:        "support_delivery_health",
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Support P0: raises an open system_events_aggregated alert (deduplicated per entity) for support notifications (SC-01/02/04/05/09) with no successful delivery after 30 min, still 'queued' after 60 min, or whose support event was never processed after 15 min. Observer-only — reads notifications/notification_deliveries/events, writes only the alert row.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runSupportDeliveryHealthCheck(),
+  },
+  {
+    name:        "notification_push_receipts",
+    schedule:    "*/5 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Notifications R-2: polls Expo for the receipts of push tickets accepted 15+ minutes ago, deactivates tokens Expo reports as DeviceNotRegistered, marks deliveries provider-confirmed, and escalates a push that every device rejected. Provider-level truth only — a receipt is not proof a phone displayed the notification.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         async () => { await processPushReceipts(); return { success: true, errors: [] }; },
+  },
+  {
+    name:        "money_notification_health",
+    schedule:    "*/15 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Notifications R-3: raises an open system_events_aggregated alert (one per notification) for High/Critical money notifications with no successful delivery after 30 min, and one high-severity spike alert when 5+ occur within an hour. Observer-only.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runMoneyNotificationHealthCheck(),
+  },
+  {
+    name:        "support_staff_attention",
+    schedule:    "*/10 * * * *",
+    timezone:    "Africa/Lagos",
+    description: "Support R-5: raises an open ops alert for a ticket awaiting a staff reply (new, or customer replied) for 30+ min, and a queue-backlog alert at 10+ waiting. Observer-only; reads support_tickets/ticket_messages, writes only the alert row.",
+    timeoutMs:   2 * 60 * 1000,
+    run:         () => runSupportStaffAttentionCheck(SUPPORT_ORG_ID),
+  },
+  {
     name:        "migration_checkpoint_expiry",
     schedule:    "0 9 * * *",        // 9am WAT daily — same reminder-hour convention as the other low-urgency daily hygiene jobs
     timezone:    "Africa/Lagos",
@@ -503,25 +735,45 @@ const JOBS: JobDef[] = [
 // row with status='running' can exist per job_name. A second INSERT fails with
 // PostgreSQL error code 23505 (unique_violation) — we catch that and skip.
 
-async function acquireLock(jobName: string): Promise<string | null> {
+// A lock held longer than the job can legitimately run (its own timeout plus a margin) belongs to a process that has gone.
+// Cleanup at startup alone is not enough: a crash followed by a quick restart leaves a recent-looking "running" row that
+// the startup sweep skips, and every later run of that job would then be skipped as "already running" until the next restart.
+export const STALE_LOCK_MARGIN_MS = 5 * 60 * 1000;
+
+async function reclaimStaleLock(jobName: string, timeoutMs: number): Promise<boolean> {
+  const cutoff = new Date(Date.now() - timeoutMs - STALE_LOCK_MARGIN_MS).toISOString();
   const { data, error } = await supabase
+    .from("scheduler_runs")
+    .update({ status: "failed", completed_at: new Date().toISOString(), errors: [`Reclaimed: still "running" after the job timeout plus margin (${Math.round((timeoutMs + STALE_LOCK_MARGIN_MS) / 60_000)} min); the process that started it is presumed gone`] })
+    .eq("job_name", jobName).eq("status", "running").lt("started_at", cutoff)
+    .select("id");
+  if (error) { console.error(`[SCHEDULER] ${jobName} — stale lock reclaim failed:`, error.message); return false; }
+  if ((data?.length ?? 0) > 0) console.error(`[SCHEDULER] ${jobName} — reclaimed a stale lock left by an earlier process; that run is recorded as failed`);
+  return (data?.length ?? 0) > 0;
+}
+
+async function acquireLock(jobName: string, timeoutMs: number): Promise<string | null> {
+  const insert = () => supabase
     .from("scheduler_runs")
     .insert({ job_name: jobName, status: "running", instance_id: INSTANCE_ID })
     .select("id")
     .single();
+  let { data, error } = await insert();
+
+  if (error?.code === "23505" && await reclaimStaleLock(jobName, timeoutMs)) ({ data, error } = await insert());
 
   if (error) {
     if (error.code === "23505") return null; // another instance holds the lock
     throw new Error(`Lock acquisition failed for ${jobName}: ${error.message}`);
   }
-  return data.id;
+  return data!.id;
 }
 
 async function releaseLock(runId: string, result: JobResult, durationMs: number): Promise<void> {
   const { error } = await supabase
     .from("scheduler_runs")
     .update({
-      status:       result.success ? "completed" : "failed",
+      status:       result.skipped ? "skipped" : result.success ? "completed" : "failed",
       completed_at: new Date().toISOString(),
       duration_ms:  durationMs,
       errors:       result.errors.length > 0 ? result.errors : null,
@@ -535,8 +787,8 @@ async function releaseLock(runId: string, result: JobResult, durationMs: number)
 
 function normalizeResult(raw: unknown): JobResult {
   if (raw && typeof raw === "object" && "success" in raw) {
-    const r = raw as { success: boolean; errors?: string[] };
-    return { success: r.success, errors: r.errors ?? [] };
+    const r = raw as { success: boolean; skipped?: boolean; errors?: string[] };
+    return { success: r.success, ...(r.skipped ? { skipped: true } : {}), errors: r.errors ?? [] };
   }
   return { success: true, errors: [] };
 }
@@ -548,17 +800,56 @@ function withTimeout(fn: () => Promise<unknown>, ms: number, name: string): Prom
   return Promise.race([fn().then(normalizeResult), timeoutP]);
 }
 
+// Last time each job paged the admins, to throttle repeat failures (jobAlerting.ts).
+const lastJobFailureAlert = new Map<string, number>();
+function pageIfEssential(jobName: string, errors: string[]): void {
+  if (!shouldAlertJobFailure(jobName, Date.now(), lastJobFailureAlert)) return;
+  // A page that reached nobody (or threw) must not silence the next failure for the whole throttle window: forget it so the next failure tries again.
+  alertOpsAdmins("scheduled_job_failure_alert", { jobName, errors: errors.slice(0, 3) })
+    .then(sent => { if (sent && sent.reachedAnyone === false) lastJobFailureAlert.delete(jobName); })
+    .catch(err => { lastJobFailureAlert.delete(jobName); console.error("[OPS_ALERTS] scheduled_job_failure_alert failed:", (err as Error).message); });
+}
+
 type ExecOutcome = { skipped: true } | { skipped: false; result: JobResult; durationMs: number };
 
+// Jobs this process is running right now. On a deploy or restart (SIGTERM) the process used to exit the moment the HTTP server
+// closed, killing a reconciliation or a payout-resolution run half way and leaving its lock row 'running' until the stale-lock
+// reclaim. The shutdown now waits (bounded) for these to finish first.
+const runningJobs = new Map<symbol, string>();
+
+export async function waitForRunningJobs(timeoutMs: number, pollMs = 100): Promise<{ drained: boolean; pending: string[] }> {
+  const deadline = Date.now() + timeoutMs;
+  while (runningJobs.size > 0 && Date.now() < deadline) await new Promise(r => setTimeout(r, pollMs));
+  return { drained: runningJobs.size === 0, pending: [...runningJobs.values()] };
+}
+
+// Set when the process begins shutting down: from then on no job may START (a cron tick that fires during the drain, or a
+// manual trigger, is skipped). Jobs already running are left to finish (waitForRunningJobs).
+let schedulerStopped = false;
+export function isSchedulerStopped(): boolean { return schedulerStopped; }
+
 async function executeJob(job: JobDef): Promise<ExecOutcome> {
+  if (schedulerStopped) {
+    console.warn(`[SCHEDULER] ${job.name} — not started: the process is shutting down`);
+    return { skipped: true };
+  }
+  const token = Symbol(job.name);
+  runningJobs.set(token, job.name);
+  try { return await executeJobUntracked(job); }
+  finally { runningJobs.delete(token); }
+}
+
+async function executeJobUntracked(job: JobDef): Promise<ExecOutcome> {
   const startMs = Date.now();
   console.log(`[SCHEDULER] ${job.name} — acquiring lock (instance: ${INSTANCE_ID})`);
 
   let runId: string | null;
   try {
-    runId = await acquireLock(job.name);
+    runId = await acquireLock(job.name, job.timeoutMs);
   } catch (err) {
     console.error(`[SCHEDULER] ${job.name} — lock error:`, (err as Error).message);
+    // The job did not run at all. For an essential job that must be visible, not just a log line.
+    pageIfEssential(job.name, [`did not run: could not take its lock (${(err as Error).message})`]);
     return { skipped: true };
   }
 
@@ -569,10 +860,10 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
 
   let result: JobResult = { success: false, errors: [] };
   try {
-    result = await withTimeout(job.run, job.timeoutMs, job.name);
+    result = await withTimeout(() => runAsSystem(job.name, job.run), job.timeoutMs, job.name);        // everything a job writes (audit, events, provider calls) names the scheduler and shares one correlation id
     const durationMs = Date.now() - startMs;
-    console.log(`[SCHEDULER] ${job.name} — ${result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
-    if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — partial errors:`, result.errors);
+    console.log(`[SCHEDULER] ${job.name} — ${result.skipped ? "SKIPPED" : result.success ? "OK" : "FAILED"} in ${durationMs}ms`);
+    if (result.errors.length > 0) console.warn(`[SCHEDULER] ${job.name} — ${result.skipped ? "skipped:" : "partial errors:"}`, result.errors);
     if (!result.success) {
       ingestSystemEvent({
         event_type:   "scheduled_job_failed",
@@ -582,6 +873,7 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
         severity:     "high",
         metadata:     { jobName: job.name, errors: result.errors, durationMs },
       }).catch(err => console.error("[SYSTEM_INTELLIGENCE] scheduled_job_failed failed:", (err as Error).message));
+      pageIfEssential(job.name, result.errors);
     }
     await releaseLock(runId, result, durationMs);
     return { skipped: false, result, durationMs };
@@ -598,6 +890,7 @@ async function executeJob(job: JobDef): Promise<ExecOutcome> {
       severity:     "high",
       metadata:     { jobName: job.name, errors: [msg], durationMs },
     }).catch(e => console.error("[SYSTEM_INTELLIGENCE] scheduled_job_failed failed:", (e as Error).message));
+    pageIfEssential(job.name, [msg]);
     await releaseLock(runId, result, durationMs);
     return { skipped: false, result, durationMs };
   }
@@ -629,7 +922,22 @@ async function cleanupAbandonedRuns(): Promise<void> {
 
 const activeTasks: ReturnType<typeof cron.schedule>[] = [];
 
+/** Stop every cron task and refuse to start any further job. Idempotent. Called by the shared shutdown (lib/lifecycle.ts). */
+export function stopScheduler(): void {
+  if (!schedulerStopped) console.log("[SCHEDULER] Shutting down — stopping all cron tasks.");
+  schedulerStopped = true;
+  for (const t of activeTasks) {
+    // node-cron's stop() may return a promise; a failure to stop one task must not stop the others or become an unhandled rejection.
+    try { Promise.resolve(t.stop()).catch(err => console.error("[SCHEDULER] could not stop a cron task:", (err as Error).message)); }
+    catch (err) { console.error("[SCHEDULER] could not stop a cron task:", (err as Error).message); }
+  }
+  activeTasks.length = 0;
+}
+
 export function startScheduler(): void {
+  // LR-016 (Day 17): a second call must not register every job a second time (each job would then fire twice per tick in this process; the distributed lock only stops OVERLAPPING runs).
+  if (activeTasks.length > 0) { console.warn(`[SCHEDULER] startScheduler called again while ${activeTasks.length} job(s) are already registered: ignored (no duplicate registration)`); return; }
+  schedulerStopped = false;
   cleanupAbandonedRuns().catch(err =>
     console.warn("[SCHEDULER] Startup cleanup error:", (err as Error).message)
   );
@@ -648,13 +956,8 @@ export function startScheduler(): void {
     console.log(`[SCHEDULER] Registered: ${job.name} | ${job.schedule} ${job.timezone}`);
   }
 
-  const shutdown = () => {
-    console.log("[SCHEDULER] Shutting down — stopping all cron tasks.");
-    activeTasks.forEach(t => t.stop());
-    activeTasks.length = 0;
-  };
-  process.once("SIGTERM", shutdown);
-  process.once("SIGINT",  shutdown);
+  // No signal handlers here: the one shutdown path (lib/lifecycle.ts) calls stopScheduler(), so a signal and an
+  // unhandled-rejection exit stop the scheduler the same way, and there is a single place that decides when to exit.
 
   console.log(`[SCHEDULER] Active. ${JOBS.length} jobs scheduled. Instance: ${INSTANCE_ID}`);
 }
@@ -678,6 +981,9 @@ export async function triggerJobNow(jobName: string): Promise<{
     };
   }
 
+  if (schedulerStopped) {
+    return { triggered: false, skipped: true, message: `${jobName} was not started: the process is shutting down.` };
+  }
   const outcome = await executeJob(job);
   if (outcome.skipped) {
     return {
@@ -689,7 +995,7 @@ export async function triggerJobNow(jobName: string): Promise<{
   return {
     triggered:  true,
     skipped:    false,
-    message:    `${jobName} triggered and completed.`,
+    message:    outcome.result.skipped ? `${jobName} triggered and skipped (feature disabled; no check was performed).` : `${jobName} triggered and completed.`,
     result:     outcome.result,
     durationMs: outcome.durationMs,
   };
@@ -710,23 +1016,27 @@ export async function getSchedulerRuns(jobName?: string, limit = 20) {
 }
 
 export async function getSchedulerStatus() {
-  const since = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-  const { data } = await supabase
-    .from("scheduler_runs")
-    .select("job_name, status, started_at, completed_at, duration_ms, errors, instance_id")
-    .gte("started_at", since)
-    .order("started_at", { ascending: false });
-
-  const latestByJob: Record<string, (NonNullable<typeof data>)[0] | null> = {};
-  for (const row of (data ?? [])) {
-    if (!latestByJob[row.job_name]) latestByJob[row.job_name] = row;
-  }
+  // One "latest run" lookup per job. The previous version read every run from the
+  // last 7 days in one un-paged query, which stops at 1,000 rows; the three
+  // every-minute jobs alone write ~4,300 runs a day, so daily and weekly jobs
+  // fell outside the page and looked as if they had never run.
+  const latestByJob: Record<string, unknown> = {};
+  await Promise.all(JOBS.map(async (j) => {
+    const { data } = await supabase
+      .from("scheduler_runs")
+      .select("job_name, status, started_at, completed_at, duration_ms, errors, instance_id")
+      .eq("job_name", j.name)
+      .order("started_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    latestByJob[j.name] = data ?? null;
+  }));
 
   return JOBS.map(j => ({
     name:        j.name,
     schedule:    j.schedule,
     timezone:    j.timezone,
     description: j.description,
-    lastRun:     latestByJob[j.name] ?? null,
+    lastRun:     (latestByJob[j.name] ?? null) as { job_name: string; status: string; started_at: string; completed_at: string | null; duration_ms: number | null; errors: unknown; instance_id: string | null } | null,
   }));
 }

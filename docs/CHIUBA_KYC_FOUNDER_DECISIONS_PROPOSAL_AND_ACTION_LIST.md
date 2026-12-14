@@ -1,0 +1,63 @@
+# CHIUBA KYC — proposed ratification of D-K3 to D-K9, legacy cohort, and the founder action list (2026-12-01)
+
+Status of this document: **PROPOSAL for founder confirmation.** No decision below is marked APPROVED or RATIFIED. The central `CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md` stays the only authority; it carries a pointer to this file (Part 14, "KYC decision proposals") and will be amended only after you confirm. Each "Exact register amendment" is the text to paste, with the status you choose.
+
+Current register state, verified: Part 3 of the register only **indexes** D-K1…D-K12 and points to the archival `CHIUBA_KYC_STAGE1_FOUNDER_DECISIONS_REGISTER.md`, where D-K3, D-K4, D-K5, D-K7, D-K8, D-K9 are listed as "decisions still outstanding" with a recommended option. None has a recorded founder approval. D-K13 (migration link gate) is the only D-K row closed. The code already built for Stage 4 matches the recommended option for D-K3, D-K4, D-K5, D-K7 and the fail-closed half of D-K8.
+
+## 1. The six decisions
+| ID | Proposed position | Ratifiable internally now? | Implemented / verified | Consequence if you confirm | Still open after confirming |
+|---|---|---|---|---|---|
+| **D-K3** verified legal name | A verified legal name is not editable through ordinary profile editing; any change follows D-K4. | **Yes.** | Backend + database lock (route 403, trigger for every writer); app edit screen now shows name and date of birth read-only with a "contact support" route (typechecks; **not device-tested**). 13 hosted DB checks + hosted route run. | Register row becomes APPROVED; closes KYC-02's policy basis. | Device test of the screen; a separate display nickname (optional, not built). |
+| **D-K4** controlled correction | A correction needs a documented reason, an evidence reference and immutable history. Independent review is required **when an authorised second reviewer exists**; until then a single-person correction is permitted only with enhanced audit controls and no self-approval. | **Yes, in its interim form.** The second-reviewer clause stays conditional. | Reason (10-500), evidence reference, append-only history with before/after, intent-first audit, two permissions (`review_kyc` + `view_sensitive_identity`), the administrator cannot be the customer, idempotent. | Single-person correction is explicitly an interim control. **Enhanced controls proposed, not built:** a daily correction count per administrator with an alert, and a weekly list of all corrections for your review. | Second reviewer (not appointed; none assumed). |
+| **D-K5** Tier 0 | A customer without a valid recorded verification decision cannot perform financial transactions, applied to deposits, transfers, withdrawals, group contributions, payouts, bill payments. | **Yes**, but confirm the one exception below. | Rule 0.6 in the Rule Engine; **always on in production, off by default on Chiuba-dev (development exception)**; every money route and scheduled mover pinned by a source guard; hosted probe: tier 0 blocked, tier 1 allowed. | Becomes the production policy as written. | Decide whether Chiuba-dev should run with the gate on (recommended once seeded test accounts are given evidence). **Exception to confirm:** money that has already arrived at the provider (inbound virtual-account credit) is credited and flagged, not refused, because refusing cannot return it; the customer still cannot spend it. |
+| **D-K7** higher tiers | Tier 2 and Tier 3 stay disabled until evidence requirements and independent approval are defined and implemented. | **Yes.** | Refused in the route and in `apply_kyc_decision` (Batch 2); tested. | Matches what runs today. | Tier 2/3 evidence rules, revocation and re-verification rules; second reviewer. |
+| **D-K8** thresholds | No numerical liveness or match threshold is invented. Obtain VFD's scale, documentation and behaviour first. Until then live verification fails closed when a threshold is missing. | **Principle yes; numbers no (external).** | Live mode with no threshold: 503, nothing marked verified; evidence kept. | Ratify the principle now. | **BLOCKED — PRODUCTION API REQUIRED** for numbers, marginal handling and inconclusive-result behaviour. |
+| **D-K9** attempt limits | Bounded verification attempts with escalation and fraud controls; no numerical limit invented without provider behaviour, cost evidence and a documented basis. | **Principle yes; numbers no.** | Only an existing technical default exists: a per-user limiter of 5 liveness attempts per window and a per-IP limiter. That is an implementation default, **not a ratified policy**. | Ratify the principle; keep the default as a stop-gap. | Per-user daily cap and cost ceiling (needs the ₦230 package terms and VFD retry pricing); escalation record for failed verification (KYC-21/D-K11). |
+
+### Exact register amendments (paste after confirming; replace the status word as you decide)
+- **D-K3 — {APPROVED, date}.** "A verified legal name and date of birth are not editable through ordinary profile editing. Corrections follow D-K4. Implemented: backend, database trigger, app read-only screen. Evidence: `CHIUBA_KYC_STAGE4_VERIFICATION_QUALITY_AND_TIER_ENFORCEMENT.md`."
+- **D-K4 — {APPROVED (interim single-person form), date}.** "A correction requires a documented reason, an evidence reference and immutable history. Independent review is required once an authorised second reviewer is appointed. Until then single-person corrections are permitted with enhanced audit controls and no self-approval."
+- **D-K5 — {APPROVED WITH INBOUND PROVIDER CREDIT EXCEPTION, date}.** "A customer without a valid recorded verification decision cannot spend or move money through Chiuba: transfers, withdrawals, group contributions, payouts, airtime, data, electricity/TV and other bills, and any other financial transaction. Always enforced in production. Money that has already reached Chiuba through a provider is never refused: it is recorded, reconciled and credited to the customer ledger exactly once (idempotent on the provider reference), flagged restricted in the audit record, and shown to the customer as recorded balance with spendable balance 0 until verification is complete. The restriction is derived from verification state; no ledger entry is created or altered by it." Implemented and rehearsed on Chiuba-dev: `CHIUBA_KYC_REHEARSAL_AND_CLOSURE_RECORD_2026-12-01.md` section 1-2.
+- **D-K7 — {APPROVED, date}.** "Tier 2 and Tier 3 remain disabled until their evidence requirements and independent approval controls are defined and implemented."
+- **D-K8 — {PRINCIPLE APPROVED; values BLOCKED — PRODUCTION API REQUIRED}.** "No threshold is invented. Live verification fails closed while any required threshold is missing."
+- **D-K9 — {PRINCIPLE APPROVED; values BLOCKED — PRODUCTION API REQUIRED}.** "Verification attempts are bounded, with escalation and fraud controls; numbers need provider behaviour, cost evidence and a documented basis."
+
+## 2. Legacy Tier 1 cohort (evidence; nothing changed)
+Read-only query of Chiuba-dev (`chiuba-tools/s4b_cohort.js`, 2026-12-01). **30** `kyc_profiles` rows have tier 1 or higher without a verified selfie:
+| Status | Rows | Tier |
+|---|---|---|
+| `tier1_verified` | 14 | 1 |
+| `sanctions_review` (held after the tier was set) | 8 | 1 |
+| `rejected` (a later request was rejected; kept tier 1) | 5 | 1 |
+| `approved` (administrator approval before the evidence rule existed) | 2 | 1 |
+| `approved` | 1 | **3** (a Stage 3 Batch 2 test, before Tier 2/3 were disabled) |
+- **Who they are:** all 30 carry synthetic names (`ZZ_TEST_KYC_A9_*` or `MOCK VERIFIED USER`); created 2026-09-25, 2026-11-30 and 2026-12-01 by my own earlier test batches. No real customer.
+- **Exposure:** **0 transactions, 0 balance, 0 group memberships** on all 30. They cannot move money today anyway: the older liveness rule (Rule 0.5) blocks any account whose selfie is not verified, and the 8 held rows are also blocked by the hold.
+- **Why they differ:** they were granted under the old flow (tier at the BVN/NIN step) or by administrator approval before the evidence rule. The new database guard only stops *raising* a tier; it does not revisit existing rows.
+- **Production:** the register records that production is built fresh from the fixed baseline, so this cohort does not exist there.
+- **Recommended policy (for your approval):** **do not revoke or elevate any of them.** Record them as a documented **test-data exception list** (this section is that list). They are inert; revoking changes data without reducing risk. If you prefer a clean dataset, the controlled route is `apply_kyc_decision` with a documented key per row, after a backup, with your approval. Nothing is done until you choose.
+
+### The A9_70 anomaly (my earlier explanation was wrong; corrected)
+Account A9_70 (`19fe3733…`) was created at **2026-12-01 03:35 UTC** by the Batch 5 hosted route check, under the **old flow** that granted tier 1 at the BVN step (`kyc_actions`: one `verify_cleared`, tier 0 to 1, status `tier1_verified`, `selfie_verified` false, provider reference `VFD-BVN-MOCK-…`). It predates migration `20261203150000` by many hours. So it was **not** produced by a stale backend in the first Stage 4 hosted run: in that run the script only re-read an existing account (its 401s were an expired token). I wrongly said otherwise in my last report. Persistent state: it is one of the 30 rows above; no further inconsistency; nothing was changed.
+
+## 3. Rule-definition logging gap (investigated and fixed)
+- **Cause:** `rule_execution_log.rule_id` has a foreign key to `rule_definitions.id`. The liveness rule id `b1c2d3e4-0020…` was never seeded on Chiuba-dev (no seed migration for it exists), so every block under it enforced correctly but its log row was refused (error printed only).
+- **Effect:** enforcement unaffected (the decision is returned first); the audit/monitoring trail of liveness and Tier 0 blocks was missing; no future-evaluation effect (rule ids are never read at runtime).
+- **Fix:** migration `20261203160000_liveness_rule_definition_seed` (one additive row, same compliance-gate convention, signal-neutral; rollback keeps it if a log row refers to it), installed after BKP-2026-12-01-10 (INTEGRITY-VERIFIED, RESTORE-NOT-VERIFIED); history 265. Verified: the hosted gate probe now writes one log row for the block.
+- **Not fixed (needs your approval, frozen group-savings rules):** `b1c2d3e4-0014`, `-0015`, `-0016` (contribution ceiling, max active groups, max groups led) are also not seeded on Chiuba-dev.
+
+## 4. Founder action list, in priority order
+1. **Confirm or amend the six decisions in section 1** (10 minutes; unblocks Stage 4 closure of KYC-02/04/06 policy basis).
+2. **Confirm the legacy-cohort policy** (section 2: leave and record as test-data exceptions) and whether to seed rules 0014-0016.
+3. **Ask VFD the questions in `CHIUBA_KYC_DEPENDENCIES_AND_NEXT_STAGE.md` section 1** (longest lead time; gates thresholds, retry limits and live verification).
+4. **October decrypt test and two encrypted copies off the laptop** (Batch 0; you hold the passphrase; I never read it).
+5. **Name role holders and one independent second reviewer** (unblocks D-K4 interim clause, Tier 2/3, two-person erasure, wildcard retirement).
+6. **Send the counsel brief** (`CHIUBA_KYC_STAGE3_COUNSEL_BRIEF.md`) and record the answers (Batch 6).
+7. **Production host and secret store, three key-custody copies, rotation rule, cut-over date** (Batch 5 activation; checklist in the dependencies file).
+8. **Decide D-S3-04, D-S3-08, D-S3-10, D-S3-12** (plans in the dependencies file).
+9. **Device test** of onboarding order and the read-only name screen.
+10. **Route audit alerts to a real channel before launch** (launch register item 7).
+
+
+## Addendum (later on 2026-12-01): evidence links and status per decision
+All six remain **PROPOSED, awaiting your explicit confirmation**. Evidence: D-K3 and D-K4 `CHIUBA_KYC_STAGE4_VERIFICATION_QUALITY_AND_TIER_ENFORCEMENT.md` (KYC-02) and `s4_scratch_db_tests_result.txt`, `s4_hosted_checks_result.txt`, `s4_hosted_route_checks.json`; D-K5 the rehearsal record and `s4_rehearsal_*` files; D-K7 Batch 2 evidence and the Stage 4 tier table; D-K8 and D-K9 the policy tests and `CHIUBA_KYC_DEPENDENCIES_AND_NEXT_STAGE.md` section 1 (VFD pack: `CHIUBA_KYC_EXTERNAL_ACTION_PACKS.md`). Further founder action per decision: D-K3 device test; D-K4 appoint a second reviewer and approve (or decline) the enhanced controls; D-K5 confirm the exception wording above; D-K7 define Tier 2/3 evidence; D-K8/D-K9 obtain VFD values.

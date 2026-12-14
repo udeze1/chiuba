@@ -1,0 +1,9 @@
+users: 12
+== 12 concurrent claims of ONE identifier by 12 different accounts (outcome: count)
+== 6 simultaneous repeats by ONE account of one NIN
+== second BVN for the account that already holds one
+conflict
+== registry state for this test
+BVN active 1
+NIN active 1
+conflict cases opened: 12 kinds: already_claimed,second_identifier_for_account

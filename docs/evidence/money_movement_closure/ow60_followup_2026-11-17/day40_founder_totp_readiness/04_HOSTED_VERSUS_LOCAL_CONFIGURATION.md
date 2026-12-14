@@ -1,0 +1,19 @@
+# 04. Hosted versus local configuration (what is known, from where, and what is not)
+
+Rule applied: **nothing about the hosted Chiuba-dev project is inferred from local environment variables, `supabase/config.toml` or source-code defaults.** Hosted facts below come only from earlier authorised hosted reads (Day 39 A1). No new hosted access was made on Day 40.
+
+| Question | Local / source says (NOT evidence about hosted) | Hosted evidence we actually hold | Status |
+|---|---|---|---|
+| Is TOTP enrolment/verification **enabled** on hosted Chiuba-dev now? | `supabase/config.toml`: `[auth.mfa.totp] enroll_enabled=false, verify_enabled=false`; `INFRASTRUCTURE_ARCHITECTURE.md`: "MFA fully disabled" (this describes the **local** config file); `HOSTED_SETTINGS_CHECKLIST.md`: hosted "must be enabled", value not recorded | Day 39 A1 (read-only SQL): **6 verified TOTP factors exist** in the hosted `auth.mfa_factors`, 6 distinct owners, all with only inactive admin rows. This proves enrolment **and** verification worked on this project **at some past time** | **UNVERIFIED (now).** Needs a read of the current hosted Auth settings: either the founder looks in the dashboard (look-only, instructions file step B), or a separately approved read-only check (the repository's `run-config` reader in `scripts/backup/chiuba-backup.js`, or the latest `created_at` of `auth.mfa_factors`, which would show recent use). **Do not infer "enabled" from the 6 factors** |
+| Does the founder's account have a verified factor? | n/a | Day 39: **0 of 5 active admins** (0 of the 2 wildcard holders) | **FAIL (needs enrolment)** |
+| Is MFA **required** by the backend the dashboard uses? | `backend/.env`: `NODE_ENV=development`, `ADMIN_REQUIRE_MFA` unset → not required; `adminMfaRequired()` default is "production only" | n/a: this is a property of the **local backend process**, not of Supabase | **Local fact (read from the local file):** not required today. The founder must start the backend with `ADMIN_REQUIRE_MFA=true` to see the enrolment screen. This is a local run setting, not a hosted change |
+| Which project does the local backend talk to? | host of `SUPABASE_URL` equals the Chiuba-dev host (boolean check, no key read) | project identity verified Day 39 (`pjvspgmciblnmmulkena`, name `Chiuba-dev`) | **PASS** (the factor will be created on Chiuba-dev) |
+| Single-session-per-user policy | local config: no single-session setting | none | **UNVERIFIED.** Look-only check by the founder in *Authentication → Sessions*. If on, a new sign-in ends the same account's other sessions (acceptable for the dashboard account, but note it) |
+| Access-token lifetime | local config `jwt_expiry = 3600` (1 hour) | none | **UNVERIFIED hosted.** Plan for ~1 hour; the probe script refuses a token with under 2 minutes left |
+| Refresh-token rotation and reuse interval | local config: rotation on, reuse interval 10 s | none | **UNVERIFIED hosted.** Treat rotation as on: one tab, never reuse a refresh token |
+| Does a verified-factor session keep aal2 when refreshed? | Supabase documentation says yes | none | **UNVERIFIED here**; the plan avoids relying on it by signing in fresh right before A3 |
+| Is TOTP available on the project's plan? | `config.toml` comment: "MFA is available to Supabase Pro plan" (generic text) | the 6 existing verified factors show it was usable | **UNVERIFIED (current plan).** The dashboard check shows it |
+| Supabase "Time-box sessions"/"inactivity timeout" | none | none | **UNVERIFIED.** Look-only in the same dashboard page |
+
+## What would turn this into BLOCKED — CONFIGURATION
+If the dashboard check (or a separately approved read) shows TOTP enrolment or verification **disabled**, enrolment is unavailable: enabling it is a hosted configuration change that **only the founder can approve and make** (or approve for us), and it needs its own approval, separate from A2 and A3. Nothing in this task enables it.

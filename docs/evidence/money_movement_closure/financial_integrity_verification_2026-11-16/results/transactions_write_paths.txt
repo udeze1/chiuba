@@ -1,0 +1,88 @@
+lib/adminGroupDissolution.ts
+   L54 update { status: "success", updated_at: new Date(
+   L82 update { status: "success", updated_at: new Date(
+lib/devEdition/simulation.ts
+   L214 update { status: "success", updated_at: new Date(
+   L231 insert { id: feeTx, reference: ref("FEE"
+   L305 update { metadata: { ...meta, devSimulation: true, label: DEV_MONEY_LABEL } }
+lib/emergencyFundDebt.ts
+   L356 update { status: "success", updated_at: new Date(
+lib/groupMoneyReconciliation.ts
+   L116 update { status: "success", updated_at: now.toISOString(
+   L136 update { metadata: { ...meta, requiresManualReview: false, holdReleasedBy: "group_money_reconciliation", holdReleasedAt: now.to
+lib/idempotency.ts
+   L55 insert payload
+lib/outwardPayments.ts
+   L177 update { updated_at: now, metadata: { ...meta, resolutionClaimedAt: now } }
+   L275 update { status: "success", updated_at: nowIso(
+   L295 update { status: "success", updated_at: nowIso(
+   L358 update { status: "success", updated_at: nowIso(
+   L363 update { status: "reversed", updated_at: nowIso(
+   L604 update { updated_at: nowIso(
+lib/payoutEngine.ts
+   L123 update { updated_at: new Date(
+   L348 insert { id: efTransactionId, reference: `EFD-${Date.now(
+   L424 update { status: "success", updated_at: new Date(
+   L679 update { status: "success", updated_at: stamp }
+lib/reconciliation.ts
+   L726 update { metadata: { ...(tx.metadata as Record<string, unknown> ?? {}
+lib/referrals.ts
+   L168 update { status: "success" }
+   L203 update { status: "failed", metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType, discretionary
+lib/settlementBatch.ts
+   L60 update { settlement_batch_id: batchId }
+lib/strandedTransactionRecovery.ts
+   L93 update { metadata: { ...meta, creditClaimedAt: now }, updated_at: now }
+   L132 update { metadata: { ...meta, recoveryBlocked: { reason, at: new Date(
+   L229 update { status: "reversed", updated_at: new Date(
+lib/withdrawalRelease.ts
+   L73 update { reference }
+   L81 update { metadata: { ...(tx.metadata as Record<string, unknown>
+   L99 update { status: "failed", updated_at: new Date(
+   L128 insert { id: reversalId, reference: `REV-${Date.now(
+   L143 update { status: "reversed", updated_at: new Date(
+   L165 update { status: "failed", metadata: { ...meta, requiresManualReview: true, reversalFailed: true, manualReviewReason: "reversal
+   L173 update { status: "success", updated_at: new Date(
+   L186 insert { id: feeTransactionId, reference: `FEE-${Date.now(
+   L222 update { status: "failed", updated_at: new Date(
+routes/admin.ts
+   L984 insert { id: reversalTxId, reference: `REV-${Date.now(
+   L1020 update { status: "reversed", updated_at: new Date(
+   L1880 update { status: "success", updated_at: new Date(
+   L1911 update { status: "success", updated_at: new Date(
+   L1932 update { status: "success", updated_at: new Date(
+   L1935 update { metadata: { ...meta, resolutionStatus: "resolved", resolvedTo: userId, resolvedBy: req.userId, resolvedAt: new Date(
+   L1942 update { metadata: { ...(originalDeposit.metadata ?? {}
+   L2135 update { metadata: { ...meta, resolutionStatus: "refunded", refundedBy: req.userId, refundedAt: new Date(
+routes/groups.ts
+   L583 update { status: "failed", updated_at: new Date(
+   L684 update { status: "success", updated_at: new Date(
+   L735 insert { id: feeTransactionId, reference: `FEE-${Date.now(
+routes/utilities.ts
+   L49 update { metadata: { ...(await currentMetadata(transactionId
+   L108 update { status: "failed", updated_at: new Date(
+   L140 insert { id: reversalId, reference: `REV-${Date.now(
+   L159 update { status: "reversed", updated_at: new Date(
+   L210 update { status: "success", updated_at: new Date(
+routes/wallet.ts
+   L697 update { status: "failed", updated_at: new Date(
+   L731 update { status: "success", updated_at: new Date(
+   L968 update { status: "success", updated_at: new Date(
+   L1208 update { metadata: { account_id: account.id, bank_code: bankCode, bank_account_number: bankAccountNumber, beneficiary_name: nam
+   L1234 update { status: "failed", updated_at: new Date(
+   L1283 insert { id: reversalId, reference: `REV-${Date.now(
+   L1302 update { status: "reversed", updated_at: new Date(
+   L1362 update { status: "success", updated_at: new Date(
+   L1384 insert { id: feeTransactionId, reference: `FEE-${Date.now(
+routes/webhooks.ts
+   L81 update { updated_at: new Date(
+   L101 update { updated_at: new Date(
+   L179 update { status: "failed", updated_at: new Date(
+   L373 update { status: "failed", updated_at: new Date(
+   L420 update { status: "success", updated_at: new Date(
+   L446 update { status: "success", updated_at: new Date(
+   L486 update { status: "success", updated_at: new Date(
+   L687 update { status: "success", updated_at: new Date(
+   L785 update { status: "success", updated_at: new Date(
+
+TOTAL write call sites: 69 | by verb: {"update":59,"insert":10}

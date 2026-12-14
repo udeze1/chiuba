@@ -1,0 +1,2 @@
+== tsc --noEmit on the staged export
+tsc exit=0

@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount } from "../../src/lib/groupAccounts";
 import { creditAccount, transferBetweenAccounts, processGroupPayoutWithDebtRepayment, processVoluntaryDebtRepayment } from "../../src/lib/ledger";
@@ -50,7 +51,7 @@ async function setupGroup(memberCount: number): Promise<{ groupId: string; group
   // Date.now() would collapse to the same value across many groups created
   // within the same ~10s window (found live: this silently failed the
   // accounts insert on a unique-constraint conflict for several scenarios).
-  const { error: accountsError } = await supabase.from("accounts").insert([
+  const { error: accountsError } = await insertAccountsFixture([
     { owner_id: group.id, owner_type: "group", account_type: "group_pool", account_number: `8${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`, balance: 0, account_status: "active" },
     { owner_id: group.id, owner_type: "group", account_type: "group_emergency_fund", account_number: `9${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`, balance: 0, account_status: "active" },
   ]);
@@ -75,6 +76,12 @@ async function setupGroup(memberCount: number): Promise<{ groupId: string; group
 // with exactly what the "paid" members would have net-contributed — leaving
 // a real shortfall for any 'missed' member, and funds the EF generously so
 // it can always cover it in tests.
+// Pillar 3: a paid contribution row carries its own contribution transaction (same type, member, group and cycle as the real route records), so these fixtures satisfy the paid-requires-transaction guard.
+async function paidContributionTx(groupId: string, cycleNumber: number, userId: string): Promise<string> {
+  const id = uuidv4();
+  await insertIdempotentTransaction({ id, reference: `REF-${Date.now()}-${id.slice(0, 8)}-CONTRIB`, transaction_type: "contribution", status: "success", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: userId, metadata: { group_id: groupId, cycle: cycleNumber } });
+  return id;
+}
 async function setupCycle(params: {
   groupId: string; cycleNumber: number; memberIds: string[]; userIds: string[];
   statuses: ("paid_on_time" | "missed")[]; payoutRecipientUserId: string;
@@ -96,8 +103,9 @@ async function setupCycle(params: {
   // the PRIOR cycle. A plain insert would silently conflict and leave the
   // real row at 'pending' instead of the status this test actually wants —
   // found live, this was the real cause of a test miscounting debt rows.
+  const txIds = await Promise.all(statuses.map((st, i) => st === "paid_on_time" ? paidContributionTx(groupId, cycleNumber, userIds[i]) : Promise.resolve(null)));
   const rows = memberIds.map((memberId, i) => ({
-    group_id: groupId, cycle_number: cycleNumber, member_id: memberId, user_id: userIds[i], status: statuses[i],
+    group_id: groupId, cycle_number: cycleNumber, member_id: memberId, user_id: userIds[i], status: statuses[i], ...(txIds[i] ? { transaction_id: txIds[i] } : {}),
   }));
   const { error: contribError } = await supabase
     .from("group_cycle_contributions")
@@ -417,7 +425,7 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
       payout_recipient_user_id: leader.userId, payout_position: 1, status: "collecting",
     });
     await supabase.from("group_cycle_contributions").insert([
-      { group_id: groupId, cycle_number: 1, member_id: memberIds[0], user_id: leader.userId, status: "paid_on_time" },
+      { group_id: groupId, cycle_number: 1, member_id: memberIds[0], user_id: leader.userId, status: "paid_on_time", transaction_id: await paidContributionTx(groupId, 1, leader.userId) },
       { group_id: groupId, cycle_number: 1, member_id: memberIds[1], user_id: memberB.userId, status: "missed" },
     ]);
 
@@ -433,10 +441,12 @@ describe("Emergency Fund Debt Attribution & Recovery", () => {
     const topUpTxId = uuidv4();
     await insertIdempotentTransaction({
       id: topUpTxId, reference: `EFD-${Date.now()}-SIM`, transaction_type: "emergency_fund_disbursement",
-      status: "success", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: leader.userId,
+      // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
+      status: "pending", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: leader.userId,
       metadata: { group_id: groupId, group_name: groupName, cycle: 1, reason: "payout_shortfall_cover" },
     });
     await transferBetweenAccounts({ senderAccountId: efAccount!.id, recipientAccountId: poolAccount!.id, transactionId: topUpTxId, amount: CONTRIBUTION_AMOUNT, description: "ZZ simulated crash-before-debt top-up" });
+    await supabase.from("transactions").update({ status: "success" }).eq("id", topUpTxId).eq("status", "pending");
 
     // No debt exists yet — the "crash" happened before reconciliation ran.
     const { data: noDebtYet } = await supabase.from("group_emergency_fund_debts").select("id").eq("group_id", groupId).eq("cycle_number", 1);

@@ -18,7 +18,7 @@ export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardPro
   const [hidden, setHidden] = useState(false);
   const { tokens } = useTheme();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-  const { balance } = useWalletBalance();
+  const { balance, restricted } = useWalletBalance();
 
   return (
     <View
@@ -57,6 +57,12 @@ export function BalanceCard({ compact, label = "Total Balance" }: BalanceCardPro
       >
         {hidden ? "••••••" : balance == null ? "Loading…" : formatNaira(balance)}
       </Text>
+
+      {restricted && balance != null && !hidden && (
+        <Text style={[typography.caption, { color: compact ? tokens.textSecondary : tokens.onPrimary, marginTop: 6 }]}>
+          Your money is safe. It will be available to spend once your identity verification is complete.
+        </Text>
+      )}
 
       {!compact && (
         <View className="flex-row items-center gap-3 mt-5">

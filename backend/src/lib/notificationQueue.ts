@@ -20,6 +20,8 @@ import { PRIORITY_TIER_DEFAULTS, type NotificationChannel, type NotificationPrio
 import { notificationProviders } from "./notificationProviders";
 import { buildChannelPlan, isChannelEnabled, PREFERENCE_GATED_CHANNELS } from "./notificationDecisionEngine";
 import { ingestSystemEvent } from "./systemIntelligence";
+import { lockScreenSafeCopy, containsAmount, GENERIC_LOCK_SCREEN_COPY } from "./lockScreenPrivacy";
+import { isMoneyNotificationCategory, reportUndeliveredMoneyNotification } from "./notificationDeliveryHealth";
 
 type QueuedDelivery = {
   id:               string;
@@ -122,8 +124,13 @@ async function dispatchOne(
     return "dispatched";
   }
 
-  const target = await fetchDeliveryTarget(context.userId, delivery.channel);
-  if (!target) {
+  // Push goes to every active device the user has registered (a person with
+  // a phone and a tablet, or a stale newest token, must not block the rest).
+  // Every other channel has a single target.
+  const targets = delivery.channel === "push"
+    ? await fetchPushTargets(context.userId)
+    : [await fetchDeliveryTarget(context.userId, delivery.channel)].filter((t): t is string => !!t);
+  if (targets.length === 0) {
     // No target means retrying the *same* channel is pointless, but
     // escalating to the *next* channel is still exactly the right move —
     // e.g. push has no device token on file, but sms still might land.
@@ -133,7 +140,22 @@ async function dispatchOne(
     );
   }
 
-  const sendResult = await sendViaChannel(delivery.channel, target, context.renderedCopy);
+  // Every target is tried; the delivery counts as sent once any one accepts
+  // it, and is failed (then retried) only if all of them refuse.
+  // Everything that leaves the app (push, SMS, WhatsApp, email) is shown on a
+  // lock screen / notification preview, so it carries the amount-free copy;
+  // the in-app inbox keeps the full message. See lockScreenPrivacy.ts.
+  const outboundCopy = lockScreenSafeCopy(context.eventType, context.templateVariables, context.renderedCopy);
+  let sendResult: { success: boolean; failedReason: string | null } = { success: false, failedReason: null };
+  for (const target of targets) {
+    const r = await sendViaChannel(delivery.channel, target, outboundCopy, delivery.notification_id, context.priority);
+    if (r.success || !sendResult.success) sendResult = r;
+    // Expo "accepted" is only a ticket — remember it so the receipt job can
+    // later learn whether the push reached APNs/FCM (see processPushReceipts).
+    if (delivery.channel === "push" && r.success && r.providerReference && !r.providerReference.startsWith("PUSH-MOCK-")) {
+      await recordPushTicket(delivery.id, target, r.providerReference);
+    }
+  }
 
   if (sendResult.success) {
     await supabase
@@ -275,20 +297,33 @@ async function escalateToNextRole(
 // live SMS/push/email would have gone out blank. `message` is the
 // notification's actual rendered_copy (Stage 9's template output),
 // threaded through from dispatchOne() via fetchNotificationContext().
-async function sendViaChannel(
+export async function sendViaChannel(
   channel: string,
   target: string,
-  message: string
-): Promise<{ success: boolean; failedReason: string | null }> {
+  message: string,
+  notificationId: string,
+  priority?: NotificationPriority
+): Promise<{ success: boolean; failedReason: string | null; providerReference?: string | null }> {
+  // Last line of defence: whatever the caller passed, a money amount never
+  // leaves the app through a lock-screen-visible channel.
+  if (containsAmount(message)) message = GENERIC_LOCK_SCREEN_COPY;
   try {
     switch (channel) {
       case "push": {
-        const result = await notificationProviders.sendPush({ deviceToken: target, title: "CHiUBA", body: message });
-        return { success: result.success, failedReason: result.failedReason };
+        const result = await notificationProviders.sendPush({
+          deviceToken: target, title: "CHiUBA", body: message,
+          priority: priority === "critical" || priority === "high" ? "high" : "default",
+          // Tapping the push resolves this id through GET /notifications/:id/deep-link
+          // (the same server-side resolver the inbox uses) — never a raw ticket id
+          // or screen name in the payload.
+          data: { notificationId },
+        });
+        return { success: result.success, failedReason: result.failedReason, providerReference: result.providerReference };
       }
       case "sms": {
         const result = await notificationProviders.sendSMS({ phoneNumber: target, message });
-        return { success: result.success, failedReason: result.failedReason };
+        // providerReference = Termii message_id: proof of provider ACCEPTANCE (not delivery); lets a delivery report be matched later.
+        return { success: result.success, failedReason: result.failedReason, providerReference: result.providerReference };
       }
       case "whatsapp": {
         const result = await notificationProviders.sendWhatsApp({ phoneNumber: target, message });
@@ -304,6 +339,20 @@ async function sendViaChannel(
   } catch (err) {
     return { success: false, failedReason: (err as Error).message };
   }
+}
+
+// All of the user's active device tokens, most recently seen first (capped so
+// a pile of stale tokens can't turn one notification into dozens of sends).
+const MAX_PUSH_DEVICES = 5;
+async function fetchPushTargets(userId: string): Promise<string[]> {
+  const { data } = await supabase
+    .from("device_tokens")
+    .select("token")
+    .eq("user_id", userId)
+    .eq("active", true)
+    .order("last_seen_at", { ascending: false })
+    .limit(MAX_PUSH_DEVICES);
+  return (data ?? []).map((r) => r.token as string);
 }
 
 // Resolves a delivery target (device token / phone / email) for the channel.
@@ -353,6 +402,8 @@ async function fetchDeliveryTarget(userId: string, channel: string): Promise<str
 }
 
 type NotificationContext = {
+  eventType:   string;
+  templateVariables: Record<string, unknown>;
   userId:      string;
   priority:    NotificationPriority;
   category:    string;
@@ -363,11 +414,13 @@ type NotificationContext = {
 async function fetchNotificationContext(notificationId: string): Promise<NotificationContext | null> {
   const { data } = await supabase
     .from("notifications")
-    .select("user_id, priority, category, created_at, rendered_copy")
+    .select("user_id, event_type, template_variables, priority, category, created_at, rendered_copy")
     .eq("id", notificationId)
     .maybeSingle();
   if (!data) return null;
   return {
+    eventType: data.event_type as string,
+    templateVariables: (data.template_variables ?? {}) as Record<string, unknown>,
     userId: data.user_id,
     priority: data.priority as NotificationPriority,
     category: data.category as string,
@@ -447,9 +500,153 @@ async function deadLetterNotification(notificationId: string, reason: string): P
 // notification, so it doesn't need the dead-letter/ops-review path — the
 // decision's lifecycle is simply done.
 async function completeNotification(notificationId: string): Promise<void> {
-  await supabase
+  const { data } = await supabase
     .from("notifications")
     .update({ status: "completed", updated_at: new Date().toISOString() })
     .eq("id", notificationId)
-    .in("status", ["queued", "dispatched"]); // don't override an already-terminal decision
+    .in("status", ["queued", "dispatched"]) // don't override an already-terminal decision
+    .select("id, category, priority, event_type");
+
+  // Only the call that actually closed the notification out gets here, so this
+  // fires once. A money notification that ran out of channels is something ops
+  // must be able to see — it used to close silently. Retries never get here.
+  const row = data?.[0];
+  if (row && isMoneyNotificationCategory(row.category)) {
+    const { data: failed } = await supabase
+      .from("notification_deliveries")
+      .select("failed_reason")
+      .eq("notification_id", notificationId)
+      .not("failed_reason", "is", null)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    await reportUndeliveredMoneyNotification({
+      notificationId,
+      category: row.category as string,
+      eventType: row.event_type as string,
+      priority: row.priority as string,
+      reason: failed?.failed_reason ?? "every delivery channel failed or expired",
+    });
+  }
+}
+
+// ── Push receipts (provider-level delivery truth) ───────────────────────────
+//
+// Expo answering "ok" to a send only means it queued the message. The real
+// outcome — handed to APNs/FCM, or rejected (e.g. the app was uninstalled) —
+// arrives later as a receipt. Each accepted ticket is stored per device, and
+// processPushReceipts() polls for the outcome. What this can and cannot know:
+//   receipt ok     -> Expo/APNs/FCM accepted it for that device. It still does
+//                     NOT prove the phone displayed it (device offline, OS
+//                     notification settings, Do Not Disturb) — only a person
+//                     holding a phone can verify that.
+//   receipt error  -> definitive for that device (DeviceNotRegistered etc.).
+// A delivery whose every device errored is treated as a permanent push
+// failure and goes through the normal escalation (push -> SMS -> dead-letter).
+// The new table is not in the generated schema types yet, hence the loose client.
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const db = supabase as any;
+
+const RECEIPT_MIN_AGE_MS = 15 * 60 * 1000;            // Expo advises waiting ~15 minutes
+const RECEIPT_GIVE_UP_AFTER_MS = 26 * 60 * 60 * 1000; // Expo keeps receipts 24h
+
+export async function recordPushTicket(deliveryId: string, deviceToken: string, ticketId: string): Promise<void> {
+  const { error } = await db.from("notification_push_receipts").insert({
+    delivery_id: deliveryId, device_token: deviceToken, expo_ticket_id: ticketId,
+  });
+  if (error && error.code !== "23505") {
+    console.error("[PUSH_RECEIPTS] failed to record ticket:", error.message);
+  }
+}
+
+export async function processPushReceipts(limit = 300, minAgeMs = RECEIPT_MIN_AGE_MS): Promise<{
+  checked: number; ok: number; errored: number; expired: number; escalated: number;
+}> {
+  const result = { checked: 0, ok: 0, errored: 0, expired: 0, escalated: 0 };
+  const now = Date.now();
+
+  const { data: pending, error } = await db
+    .from("notification_push_receipts")
+    .select("id, delivery_id, device_token, expo_ticket_id, created_at")
+    .eq("status", "pending")
+    .lte("created_at", new Date(now - minAgeMs).toISOString())
+    .order("created_at", { ascending: true })
+    .limit(limit);
+  if (error || !pending || pending.length === 0) {
+    if (error) console.error("[PUSH_RECEIPTS] fetch failed:", error.message);
+    return result;
+  }
+
+  type PendingRow = { id: string; delivery_id: string; device_token: string; expo_ticket_id: string; created_at: string };
+  const receipts = await notificationProviders.getPushReceipts((pending as PendingRow[]).map((p) => p.expo_ticket_id));
+  const touchedDeliveries = new Set<string>();
+
+  for (const row of pending as PendingRow[]) {
+    const r = receipts[row.expo_ticket_id];
+    const checkedAt = new Date().toISOString();
+    result.checked++;
+
+    if (!r) {
+      // No receipt yet. Give up once Expo can no longer have one.
+      if (now - new Date(row.created_at).getTime() > RECEIPT_GIVE_UP_AFTER_MS) {
+        await db.from("notification_push_receipts").update({ status: "expired", checked_at: checkedAt, error_message: "no receipt available from provider" }).eq("id", row.id);
+        result.expired++;
+        touchedDeliveries.add(row.delivery_id);
+      }
+      continue;
+    }
+
+    if (r.status === "ok") {
+      await db.from("notification_push_receipts").update({ status: "ok", checked_at: checkedAt }).eq("id", row.id);
+      result.ok++;
+    } else {
+      await db.from("notification_push_receipts")
+        .update({ status: "error", checked_at: checkedAt, error_code: r.error ?? null, error_message: r.message ?? null })
+        .eq("id", row.id);
+      result.errored++;
+      // The one definitive stale-token signal Expo gives: stop sending to it.
+      if (r.error === "DeviceNotRegistered") {
+        await supabase.from("device_tokens").update({ active: false }).eq("token", row.device_token);
+      }
+    }
+    touchedDeliveries.add(row.delivery_id);
+  }
+
+  for (const deliveryId of touchedDeliveries) {
+    if (await settleDeliveryFromReceipts(deliveryId)) result.escalated++;
+  }
+  return result;
+}
+
+// Looks at every device receipt for one delivery. Returns true if it turned
+// out that the push permanently failed everywhere and was escalated.
+async function settleDeliveryFromReceipts(deliveryId: string): Promise<boolean> {
+  const { data: rows } = await db.from("notification_push_receipts").select("status").eq("delivery_id", deliveryId);
+  const statuses = (rows ?? []).map((r: { status: string }) => r.status);
+  if (statuses.length === 0 || statuses.includes("pending")) return false; // still waiting on a device
+
+  const { data: d } = await supabase
+    .from("notification_deliveries")
+    .select("id, notification_id, channel, channel_role, attempt_number, status")
+    .eq("id", deliveryId)
+    .maybeSingle();
+  if (!d || d.status !== "sent") return false; // already settled by something else
+
+  if (statuses.includes("ok")) {
+    // Provider confirmed hand-off to at least one device. 'delivered' here
+    // means exactly that — not that a screen showed it.
+    await supabase.from("notification_deliveries")
+      .update({ status: "delivered", delivered_at: new Date().toISOString() })
+      .eq("id", deliveryId).eq("status", "sent");
+    return false;
+  }
+
+  // Every device errored or expired: a permanent push failure.
+  const context = await fetchNotificationContext(d.notification_id);
+  if (!context) return false;
+  await handleUnrecoverable(
+    d as unknown as QueuedDelivery, context, PRIORITY_TIER_DEFAULTS[context.priority],
+    "push rejected by provider for every device (receipt error or no receipt)",
+  );
+  return true;
 }

@@ -15,6 +15,8 @@
 // production boot checks (a channel's credentials are only required once
 // that channel's own *_MOCK_MODE is explicitly set to "false").
 
+import { supabase } from "./supabase";
+
 const PUSH_MOCK_MODE = process.env.PUSH_MOCK_MODE !== "false";
 const SMS_MOCK_MODE = process.env.SMS_MOCK_MODE !== "false";
 const WHATSAPP_MOCK_MODE = process.env.WHATSAPP_MOCK_MODE !== "false";
@@ -32,6 +34,9 @@ export type PushSendPayload = {
   title:        string;
   body:         string;
   data?:        Record<string, unknown>;
+  // Expo delivery priority. "high" wakes a dozing Android phone promptly;
+  // used for Critical/High tier notifications.
+  priority?:    "default" | "high";
 };
 
 export type SMSSendPayload = {
@@ -53,11 +58,21 @@ export type EmailSendPayload = {
 // Nigerian local format (0XXXXXXXXXX, the shape validated everywhere else in
 // this codebase — see auth.ts's PHONE_REGEX) -> international without a
 // leading '+' (234XXXXXXXXXX), the shape Termii's API documents.
-function toTermiiPhoneFormat(phone: string): string {
+export function toTermiiPhoneFormat(phone: string): string {
   if (phone.startsWith("0") && phone.length === 11) return `234${phone.slice(1)}`;
   if (phone.startsWith("+")) return phone.slice(1);
   return phone;
 }
+
+/** Every Termii call is bounded: a stalled provider must not hang an OTP hook (Supabase gives a Send-SMS hook only a few seconds) or the notification worker. Default 4000 ms; TERMII_TIMEOUT_MS may set 500-20000. */
+export function termiiTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
+  const n = Number(env.TERMII_TIMEOUT_MS);
+  return Number.isFinite(n) && n >= 500 && n <= 20000 ? n : 4000;
+}
+const isTimeout = (err: unknown) => err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+
+/** Termii's own account of a message, by the message_id sendSMS returned. "accepted" is ALL a send result proves; only a delivery report proves "delivered". */
+export type SMSDeliveryStatus = "delivered" | "failed" | "pending" | "unknown";
 
 // Matches the `vfd` alias convention used elsewhere in the codebase.
 export const notificationProviders = {
@@ -92,13 +107,25 @@ export const notificationProviders = {
           title: payload.title,
           body: payload.body,
           data: payload.data ?? {},
+          // Without `sound` an iPhone shows the banner silently; `channelId`
+          // targets the "default" Android channel the app creates at startup.
+          sound: "default",
+          channelId: "default",
+          priority: payload.priority ?? "default",
         }),
       });
 
-      const json = await response.json().catch(() => null) as { data?: { status?: string; id?: string; message?: string } } | null;
+      const json = await response.json().catch(() => null) as { data?: { status?: string; id?: string; message?: string; details?: { error?: string } } } | null;
       const ticket = json?.data;
 
       if (!response.ok || !ticket || ticket.status !== "ok") {
+        // Expo reports an uninstalled/unregistered device explicitly — deactivate
+        // that token so the queue stops selecting it (fetchDeliveryTarget only
+        // reads active=true rows). Never deletes; the row stays for history.
+        if (ticket?.details?.error === "DeviceNotRegistered") {
+          await supabase.from("device_tokens").update({ active: false }).eq("token", payload.deviceToken)
+            .then(() => undefined, () => undefined);
+        }
         return {
           success: false,
           providerReference: null,
@@ -110,6 +137,36 @@ export const notificationProviders = {
       return { success: true, providerReference: ticket.id ?? null, status: "sent", failedReason: null };
     } catch (err) {
       return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
+    }
+  },
+
+  // Push receipts — Expo reports the real outcome of a ticket later. Keyed by
+  // ticket id; tickets Expo has no receipt for yet are simply absent.
+  async getPushReceipts(ticketIds: string[]): Promise<Record<string, { status: "ok" | "error"; message?: string; error?: string }>> {
+    if (PUSH_MOCK_MODE || ticketIds.length === 0) return {};
+    try {
+      const accessToken = process.env.EXPO_ACCESS_TOKEN;
+      const out: Record<string, { status: "ok" | "error"; message?: string; error?: string }> = {};
+      for (let i = 0; i < ticketIds.length; i += 1000) {
+        const response = await fetch("https://exp.host/--/api/v2/push/getReceipts", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json", "Accept": "application/json",
+            ...(accessToken ? { Authorization: `Bearer ${accessToken}` } : {}),
+          },
+          body: JSON.stringify({ ids: ticketIds.slice(i, i + 1000) }),
+        });
+        const json = await response.json().catch(() => null) as { data?: Record<string, { status?: string; message?: string; details?: { error?: string } }> } | null;
+        for (const [id, r] of Object.entries(json?.data ?? {})) {
+          out[id] = r.status === "ok"
+            ? { status: "ok" }
+            : { status: "error", message: r.message, error: r.details?.error };
+        }
+      }
+      return out;
+    } catch (err) {
+      console.error("[PUSH_RECEIPTS] getReceipts failed:", (err as Error).message);
+      return {};
     }
   },
 
@@ -146,6 +203,7 @@ export const notificationProviders = {
       const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
       const response = await fetch(`${baseUrl}/api/sms/send`, {
         method: "POST",
+        signal: AbortSignal.timeout(termiiTimeoutMs()),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           api_key: apiKey,
@@ -153,10 +211,10 @@ export const notificationProviders = {
           from: senderId,
           sms: payload.message,
           type: "plain",
-          // "generic" is Termii's recommended channel for transactional SMS
-          // (bypasses Nigerian DND filtering once the Sender ID is approved
-          // for transactional use) — overridable, not hardcoded as a secret.
-          channel: process.env.TERMII_SMS_CHANNEL || "generic",
+          // Termii's official docs (developer.termii.com/messaging-api, checked 2026-11-06): "generic" is for promotional messages and numbers NOT on DND,
+          // does not deliver to DND numbers, and MTN delivers nothing on it 8PM-8AM WAT. OTPs and account notices are transactional and must reach everyone at
+          // any hour, so the default is "dnd" (Termii must activate the DND route on the account). Overridable via TERMII_SMS_CHANNEL.
+          channel: process.env.TERMII_SMS_CHANNEL || "dnd",
         }),
       });
 
@@ -173,8 +231,25 @@ export const notificationProviders = {
 
       return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
     } catch (err) {
+      // A timeout does NOT prove the message was not accepted: Termii may have queued it. The reason says so, so nobody reads "failed" as "certainly not sent".
+      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii SMS send timed out after ${termiiTimeoutMs()} ms (the message may still have been accepted)` };
       return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
     }
+  },
+
+  // SMS delivery status — Termii's report (GET /api/sms/inbox?message_id=). Never throws; "unknown" when Termii has no report (or in mock mode), which must NOT be read as delivered.
+  async getSMSDeliveryStatus(messageId: string): Promise<{ status: SMSDeliveryStatus; raw: string | null }> {
+    const apiKey = process.env.TERMII_API_KEY;
+    if (SMS_MOCK_MODE || !apiKey || !messageId) return { status: "unknown", raw: null };
+    try {
+      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const response = await fetch(`${baseUrl}/api/sms/inbox?api_key=${encodeURIComponent(apiKey)}&message_id=${encodeURIComponent(messageId)}`, { signal: AbortSignal.timeout(termiiTimeoutMs()) });
+      const data = await response.json().catch(() => null) as unknown;
+      const row = (Array.isArray(data) ? data[0] : (data as { data?: unknown[] } | null)?.data?.[0]) as { status?: string } | undefined;
+      const raw = row?.status ?? null; if (!raw) return { status: "unknown", raw: null };
+      const v = raw.toLowerCase();
+      return { status: /deliver/.test(v) && !/undeliver|not/.test(v) ? "delivered" : /fail|reject|undeliver|expired|dnd/.test(v) ? "failed" : /pend|sent|queue|process/.test(v) ? "pending" : "unknown", raw };
+    } catch { return { status: "unknown", raw: null }; }
   },
 
   // WhatsApp — no provider decision made yet (Step 2 of the notification

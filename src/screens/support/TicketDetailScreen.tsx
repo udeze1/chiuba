@@ -19,6 +19,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { pickTicketAttachment, uploadTicketAttachment } from "../../lib/ticketAttachment";
 
 type Message = {
   id: string;
@@ -116,6 +117,7 @@ export function TicketDetailScreen({ navigation, route }: RootStackScreenProps<"
   const [error, setError] = useState<string | null>(null);
   const [reply, setReply] = useState("");
   const [sending, setSending] = useState(false);
+  const [attaching, setAttaching] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -151,6 +153,25 @@ export function TicketDetailScreen({ navigation, route }: RootStackScreenProps<"
       Alert.alert("Message not sent", message);
     } finally {
       setSending(false);
+    }
+  };
+
+  // Adds a screenshot/receipt to this existing ticket (the "add it later from the
+  // ticket" path Contact Support promises when its first upload fails). Same
+  // rules and backend flow as attaching while creating a ticket.
+  const handleAttach = async () => {
+    if (attaching) return;
+    const picked = await pickTicketAttachment();
+    if (!picked) return;
+    setAttaching(true);
+    try {
+      await uploadTicketAttachment(ticketId, picked);
+      await load(); // shows the new attachment in the list below
+    } catch (err) {
+      const message = err instanceof ApiError ? err.message : "Couldn't upload that file. Check your connection and try again.";
+      Alert.alert("Attachment not added", message);
+    } finally {
+      setAttaching(false);
     }
   };
 
@@ -296,6 +317,21 @@ export function TicketDetailScreen({ navigation, route }: RootStackScreenProps<"
                 className="flex-row items-end px-4 py-3"
                 style={{ borderTopWidth: 1, borderTopColor: tokens.border, backgroundColor: tokens.background }}
               >
+                <TouchableOpacity
+                  activeOpacity={0.7}
+                  onPress={handleAttach}
+                  disabled={attaching || sending}
+                  accessibilityRole="button"
+                  accessibilityLabel="Attach a screenshot or receipt"
+                  className="w-12 h-12 rounded-full items-center justify-center mr-2"
+                  style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border, opacity: attaching || sending ? 0.5 : 1 }}
+                >
+                  {attaching ? (
+                    <ActivityIndicator color={tokens.primary} size="small" />
+                  ) : (
+                    <Ionicons name="attach" size={22} color={tokens.primary} />
+                  )}
+                </TouchableOpacity>
                 <View
                   className="flex-1 px-4 py-3 rounded-2xl mr-3"
                   style={{ borderWidth: 1.5, borderColor: tokens.border, backgroundColor: tokens.surface, maxHeight: 120 }}

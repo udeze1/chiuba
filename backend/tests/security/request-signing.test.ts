@@ -19,6 +19,8 @@ import walletRouter from "../../src/routes/wallet";
 import utilitiesRouter from "../../src/routes/utilities";
 import groupsRouter from "../../src/routes/groups";
 import authRouter from "../../src/routes/auth";
+import txAuthRouter from "../../src/routes/transactionAuth";
+import { enrolTwoPins, authorisePayment, authHeader } from "../helpers/twoPin";
 
 // Per-request device signing + replay protection, against real Supabase and the
 // real routers. "A phone" is a P-256 key; requests are signed with the app's
@@ -56,7 +58,14 @@ async function boundUser(label: string) {
   const key = newKey();
   const bound = await bind(user.userId, key, false, token);
   expect(bound.outcome).toBe("bound_first");
+  await enrolTwoPins(user.userId, token);   // Login PIN + Transaction PIN (separate), session unlocked: the PIN gate precedes the signature gate, so without this no request reaches it
   return { user, token, key, accountId };
+}
+
+let authBase = "";
+async function approval(token: string, key: string, body: string): Promise<Record<string, string>> {
+  // per-payment approval with the Transaction PIN (device-signed); the money route consumes it
+  return authHeader(await authorisePayment(authBase, { token, key }, "withdraw", JSON.parse(body)));
 }
 
 async function withdrawalCount(userId: string): Promise<number> {
@@ -82,9 +91,10 @@ describe("Per-request device signing", () => {
     app.use("/wallet", walletRouter);
     app.use("/utilities", utilitiesRouter);
     app.use("/groups", groupsRouter);
+    app.use("/auth/tx-auth", txAuthRouter);
     app.use("/auth", authRouter);
     await new Promise<void>(resolve => { server = app.listen(0, () => resolve()); });
-    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; authBase = base;
   });
   afterAll(async () => { await new Promise<void>(resolve => server.close(() => resolve())); });
   afterEach(() => { vi.restoreAllMocks(); });
@@ -98,7 +108,7 @@ describe("Per-request device signing", () => {
     const { user, token, key, accountId } = await boundUser("valid");
     const body = withdrawBody();
     const before = await balance(accountId);
-    const res = await send("POST", "/wallet/withdraw", body, { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body) });
+    const res = await send("POST", "/wallet/withdraw", body, { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body), ...(await approval(token, key, body)) });
     expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
     expect(await withdrawalCount(user.userId)).toBe(1);
     expect(await balance(accountId)).toBe(before - 200);
@@ -149,7 +159,7 @@ describe("Per-request device signing", () => {
     const { user, token, key, accountId } = await boundUser("replay");
     const before = await balance(accountId);
     const body = withdrawBody();
-    const headers = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body) };
+    const headers = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body), ...(await approval(token, key, body)) };
 
     const first = await send("POST", "/wallet/withdraw", body, headers);
     expect(first.status).toBeLessThan(300);
@@ -159,7 +169,7 @@ describe("Per-request device signing", () => {
 
     // Five identical copies fired at once: exactly one passes the nonce's primary key.
     const body2 = withdrawBody();
-    const headers2 = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body2) };
+    const headers2 = { Authorization: `Bearer ${token}`, ...signedHeaders(key, "POST", "/wallet/withdraw", body2), ...(await approval(token, key, body2)) };
     const burst = await Promise.all(Array.from({ length: 5 }, () => send("POST", "/wallet/withdraw", body2, headers2)));
     expect(burst.filter(r => r.status < 300)).toHaveLength(1);
     expect(burst.filter(r => r.body.code === "DEVICE_SIGNATURE_REPLAY")).toHaveLength(4);
@@ -190,11 +200,11 @@ describe("Per-request device signing", () => {
     const body = withdrawBody({ idempotencyKey });
     const auth = { Authorization: `Bearer ${token}` };
 
-    const first = await send("POST", "/wallet/withdraw", body, { ...auth, ...signedHeaders(key, "POST", "/wallet/withdraw", body) });
+    const first = await send("POST", "/wallet/withdraw", body, { ...auth, ...signedHeaders(key, "POST", "/wallet/withdraw", body), ...(await approval(token, key, body)) });
     expect(first.status).toBeLessThan(300);
     // The app re-signs every attempt (fresh challenge) — the retry passes the signature check
     // and the existing idempotency layer answers it without executing again.
-    const retry = await send("POST", "/wallet/withdraw", body, { ...auth, ...signedHeaders(key, "POST", "/wallet/withdraw", body) });
+    const retry = await send("POST", "/wallet/withdraw", body, { ...auth, ...signedHeaders(key, "POST", "/wallet/withdraw", body), ...(await approval(token, key, body)) });
     expect(retry.status, JSON.stringify(retry.body)).toBeLessThan(300);
     expect(await withdrawalCount(user.userId)).toBe(1);
     expect(await balance(accountId)).toBe(before - 200);
@@ -208,6 +218,7 @@ describe("Per-request device signing", () => {
     const keyB = newKey();
     const replaced = await bind(user.userId, keyB, true, tokenB);
     expect(replaced.outcome).toBe("replaced");
+    await enrolTwoPins(user.userId, tokenB);   // the new phone's session is unlocked with the Login PIN (the PIN gate sits before the signature gate)
 
     const bodyOld = withdrawBody();
     const old = await send("POST", "/wallet/withdraw", bodyOld, { Authorization: `Bearer ${tokenA}`, ...signedHeaders(keyA, "POST", "/wallet/withdraw", bodyOld) });
@@ -221,16 +232,24 @@ describe("Per-request device signing", () => {
     expect(await balance(accountId)).toBe(before);
 
     const bodyNew = withdrawBody();
-    const ok = await send("POST", "/wallet/withdraw", bodyNew, { Authorization: `Bearer ${tokenB}`, ...signedHeaders(keyB, "POST", "/wallet/withdraw", bodyNew) });
+    const ok = await send("POST", "/wallet/withdraw", bodyNew, { Authorization: `Bearer ${tokenB}`, ...signedHeaders(keyB, "POST", "/wallet/withdraw", bodyNew), ...(await approval(tokenB, keyB, bodyNew)) });
     expect(ok.status, JSON.stringify(ok.body)).toBeLessThan(300);
   });
 
-  it("accounts that were never bound need no signature (pre-feature behaviour unchanged)", async () => {
+  it("an account that never bound a device cannot move money under the current protocol (no per-payment approval is possible), and nothing is debited", async () => {
+    // Before the Two-PIN protocol an unbound account could pass with a bearer token alone. Now every payment needs a per-payment approval, and an approval can only begin on a BOUND device,
+    // so such an account is refused. Both PINs are enrolled here so the refusal tested is the approval gate, not a missing PIN.
     const user = await createTestUser("reqsign-legacy");
-    await fund(user.userId, 10_000);
+    const accountId = await fund(user.userId, 10_000);
     const token = await login(user.email);
+    await enrolTwoPins(user.userId, token);
+    const before = await balance(accountId);
+    const begin = await send("POST", "/auth/tx-auth/begin", JSON.stringify({ purpose: "withdraw", details: JSON.parse(withdrawBody()), idempotencyKey: uuidv4() }), { Authorization: `Bearer ${token}` });
+    expect(begin.status, JSON.stringify(begin.body)).toBeGreaterThanOrEqual(400);                 // no approval can begin without a bound device
     const res = await send("POST", "/wallet/withdraw", withdrawBody(), { Authorization: `Bearer ${token}` });
-    expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+    expect(res.status, JSON.stringify(res.body)).toBeGreaterThanOrEqual(400);
+    expect(await withdrawalCount(user.userId)).toBe(0);
+    expect(await balance(accountId)).toBe(before);
   });
 
   it("fails CLOSED when the nonce store is unavailable (no execution, 503)", async () => {
@@ -286,11 +305,25 @@ describe("Coverage: every device-gated route is signed, and the client's policy 
     return out.sort();
   }
 
-  it("all eight device-gated routes also require the request signature", () => {
+  it("all device-gated POST routes also require the request signature (the nine money routes plus the FG-35/FG-40 sensitive group actions)", () => {
     expect(gatedRoutes()).toEqual([
+      "/groups/:groupId/activate",
+      "/groups/:groupId/dissolve",
+      "/groups/:groupId/early-access/mark-paid",
       "/groups/:groupId/emergency-fund/repay",
+      "/groups/:groupId/invitation-links",
+      "/groups/:groupId/invite-link/regenerate",
+      "/groups/:groupId/leave",
+      "/groups/:groupId/renew",
+      "/groups/:groupId/transfer-leadership",
       "/groups/contribute",
+      "/groups/create",
+      "/groups/invites/:memberId/accept",
+      "/groups/join",
+      "/groups/join-request",
+      "/groups/join-requests/:memberId/approve",
       "/utilities/airtime",
+      "/utilities/airtime/schedule",
       "/utilities/bill",
       "/utilities/data",
       "/wallet/deposit",
@@ -301,12 +334,12 @@ describe("Coverage: every device-gated route is signed, and the client's policy 
 
   it("the app's signing policy covers exactly the routes the server gates (no drift)", () => {
     for (const route of gatedRoutes()) {
-      const concrete = route.replace(":groupId", "abc123");
+      const concrete = route.replace(":groupId", "abc123").replace(":memberId", "m1");
       expect(requiresDeviceSignature("POST", concrete), concrete).toBe(true);
       expect(requiresDeviceSignature("POST", `${concrete}?x=1`), concrete).toBe(true);
       expect(requiresDeviceSignature("GET", concrete), `GET ${concrete}`).toBe(false);
     }
-    for (const unsigned of ["/wallet/balance", "/wallet/transactions", "/wallet/statement/download-request", "/groups/create", "/groups/abc/leave", "/utilities/recent-numbers", "/utilities/airtime/schedule"]) {
+    for (const unsigned of ["/wallet/balance", "/wallet/transactions", "/wallet/statement/download-request", "/groups/abc/invitation-links/revoke", "/groups/join-requests/m1/reject", "/utilities/recent-numbers"]) {   // (/utilities/airtime/schedule is now device-signed and moved to the gated list above)
       expect(requiresDeviceSignature("POST", unsigned), unsigned).toBe(false);
     }
   });

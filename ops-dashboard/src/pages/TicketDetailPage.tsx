@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { apiRequest, ApiError } from "../lib/apiClient";
+import { apiRequest, ApiError, openProtectedFile } from "../lib/apiClient";
 import { Card, Badge } from "../components/Card";
 
 type Ticket = {
@@ -18,13 +18,28 @@ type Ticket = {
 };
 
 type Message = { id: string; sender_id: string; sender_type: "user" | "agent"; message: string; created_at: string };
-type Attachment = { id: string; file_type: string | null; signedUrl: string | null };
+type Attachment = { id: string; file_type: string | null; contentPath?: string };
 type Escalation = { id: string; from_team: string; to_team: string; reason: string; created_at: string };
 type Chargeback = { id: string; status: string; amount: number | null; resolution_notes: string | null };
 type SLA = { slaStatus: "within_sla" | "at_risk" | "breached"; firstResponseBreached: boolean; resolutionBreached: boolean };
 
+type Customer = {
+  userId: string;
+  name: string | null;
+  phone: string | null;
+  email: string | null;
+  kycStatus: string | null;
+  kycTier: number | null;
+  accountStatus: string | null;
+  memberSince: string | null;
+  lastLoginAt: string | null;
+  linkedTransactionId: string | null;
+  recentTransactions: { id: string; reference: string; transaction_type: string; status: string; total_amount: number; created_at: string }[];
+};
+
 type DetailResponse = {
   ticket: Ticket;
+  customer: Customer | null;
   messages: Message[];
   attachments: Attachment[];
   escalations: Escalation[];
@@ -193,9 +208,9 @@ export function TicketDetailPage() {
             <Card title="Attachments">
               <div className="flex flex-wrap gap-2">
                 {data.attachments.map((a) => (
-                  <a key={a.id} href={a.signedUrl ?? "#"} target="_blank" rel="noreferrer" className="text-sm font-semibold text-chiuba-green-dark hover:underline">
+                  <button key={a.id} type="button" onClick={async () => { const reason = window.prompt("Why do you need to open this attachment? (10 to 500 characters; it is recorded)"); if (!reason || !a.contentPath) return; try { await openProtectedFile(a.contentPath, reason); } catch (e) { window.alert(e instanceof Error ? e.message : "The attachment could not be opened."); } }} className="text-sm font-semibold text-chiuba-green-dark hover:underline">
                     {a.file_type === "application/pdf" ? "📄 Document" : "🖼️ Image"}
-                  </a>
+                  </button>
                 ))}
               </div>
             </Card>
@@ -216,6 +231,35 @@ export function TicketDetailPage() {
         </div>
 
         <div className="space-y-5">
+          {data.customer && (
+            <Card title="Customer">
+              <div className="text-sm text-chiuba-text space-y-1">
+                <p className="font-semibold">{data.customer.name ?? "Name not on file"}</p>
+                <p className="text-chiuba-text-secondary">{data.customer.phone ?? "No phone"}</p>
+                <p className="text-chiuba-text-secondary break-all">{data.customer.email ?? "No email"}</p>
+                <p className="pt-1">
+                  <Badge tone={data.customer.kycStatus === "approved" || data.customer.kycStatus === "verified" ? "green" : "yellow"}>KYC {data.customer.kycStatus ?? "unknown"} · Tier {data.customer.kycTier ?? 0}</Badge>
+                  {" "}
+                  <Badge tone={data.customer.accountStatus === "active" ? "green" : "red"}>{data.customer.accountStatus ?? "unknown"}</Badge>
+                </p>
+                <p className="text-xs text-chiuba-text-secondary pt-1">
+                  Member since {data.customer.memberSince ? new Date(data.customer.memberSince).toLocaleDateString() : "—"}
+                  {data.customer.lastLoginAt ? ` · last login ${new Date(data.customer.lastLoginAt).toLocaleString()}` : ""}
+                </p>
+              </div>
+              <div className="mt-3 border-t border-gray-100 pt-3">
+                <p className="text-xs font-bold text-chiuba-text-secondary mb-2">RECENT TRANSACTIONS</p>
+                {data.customer.recentTransactions.length === 0 && <p className="text-xs text-chiuba-text-secondary">None.</p>}
+                {data.customer.recentTransactions.map((tx) => (
+                  <div key={tx.id} className={`text-xs py-1 ${tx.id === data.customer!.linkedTransactionId ? "font-bold text-chiuba-green-dark" : "text-chiuba-text"}`}>
+                    {tx.transaction_type} · ₦{Number(tx.total_amount).toLocaleString()} · {tx.status}
+                    <div className="text-chiuba-text-secondary font-normal">{tx.reference} · {new Date(tx.created_at).toLocaleDateString()}</div>
+                  </div>
+                ))}
+              </div>
+            </Card>
+          )}
+
           <Card title="Status">
             <div className="text-sm mb-3"><Badge tone={ticket.displayStatus === "Open" ? "green" : ticket.displayStatus === "In Progress" ? "yellow" : "gray"}>{ticket.displayStatus}</Badge></div>
             <div className="flex flex-col gap-2">

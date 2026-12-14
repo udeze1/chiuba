@@ -1,0 +1,30 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+ ❯ tests/security/operating-funding-governance.live.test.ts (19 tests | 1 failed | 4 skipped) 32945ms
+     × SOLE: every step has immutable actor, time and reason: the audit rows carry the founder as actor and the written reasons, and the evidence cannot be edited 978ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/security/operating-funding-governance.live.test.ts > GOVERNANCE LIFECYCLE on a fresh disposable database: sole-founder mode, the guarded one-way transition, then dual-approval mode > SOLE: every step has immutable actor, time and reason: the audit rows carry the founder as actor and the written reasons, and the evidence cannot be edited
+AssertionError: expected 'ERROR:  audit_append_only: UPDATE of …' to match /append-only|immutable|cannot be (upd…/i
+
+- Expected:
+/append-only|immutable|cannot be (updated|modified|deleted)|not allowed|refus/i
+
++ Received:
+"ERROR:  audit_append_only: UPDATE of public.audit_logs is not permitted (add a new record instead)
+CONTEXT:  PL/pgSQL function audit_block_mutation() line 3 at RAISE
+"
+
+ ❯ tests/security/operating-funding-governance.live.test.ts:197:137
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 14 passed | 4 skipped (19)
+   Start at  11:35:26
+   Duration  34.70s (transform 254ms, setup 161ms, import 1.05s, tests 32.94s, environment 0ms)
+

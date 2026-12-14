@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { eachPage, readAll, chunk } from "./pagedRead";
 
 // ── Notification Roadmap Phase 2.1 — MM-18 (weekly/monthly money summary) ──
 //
@@ -16,7 +17,11 @@ import { emitEvent } from "./events";
 // crashed/retried run double-sending the same month's summary, independent
 // of emitEvent()'s own transactionId-based idempotency (not applicable here,
 // there's no transaction).
-export async function runMonthlyMoneySummary(asOfDate?: string): Promise<{ success: boolean; errors: string[]; generated: number }> {
+// Reads every active user account a page at a time and the month's ledger entries for 100
+// accounts per query (it used to read all accounts in one unpaged select, which stops at
+// 1,000 rows, and then queried the ledger once per account). `opts.ownerIds` limits the run
+// to those users.
+export async function runMonthlyMoneySummary(asOfDate?: string, opts: { ownerIds?: string[] } = {}): Promise<{ success: boolean; errors: string[]; generated: number }> {
   const errors: string[] = [];
   let generated = 0;
   const now = asOfDate ? new Date(asOfDate) : new Date();
@@ -27,51 +32,65 @@ export async function runMonthlyMoneySummary(asOfDate?: string): Promise<{ succe
   const year = firstOfPrevMonth.getUTCFullYear();
   const monthLabel = firstOfPrevMonth.toLocaleString("en-US", { month: "long", timeZone: "UTC" });
 
-  const { data: accounts } = await supabase
-    .from("accounts")
-    .select("id, owner_id")
-    .eq("owner_type", "user")
-    .eq("account_status", "active");
+  await eachPage<{ id: string; owner_id: string }>(
+    (from, to) => {
+      let q = supabase
+        .from("accounts")
+        .select("id, owner_id")
+        .eq("owner_type", "user")
+        .eq("account_status", "active")
+        .order("id")
+        .range(from, to);
+      if (opts.ownerIds) q = q.in("owner_id", opts.ownerIds);
+      return q;
+    },
+    async (accounts) => {
+      for (const group of chunk(accounts, 100)) {
+        // One month of ledger entries for these 100 accounts, summed per account.
+        const entries = await readAll<{ account_id: string; entry_type: string; amount: number | null }>((from, to) =>
+          supabase.from("ledger_entries").select("account_id, entry_type, amount")
+            .in("account_id", group.map((a) => a.id))
+            .gte("created_at", firstOfPrevMonth.toISOString())
+            .lt("created_at", firstOfThisMonth.toISOString())
+            .order("id").range(from, to));
+        const totals = new Map<string, { totalIn: number; totalOut: number }>();
+        for (const e of entries) {
+          const t = totals.get(e.account_id) ?? { totalIn: 0, totalOut: 0 };
+          if (e.entry_type === "credit") t.totalIn += e.amount ?? 0;
+          else if (e.entry_type === "debit") t.totalOut += e.amount ?? 0;
+          totals.set(e.account_id, t);
+        }
 
-  for (const account of accounts ?? []) {
-    try {
-      const { data: entries } = await supabase
-        .from("ledger_entries")
-        .select("entry_type, amount")
-        .eq("account_id", account.id)
-        .gte("created_at", firstOfPrevMonth.toISOString())
-        .lt("created_at", firstOfThisMonth.toISOString());
+        // Which of these owners were already sent this month's summary (one query).
+        const active = group.filter((a) => totals.has(a.id));
+        if (active.length === 0) continue; // nothing moved this month for any of them
+        const { data: sent, error: sentErr } = await supabase
+          .from("events").select("aggregate_id")
+          .eq("event_type", "money_summary_generated")
+          .in("aggregate_id", active.map((a) => a.owner_id))
+          .contains("payload", { monthIndex, year });
+        if (sentErr) throw new Error("Could not check sent summaries: " + sentErr.message);
+        const alreadySent = new Set((sent ?? []).map((r) => r.aggregate_id as string));
 
-      if (!entries || entries.length === 0) continue; // nothing moved this month — no summary worth sending
-
-      let totalIn = 0;
-      let totalOut = 0;
-      for (const entry of entries) {
-        if (entry.entry_type === "credit") totalIn += entry.amount ?? 0;
-        else if (entry.entry_type === "debit") totalOut += entry.amount ?? 0;
+        for (const account of active) {
+          try {
+            if (alreadySent.has(account.owner_id)) continue;
+            const { totalIn, totalOut } = totals.get(account.id)!;
+            await emitEvent({
+              eventType: "money_summary_generated",
+              aggregateId: account.owner_id,
+              aggregateType: "user",
+              payload: { month: monthLabel, monthIndex, year, totalIn, totalOut, net: totalIn - totalOut },
+              source: "money_summary",
+            });
+            generated++;
+          } catch (err) {
+            errors.push(`${account.owner_id}: ${(err as Error).message}`);
+          }
+        }
       }
-
-      const { data: alreadySent } = await supabase
-        .from("events")
-        .select("id")
-        .eq("event_type", "money_summary_generated")
-        .eq("aggregate_id", account.owner_id)
-        .contains("payload", { monthIndex, year })
-        .maybeSingle();
-      if (alreadySent) continue;
-
-      await emitEvent({
-        eventType: "money_summary_generated",
-        aggregateId: account.owner_id,
-        aggregateType: "user",
-        payload: { month: monthLabel, monthIndex, year, totalIn, totalOut, net: totalIn - totalOut },
-        source: "money_summary",
-      });
-      generated++;
-    } catch (err) {
-      errors.push(`${account.owner_id}: ${(err as Error).message}`);
-    }
-  }
+    },
+  );
 
   return { success: errors.length === 0, errors, generated };
 }

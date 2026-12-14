@@ -1,0 +1,39 @@
+import { describe, it, expect } from "vitest";
+import fs from "node:fs";
+import path from "node:path";
+import { PGlite } from "@electric-sql/pglite";
+
+// PROBE: does re-binding a phone give a fresh 24-hour N20,000 allowance? The REAL activate_user_device and cap trigger from the migrations, on in-memory Postgres with minimal tables.
+const mig = (f: string) => fs.readFileSync(path.resolve(__dirname, "../../../supabase/migrations", f), "utf8").replace(/\r\n/g, "\n");
+const block = (s: string, name: string) => { const i = s.indexOf(`CREATE OR REPLACE FUNCTION public.${name}(`); const j = s.indexOf("\n$$;", i); return s.slice(i, j + 4); };
+
+describe("PROBE new-device allowance", () => {
+  it("alternating two phones", async () => {
+    const db = new PGlite();
+    await db.exec(`
+      CREATE TABLE public.users (id uuid PRIMARY KEY);
+      CREATE TABLE public.devices (device_id uuid PRIMARY KEY DEFAULT gen_random_uuid(), user_id uuid, device_fingerprint text, public_key text, device_type text, os_version text, trusted boolean, last_seen timestamptz DEFAULT now(), created_at timestamptz DEFAULT now(), is_bound boolean NOT NULL DEFAULT false, activated_at timestamptz, activation_kind text, unbound_at timestamptz);
+      CREATE UNIQUE INDEX one_bound ON public.devices(user_id) WHERE is_bound;
+      CREATE TABLE public.sessions (session_id uuid PRIMARY KEY, user_id uuid, device_id uuid, ip_address text, location text, expiry_time timestamptz, is_active boolean);
+      CREATE TABLE public.transactions (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), initiated_by uuid, transaction_type text, status text, total_amount numeric, idempotency_key text, created_at timestamptz DEFAULT clock_timestamp());
+      INSERT INTO public.users VALUES ('00000000-0000-0000-0000-000000000001');
+    `);
+    await db.exec(block(mig("20261004120000_device_binding.sql"), "activate_user_device"));
+    const cap = mig("20261108120000_new_device_cap_internal_transfers.sql");
+    await db.exec(block(cap, "enforce_new_device_outflow_cap"));
+    const t = cap.indexOf("CREATE TRIGGER transactions_new_device_outflow_cap"); await db.exec(cap.slice(t, cap.indexOf(";", cap.indexOf("EXECUTE", t)) + 1));
+    const U = "00000000-0000-0000-0000-000000000001";
+    const bind = async (fp: string) => ((await db.query<{ r: any }>(`SELECT public.activate_user_device($1,$2,'k','ios','17',NULL,NULL,NULL,NULL,true) AS r`, [U, fp])).rows[0].r);
+    const send = async (amount: number) => { try { await db.query(`INSERT INTO public.transactions (initiated_by, transaction_type, status, total_amount) VALUES ($1,'withdrawal','success',$2)`, [U, amount]); return "ok"; } catch (e) { return String((e as Error).message).includes("NEW_DEVICE_CAP_EXCEEDED") ? "blocked" : (e as Error).message; } };
+    const log: string[] = [];
+    log.push(`A ${(await bind("phone-A")).outcome}`);
+    for (const fp of ["phone-B", "phone-A", "phone-B", "phone-A"]) {
+      await new Promise(r => setTimeout(r, 15));
+      log.push(`${fp} ${(await bind(fp)).outcome}: 20000 ${await send(20000)}, then 1 ${await send(1)}`);
+    }
+    const total = (await db.query<{ s: string }>(`SELECT sum(total_amount)::text s FROM public.transactions`)).rows[0].s;
+    log.push(`total moved within seconds: ${total}`);
+    console.log("PCAP " + log.join(" | "));
+    expect(Number(total)).toBeGreaterThan(0);
+  });
+});

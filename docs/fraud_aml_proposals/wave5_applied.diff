@@ -1,0 +1,665 @@
+--- a/backend/src/lib/auditReliable.ts
++++ b/backend/src/lib/auditReliable.ts
+@@ -67,19 +67,21 @@
+   } catch (e) { return { ok: false, error: (e as Error).message }; }
+ }
+ 
+-async function toFallback(tier: "A_FAILURE" | "B" | "C", p: AuditParams, phase: string, failure: string): Promise<void> {
++async function toFallback(tier: "A_FAILURE" | "B" | "C", p: AuditParams, phase: string, failure: string): Promise<boolean> {
++  let kept = true;
+   const key = `${p.key}:${phase}`;
+   const payload = { actorId: p.actorId, actionType: p.actionType, targetEntityType: p.targetEntityType, targetEntityId: p.targetEntityId ?? null, beforeState: p.beforeState ?? null, afterState: p.afterState ?? null, reason: p.reason ?? null, metadata: { ...(p.metadata ?? {}), phase }, key };
+   try {
+     const { error } = await supabase.from("admin_audit_fallback").insert({ tier, action_type: p.actionType, actor_id: p.actorId, idempotency_key: key, payload, failure });
+-    if (!error || (error as { code?: string }).code === "23505") return;
++    if (!error || (error as { code?: string }).code === "23505") return true;
+     throw new Error((error as { code?: string }).code ?? error.message);
+   } catch (e) {
+     // second fallback: a local append-only file (the database itself may be the failure)
+     try { fs.appendFileSync(process.env.AUDIT_FALLBACK_FILE ?? path.join(os.tmpdir(), "chiuba-audit-fallback.ndjson"), JSON.stringify({ at: new Date().toISOString(), tier, key, failure, payload }) + "\n"); }
+-    catch (f) { auditAlert("audit record could not be stored anywhere (database and local file both failed)", { key, actionType: p.actionType, tier, db: (e as Error).message, file: (f as Error).message }); pageAuditFailure("stored_nowhere", { actionType: p.actionType, key }); return; }
++    catch (f) { kept = false; auditAlert("audit record could not be stored anywhere (database and local file both failed)", { key, actionType: p.actionType, tier, db: (e as Error).message, file: (f as Error).message }); pageAuditFailure("stored_nowhere", { actionType: p.actionType, key }); return false; }
+   }
+-  auditAlert("audit write failed; the record was kept in the fallback", { key, actionType: p.actionType, tier, failure });
++  auditAlert(kept ? "audit write failed; the record was kept in the fallback" : "audit write failed and the record was NOT kept", { key, actionType: p.actionType, tier, failure });
++  return kept;
+ }
+ 
+ /** Tier A, step 1: persist the intent BEFORE the action. Returns ok:false => the caller must NOT perform the action. */
+@@ -100,10 +102,16 @@
+ }
+ 
+ /** Tier B: the action is not blocked; a failed audit write is kept in the fallback and alerted. Never throws. */
+-export async function auditBestEffort(p: AuditParams): Promise<boolean> {
++export async function auditBestEffort(p: AuditParams): Promise<void> {
+   const r = await insertRow(p, "recorded", `${p.key}:recorded`);
+   if (!r.ok) await toFallback("B", p, "recorded", r.error);
+-  return r.ok;                                   // false = not in the audit table (kept in the fallback); callers must not claim it was audited
++}
++
++/** For views of sensitive records: where did the record end up? "recorded" = audit table; "fallback" = kept elsewhere, not yet in the audit table; "lost" = kept nowhere. */
++export async function auditViewRecord(p: AuditParams): Promise<"recorded" | "fallback" | "lost"> {
++  const r = await insertRow(p, "recorded", `${p.key}:recorded`);
++  if (r.ok) return "recorded";
++  return (await toFallback("B", p, "recorded", r.error)) ? "fallback" : "lost";
+ }
+ 
+ /** Tier C: asynchronous with bounded retry; exhaustion falls back like Tier B and alerts. */
+--- a/backend/src/lib/fraud.ts
++++ b/backend/src/lib/fraud.ts
+@@ -1,5 +1,5 @@
+ import { supabase } from "./supabase";
+-import { generateStr } from "./compliance";
++import { generateStr, writeAuditLog } from "./compliance";
+ import { ingestSystemEvent } from "./systemIntelligence";
+ import { emitEvent } from "./events";
+ import { getNetworkContextForUser } from "./crossAccountIntelligence";
+@@ -454,12 +454,21 @@
+ // Never overwrites blindly — always recomputed from source data, called
+ // after every fraud detection AND after every sanctions screening.
+ 
+-async function computeIdentityRisk(userId: string): Promise<number> {
+-  const [{ data: identity }, { data: latestSanctions }] = await Promise.all([
++async function computeIdentityRisk(userId: string): Promise<number | null> {
++  const [{ data: identity }, { data: latestSanctions, error: sanctionsError }] = await Promise.all([
+     supabase.from("identity_verification").select("verification_level").eq("user_id", userId).maybeSingle(),
+     supabase.from("sanctions_checks").select("result").eq("user_id", userId).order("checked_at", { ascending: false }).limit(1).maybeSingle(),
+   ]);
+ 
++  // FG-12: an unreadable screening record is never read as "no match". Keep the identity risk already on record (so a restriction is not lifted); record and report the failure.
++  if (sanctionsError) {
++    console.error("[SANCTIONS] screening record could not be read for a risk calculation:", sanctionsError.message);
++    await writeAuditLog({ action: "sanctions_record_read_failed", userId, entityId: userId, entityType: "user", metadata: { during: "risk_calculation" } }).catch(() => undefined);
++    const { data: prior } = await supabase.from("risk_profiles").select("identity_risk").eq("user_id", userId).maybeSingle();
++    const kept = (prior as { identity_risk?: number | null } | null)?.identity_risk;
++    return typeof kept === "number" ? kept : null;
++  }
++
+   // A sanctions match dominates identity risk outright — no verification
+   // level should be able to dilute it.
+   if (latestSanctions?.result === "match") return 1.0;
+@@ -477,7 +486,7 @@
+ // the actual crossing" discipline as IG-08/IG-09/GS-14.
+ const RISK_STATE_RANK: Record<string, number> = { normal: 0, watch: 1, review: 2, restricted: 3 };
+ 
+-export async function recomputeRiskProfile(userId: string): Promise<void> {
++export async function recomputeRiskProfile(userId: string, known?: { sanctionsMatch: boolean }): Promise<void> {
+   const { decay_30d, decay_90d, decay_old } = FRAUD_CONFIG.risk_profile;
+ 
+   const [{ data: signals }, identityRisk, { data: prevProfile }] = await Promise.all([
+@@ -487,10 +496,13 @@
+       .eq("user_id", userId)
+       .order("created_at", { ascending: false })
+       .limit(FRAUD_CONFIG.risk_profile.signal_lookback),
+-    computeIdentityRisk(userId),
++    known?.sanctionsMatch ? Promise.resolve(1.0) : computeIdentityRisk(userId),
+     supabase.from("risk_profiles").select("risk_state").eq("user_id", userId).maybeSingle(),
+   ]);
+ 
++  // FG-12: the screening record could not be read and there is no earlier assessment to keep: write nothing rather than record a clean-looking one.
++  if (identityRisk === null) return;
++
+   const now = Date.now();
+   let weightedSum = 0;
+   let weightTotal = 0;
+--- a/backend/src/lib/productionReadinessGate.ts
++++ b/backend/src/lib/productionReadinessGate.ts
+@@ -104,6 +104,7 @@
+ ];
+ 
+ import { isProductionEnvironment } from "./productionEnvironment";
++import { pinResetSafeguard } from "./pinResetSafeguard";
+ 
+ // ── Activation approval (docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md) ─────────────────────────────────────────────────────────────────────────────────────────
+ // Founder rule: no feature, intelligence consumer, financial-decision mechanism or optional capability may switch itself on because users started using Chiuba, and "no automatic activation is assumed to be
+@@ -256,6 +257,15 @@
+     ]);
+   }
+ 
++  // Founder decision 8 December 2026: production must not run while account recovery is unusable. No environment variable or attestation overrides this.
++  if (pinResetSafeguard.reviewOnly) {
++    fail([
++      "Account recovery is unusable: every forgotten-PIN reset goes to review and no review can be approved",
++      "(lib/pinResetSafeguard.ts). A tested recovery route and the founder's decision are required before",
++      "production may start.",
++    ]);
++  }
++
+   // Always printed on a successful production boot — a visible, standing
+   // record in the boot log of exactly what this deploy is vouching for,
+   // not a boolean nobody looks at again.
+--- a/backend/src/lib/recoveryPolicy.ts
++++ b/backend/src/lib/recoveryPolicy.ts
+@@ -18,11 +18,9 @@
+  */
+ export const APPROVED_CONTACT_CHANNELS: string[] = [];
+ 
+-// ── TEMPORARY PRE-LAUNCH SAFEGUARD (founder decision 1, 7 December 2026; FG-37) ───────────────────────────────────────────────────────────────
+-// Every FORGOTTEN-PIN reset (Login or Transaction PIN) goes to review, whatever phone it comes from: a phone and its number are not proof of the owner. This is NOT the recovery answer: no case can
+-// currently be approved, so a forgotten PIN has no way back. It must not reach real customers like this. While it is on, the trusted-phone rule (FG-36) is dormant, not removed.
+-// An object only so tests can exercise the retained self-service logic; nothing in the product changes it.
+-export const pinResetSafeguard = { reviewOnly: true };
++// The temporary review-only reset safeguard lives in its own import-free file so the start-up gate can read it.
++import { pinResetSafeguard } from "./pinResetSafeguard";
++export { pinResetSafeguard };
+ 
+ export type RecoveryKind = "forgot_pin" | "lost_number" | "forgot_transaction_pin";
+ 
+--- a/backend/src/lib/sanctionsScreening.ts
++++ b/backend/src/lib/sanctionsScreening.ts
+@@ -93,7 +93,7 @@
+     return unavailable("not_a_registered_live_provider");
+   }
+ 
+-  await supabase.from("sanctions_checks").insert({
++  const { error: saveError } = await supabase.from("sanctions_checks").insert({
+     user_id: userId,
+     provider: result.mode === "mock" ? "mock_sanctions_fixture" : (genuine ? (result.providerId as string) : "unverified_provider"),
+     result: result.result,
+@@ -120,7 +120,12 @@
+   // same risk_profiles row behavioral fraud detection updates — a match
+   // must be able to push risk_state to "restricted" on its own, with no
+   // transaction-behavior signal required.
+-  await recomputeRiskProfile(userId);
++  if (saveError) {
++    await reportIncomplete({ reason: "screening_result_not_saved", result: result.result });
++    // a clearance with no record is not a clearance; a match is never downgraded: it is still restricted from the answer in hand
++    if (result.result !== "match") return unavailable("screening_result_not_saved");
++  }
++  await recomputeRiskProfile(userId, saveError ? { sanctionsMatch: true } : undefined);
+ 
+   return { cleared: result.result === "no_match", riskLevel: result.riskLevel, outcome: result.result === "match" ? "match" : "cleared" };
+ }
+@@ -191,32 +196,44 @@
+   const errors: string[] = [];
+   if (r.unavailable > 0) errors.push(`${r.unavailable} screening(s) were unavailable and did not count as screened`);
+   if (r.matched > 0) errors.push(`${r.matched} of ${r.screened} re-screened user(s) matched — see aml_cases`);
+-  return { success: r.unavailable === 0, errors };
++  if (r.listReadFailed) errors.push("the list of customers to screen could not be read: NOTHING was screened");
++  if (r.incomplete) errors.push("only the first customers were read: others were NOT checked for re-screening");
++  if (r.skippedNoName) errors.push(`${r.skippedNoName} verified customer(s) have no name and were NOT screened`);
++  if (r.checkReadErrors) errors.push(`${r.checkReadErrors} previous screening record(s) could not be read`);
++  return { success: r.unavailable === 0 && !r.listReadFailed && !r.incomplete && !r.skippedNoName && !r.checkReadErrors, errors };
+ }
+ 
+-export type RescreenResult = { screened: number; matched: number; unavailable: number; notConfigured?: boolean };
++export type RescreenResult = { screened: number; matched: number; unavailable: number; notConfigured?: boolean; listReadFailed?: boolean; incomplete?: boolean; skippedNoName?: number; checkReadErrors?: number };
+ export async function runSanctionsRescreening(): Promise<RescreenResult> {
+   // F5-7: with no registered live provider in production nothing can be genuinely screened. Report that as a failure of the job (the caller fails the job) and do nothing: no calls, no rows, no refreshed windows.
+   if (!sanctionsReadiness().ready) return { screened: 0, matched: 0, unavailable: 0, notConfigured: true };
+   const staleCutoff = new Date(Date.now() - RESCREEN_STALE_AFTER_DAYS * 24 * 60 * 60 * 1000).toISOString();
+ 
+-  const { data: candidates } = await supabase
++  const { data: candidates, error: listError } = await supabase
+     .from("kyc_profiles")
+     .select("user_id, profiles!inner(full_name, date_of_birth)")
+     .gte("kyc_tier", 1)
+-    .limit(RESCREEN_BATCH_SIZE);
++    .limit(RESCREEN_BATCH_SIZE + 1);                 // one extra row only to learn that there are more: no more customers are screened than before
+ 
+-  if (!candidates || candidates.length === 0) return { screened: 0, matched: 0, unavailable: 0 };
++  // A failed read is a failure of the run, never "nothing to do".
++  if (listError || !candidates) {
++    await reportIncomplete({ reason: "customer_list_read_failed", detail: listError?.message ?? "no data returned" });
++    return { screened: 0, matched: 0, unavailable: 0, listReadFailed: true };
++  }
++  if (candidates.length === 0) return { screened: 0, matched: 0, unavailable: 0 };
++  const incomplete = candidates.length > RESCREEN_BATCH_SIZE;
+ 
+   let screened = 0;
+   let matched = 0;
+   let unavailable = 0;
++  let skippedNoName = 0;
++  let checkReadErrors = 0;
+ 
+-  for (const candidate of candidates) {
++  for (const candidate of candidates.slice(0, RESCREEN_BATCH_SIZE)) {
+     const profile = Array.isArray(candidate.profiles) ? candidate.profiles[0] : candidate.profiles;
+-    if (!profile?.full_name) continue;
++    if (!profile?.full_name) { skippedNoName += 1; continue; }
+ 
+-    const { data: lastCheck } = await supabase
++    const { data: lastCheck, error: checkError } = await supabase
+       .from("sanctions_checks")
+       .select("checked_at, provider")
+       .eq("user_id", candidate.user_id)
+@@ -224,9 +241,10 @@
+       .limit(1)
+       .maybeSingle();
+ 
++    if (checkError) checkReadErrors += 1;                      // unknown history is never "recently cleared": the customer is screened
+     // Only a GENUINE screening counts as recent: in production a mock or legacy-labelled row never suppresses a real screening.
+     const lastGenuine = lastCheck && (!isProductionEnvironment() || isRegisteredLiveSanctionsProvider((lastCheck as { provider?: string | null }).provider));
+-    if (lastGenuine && lastCheck?.checked_at && lastCheck.checked_at > staleCutoff) continue; // recently screened, skip
++    if (!checkError && lastGenuine && lastCheck?.checked_at && lastCheck.checked_at > staleCutoff) continue; // recently screened, skip
+ 
+     const outcome = await runSanctionsScreening(candidate.user_id, profile.full_name, profile.date_of_birth ?? undefined);
+     if (outcome.outcome === "unavailable") { unavailable += 1; continue; }   // not a screening: not counted as screened, not reported as success
+@@ -234,5 +252,13 @@
+     if (outcome.outcome === "match") matched += 1;
+   }
+ 
+-  return { screened, matched, unavailable };
++  const gaps = { ...(incomplete ? { incomplete: true } : {}), ...(skippedNoName ? { skippedNoName } : {}), ...(checkReadErrors ? { checkReadErrors } : {}) };
++  if (Object.keys(gaps).length > 0) await reportIncomplete({ reason: "rescreening_incomplete", ...gaps });
++  return { screened, matched, unavailable, ...gaps };
++}
++
++/** Keep the gap on record and tell an operator. Neither may stop the run from reporting its failure. */
++async function reportIncomplete(metadata: Record<string, unknown>): Promise<void> {
++  await writeAuditLog({ action: "sanctions_rescreening_incomplete", entityType: "system", metadata }).catch(err => console.error("[SANCTIONS] could not record the screening gap:", (err as Error).message));
++  pageSanctionsOutage(String(metadata.reason));
+ }
+--- a/backend/src/lib/viewAudit.ts
++++ b/backend/src/lib/viewAudit.ts
+@@ -1,10 +1,16 @@
+-import { newAuditKey, auditBestEffort, pageAuditFailure } from "./auditReliable";
++import { newAuditKey, auditViewRecord, pageAuditFailure } from "./auditReliable";
+ 
+-// FG-15: every staff look at customer flags, cases and reports is recorded. If the record cannot be written to the audit table it is kept in the fallback, operators are paged, and the answer says
+-// auditRecorded: false. The view itself is still given (whether it should be refused during an audit outage is an open founder decision).
+-export async function recordSensitiveView(p: { actorId: string; actionType: string; targetEntityType: string; targetEntityId?: string; metadata?: Record<string, unknown> }): Promise<boolean> {
++// FG-15 (founder decision, 8 December 2026): reports and AML cases are shown ONLY when the view is in the audit table. Flag views may still be given when the record could be kept in the fallback,
++// with an alert and a plain warning to the operator; if it can be kept nowhere, they are refused too. An unrecorded view is never reported as audited.
++export type ViewRecord = "recorded" | "fallback" | "lost";
++export const NOT_AUDITED_WARNING = "This view was NOT recorded in the audit log. The failure has been kept and the team alerted.";
++export const VIEW_REFUSED = { error: "This record can't be shown because the view can't be logged right now. Please try again shortly.", code: "AUDIT_UNAVAILABLE" };
++
++export async function recordSensitiveView(p: { actorId: string; actionType: string; targetEntityType: string; targetEntityId?: string; metadata?: Record<string, unknown> }): Promise<ViewRecord> {
+   const key = newAuditKey();
+-  const recorded = (await auditBestEffort({ key: key, ...p })) !== false;
+-  if (!recorded) pageAuditFailure("view_not_recorded", { actionType: p.actionType, key });
+-  return recorded;
++  const outcome = await auditViewRecord({ key: key, ...p });
++  if (outcome !== "recorded") pageAuditFailure("view_not_recorded", { actionType: p.actionType, key });
++  return outcome;
+ }
++
++export const flagViewAudit = (v: ViewRecord) => (v === "recorded" ? { auditRecorded: true } : { auditRecorded: false, auditWarning: NOT_AUDITED_WARNING });
+--- a/backend/src/routes/admin.ts
++++ b/backend/src/routes/admin.ts
+@@ -13,7 +13,7 @@
+ import { tierAIntent, requestKeyPart } from "../middleware/auditIntent";
+ import { parseAccessReason, readPrivateFile, sendReleasedFile, maskDocumentNumber } from "../lib/sensitiveDocuments";
+ import { auditIntentFirst, auditCompletion, newAuditKey, auditBestEffort, auditAsync } from "../lib/auditReliable";
+-import { recordSensitiveView } from "../lib/viewAudit";
++import { recordSensitiveView, flagViewAudit, VIEW_REFUSED } from "../lib/viewAudit";
+ import { randomUUID } from "node:crypto";
+ import { recordStep, confirmStep, resolveStep } from "../lib/attributionAuthority";
+ import { correctStep, effectiveAttribution, loadCorrections } from "../lib/attributionCorrections";
+@@ -225,6 +225,8 @@
+       return;
+     }
+ 
++    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_customer_record", targetEntityType: "user", targetEntityId: userId });
++    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
+     res.json({
+       success:      true,
+       profile:      profileRes.data,
+@@ -235,7 +237,7 @@
+       fraudFlags:   fraudRes.data ?? [],
+       recentTx:     recentTxRes.data ?? [],
+       adminState:   adminStateRes.data ?? null,
+-      auditRecorded: await recordSensitiveView({ actorId: req.userId, actionType: "view_customer_record", targetEntityType: "user", targetEntityId: userId }),
++      ...flagViewAudit(view),
+     });
+   } catch (err: unknown) {
+     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch user" });
+@@ -2504,8 +2506,9 @@
+     if (error) throw error;
+ 
+     // FAD-02: who looked at which cases. Identifiers only, never case content. A failed write is kept in the audit fallback and alerted.
+-    await recordSensitiveView({ actorId: req.userId, actionType: "view_aml_cases", targetEntityType: "aml_case",
++    const seen = await recordSensitiveView({ actorId: req.userId, actionType: "view_aml_cases", targetEntityType: "aml_case",
+       metadata: { filters: { status: status ?? null, priority: priority ?? null }, caseIds: (data ?? []).map((c: { id: string }) => c.id) } });
++    if (seen !== "recorded") { res.status(503).json(VIEW_REFUSED); return; }      // cases are never shown unlogged
+ 
+     res.json({ success: true, count: (data ?? []).length, cases: data ?? [] });
+   } catch (err: unknown) {
+@@ -2722,8 +2725,9 @@
+     const { data, error } = await query;
+     if (error) throw error;
+ 
+-    await recordSensitiveView({ actorId: req.userId, actionType: "view_str_reports", targetEntityType: "str_report",
++    const seen = await recordSensitiveView({ actorId: req.userId, actionType: "view_str_reports", targetEntityType: "str_report",
+       metadata: { reportIds: (data ?? []).map((r: { id: string }) => r.id) } });                      // FAD-02: identifiers only
++    if (seen !== "recorded") { res.status(503).json(VIEW_REFUSED); return; }
+     res.json({ success: true, count: (data ?? []).length, reports: data ?? [] });
+   } catch (err: unknown) {
+     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch STR reports" });
+@@ -2746,7 +2750,7 @@
+       return;
+     }
+ 
+-    await recordSensitiveView({ actorId: req.userId, actionType: "view_str_report", targetEntityType: "str_report", targetEntityId: (data as { id: string }).id });
++    if ((await recordSensitiveView({ actorId: req.userId, actionType: "view_str_report", targetEntityType: "str_report", targetEntityId: (data as { id: string }).id })) !== "recorded") { res.status(503).json(VIEW_REFUSED); return; }
+     res.json({ success: true, report: data });
+   } catch (err: unknown) {
+     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch STR report" });
+@@ -3028,8 +3032,9 @@
+     const { data, error } = await query;
+     if (error) throw error;
+ 
+-    const auditRecorded = await recordSensitiveView({ actorId: req.userId, actionType: "view_fraud_flags", targetEntityType: "fraud_flag", metadata: { count: (data ?? []).length, status: status ?? null } });
+-    res.json({ success: true, count: (data ?? []).length, flags: data ?? [], auditRecorded });
++    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_fraud_flags", targetEntityType: "fraud_flag", metadata: { count: (data ?? []).length, status: status ?? null } });
++    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
++    res.json({ success: true, count: (data ?? []).length, flags: data ?? [], ...flagViewAudit(view) });
+   } catch (err: unknown) {
+     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch fraud flags" });
+   }
+@@ -3345,8 +3350,9 @@
+     const { data, error } = await query;
+     if (error) throw error;
+ 
+-    const auditRecorded = await recordSensitiveView({ actorId: req.userId, actionType: "view_risk_flags", targetEntityType: "risk_flag", metadata: { count: (data ?? []).length } });
+-    res.json({ success: true, count: (data ?? []).length, flags: data ?? [], auditRecorded });
++    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_risk_flags", targetEntityType: "risk_flag", metadata: { count: (data ?? []).length } });
++    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
++    res.json({ success: true, count: (data ?? []).length, flags: data ?? [], ...flagViewAudit(view) });
+   } catch (err: unknown) {
+     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch risk flags" });
+   }
+--- a/backend/src/routes/adminOps.ts
++++ b/backend/src/routes/adminOps.ts
+@@ -1,6 +1,6 @@
+ import { Router } from "express";
+ import { newAuditKey, auditBestEffort } from "../lib/auditReliable";
+-import { recordSensitiveView } from "../lib/viewAudit";
++import { recordSensitiveView, flagViewAudit, VIEW_REFUSED } from "../lib/viewAudit";
+ import { supabase } from "../lib/supabase";
+ import { buildOpsOverview, loadProviderCalls } from "../lib/opsOverview";
+ import { isUuid, sanitizeSearchTerm, clampInt, parseAmount, parseDateBound } from "../lib/opsSearch";
+@@ -300,9 +300,11 @@
+       aml = data ?? [];
+     }
+     const wallet = (wallets.data ?? []).find((w: any) => w.account_type === "user_main") ?? null;
+-    const auditRecorded = await recordSensitiveView({ actorId: req.userId, actionType: "view_customer_overview", targetEntityType: "user", targetEntityId: userId });
++    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_customer_overview", targetEntityType: "user", targetEntityId: userId });
++    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
++    if (view !== "recorded" && Array.isArray(aml)) aml = { withheld: true, reason: VIEW_REFUSED.error };      // cases are never shown unlogged; the rest is flagged as unaudited
+     res.json({
+-      auditRecorded,
++      ...flagViewAudit(view),
+       success: true,
+       profile: profile.data, wallet, accounts: wallets.data ?? [], kyc: kyc.data, adminState: adminState.data,
+       transactions: { recent: recentTx.data ?? [], total: txCount ? (txCount as any).count ?? null : null },
+--- a/backend/tests/groupSavings/invite-link-config.isolated.test.ts
++++ b/backend/tests/groupSavings/invite-link-config.isolated.test.ts
+@@ -1,4 +1,7 @@
+ import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from "vitest";
++import { pinResetSafeguard } from "../../src/lib/pinResetSafeguard";
++// The production refusal for unusable recovery has its own test (boot-config); it is switched off here so these tests reach the checks they are about.
++beforeEach(() => { pinResetSafeguard.reviewOnly = false; });
+ import express from "express";
+ import fs from "node:fs";
+ import os from "node:os";
+@@ -127,6 +130,7 @@
+     vi.resetModules();
+     vi.doMock("../../src/config/groupSavingsConfig", async (orig) => ({ ...(await orig<typeof import("../../src/config/groupSavingsConfig")>()), ENABLE_GROUP_INVITATIONS: true }));
+     const gate = await import("../../src/lib/productionReadinessGate");
++    (await import("../../src/lib/pinResetSafeguard")).pinResetSafeguard.reviewOnly = false;      // fresh modules: switch the unusable-recovery refusal off again (tested in boot-config)
+     productionEnv(FULL_LINK_ENV);
+     expect(() => gate.runProductionReadinessGate()).not.toThrow();
+   });
+--- a/backend/tests/reliability/boot-config.test.ts
++++ b/backend/tests/reliability/boot-config.test.ts
+@@ -1,4 +1,7 @@
+ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
++import { pinResetSafeguard } from "../../src/lib/pinResetSafeguard";
++// The production refusal for unusable recovery has its own test (boot-config); it is switched off here so these tests reach the checks they are about.
++beforeEach(() => { pinResetSafeguard.reviewOnly = false; });
+ 
+ // What the server refuses to boot with, and what it only warns about, in production. The real validateEnv() and
+ // runProductionReadinessGate() run in-process with process.exit intercepted, so each refusal is observed without starting a server.
+@@ -288,6 +291,12 @@
+     expect(block).toMatch(/\.catch\([\s\S]*lifecycle\.beginShutdown\("unhandled_rejection", 1, err\)/);
+     expect(block.slice(block.indexOf(".catch("))).not.toMatch(/process\.exit/);
+   });
++  it("production REFUSES to start while account recovery is unusable, and no setting overrides it", () => {
++    productionEnv(); expect(refusal(runProductionReadinessGate)).toBeNull(); vi.unstubAllEnvs();
++    pinResetSafeguard.reviewOnly = true; productionEnv({ LAUNCH_ACTIVATIONS_APPROVED: ACTIVATION_SWITCHES.join(",") });
++    expect(refusal(runProductionReadinessGate)?.out).toMatch(/Account recovery is unusable/);
++  });
++  it("the safeguard ships ON", async () => { const fs = await import("node:fs"); const path = await import("node:path"); expect(fs.readFileSync(path.resolve(__dirname, "../../src/lib/pinResetSafeguard.ts"), "utf8")).toMatch(/pinResetSafeguard = \{ reviewOnly: true \}/); });
+   it("outside production the check is a no-op (development is never blocked)", () => {
+     vi.stubEnv("NODE_ENV", "development"); vi.stubEnv("APP_ENV", "development"); vi.stubEnv("INTELLIGENCE_AUTO_ACTIVATION", "true"); expect(refusal(runProductionReadinessGate)).toBeNull();
+   });
+--- a/backend/tests/security/aml-case-routes.isolated.test.ts
++++ b/backend/tests/security/aml-case-routes.isolated.test.ts
+@@ -13,6 +13,7 @@
+ vi.mock("../../src/lib/auditReliable", () => ({
+   auditIntentFirst: async () => ({ ok: true }), auditCompletion: async () => undefined, auditAsync: () => undefined, newAuditKey: () => "k",
+   auditBestEffort: async (p: { actionType: string; metadata?: Record<string, unknown> }) => { mem.audits.push(p); },
++  auditViewRecord: async (p: { actionType: string; metadata?: Record<string, unknown> }) => { mem.audits.push(p); return "recorded"; }, pageAuditFailure: () => true,
+ }));
+ vi.mock("../../src/lib/fraud", async (orig) => ({ ...(await orig<typeof import("../../src/lib/fraud")>()), recomputeRiskProfile: async () => undefined }));
+ vi.mock("../../src/lib/events", async (orig) => ({ ...(await orig<typeof import("../../src/lib/events")>()), emitEvent: async () => ({ id: "e" }) }));
+--- a/backend/tests/security/audit-reliable.isolated.test.ts
++++ b/backend/tests/security/audit-reliable.isolated.test.ts
+@@ -54,7 +54,7 @@
+ 
+ describe("Tier B: best effort with durable fallback", () => {
+   it("success writes one row", async () => { await auditBestEffort(P); expect(state.actions).toHaveLength(1); });
+-  it("failure never throws, goes to the fallback and alerts", async () => { state.actionsError = { code: "XX000" }; await expect(auditBestEffort(P)).resolves.toBe(false); expect(state.fallback[0].tier).toBe("B"); });
++  it("failure never throws, goes to the fallback and alerts", async () => { state.actionsError = { code: "XX000" }; await expect(auditBestEffort(P)).resolves.toBeUndefined(); expect(state.fallback[0].tier).toBe("B"); });
+   it("a replayed fallback key does not duplicate", async () => { state.actionsError = { code: "XX000" }; await auditBestEffort(P); await auditBestEffort(P); expect(state.fallback).toHaveLength(1); });
+ });
+ 
+--- a/backend/tests/security/fg12-rescreening-behaviour.isolated.test.ts
++++ b/backend/tests/security/fg12-rescreening-behaviour.isolated.test.ts
+@@ -1,51 +1,76 @@
+ import { describe, it, expect, vi, beforeEach } from "vitest";
+ 
+-// FG-19 / FG-12: CHARACTERISATION of the periodic sanctions re-screening AS IT BEHAVES TODAY. The two "KNOWN DEFECT" tests assert the wrong behaviour on purpose, so that a correction has to change them
+-// deliberately. SIMULATED: the database and the screening provider. No provider call, no hosted database.
+-const h = vi.hoisted(() => ({ customers: [] as { user_id: string; profiles: { full_name: string | null; date_of_birth: string | null } }[], checks: [] as { user_id: string; checked_at: string }[], screened: [] as string[], readError: false }));
++// FG-12 (founder decision, 8 December 2026): a failed or incomplete screening read is never a clean result. Screening reach is deliberately UNCHANGED (no more customers are screened) until matches can
++// be reviewed and released. SIMULATED: the database and the screening provider. No provider call, no hosted database.
++const h = vi.hoisted(() => ({ customers: [] as { user_id: string; profiles: { full_name: string | null; date_of_birth: string | null } }[], checks: [] as { user_id: string; checked_at: string }[], screened: [] as string[], readError: false, checkReadError: false, saveError: false, match: false, priorRisk: null as number | null, writes: [] as { table: string; row: any }[], audits: [] as any[], pages: [] as unknown[] }));
+ vi.mock("../../src/lib/supabase", () => {
+   const from = (table: string) => {
+-    let user = ""; let limit = Infinity;
++    let user = ""; let limit = Infinity; let columns = ""; let saving = false;
+     const q: any = new Proxy({}, { get: (_t, m: string) => {
+-      if (m === "then") return (res: (v: unknown) => unknown) => Promise.resolve(table === "kyc_profiles" ? (h.readError ? { data: null, error: { message: "simulated outage" } } : { data: h.customers.slice(0, limit), error: null }) : { data: [], error: null }).then(res);
+-      if (m === "maybeSingle" || m === "single") return async () => ({ data: table === "sanctions_checks" ? (h.checks.filter(c => c.user_id === user).at(-1) ?? null) : null, error: null });
++      if (m === "then") return (res: (v: unknown) => unknown) => Promise.resolve(saving && table === "sanctions_checks" && h.saveError ? { data: null, error: { message: "write failed" } } : table === "kyc_profiles" ? (h.readError ? { data: null, error: { message: "simulated outage" } } : { data: h.customers.slice(0, limit), error: null }) : { data: [], error: null }).then(res);
++      if (m === "maybeSingle" || m === "single") return async () => {
++        if (table === "sanctions_checks" && h.checkReadError) return { data: null, error: { message: "read failed" } };
++        if (table === "risk_profiles" && columns === "identity_risk") return { data: h.priorRisk === null ? null : { identity_risk: h.priorRisk }, error: null };
++        return { data: table === "sanctions_checks" ? (h.checks.filter(c => c.user_id === user).at(-1) ?? null) : table === "aml_cases" ? { id: "case" } : null, error: null };
++      };
++      if (m === "select") return (c?: string) => { columns = c ?? ""; return q; };
+       if (m === "limit") return (n: number) => { limit = n; return q; };
+       if (m === "eq") return (c: string, v: string) => { if (c === "user_id") user = v; return q; };
+-      if (m === "insert") return (row: any) => { if (table === "sanctions_checks") h.checks.push({ user_id: row.user_id, checked_at: new Date().toISOString() }); return q; };
++      if (m === "insert" || m === "upsert") return (row: any) => { saving = true; h.writes.push({ table, row }); if (table === "sanctions_checks" && !h.saveError) h.checks.push({ user_id: row.user_id, checked_at: new Date().toISOString() }); return q; };
+       return () => q;
+     } });
+     return q;
+   };
+   return { supabase: { from, rpc: async () => ({ data: null, error: null }) } };
+ });
+-vi.mock("../../src/lib/sanctions", async (orig) => { const { mockSanctionsProvider } = await import("../../src/lib/sanctions/mockProvider"); return { ...(await orig<typeof import("../../src/lib/sanctions")>()), getSanctionsProvider: () => ({ ...mockSanctionsProvider, screenIndividual: async (q: { fullName: string }) => { h.screened.push(q.fullName); return mockSanctionsProvider.screenIndividual(q); } }) }; });
+-vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined, generateStr: async () => undefined }));
+-vi.mock("../../src/lib/opsAlerts", () => ({ alertOpsAdmins: async () => ({ reachedAnyone: true }) }));
+-vi.mock("../../src/lib/fraud", () => ({ recomputeRiskProfile: async () => undefined }));
++vi.mock("../../src/lib/sanctions", async (orig) => { const { mockSanctionsProvider } = await import("../../src/lib/sanctions/mockProvider"); return { ...(await orig<typeof import("../../src/lib/sanctions")>()), getSanctionsProvider: () => ({ ...mockSanctionsProvider, screenIndividual: async (q: { fullName: string }) => { h.screened.push(q.fullName); return mockSanctionsProvider.screenIndividual(h.match ? { ...q, fullName: "MOCK SANCTIONED PERSON" } : q); } }) }; });
++vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async (a: any) => { h.audits.push(a); }, generateStr: async () => undefined }));
++vi.mock("../../src/lib/opsAlerts", () => ({ alertOpsAdmins: async (...a: unknown[]) => { h.pages.push(a); return { reachedAnyone: true }; } }));
+ vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: async () => undefined }));
+ 
+-import { runSanctionsRescreening, rescreeningJobResult } from "../../src/lib/sanctionsScreening";
++import { runSanctionsRescreening, rescreeningJobResult, runSanctionsScreening, resetSanctionsPagingForTests } from "../../src/lib/sanctionsScreening";
++import { recomputeRiskProfile } from "../../src/lib/fraud";
+ 
+ const customers = (n: number, named = true) => Array.from({ length: n }, (_, i) => ({ user_id: `u${i}`, profiles: { full_name: named ? `Customer ${i}` : null, date_of_birth: null } }));
+-beforeEach(() => { h.customers = []; h.checks = []; h.screened = []; h.readError = false; });
++beforeEach(() => { h.customers = []; h.checks = []; h.screened = []; h.readError = false; h.checkReadError = false; h.saveError = false; h.match = false; h.priorRisk = null; h.writes = []; h.audits = []; h.pages = []; resetSanctionsPagingForTests(); });
++const settle = () => new Promise(r => setTimeout(r, 20));
++const risk = () => h.writes.filter(w => w.table === "risk_profiles").at(-1)?.row;
++const gap = () => h.audits.filter(a => a.action === "sanctions_rescreening_incomplete");
+ 
+-describe("periodic re-screening today", () => {
+-  it("screens a customer who has never been screened", async () => {
+-    h.customers = customers(3); const r = await runSanctionsRescreening();
+-    expect(r.screened).toBe(3); expect(h.screened).toHaveLength(3);
+-  });
+-  it("KNOWN DEFECT (FG-12): customers beyond the first 50 returned are never reached, however many runs", async () => {
+-    h.customers = customers(60);
+-    expect((await runSanctionsRescreening()).screened).toBe(50);
+-    for (let run = 0; run < 3; run++) expect((await runSanctionsRescreening()).screened).toBe(0);
+-    expect(new Set(h.screened).size).toBe(50); expect(h.screened).not.toContain("Customer 59");
+-  });
+-  it("KNOWN DEFECT (FG-12): a failed read of the customer list is reported as a successful run with nothing to do", async () => {
+-    h.customers = customers(5); h.readError = true; const r = await runSanctionsRescreening();
+-    expect(r).toEqual({ screened: 0, matched: 0, unavailable: 0 }); expect(rescreeningJobResult(r).success).toBe(true);
+-  });
+-  it("KNOWN DEFECT (FG-12): a customer with no name is skipped and not counted anywhere", async () => {
+-    h.customers = customers(2, false); const r = await runSanctionsRescreening();
+-    expect(r).toEqual({ screened: 0, matched: 0, unavailable: 0 });
++describe("a failed or incomplete read is never a clean run", () => {
++  it("screens a customer who has never been screened, and that run is a success", async () => {
++    h.customers = customers(3); const r = await runSanctionsRescreening(); expect(r).toEqual({ screened: 3, matched: 0, unavailable: 0 }); expect(rescreeningJobResult(r).success).toBe(true); expect(gap()).toEqual([]);
++  });
++  it("customer list unreadable: the run FAILS, is recorded and an operator is paged", async () => {
++    h.customers = customers(5); h.readError = true; const r = await runSanctionsRescreening(); await settle();
++    expect(r.listReadFailed).toBe(true); const j = rescreeningJobResult(r); expect(j.success).toBe(false); expect(j.errors.join()).toMatch(/NOTHING was screened/);
++    expect(gap()[0].metadata.reason).toBe("customer_list_read_failed"); expect(h.pages).toHaveLength(1);
++  });
++  it("more customers than one run reads: no more are screened than before, and the run says it was incomplete", async () => {
++    h.customers = customers(60); const r = await runSanctionsRescreening();
++    expect(r).toMatchObject({ screened: 50, incomplete: true }); expect(new Set(h.screened).size).toBe(50); expect(rescreeningJobResult(r).success).toBe(false);
++  });
++  it("exactly fifty is complete", async () => { h.customers = customers(50); expect((await runSanctionsRescreening()).incomplete).toBeUndefined(); });
++  it("customers with no name are counted and fail the run", async () => {
++    h.customers = customers(2, false); const r = await runSanctionsRescreening(); expect(r.skippedNoName).toBe(2); expect(rescreeningJobResult(r).success).toBe(false);
++  });
++  it("an unreadable earlier record: the customer is screened anyway and the run is not reported clean", async () => {
++    h.customers = customers(2); h.checks = [{ user_id: "u0", checked_at: new Date().toISOString() }]; h.checkReadError = true; const r = await runSanctionsRescreening();
++    expect(r).toMatchObject({ screened: 2, checkReadErrors: 2 }); expect(rescreeningJobResult(r).success).toBe(false);
++  });
++});
++describe("a result that cannot be saved or read", () => {
++  it("a clearance that cannot be saved is NOT a clearance", async () => {
++    h.saveError = true; const r = await runSanctionsScreening("u1", "Ada Obi"); expect(r.cleared).toBe(false); expect(r.outcome).toBe("unavailable");
++  });
++  it("a match that cannot be saved stays a match and still restricts", async () => {
++    h.saveError = true; h.match = true; const r = await runSanctionsScreening("u1", "Ada Obi"); expect(r.outcome).toBe("match"); expect(risk()).toMatchObject({ risk_state: "restricted" });
++  });
++  it("risk calculation with an unreadable record keeps the restriction on record", async () => {
++    h.checkReadError = true; h.priorRisk = 1; await recomputeRiskProfile("u1"); expect(risk()).toMatchObject({ identity_risk: 1, risk_state: "restricted" });
++    expect(h.audits.map(a => a.action)).toContain("sanctions_record_read_failed");
++  });
++  it("and writes nothing when there is no earlier assessment, rather than a clean-looking one", async () => {
++    h.checkReadError = true; await recomputeRiskProfile("u1"); expect(risk()).toBeUndefined();
+   });
+ });
+--- a/backend/tests/security/pin-takeover-chain.isolated.test.ts
++++ b/backend/tests/security/pin-takeover-chain.isolated.test.ts
+@@ -160,7 +160,7 @@
+   beforeEach(() => { pinResetSafeguard.reviewOnly = true; });
+   const stolenProvenPhone = async () => { await createAccountPin("u1", "739150"); await createTransactionPin("u1", "8264"); bind("dev-owner", owner, ago(60 * MIN), "first"); await codeSignIn("s-old", "dev-owner"); await markPinVerified("s-old", "u1", 1, "739150"); await codeSignIn("s-thief", "dev-owner"); };
+   const pins = () => [mem.db.rows("account_pins")[0].verifier, mem.db.rows("account_transaction_pins")[0].verifier];
+-  it("SOURCE GUARD: the safeguard is on in the product", () => { expect(fs.readFileSync(path.resolve(__dirname, "../../src/lib/recoveryPolicy.ts"), "utf8")).toMatch(/pinResetSafeguard = \{ reviewOnly: true \}/); });
++  it("SOURCE GUARD: the safeguard is on in the product", () => { expect(fs.readFileSync(path.resolve(__dirname, "../../src/lib/pinResetSafeguard.ts"), "utf8")).toMatch(/pinResetSafeguard = \{ reviewOnly: true \}/); });
+   it("a previously used phone with its code cannot reset the Login PIN, cannot contribute, and cannot reach the Transaction PIN", async () => {
+     await stolenProvenPhone(); const before = pins();
+     const a = await call("/auth/pin/reset", { newPin: "482915" }, "s-thief", owner);
+--- a/backend/tests/security/view-audit.isolated.test.ts
++++ b/backend/tests/security/view-audit.isolated.test.ts
+@@ -3,12 +3,12 @@
+ import type { Server } from "http";
+ import type { AddressInfo } from "net";
+ 
+-// FG-15: staff views of customer flags and cases are recorded; a failed record is reported (auditRecorded: false), kept in the fallback and paged, never claimed as audited. The REAL admin routes and
+-// audit library; SIMULATED: the database, staff identity, alert delivery.
+-const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, auditDown: false, pages: [] as unknown[] }));
++// FG-15 (founder decision, 8 December 2026): reports and cases are refused when the view cannot be logged; flag views are given only with the failure kept, an alert and a plain warning, and refused when
++// it can be kept nowhere. The REAL admin routes and audit library; SIMULATED: the database, staff identity, alert delivery.
++const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, auditDown: false, fallbackDown: false, pages: [] as unknown[] }));
+ vi.mock("../../src/lib/supabase", async () => {
+   const { MemDb } = await import("../helpers/memDb"); mem.db = new MemDb();
+-  const from = (t: string) => { if (t === "admin_actions" && mem.auditDown) return { insert: () => ({ then: (r: (v: unknown) => unknown) => Promise.resolve({ error: { message: "down", code: "08006" } }).then(r), select: () => ({ maybeSingle: async () => ({ data: null, error: { message: "down", code: "08006" } }), single: async () => ({ data: null, error: { message: "down", code: "08006" } }) }) }) }; return mem.db.from(t); };
++  const from = (t: string) => { if (t === "admin_audit_fallback" && mem.fallbackDown) return { insert: async () => ({ error: { message: "down", code: "08006" } }) }; if (t === "admin_actions" && mem.auditDown) return { insert: () => ({ then: (r: (v: unknown) => unknown) => Promise.resolve({ error: { message: "down", code: "08006" } }).then(r), select: () => ({ maybeSingle: async () => ({ data: null, error: { message: "down", code: "08006" } }), single: async () => ({ data: null, error: { message: "down", code: "08006" } }) }) }) }; return mem.db.from(t); };
+   const supabase = { from, rpc: async () => ({ data: null, error: null }), auth: { admin: {} } };
+   return { supabase, createAuthClient: () => supabase };
+ });
+@@ -19,7 +19,7 @@
+ let server: Server; let base = "";
+ beforeAll(async () => { const app = express(); app.use("/admin", (req, _r, n) => { Object.assign(req, { userId: "staff-1", adminRole: { name: "o", permissions: { "*": true, manage_aml_cases: true, review_str: true } } }); n(); }, admin); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
+ afterAll(() => new Promise<void>(r => server.close(() => r())));
+-beforeEach(() => { mem.db.reset(); mem.auditDown = false; mem.pages = []; resetAuditPagingForTests(); mem.db.rows("fraud_flags").push({ id: "f1", user_id: "u1", status: "open", severity: 3 }); });
++beforeEach(() => { mem.db.reset(); mem.auditDown = false; mem.fallbackDown = false; delete process.env.AUDIT_FALLBACK_FILE; mem.pages = []; resetAuditPagingForTests(); mem.db.rows("fraud_flags").push({ id: "f1", user_id: "u1", status: "open", severity: 3 }); });
+ const get = async (p: string) => { const r = await fetch(base + "/admin" + p); return { status: r.status, body: await r.json() as Record<string, unknown> }; };
+ 
+ describe("recording who looked", () => {
+@@ -28,9 +28,25 @@
+     expect(mem.db.rows("admin_actions").map(a => a.action_type)).toContain(action);
+   });
+   it("answers say the view was recorded", async () => { expect((await get("/fraud/flags")).body.auditRecorded).toBe(true); });
+-  it("when the audit table is unreachable: the view is given, marked NOT recorded, kept in the fallback and paged", async () => {
++  it("audit table unreachable, flags: given, plainly marked NOT recorded, kept in the fallback and paged", async () => {
+     mem.auditDown = true; const r = await get("/fraud/flags");
+-    expect(r.status).toBe(200); expect(r.body.auditRecorded).toBe(false); expect(mem.db.rows("admin_audit_fallback").length).toBe(1);
++    expect(r.status).toBe(200); expect(r.body.auditRecorded).toBe(false); expect(String(r.body.auditWarning)).toMatch(/NOT recorded/); expect(mem.db.rows("admin_audit_fallback").length).toBe(1);
+     await new Promise(res => setTimeout(res, 50)); expect(mem.pages.length).toBe(1);
+   });
++  it.each(["/aml/cases", "/str-reports", "/str-reports/r1"])("audit table unreachable, %s: REFUSED with no data", async (path) => {
++    mem.db.rows("aml_cases").push({ id: "c1", reason: "SECRET-CASE" }); mem.db.rows("str_reports").push({ id: "r1", reason: "SECRET-REPORT" }); mem.auditDown = true;
++    const r = await get(path); expect(r.status).toBe(503); expect(r.body.code).toBe("AUDIT_UNAVAILABLE"); expect(JSON.stringify(r.body)).not.toMatch(/SECRET/);
++  });
++  it("the record can be kept nowhere: flags are refused too", async () => {
++    mem.auditDown = true; mem.fallbackDown = true; process.env.AUDIT_FALLBACK_FILE = __dirname;      // a directory: the file fallback fails as well
++    const r = await get("/fraud/flags"); expect(r.status).toBe(503); expect(r.body.flags).toBeUndefined();
++  });
++  it("SOURCE GUARD: withheld cases are not described as a role restriction", async () => {
++    const fs = await import("node:fs"); const path = await import("node:path");
++    expect(fs.readFileSync(path.resolve(__dirname, "../../../ops-dashboard/src/pages/PersonDetailPage.tsx"), "utf8")).toMatch(/data.aml.withheld ?/);
++  });
++  it("SOURCE GUARD: the dashboard shows the warning to the operator", async () => {
++    const fs = await import("node:fs"); const path = await import("node:path");
++    expect(fs.readFileSync(path.resolve(__dirname, "../../../ops-dashboard/src/lib/apiClient.ts"), "utf8")).toMatch(/auditRecorded === false[\s\S]{0,200}window\.alert\(data\.auditWarning\)/);
++  });
+ });
+--- a/ops-dashboard/src/lib/apiClient.ts
++++ b/ops-dashboard/src/lib/apiClient.ts
+@@ -35,6 +35,8 @@
+   if (!res.ok) {
+     throw new ApiError(res.status, data.error ?? `Request failed (${res.status})`, data);
+   }
++  // FG-15: an unrecorded view is stated to the operator, never left silent
++  if (data.auditRecorded === false && typeof data.auditWarning === "string" && typeof window !== "undefined") window.alert(data.auditWarning);
+   return data;
+ }
+ 
+--- a/ops-dashboard/src/pages/PersonDetailPage.tsx
++++ b/ops-dashboard/src/pages/PersonDetailPage.tsx
+@@ -15,7 +15,7 @@
+   trust: { current: Row | null; history: Row[]; scale: string };
+   financialIdentity: { current: Row | null; history: Row[]; evidence: Row[]; traits: Row[]; snapshots: Row[] };
+   behaviour: Row | null; capacity: Row | null; risk: Row | null;
+-  fraudFlags: Row[]; aml: Row[] | { restricted: true }; disputes: Row[]; groups: Row[]; emergencyFundDebts: Row[]; adminActions: Row[];
++  fraudFlags: Row[]; aml: Row[] | { restricted?: true; withheld?: true; reason?: string }; disputes: Row[]; groups: Row[]; emergencyFundDebts: Row[]; adminActions: Row[];
+ };
+ 
+ 
+@@ -147,7 +147,7 @@
+             {data.fraudFlags.length === 0 ? <Empty text="No fraud flags." /> : <table className="w-full text-sm"><tbody>{data.fraudFlags.map((f) => <tr key={f.id} className="border-t border-gray-50"><td className={td}>{f.flag_type}</td><td className={td}>sev {f.severity}</td><td className={td}><Badge tone={f.status === "open" ? "red" : "green"}>{f.status}</Badge></td><td className={td}>{ago(f.created_at)}</td></tr>)}</tbody></table>}
+           </Card>
+           <Card title="AML">
+-            {Array.isArray(data.aml) ? (data.aml.length === 0 ? <Empty text="No AML cases." /> : <table className="w-full text-sm"><tbody>{data.aml.map((c) => <tr key={c.id} className="border-t border-gray-50"><td className={td}>P{c.priority}</td><td className={td}>{c.case_status}</td><td className={td}>{c.reason}</td></tr>)}</tbody></table>) : <Empty text="Restricted. AML information is only visible to roles that manage AML cases." />}
++            {Array.isArray(data.aml) ? (data.aml.length === 0 ? <Empty text="No AML cases." /> : <table className="w-full text-sm"><tbody>{data.aml.map((c) => <tr key={c.id} className="border-t border-gray-50"><td className={td}>P{c.priority}</td><td className={td}>{c.case_status}</td><td className={td}>{c.reason}</td></tr>)}</tbody></table>) : <Empty text={data.aml.withheld ? data.aml.reason ?? "AML cases are withheld because this view could not be logged." : "Restricted. AML information is only visible to roles that manage AML cases."} />}
+           </Card>
+           <Card title="Disputes">
+             {data.disputes.length === 0 ? <Empty text="No disputes." /> : <table className="w-full text-sm"><tbody>{data.disputes.map((d) => <tr key={d.id} className="border-t border-gray-50"><td className={td}>{d.status}</td><td className={td}>{d.description}</td><td className={td}>{ago(d.created_at)}</td></tr>)}</tbody></table>}
+--- /dev/null
++++ b/backend/src/lib/pinResetSafeguard.ts
+@@ -0,0 +1,6 @@
++// ── TEMPORARY PRE-LAUNCH SAFEGUARD (founder decisions of 7 December 2026; FG-37) ──────────────────────────────────────────────────────────────
++// Every FORGOTTEN-PIN reset (Login or Transaction PIN) goes to review, whatever phone it comes from: a phone and its number are not proof of the owner. This is NOT the recovery answer: no case can
++// currently be approved, so a forgotten PIN has no way back. While it is on, PRODUCTION REFUSES TO START (lib/productionReadinessGate.ts), and the trusted-phone rule (FG-36) is dormant, not removed.
++// Turning it off requires a recovery route that works and has been tested, and the founder's decision.
++// Deliberately imports nothing, so the start-up gate can read it. An object only so tests can exercise the retained self-service logic; nothing in the product changes it.
++export const pinResetSafeguard = { reviewOnly: true };

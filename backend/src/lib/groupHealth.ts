@@ -1,7 +1,9 @@
+import { effectiveCountersFor, memberKey } from "./obligationAssessment";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
 import { getGroupEmergencyFundAccount } from "./groupAccounts";
 import { computeGroupEfUsagePenalty } from "./emergencyFundDebt";
+import { getRotationInfo } from "./groupRotation";
 
 // chiuba_trust_score is 0-1. Map to risk category for group composition —
 // the one shared bucketing function (Contribution & Group Rules item 8):
@@ -36,6 +38,8 @@ export const HEALTH_BAND_FLOORS: Record<string, number> = {
 // it on a group detail page without waiting for the next health computation.
 export async function getGroupComposition(groupId: string): Promise<{
   lowCount: number; mediumCount: number; highCount: number; total: number;
+  /** Stage 3 / Phase 6 (F-18): members with NO stored Trust row and no Trust at join. They are still counted as high risk (the score is unchanged) but are reported as unknown. */
+  unknownCount: number;
 } | null> {
   const { data: members } = await supabase
     .from("group_members")
@@ -56,8 +60,9 @@ export async function getGroupComposition(groupId: string): Promise<{
     if (row.chiuba_trust_score !== null) trustMap.set(row.user_id, row.chiuba_trust_score);
   }
 
-  let lowCount = 0, mediumCount = 0, highCount = 0;
+  let lowCount = 0, mediumCount = 0, highCount = 0, unknownCount = 0;
   for (const member of members) {
+    if (!trustMap.has(member.user_id) && member.trust_score_at_join == null) unknownCount++;
     const score = trustMap.get(member.user_id) ?? (member.trust_score_at_join ?? 0);
     const category = memberRiskCategory(score);
     if (category === "low") lowCount++;
@@ -65,7 +70,7 @@ export async function getGroupComposition(groupId: string): Promise<{
     else highCount++;
   }
 
-  return { lowCount, mediumCount, highCount, total: members.length };
+  return { lowCount, mediumCount, highCount, total: members.length, unknownCount };
 }
 
 // Fire-and-forget entry point. Group health failure must never block the primary operation.
@@ -101,15 +106,35 @@ async function computeGroupHealth(groupId: string): Promise<void> {
     (highCount / total) * 0.2;
 
   // ── 5. Group performance score (60%) ───────────────────────────────────────
-  const totalAttempted = (group.total_contributions_made ?? 0) + (group.total_contributions_missed ?? 0);
+  // Stage 3B: with the Group Health switch ON (default OFF) the group's made/missed are the SUM of its members' resolver-effective counts (each member from exactly one source, each unique
+  // obligation once; one batch read for the group). If no member has usable evidence, or on any failure, the group counters are used unchanged.
+  let groupMade = group.total_contributions_made ?? 0, groupMissed = group.total_contributions_missed ?? 0;
+  {
+    const { data: ms } = await supabase.from("group_members").select("user_id, total_contributions_made, total_contributions_missed").eq("group_id", groupId);
+    const members = ms ?? [];
+    const eff = members.length ? await effectiveCountersFor("group_health", { groupId }, new Map(members.map(m => [memberKey(groupId, m.user_id), { made: m.total_contributions_made ?? 0, missed: m.total_contributions_missed ?? 0 }]))) : null;
+    if (eff && [...eff.values()].some(e => e.source === "evidence")) { groupMade = 0; groupMissed = 0; for (const e of eff.values()) { groupMade += e.made; groupMissed += e.missed; } }
+  }
+  const totalAttempted = groupMade + groupMissed;
   // New groups with no history get a neutral 0.5 — they haven't proven or failed yet
   const contributionCompletionRate = totalAttempted > 0
-    ? (group.total_contributions_made ?? 0) / totalAttempted
+    ? groupMade / totalAttempted
     : 0.5;
 
   const totalCycles = group.total_cycles_planned ?? 0;
+  // total_payouts_completed is a lifetime counter but total_cycles_planned is ONE rotation long, so after a renewal the old
+  // rotation's payouts would count toward the new one (5/5 = 100% before its first cycle, up to 10/5 = 200%). For a renewed group
+  // count only the current rotation's completed cycles. A group in its first rotation takes the unchanged path.
+  let payoutsDone = group.total_payouts_completed ?? 0;
+  let rotationInfo;
+  try { rotationInfo = await getRotationInfo(groupId); } catch { rotationInfo = undefined; }   // unreadable: behave as before
+  if (rotationInfo && rotationInfo.rotationNumber > 1) {
+    const { count, error: countError } = await supabase.from("group_cycles").select("id", { count: "exact", head: true })
+      .eq("group_id", groupId).eq("status", "completed").gte("cycle_number", rotationInfo.startCycle);
+    if (!countError && count !== null) payoutsDone = count;   // count unreadable: keep the lifetime figure, don't score 0 on a read failure
+  }
   const cycleCompletionRate = totalCycles > 0
-    ? (group.total_payouts_completed ?? 0) / totalCycles
+    ? payoutsDone / totalCycles
     : 0.5;
 
   const defaultRate = (group.total_contributions_made ?? 0) > 0

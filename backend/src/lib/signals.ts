@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { triggerMetrics } from "./metrics";
+import { isAdministrativeOutcomeRule } from "./administrativeOutcomes";
 import { triggerFraudCheck } from "./fraud";
 
 // Fixed rule IDs — seeded once in rule_definitions, never queried at runtime.
@@ -48,6 +49,7 @@ export const RULES = {
   CHARGEBACK_DENIED: "a1b2c3d4-0025-0000-0000-000000000025",
 } as const;
 
+
 // Maximum same-core signals per user per calendar day before saturation kicks in.
 // Beyond the limit, each extra signal is multiplied by a diminishing-returns factor
 // (0.5 → 0.25 → 0.1) so signal gaming is unprofitable but not zeroed out.
@@ -79,6 +81,8 @@ export type EmitSignalParams = {
   intentClass:     IntentClass;
   productType:     ProductType;
   transactionId?:  string;
+  /** Stage 3B Task 6: for a signal that has no transaction (a confirmed risk-flag or account-freeze member finding): "<subjectType>|<subjectId>". Gives the row a de-duplicating key that links it back to its finding, so an overturned finding can be excluded from current conduct. */
+  idempotencyScope?: string;
   groupId?:        string;
 
   // ── Contribution signals ───────────────────────────────────────────────────
@@ -234,6 +238,7 @@ async function checkSaturation(
 // the Financial Identity layer has real data (not NULL) on every signal row.
 
 export async function emitSignal(params: EmitSignalParams): Promise<void> {
+  if (isAdministrativeOutcomeRule(params.ruleId)) return;   // Stage 3B D7: administrative resolution is not member behaviour (see ADMINISTRATIVE_OUTCOME_RULE_IDS)
   if (!params.eventId) {
     console.warn("[SIGNAL] Skipped — no event ID (event emission may have failed):", {
       eventType: params.eventType,
@@ -248,6 +253,8 @@ export async function emitSignal(params: EmitSignalParams): Promise<void> {
   // of the SAME user's SAME event is meant to be caught here.
   const idempotencyKey = params.transactionId
     ? `${params.transactionId}:${params.ruleId}:${params.userId}`
+    : params.idempotencyScope
+    ? `${params.idempotencyScope}:${params.ruleId}:${params.userId}`
     : null;
 
   // ── Resolve utility counts ─────────────────────────────────────────────────

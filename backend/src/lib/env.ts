@@ -5,6 +5,11 @@
 // clear message — no silent partial startup that looks healthy but is broken.
 
 import { otpModeConfigError } from "./otpMode";
+import { identityHashBootIssue } from "./identityHash";
+import { sanctionsReadiness } from "./sanctions";
+import { parseTrustProxy } from "./trustProxy";
+import { isProductionEnvironment } from "./productionEnvironment";
+
 
 const REQUIRED: string[] = [
   "SUPABASE_URL",
@@ -42,7 +47,42 @@ const REQUIRED_IN_PRODUCTION: string[] = [
   "VFD_CLIENT_ID",
   "VFD_CLIENT_SECRET",
   "VFD_WEBHOOK_SECRET",
+  "SUPPORT_CONTENT_ENCRYPTION_KEY",   // support ticket text is encrypted at rest; sealSupportText() refuses to store plaintext in production
 ];
+
+/**
+ * Real SMS (SMS_MOCK_MODE=false) is also how OTP codes reach customers (Supabase "Send SMS" hook -> Termii), so it needs the whole chain, not only the Termii key:
+ * the sender ID, the hook's signing secret, and the OTP expiry the SMS text states (it must equal the Supabase setting). Pure, so it can be tested.
+ */
+export function missingForRealSms(env: Record<string, string | undefined>): string[] {
+  if (env.SMS_MOCK_MODE !== "false") return [];
+  const out: string[] = [];
+  if (!env.TERMII_API_KEY) out.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");
+  if (!env.TERMII_SENDER_ID) out.push("TERMII_SENDER_ID (required because SMS_MOCK_MODE=false; request and get it approved in Termii first)");
+  if (!env.SUPABASE_SEND_SMS_HOOK_SECRET) out.push("SUPABASE_SEND_SMS_HOOK_SECRET (required because SMS_MOCK_MODE=false: OTP codes are delivered through the Send SMS hook)");
+  const exp = Number(env.SMS_OTP_EXPIRY_MINUTES);
+  if (!Number.isFinite(exp) || exp <= 0) out.push("SMS_OTP_EXPIRY_MINUTES (required because SMS_MOCK_MODE=false: must equal the Supabase OTP expiry, in minutes)");
+  return out;
+}
+
+const ORG_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/**
+ * R-01 (Day 107): the organisation contract. Every organisation-scoped administrator write (reversals, audit rows, support, analytics) stores CHIUBA_ORG_ID in a uuid column. The historical default
+ * "chiuba-main" is NOT a uuid, so a deployment without the real organisation uuid answered HTTP 500 on every such write with a database parse error and no hint of the cause. This check is made on the RAW
+ * environment, before any default is applied: production REQUIRES the value; any value that is set must be a uuid (a malformed value is refused in every environment); an unset value outside production is
+ * allowed (local development) but warned about. No identifier is ever invented here.
+ */
+export function orgIdConfigIssue(env: Record<string, string | undefined>, production: boolean): { fatal: boolean; message: string } | null {
+  const v = env.CHIUBA_ORG_ID;
+  if (v === undefined || v === "") {
+    return production
+      ? { fatal: true, message: "CHIUBA_ORG_ID is required in production: set it to the organisation uuid (the org_id of the administrator roles). Without it every organisation-scoped administrator write fails." }
+      : { fatal: false, message: "CHIUBA_ORG_ID is not set: organisation-scoped administrator writes (for example reversals) will fail with HTTP 500 against a database whose org_id columns are uuid. Set it to the organisation uuid." };
+  }
+  if (!ORG_UUID.test(v)) return { fatal: true, message: `CHIUBA_ORG_ID must be the organisation uuid (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx); the configured value (${v.length} characters) is not a uuid.` };
+  return null;
+}
 
 export function validateEnv(): void {
   const missing: string[] = [];
@@ -51,7 +91,7 @@ export function validateEnv(): void {
     if (!process.env[key]) missing.push(key);
   }
 
-  if (process.env.NODE_ENV === "production") {
+  if (isProductionEnvironment()) {
     for (const key of REQUIRED_IN_PRODUCTION) {
       if (!process.env[key]) missing.push(key);
     }
@@ -73,10 +113,18 @@ export function validateEnv(): void {
   // verification to always return true (VFDPaymentProvider.ts) for every
   // inbound webhook. Same "crash loudly, don't half-boot" philosophy as the
   // missing-required-vars check above.
-  if (process.env.NODE_ENV === "production" && process.env.VFD_MOCK_MODE !== "false") {
+  if (isProductionEnvironment() && process.env.VFD_MOCK_MODE !== "false") {
     console.error("\n[ENV] ❌ VFD_MOCK_MODE must be explicitly \"false\" in production.");
     console.error("       Mock mode short-circuits webhook signature verification to always pass.");
     console.error("       Set VFD_MOCK_MODE=false and restart.\n");
+    process.exit(1);
+  }
+
+  // Founder decision 2026-12-01: live KYC provider mode must not start without durable provider history. No fallback to memory; names only, no values.
+  if (process.env.VFD_MOCK_MODE === "false" && (process.env.KYC_PROVIDER_HISTORY ?? "").trim().toLowerCase() !== "durable") {
+    console.error("\n[ENV] ❌ Live KYC provider mode (VFD_MOCK_MODE=false) requires KYC_PROVIDER_HISTORY=durable.");
+    console.error("       Durable provider-call history prevents lost attempts and duplicate paid calls after a restart.");
+    console.error("       Set KYC_PROVIDER_HISTORY=durable (the kyc_provider_interactions table must exist) and restart.\n");
     process.exit(1);
   }
 
@@ -92,6 +140,14 @@ export function validateEnv(): void {
     process.exit(1);
   }
 
+  // TRUST_PROXY decides which client IP the rate limiters see (see trustProxy.ts). A value that would let a caller choose its own
+  // IP ("true") or that is not understood is refused rather than silently ignored.
+  const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+  if (!trustProxy.ok) {
+    console.error(`\n[ENV] ❌ ${trustProxy.reason}\n`);
+    process.exit(1);
+  }
+
   // Notification providers (Termii SMS/Email, Expo push) — deliberately
   // OPT-IN, unlike VFD's REQUIRED_IN_PRODUCTION above. VFD assumes
   // production always means live payments; that assumption doesn't hold
@@ -100,10 +156,7 @@ export function validateEnv(): void {
   // still "true" indefinitely. So: only demand real credentials for a
   // channel the moment someone actually flips that channel's own
   // *_MOCK_MODE to "false" — never just because NODE_ENV=production.
-  if (process.env.SMS_MOCK_MODE === "false") {
-    if (!process.env.TERMII_API_KEY)   missing.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");
-    if (!process.env.TERMII_SENDER_ID) missing.push("TERMII_SENDER_ID (required because SMS_MOCK_MODE=false)");
-  }
+  missing.push(...missingForRealSms(process.env));
   if (process.env.EMAIL_MOCK_MODE === "false") {
     if (!process.env.TERMII_API_KEY)                  missing.push("TERMII_API_KEY (required because EMAIL_MOCK_MODE=false)");
     if (!process.env.TERMII_EMAIL_CONFIGURATION_ID)    missing.push("TERMII_EMAIL_CONFIGURATION_ID (required because EMAIL_MOCK_MODE=false)");
@@ -122,13 +175,35 @@ export function validateEnv(): void {
     process.exit(1);
   }
 
+  // Stage 3 Batch 5: the identity-hash key ring. Fail closed: an invalid ring never boots; production also requires an active, check-valued key and REQUIRE_KEYED. Names only, never key material.
+  const hashIssue = identityHashBootIssue(process.env, isProductionEnvironment());
+  if (hashIssue) {
+    console.error("\n[ENV] ❌ Identity hashing is not configured safely:");
+    hashIssue.problems.forEach(p => console.error(`       ${p}`));
+    console.error("");
+    process.exit(1);
+  }
+
+  // Stage 5 (F5-7): sanctions provider readiness. NOT a boot failure: the application can run safely without it (restricted mode): the mock is never used in production, a missing live provider makes
+  // screening report "unavailable", and every sanctions-dependent clearance (onboarding, the Tier 1 grant) stays blocked. The report is loud so it cannot be missed.
+  const sanctions = sanctionsReadiness(process.env);
+  if (sanctions.production && !sanctions.ready) {
+    console.error("\n[SANCTIONS] ⚠️  Production is running in RESTRICTED mode for sanctions-dependent verification:");
+    sanctions.problems.forEach(p => console.error(`       ${p}`));
+    console.error("       Sanctions screening is unavailable; no customer will be cleared until a live provider is registered and configured.\n");
+  }
+
+  const orgIssue = orgIdConfigIssue(process.env, isProductionEnvironment());
+  if (orgIssue?.fatal) { console.error(`\n[ENV] ❌ ${orgIssue.message}\n`); process.exit(1); }
+  if (orgIssue) console.warn(`[ENV] ⚠️  ${orgIssue.message}`);
+
   // Apply defaults for optional vars not set
   for (const [key, defaultValue] of Object.entries(OPTIONAL_WITH_DEFAULTS)) {
     if (!process.env[key]) process.env[key] = defaultValue;
   }
 
   // Warn about production risks in non-production
-  if (process.env.NODE_ENV !== "production") {
+  if (!isProductionEnvironment()) {
     if (process.env.VFD_MOCK_MODE !== "true") {
       console.warn("[ENV] ⚠️  VFD_MOCK_MODE is false in a non-production environment");
     }

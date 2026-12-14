@@ -10,26 +10,33 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
-import { CashbackBanner } from "../../components/bills/CashbackBanner";
+import { RecipientCard } from "../../components/bills/RecipientCard";
+import { WalletBalanceRow } from "../../components/bills/WalletBalanceRow";
 import { InlineBanner } from "../../components/bills/InlineBanner";
 import { PaymentModal } from "../../components/bills/PaymentModal";
 import { RecipientRow } from "../../components/transfer/RecipientRow";
-import { NETWORKS, AIRTIME_AMOUNTS, CASHBACK_PERCENT, CASHBACK_BALANCE } from "../../data/billsData";
+import { NETWORKS, AIRTIME_AMOUNTS } from "../../data/billsData";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { spacing, radius } from "../../theme/spacing";
-import { apiRequest } from "../../lib/apiClient";
+import { apiRequest, ApiError } from "../../lib/apiClient";
+import { isAuthorisationCancelled } from "../../lib/transactionAuth";
+import { normalizeNigerianMobile } from "../../lib/phoneNumber";
+import { describePurchaseOutcome, type PurchaseResponse } from "../../lib/purchaseOutcome";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
 import { useWalletBalance } from "../../hooks/useWalletBalance";
 import { useProfile } from "../../hooks/useProfile";
-import { usePrivacy } from "../../theme/PrivacyProvider";
 
-type AirtimePaymentResult = {
+type AirtimePaymentResult = PurchaseResponse & {
   reference: string;
   newBalance?: number;
 };
+
+// Matches the server (POST /utilities/airtime): ₦50 – ₦50,000.
+const MIN_AIRTIME = 50;
+const MAX_AIRTIME = 50_000;
 
 type RecentNumber = { phone: string; network: string | null };
 
@@ -37,12 +44,12 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
   const { tokens } = useTheme();
   const { balance, refetch: refetchBalance } = useWalletBalance();
   const { profile } = useProfile();
-  const { hideStats, setHideStats } = usePrivacy();
   const [selectedNetwork, setSelectedNetwork] = useState(NETWORKS[0]);
   const [phoneNumber, setPhoneNumber] = useState("");
   const [selectedAmount, setSelectedAmount] = useState<number | null>(null);
   const [customAmount, setCustomAmount] = useState("");
-  const [showNetworkPicker, setShowNetworkPicker] = useState(false);
+  const [phoneInvalid, setPhoneInvalid] = useState(false);
+  const [modalError, setModalError] = useState<{ tone: "warning" | "error"; message: string } | null>(null);
   const [showPayModal, setShowPayModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -72,29 +79,66 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
   function selectRecentNumber(entry: RecentNumber) {
     setPhoneNumber(entry.phone);
+    setPhoneInvalid(false);
     const net = NETWORKS.find(n => n.name.toUpperCase() === entry.network);
     if (net) setSelectedNetwork(net);
   }
 
   const amount = selectedAmount || Number(customAmount) || 0;
-  const cashback = Math.round(amount * (CASHBACK_PERCENT / 100));
   const canPay = amount > 0 && !!phoneNumber;
 
-  function openPayment() {
-    if (!amount || !phoneNumber) return;
+  // The one place a purchase attempt starts (Pay button and quick-amount taps):
+  // checks the number and amount BEFORE the payment sheet opens.
+  function startPayment(forAmount: number) {
     setErrorMessage(null);
+    setModalError(null);
+    const normalized = normalizeNigerianMobile(phoneNumber);
+    if (!normalized) {
+      setPhoneInvalid(true);
+      return;
+    }
+    setPhoneInvalid(false);
+    if (normalized !== phoneNumber) setPhoneNumber(normalized);
+    if (forAmount < MIN_AIRTIME || forAmount > MAX_AIRTIME) {
+      setErrorTone("warning");
+      setErrorMessage(`Airtime must be between ₦${MIN_AIRTIME} and ₦${MAX_AIRTIME.toLocaleString()}.`);
+      return;
+    }
     idempotencyKey.current = generateIdempotencyKey(); // fresh key per distinct purchase attempt
     setShowPayModal(true);
+  }
+
+  function openPayment() {
+    if (!amount) return;
+    startPayment(amount);
   }
 
   async function handlePay() {
     setSubmitting(true);
     setErrorMessage(null);
+    setModalError(null);
     try {
       const result = await apiRequest<AirtimePaymentResult>("/utilities/airtime", {
         method: "POST",
+        authorise: { purpose: "airtime", title: "You are buying airtime", amountLabel: "₦" + Number(amount).toLocaleString("en-NG"), subtitle: `${selectedNetwork.name} for ${phoneNumber}` },
         body: { phone: phoneNumber, amount, network: selectedNetwork.name.toUpperCase(), idempotencyKey: idempotencyKey.current },
       });
+      // A 2xx is not always a success: a held or replayed purchase must never
+      // reach the success screen.
+      const outcome = describePurchaseOutcome(result);
+      if (outcome.kind === "pending") {
+        setShowPayModal(false);
+        setErrorTone("warning");
+        setErrorMessage(outcome.message);
+        refetchBalance();
+        return;
+      }
+      if (outcome.kind === "failed") {
+        idempotencyKey.current = generateIdempotencyKey();
+        setModalError({ tone: "warning", message: outcome.message });
+        refetchBalance();
+        return;
+      }
       setShowPayModal(false);
       navigation.navigate("PaymentSuccess", {
         serviceName: `${selectedNetwork.name} Airtime`,
@@ -102,14 +146,18 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         recipientLabel: "Mobile Number",
         recipientValue: phoneNumber,
         amount,
-        cashbackEarned: cashback,
         newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
         reference: result.reference,
       });
     } catch (err) {
+      if (isAuthorisationCancelled(err)) return;                  // the customer backed out of the approval: nothing was sent, nothing to report
       const { tone, message } = describePaymentError(err);
-      setErrorTone(tone);
-      setErrorMessage(message);
+      // The server answered, so this attempt is settled (refused, or reversed):
+      // the next try is a new purchase and needs a new key. With no answer at
+      // all (network drop) the outcome is unknown, so the SAME key is kept — a
+      // retry then cannot charge twice.
+      if (err instanceof ApiError) idempotencyKey.current = generateIdempotencyKey();
+      setModalError({ tone, message });
       refetchBalance();
     } finally {
       setSubmitting(false);
@@ -146,82 +194,18 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
         >
           <View className="px-5 pt-5">
             {errorMessage && <InlineBanner tone={errorTone} message={errorMessage} />}
-            <CashbackBanner label="On all airtime purchases" />
+            <TouchableOpacity onPress={() => navigation.navigate("ScheduleAirtime")} accessibilityRole="button" accessibilityLabel="Schedule airtime for later" style={{ alignSelf: "flex-end" }}>
+              <Text style={[typography.button, { color: tokens.primary }]}>Schedule for later</Text>
+            </TouchableOpacity>
           </View>
 
-          {/* Network + Phone */}
-          <View
-            className="mx-5 rounded-2xl p-5"
-            style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
-          >
-            <View className="flex-row items-center gap-3">
-              <TouchableOpacity
-                className="flex-row items-center rounded-2xl px-4 py-3.5"
-                style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}
-                onPress={() => setShowNetworkPicker(!showNetworkPicker)}
-              >
-                {/* Network's own brand color — not app theme, so its text
-                    stays a literal white for guaranteed readability. */}
-                <View
-                  className="h-10 w-10 rounded-full items-center justify-center mr-2"
-                  style={{ backgroundColor: selectedNetwork.color }}
-                >
-                  <Text style={[typography.cardTitle, { fontSize: 16, color: "#fff" }]}>
-                    {selectedNetwork.name.charAt(0)}
-                  </Text>
-                </View>
-                <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 4, color: tokens.textPrimary }]}>
-                  {selectedNetwork.name}
-                </Text>
-                <Ionicons name="chevron-down" size={18} color={tokens.textSecondary} />
-              </TouchableOpacity>
-
-              <View className="flex-1 flex-row items-center rounded-2xl px-4 py-3.5" style={{ backgroundColor: tokens.card, borderWidth: 1, borderColor: tokens.border }}>
-                <TextInput
-                  className="flex-1"
-                  style={[typography.cardTitle, { fontSize: 18, color: tokens.textPrimary }]}
-                  placeholder="Mobile Number"
-                  placeholderTextColor={tokens.textSecondary}
-                  keyboardType="phone-pad"
-                  value={phoneNumber}
-                  onChangeText={setPhoneNumber}
-                  maxLength={11}
-                />
-                <Ionicons name="person-circle-outline" size={26} color={tokens.textSecondary} />
-              </View>
-            </View>
-
-            {showNetworkPicker && (
-              <View className="mt-4 pt-3" style={{ borderTopWidth: 1, borderTopColor: tokens.border }}>
-                {NETWORKS.map((net) => (
-                  <TouchableOpacity
-                    key={net.id}
-                    className="flex-row items-center px-4 py-3.5 rounded-xl"
-                    style={{ backgroundColor: selectedNetwork.id === net.id ? tokens.card : undefined }}
-                    onPress={() => {
-                      setSelectedNetwork(net);
-                      setShowNetworkPicker(false);
-                    }}
-                  >
-                    <View
-                      className="h-11 w-11 rounded-full mr-4 items-center justify-center"
-                      style={{ backgroundColor: net.color }}
-                    >
-                      <Text style={[typography.cardTitle, { fontSize: 16, color: "#fff" }]}>
-                        {net.name.charAt(0)}
-                      </Text>
-                    </View>
-                    <Text style={[typography.cardTitle, { fontSize: 18, flex: 1, color: tokens.textPrimary }]}>
-                      {net.name}
-                    </Text>
-                    {selectedNetwork.id === net.id && (
-                      <Ionicons name="checkmark-circle" size={24} color={tokens.primary} />
-                    )}
-                  </TouchableOpacity>
-                ))}
-              </View>
-            )}
-          </View>
+          <RecipientCard
+            network={selectedNetwork}
+            onNetworkChange={setSelectedNetwork}
+            phone={phoneNumber}
+            onPhoneChange={(p) => { setPhoneNumber(p); setPhoneInvalid(false); }}
+            invalid={phoneInvalid}
+          />
 
           {/* Recent — past airtime/data recipient numbers, most recent
               first (real purchase history only, same technique as the
@@ -271,7 +255,6 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
 
             <View className="flex-row flex-wrap" style={{ gap: 10 }}>
               {AIRTIME_AMOUNTS.map((amt) => {
-                const cb = Math.round(amt * (CASHBACK_PERCENT / 100));
                 const isSelected = selectedAmount === amt;
                 return (
                   <TouchableOpacity
@@ -286,26 +269,12 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
                     onPress={() => {
                       setSelectedAmount(amt);
                       setCustomAmount("");
-                      // A quick-amount tap is a complete, deliberate choice
-                      // (unlike typing a custom amount digit-by-digit) — jump
-                      // straight to confirmation, matching Data's bundle-tap
-                      // behavior, as long as a phone number is already in.
-                      if (phoneNumber) {
-                        setErrorMessage(null);
-                        idempotencyKey.current = generateIdempotencyKey();
-                        setShowPayModal(true);
-                      }
+                      // A quick-amount tap is a complete, deliberate choice —
+                      // jump straight to confirmation (same as Data's bundle tap).
+                      startPayment(amt);
                     }}
                     activeOpacity={0.7}
                   >
-                    <Text
-                      style={[
-                        typography.smallLabel,
-                        { fontSize: 12, marginBottom: 4, color: isSelected ? tokens.onPrimary : tokens.primary, opacity: isSelected ? 0.85 : 1 },
-                      ]}
-                    >
-                      +₦{cb}
-                    </Text>
                     <Text
                       style={[typography.screenTitle, { color: isSelected ? tokens.onPrimary : tokens.textPrimary }]}
                     >
@@ -356,38 +325,17 @@ export function AirtimeScreen({ navigation }: RootStackScreenProps<"Airtime">) {
             </Text>
           </View>
 
-          {/* Wallet Balance — same row every other Bills screen (Bills, TV,
-              Electricity, Betting) uses, with a hide/show toggle added using
-              the same shared privacy state and "•••• " masking as
-              PersonalProfileScreen's "Hide stats" control. */}
-          <View
-            className="mx-5 mt-4 rounded-2xl px-5 py-4 flex-row items-center justify-between"
-            style={{ backgroundColor: tokens.surface, shadowColor: "#000", shadowOpacity: 0.06, shadowRadius: 12, shadowOffset: { width: 0, height: 3 }, elevation: 3 }}
-          >
-            <View className="flex-row items-center">
-              <Ionicons name="wallet" size={22} color={tokens.primary} />
-              <Text style={[typography.body, { marginLeft: 12, color: tokens.textSecondary }]}>Wallet Balance</Text>
-            </View>
-            <View className="flex-row items-center">
-              <Text style={[typography.cardTitle, { fontSize: 18, marginRight: 10, color: tokens.textPrimary }]}>
-                {hideStats ? "••••" : balance == null ? "Loading…" : `₦${balance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
-              </Text>
-              <TouchableOpacity onPress={() => setHideStats(!hideStats)} hitSlop={8}>
-                <Ionicons name={hideStats ? "eye-off-outline" : "eye-outline"} size={16} color={tokens.textSecondary} />
-              </TouchableOpacity>
-            </View>
-          </View>
+          <WalletBalanceRow balance={balance} />
         </ScrollView>
       </KeyboardAvoidingView>
 
       <PaymentModal
         visible={showPayModal}
-        onClose={() => setShowPayModal(false)}
+        onClose={() => { setShowPayModal(false); setModalError(null); }}
         onPay={handlePay}
         submitting={submitting}
         amount={amount}
-        cashback={cashback}
-        cashbackBalance={CASHBACK_BALANCE}
+        error={modalError}
         balance={balance}
         details={[
           { label: "Product Name", value: `${selectedNetwork.name} Airtime` },

@@ -3,6 +3,8 @@ import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
 import { runReconciliation } from "../../src/lib/reconciliation";
+import { postBackedDisbursement } from "../helpers/efBackedDisbursement";
+import { deleteTransactionsFixture } from "../helpers/financialFixtures";
 
 // 2026-08-14 EF reconciliation anomaly investigation found this file's
 // fixtures (up to 350 debt/contribution/disbursement rows per run, including
@@ -27,7 +29,7 @@ afterEach(async () => {
     await supabase.from("group_cycle_contributions").delete().in("id", createdContributionIds);
   }
   if (createdDisbursementTxIds.length > 0) {
-    await supabase.from("transactions").delete().in("id", createdDisbursementTxIds);
+    await deleteTransactionsFixture(createdDisbursementTxIds);   // owner-side cleanup of a disposable database (OW-60(d))
   }
   if (createdGroupIds.length > 0) {
     await supabase.from("group_members").delete().in("group_id", createdGroupIds);
@@ -61,7 +63,13 @@ async function setupBatchFixtures(count: number, opts: { testExcludedUser?: bool
   groupId: string; memberId: string; userId: string;
   debtIds: string[]; contributionIds: string[]; disbursementTxIds: string[];
 }> {
-  const user = await createTestUser(`efd-batch-${Date.now()}`, { withPhone: true });
+  // The fixture meant to look like a REAL customer must also be created WITHOUT the system test-origin marker (OW-37): the marker is a second way, besides the ZZ_TEST name, that reconciliation
+  // recognises test users, so a marked fixture would be excluded exactly like a ZZ_TEST-named one. The excluded-user variant stays marked as well as named.
+  const priorMarking = process.env.TEST_ORIGIN_MARKING;
+  if (!opts.testExcludedUser) process.env.TEST_ORIGIN_MARKING = "0";
+  let user: Awaited<ReturnType<typeof createTestUser>>;
+  try { user = await createTestUser(`efd-batch-${Date.now()}`, { withPhone: true }); }
+  finally { if (priorMarking === undefined) delete process.env.TEST_ORIGIN_MARKING; else process.env.TEST_ORIGIN_MARKING = priorMarking; }
 
   // createTestUser() always names the profile "ZZ_TEST_FIXTURE (...)" (see
   // tests/helpers/testUser.ts) — which getTestUserIds() (reconciliation.ts)
@@ -97,7 +105,6 @@ async function setupBatchFixtures(count: number, opts: { testExcludedUser?: bool
   if (memberError || !memberRow) throw new Error(`Failed to create test group_members row: ${memberError?.message}`);
 
   const contributionIds   = Array.from({ length: count }, () => uuidv4());
-  const disbursementTxIds = Array.from({ length: count }, () => uuidv4());
   const debtIds           = Array.from({ length: count }, () => uuidv4());
 
   const { error: contribInsertError } = await supabase.from("group_cycle_contributions").insert(
@@ -107,10 +114,11 @@ async function setupBatchFixtures(count: number, opts: { testExcludedUser?: bool
   );
   if (contribInsertError) throw new Error(`Failed to bulk-insert test contributions: ${contribInsertError.message}`);
 
-  const { error: txInsertError } = await supabase.from("transactions").insert(
-    disbursementTxIds.map(id => ({ id, transaction_type: "emergency_fund_disbursement", status: "success", total_amount: 30 }))
-  );
-  if (txInsertError) throw new Error(`Failed to bulk-insert test disbursement transactions: ${txInsertError.message}`);
+  // EF debt integrity (20261111120000) refuses a debt whose disbursement the ledger does not prove. One real, ledger-backed disbursement
+  // serves every debt of this group (no uniqueness rule links a disbursement to a single debt). Its ledger entries are permanent, so it is
+  // deliberately not in the cleanup list.
+  const backedDisbursementId = await postBackedDisbursement({ groupId: group.id, amount: 30 });
+  const disbursementTxIds = Array.from({ length: count }, () => backedDisbursementId);
 
   const { error: debtInsertError } = await supabase.from("group_emergency_fund_debts").insert(
     debtIds.map((id, i) => ({
@@ -123,7 +131,6 @@ async function setupBatchFixtures(count: number, opts: { testExcludedUser?: bool
 
   createdGroupIds.push(group.id);
   createdContributionIds.push(...contributionIds);
-  createdDisbursementTxIds.push(...disbursementTxIds);
   createdDebtIds.push(...debtIds);
 
   return { groupId: group.id, memberId: memberRow.id, userId: user.userId, debtIds, contributionIds, disbursementTxIds };
@@ -165,16 +172,18 @@ describe("Reconciliation — checkEmergencyFundDebt batching", () => {
 
     // Break debt #0's disbursement_transaction_id — point it at a real
     // transaction that is NOT an emergency_fund_disbursement.
+    // Since 20261111120000 (D-MF-01) the database itself REFUSES this state: a debt cannot be pointed at a transaction that is not a
+    // ledger-backed disbursement. The orphan can therefore no longer be manufactured; the protection is asserted instead (the
+    // reconciliation check's orphan detection remains as a second line for rows created before the guard).
     const { data: unrelatedTx, error: unrelatedTxError } = await supabase
       .from("transactions").insert({ transaction_type: "deposit", status: "success", total_amount: 30 }).select("id").single();
     if (unrelatedTxError || !unrelatedTx) throw new Error(`Failed to create unrelated tx fixture: ${unrelatedTxError?.message}`);
     createdDisbursementTxIds.push(unrelatedTx.id);
-    const { error: txRefUpdateError, count: txRefUpdateCount } = await supabase
+    const { error: txRefUpdateError } = await supabase
       .from("group_emergency_fund_debts")
-      .update({ disbursement_transaction_id: unrelatedTx.id }, { count: "exact" })
+      .update({ disbursement_transaction_id: unrelatedTx.id })
       .eq("id", debtIds[0]);
-    if (txRefUpdateError) throw new Error(`Failed to set up orphan fixture: ${txRefUpdateError.message}`);
-    if (txRefUpdateCount !== 1) throw new Error(`Expected to update exactly 1 row for orphan fixture, updated ${txRefUpdateCount}`);
+    expect(txRefUpdateError?.message ?? "", "the database must refuse to re-point a debt at an unproven disbursement").toMatch(/ledger-backed disbursement|not a successful/i);
 
     // Break debt #1's repaid_amount so it disagrees with its (zero) real
     // repayment log — must stay <= original_amount (30) to satisfy the
@@ -193,7 +202,7 @@ describe("Reconciliation — checkEmergencyFundDebt batching", () => {
 
     const orphanHit    = (mismatches ?? []).find(m => m.issue_type === "emergency_fund_debt_orphaned_reference" && m.description.includes(debtIds[0]));
     const repaymentHit = (mismatches ?? []).find(m => m.issue_type === "emergency_fund_debt_repayment_log_mismatch" && m.description.includes(debtIds[1]));
-    expect(orphanHit, "genuinely broken disbursement reference should still be flagged at scale").toBeTruthy();
+    expect(orphanHit, "the refused re-point must leave debt #0 correctly linked (not an orphan)").toBeUndefined();
     expect(repaymentHit, "genuine repaid_amount/repayment-log variance should still be flagged at scale").toBeTruthy();
 
     // The other 148 untouched debt rows must NOT be flagged.

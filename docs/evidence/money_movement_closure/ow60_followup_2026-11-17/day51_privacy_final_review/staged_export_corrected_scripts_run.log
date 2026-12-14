@@ -1,0 +1,26 @@
+== STAGED day48_regression_sql.sh (corrected) run from the staged export
+fatal: not a git repository (or any of the parent directories): .git
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_regression_sql.sh: line 5: cd: null directory
+identity: opfund_verify_d48r|5432|postgres
+== day45_founder_authority_protection: SUMMARY|pass=75|fail=0|total=75
+== day36_pilot: PASS=84 FAIL=0 SQL_ERRORS=0 allpassed_marker=0
+== day25_founder_security: PASS=0 FAIL=0 SQL_ERRORS=24 allpassed_marker=0
+== day25_audit_atomicity: PASS=0 FAIL=0 SQL_ERRORS=13 allpassed_marker=0
+== staff_rbac_day28: PASS=0 FAIL=0 SQL_ERRORS=1 allpassed_marker=0
+DROP DATABASE
+
+== STAGED day48_concurrency.sh (corrected)
+=== K1: two DIFFERENT users redeem two invitations for the SAME seat (founder_1) concurrently
+    A_result accepted
+    B_result position_taken
+=== K2: ONE token redeemed twice at the same moment by the same user (service_role legacy path)
+    A_result accepted
+    B_result already_used
+=== K2b: the same on the JWT-bound path (two authenticated sessions, same verified subject, token only)
+    A_result accepted
+    B_result already_used
+=== K3: ONE user redeems invitations for BOTH seats concurrently (must end holding exactly one seat)
+    A_result accepted
+    B_result already_seated
+=== K4: a seat is being claimed (A, row locks held) while a second session tries to DEACTIVATE the claimant (B)
+    A_result seat_claimed

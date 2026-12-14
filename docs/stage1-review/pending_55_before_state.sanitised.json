@@ -1,0 +1,2557 @@
+{
+ "taken_at": "2026-10-31T15:25:05.352Z",
+ "verdicts": [
+  {
+   "id": "bff4556d-b3a4-4f26-94f8-95f64ae70657",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "CON-1790897406787-GFHROU",
+   "type": "contribution",
+   "amount": 1000,
+   "email": "<email-redacted-1>",
+   "claims": [
+    "6617e14f-a77e-4250-ac66-4c78f87be6b9"
+   ],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "3b298215-4523-4398-a2fb-fc0e8987b4b8",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "CON-1790897563239-UGBS75",
+   "type": "contribution",
+   "amount": 1000,
+   "email": "<email-redacted-2>",
+   "claims": [
+    "199e96cc-96b1-4cf0-9481-b1377251a083"
+   ],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "36f4a5e9-48cb-4c50-8f58-58d3bcfd9506",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791127917427-FLIJMW",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-3>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "c4a84fff-5358-4c16-b61e-78d07a3d782b",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791127917427-TFOXE5",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-3>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "0b4afde1-9fc3-4837-9f5e-0ab07cf70c42",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791127917427-P5S4M7",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-3>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "159fbe1d-6370-4559-8513-1e88a18da09c",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791129539935-RD7LYB",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-4>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "7469c347-b573-4e08-b575-6bde0777e06e",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791129539935-5XAMGF",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-4>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "8edb1c97-9a62-4c5e-8829-fd5667e69bd7",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791129539936-LVJDNN",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-4>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "08ee35fe-7b88-4c1c-aed6-167672219c02",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791132242997-58K68C",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-5>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "31fa03a9-fc64-4d52-93cb-d5bf0ad7ec37",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791132242997-3U1SPN",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-5>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "586750dd-86da-4b2c-b0e3-07562454af87",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791132242997-N8PH0X",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-5>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "f94cff1b-f82a-42eb-9f91-48c26f29e772",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791144434924-D47HRG",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-6>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "22b0a7ed-f873-454e-a77a-4159b2a52495",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791144434924-U0UXBB",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-6>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "8613e08c-d7fa-4c69-a0d6-8e8354aee9fd",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791144434924-HLXGN2",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-6>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "5c5a9aec-f4df-4c4f-a01c-040f13ca4289",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791502807718-FO63TW",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-7>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "b6685de8-fa7b-4d20-b9ea-ec315e89eba4",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791502807718-5H418Q",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-7>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "f9c46dae-fe74-4b9b-85b7-2f965f4f47a9",
+   "group": "B_17_contributions_no_ledger",
+   "reference": "ZZT-CAP-1791502807718-1WQLBW",
+   "type": "contribution",
+   "amount": 30000,
+   "email": "<email-redacted-7>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "faa5e4ec-da15-49d1-898a-8dbec0b51abd",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1785583478275-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-8>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "b600a435-55d7-4e8d-8fe0-9237ce039ed0",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1785597630017-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-9>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "34b966da-757b-4c7b-8c7e-03004d017a17",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1785605538750-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-10>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "111c93ee-661e-4fa3-bfb0-f41fad2dbb20",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1785606491440-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-11>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "eb7f1fd2-4c7b-4722-9deb-47f8aa678204",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1785658451395-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-12>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "5d25a0a8-c1fa-466a-a8d5-b8ae200f566d",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "ZZEFR-1785960167590",
+   "type": "emergency_fund_repayment",
+   "amount": 100,
+   "email": null,
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "46d28505-3db9-4caf-838e-a4848e356c68",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1785962529147-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-13>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "3c4e52e9-ea56-4c1a-8128-0cdb383e534f",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1785967034063-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-14>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "d7f1ee00-b94a-4247-a093-b0974cbb4703",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1785968159434-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-15>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "ffa384f8-9d7e-4c88-96f6-5e4c30b707df",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1785973428703-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-16>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "077c3cd6-8483-46a7-b9ed-cad1ed013d29",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1786540813073-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-17>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "e56cc114-3d00-4973-99b5-40bf88cfe9d9",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1786563212795-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-18>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "d7c796e1-2f2f-437b-9759-f912f77c634b",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1786613244442-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-19>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "1be3988f-c009-41da-8983-d71ca749f652",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1786628288911-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-20>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "368c4629-2778-4f7b-bd32-50f288791320",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1786655949858-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-21>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "cc0450b0-0652-4cc8-86bc-f4cd1bff39b8",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1786656308103-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-22>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "5fa6aca0-3831-423d-b2f7-5891f264fe46",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1786703696146-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-23>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "bda816bb-8cf5-4f27-b074-20fbf28939e7",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1786824673150-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-24>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "7b44bf06-8bfe-4ddb-b465-fb9ee05341fa",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1786830483142-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-25>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "37cb429b-54bd-4c71-98d5-fbbdf7cc93b6",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1787222829151-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-26>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "39eeeb95-916e-482c-906d-4acf2d88d804",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1787229512282-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-27>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "22d9c961-6775-45b9-aa71-7adc15075c46",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790286494972-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-28>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "7232f2f0-8a50-440f-aa35-2684a24df59f",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790287389930-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-29>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "548ccde7-35df-48c1-bd12-b1196c52c52b",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1790288300563-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-30>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "1512ed51-e505-46c2-9fec-309a2b2b926d",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790383102059-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-31>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "ba65fb59-f4ca-49d3-9957-d3ca837c29dd",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790441302317-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-32>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "4f6728e8-38f1-4a41-96f8-c7076d8e0d1e",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790461827409-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-33>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "682ab210-a8ff-43c4-a1f3-27775ed62b13",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1790498734297-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-34>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "a1fb373b-9957-49a4-9da2-df248583cc14",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790499538175-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-35>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "a284ad26-7b57-428c-ad43-629ec7745125",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1790995212208-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-36>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "dce01c9c-0b4f-45f3-9243-6b38948ff709",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1791040623726-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-37>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "86344d23-0881-4507-a4f8-663f42daeb33",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1791120772442-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-38>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "84d96fc1-4a38-47f9-954d-ea65326afcd4",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1791128016285-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-39>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "12048196-785f-452c-9fb4-fe0ccfd790e0",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1791131453704-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-40>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "d3a461a2-aed4-4786-9b38-85636f2130b1",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1791161528184-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-41>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "bb61194e-e8cf-4186-b551-c8aa3e5335da",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1791164028439-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-42>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "391f0b63-e288-4455-afb7-e1e4aa41d7c2",
+   "group": "A_22_ef_repayments_with_complete_ledger",
+   "reference": "REF-1791535592949-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-43>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  },
+  {
+   "id": "0a366408-8b90-46da-907e-ba51fbccb323",
+   "group": "C_16_ef_repayments_no_ledger",
+   "reference": "REF-1791564910862-RACEB",
+   "type": "emergency_fund_repayment",
+   "amount": 1000,
+   "email": "<email-redacted-44>",
+   "claims": [],
+   "verified": true,
+   "problems": []
+  }
+ ],
+ "rows": [
+  {
+   "active_queries": 0,
+   "age_hours": "711.9159938705555556",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": [
+    {
+     "cycle": 1,
+     "group": "81de5569-1943-44f8-adba-8cd31dc4a370",
+     "group_test": true,
+     "id": "6617e14f-a77e-4250-ac66-4c78f87be6b9",
+     "status": "pending"
+    }
+   ],
+   "created_at": "2026-10-01 23:30:06.579805+00",
+   "debt": null,
+   "email": "<email-redacted-1>",
+   "entries": null,
+   "id": "bff4556d-b3a4-4f26-94f8-95f64ae70657",
+   "idempotency_key": null,
+   "initiated_by": "dc1f7280-d1c7-48e8-9cbf-4443d682c37f",
+   "outcomes": 0,
+   "reference": "CON-1790897406787-GFHROU",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "711.8725334522222222",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": [
+    {
+     "cycle": 1,
+     "group": "21be0959-ab4b-4514-bd9c-cc0fd3ba034d",
+     "group_test": true,
+     "id": "199e96cc-96b1-4cf0-9481-b1377251a083",
+     "status": "pending"
+    }
+   ],
+   "created_at": "2026-10-01 23:32:43.037311+00",
+   "debt": null,
+   "email": "<email-redacted-2>",
+   "entries": null,
+   "id": "3b298215-4523-4398-a2fb-fc0e8987b4b8",
+   "idempotency_key": null,
+   "initiated_by": "de86b6ed-4e4e-4cfa-bf19-9827e13d3820",
+   "outcomes": 0,
+   "reference": "CON-1790897563239-UGBS75",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.8856099111111111",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 15:31:55.962059+00",
+   "debt": null,
+   "email": "<email-redacted-3>",
+   "entries": null,
+   "id": "36f4a5e9-48cb-4c50-8f58-58d3bcfd9506",
+   "idempotency_key": null,
+   "initiated_by": "8048008d-b18b-4c65-842f-56498ec37612",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791127917427-FLIJMW",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.8855639766666667",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 15:31:56.127423+00",
+   "debt": null,
+   "email": "<email-redacted-3>",
+   "entries": null,
+   "id": "c4a84fff-5358-4c16-b61e-78d07a3d782b",
+   "idempotency_key": null,
+   "initiated_by": "8048008d-b18b-4c65-842f-56498ec37612",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791127917427-TFOXE5",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.8855600652777778",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 15:31:56.141504+00",
+   "debt": null,
+   "email": "<email-redacted-3>",
+   "entries": null,
+   "id": "0b4afde1-9fc3-4837-9f5e-0ab07cf70c42",
+   "idempotency_key": null,
+   "initiated_by": "8048008d-b18b-4c65-842f-56498ec37612",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791127917427-P5S4M7",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.4348896908333333",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 15:58:58.554852+00",
+   "debt": null,
+   "email": "<email-redacted-4>",
+   "entries": null,
+   "id": "159fbe1d-6370-4559-8513-1e88a18da09c",
+   "idempotency_key": null,
+   "initiated_by": "06a14718-6310-4714-8d0a-bb81ee9a2b0f",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791129539935-RD7LYB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.4347968013888889",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 15:58:58.889254+00",
+   "debt": null,
+   "email": "<email-redacted-4>",
+   "entries": null,
+   "id": "7469c347-b573-4e08-b575-6bde0777e06e",
+   "idempotency_key": null,
+   "initiated_by": "06a14718-6310-4714-8d0a-bb81ee9a2b0f",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791129539935-5XAMGF",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.4347802738888889",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 15:58:58.948753+00",
+   "debt": null,
+   "email": "<email-redacted-4>",
+   "entries": null,
+   "id": "8edb1c97-9a62-4c5e-8829-fd5667e69bd7",
+   "idempotency_key": null,
+   "initiated_by": "06a14718-6310-4714-8d0a-bb81ee9a2b0f",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791129539936-LVJDNN",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "646.6840454775000000",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 16:44:01.59402+00",
+   "debt": null,
+   "email": "<email-redacted-5>",
+   "entries": null,
+   "id": "08ee35fe-7b88-4c1c-aed6-167672219c02",
+   "idempotency_key": null,
+   "initiated_by": "e916258b-e94c-4a3b-bf72-003bc7cd6f11",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791132242997-58K68C",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "646.6839437361111111",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 16:44:01.960289+00",
+   "debt": null,
+   "email": "<email-redacted-5>",
+   "entries": null,
+   "id": "31fa03a9-fc64-4d52-93cb-d5bf0ad7ec37",
+   "idempotency_key": null,
+   "initiated_by": "e916258b-e94c-4a3b-bf72-003bc7cd6f11",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791132242997-3U1SPN",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "646.6839425313888889",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 16:44:01.964626+00",
+   "debt": null,
+   "email": "<email-redacted-5>",
+   "entries": null,
+   "id": "586750dd-86da-4b2c-b0e3-07562454af87",
+   "idempotency_key": null,
+   "initiated_by": "e916258b-e94c-4a3b-bf72-003bc7cd6f11",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791132242997-N8PH0X",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "643.2973984644444444",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 20:07:13.523267+00",
+   "debt": null,
+   "email": "<email-redacted-6>",
+   "entries": null,
+   "id": "f94cff1b-f82a-42eb-9f91-48c26f29e772",
+   "idempotency_key": null,
+   "initiated_by": "c475bfe6-5a46-4d8c-bed9-85172ddb38fa",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791144434924-D47HRG",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "643.2973526938888889",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 20:07:13.688041+00",
+   "debt": null,
+   "email": "<email-redacted-6>",
+   "entries": null,
+   "id": "22b0a7ed-f873-454e-a77a-4159b2a52495",
+   "idempotency_key": null,
+   "initiated_by": "c475bfe6-5a46-4d8c-bed9-85172ddb38fa",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791144434924-U0UXBB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "643.2973505086111111",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-04 20:07:13.695908+00",
+   "debt": null,
+   "email": "<email-redacted-6>",
+   "entries": null,
+   "id": "8613e08c-d7fa-4c69-a0d6-8e8354aee9fd",
+   "idempotency_key": null,
+   "initiated_by": "c475bfe6-5a46-4d8c-bed9-85172ddb38fa",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791144434924-HLXGN2",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "543.7489568833333333",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-08 23:40:07.912959+00",
+   "debt": null,
+   "email": "<email-redacted-7>",
+   "entries": null,
+   "id": "5c5a9aec-f4df-4c4f-a01c-040f13ca4289",
+   "idempotency_key": null,
+   "initiated_by": "28bf2914-b954-482e-8672-c7e55bca00bf",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791502807718-FO63TW",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "543.7489555427777778",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-08 23:40:07.917785+00",
+   "debt": null,
+   "email": "<email-redacted-7>",
+   "entries": null,
+   "id": "b6685de8-fa7b-4d20-b9ea-ec315e89eba4",
+   "idempotency_key": null,
+   "initiated_by": "28bf2914-b954-482e-8672-c7e55bca00bf",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791502807718-5H418Q",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "543.7489444477777778",
+   "all_groups_zz": null,
+   "amount": "30000",
+   "claims": null,
+   "created_at": "2026-10-08 23:40:07.957727+00",
+   "debt": null,
+   "email": "<email-redacted-7>",
+   "entries": null,
+   "id": "f9c46dae-fe74-4b9b-85b7-2f965f4f47a9",
+   "idempotency_key": null,
+   "initiated_by": "28bf2914-b954-482e-8672-c7e55bca00bf",
+   "outcomes": 0,
+   "reference": "ZZT-CAP-1791502807718-1WQLBW",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "contribution"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2188.0072137411111111",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-01 11:24:38.188271+00",
+   "debt": [
+    {
+     "debt": "0578dfa5-49f8-40f2-b66a-4aaf5c056148",
+     "group": "3f1675fd-4c3c-46a4-b997-83e8e3402493",
+     "group_name": "ZZ_TEST_EFD_GROUP_1785583451674",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-8>",
+   "entries": [
+    {
+     "acct": "535610e9-f676-4814-b89d-719f5bba0d81",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "887ccd07-63bc-435b-aca7-a6c79c74db76",
+     "owner": "3f1675fd-4c3c-46a4-b997-83e8e3402493",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "46bd43d8-1444-47f1-96c8-c65bf42216e8",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "fad1fc3d-7bbd-4dcd-aa9a-05c5e37750cd",
+     "owner": "a29cb621-ee46-42a6-b1d9-cfc53eef11dc",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "faa5e4ec-da15-49d1-898a-8dbec0b51abd",
+   "idempotency_key": null,
+   "initiated_by": "a29cb621-ee46-42a6-b1d9-cfc53eef11dc",
+   "outcomes": 0,
+   "reference": "REF-1785583478275-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "0578dfa5-49f8-40f2-b66a-4aaf5c056148",
+     "id": "5c514120-6367-4da2-9b90-1302429d30c6",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2184.0762851519444444",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-01 15:20:29.531192+00",
+   "debt": [
+    {
+     "debt": "7ef38b1e-a774-4c08-8f50-da9dab93d88a",
+     "group": "cde67d4a-825a-4bec-83ab-e518caab6cc8",
+     "group_name": "ZZ_TEST_EFD_GROUP_1785597603097",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-9>",
+   "entries": [
+    {
+     "acct": "ccd6c503-bbe0-425a-9f1a-3c2ceecfb557",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "2d93c32f-eb7f-4ac1-9b60-52aadfa1a72c",
+     "owner": "62133054-38a0-46cd-be46-daa8a38a8f3c",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "d9c87d24-9aca-4a59-bf00-5b721993a6e8",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "f29a6e9f-b84a-4349-9245-a50db0459692",
+     "owner": "cde67d4a-825a-4bec-83ab-e518caab6cc8",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "b600a435-55d7-4e8d-8fe0-9237ce039ed0",
+   "idempotency_key": null,
+   "initiated_by": "62133054-38a0-46cd-be46-daa8a38a8f3c",
+   "outcomes": 0,
+   "reference": "REF-1785597630017-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "7ef38b1e-a774-4c08-8f50-da9dab93d88a",
+     "id": "f1fdca9e-44e2-4fdc-9885-f41a2132bcdb",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2181.8794813030555556",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-01 17:32:18.025048+00",
+   "debt": null,
+   "email": "<email-redacted-10>",
+   "entries": null,
+   "id": "34b966da-757b-4c7b-8c7e-03004d017a17",
+   "idempotency_key": null,
+   "initiated_by": "7a7c8b21-6b6e-4159-b34e-7f0e6210503c",
+   "outcomes": 0,
+   "reference": "REF-1785605538750-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2181.6148393658333333",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-01 17:48:10.736022+00",
+   "debt": null,
+   "email": "<email-redacted-11>",
+   "entries": null,
+   "id": "111c93ee-661e-4fa3-bfb0-f41fad2dbb20",
+   "idempotency_key": null,
+   "initiated_by": "53498496-5e49-46df-9e57-4a0a5907552d",
+   "outcomes": 0,
+   "reference": "REF-1785606491440-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2167.1814577472222222",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-02 08:14:10.909849+00",
+   "debt": [
+    {
+     "debt": "1e00ae16-a2b2-4edf-9c5f-1fc0e6f309bb",
+     "group": "7e92b94b-b4ec-4ac2-8f8f-584f5ac80f2f",
+     "group_name": "ZZ_TEST_EFD_GROUP_1785658430489",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-12>",
+   "entries": [
+    {
+     "acct": "0a9b667d-3dcd-41bc-af0a-3d0c8f29b747",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "62004dec-f8b5-4c15-9cca-1a2a44d10a24",
+     "owner": "fae52c60-97e4-4b0d-8958-1e6d884ee2d7",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "70f21bba-4a4c-4f6e-9cd1-76206115bde1",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "8141997b-8b09-4a27-b19a-48b757be488a",
+     "owner": "7e92b94b-b4ec-4ac2-8f8f-584f5ac80f2f",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "eb7f1fd2-4c7b-4722-9deb-47f8aa678204",
+   "idempotency_key": null,
+   "initiated_by": "fae52c60-97e4-4b0d-8958-1e6d884ee2d7",
+   "outcomes": 0,
+   "reference": "REF-1785658451395-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "1e00ae16-a2b2-4edf-9c5f-1fc0e6f309bb",
+     "id": "c89f4411-1565-48f5-a11d-2654a174d71b",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2083.3718229016666667",
+   "all_groups_zz": null,
+   "amount": "100",
+   "claims": null,
+   "created_at": "2026-08-05 20:02:45.595293+00",
+   "debt": null,
+   "email": null,
+   "entries": null,
+   "id": "5d25a0a8-c1fa-466a-a8d5-b8ae200f566d",
+   "idempotency_key": "zz-efrepay-test-1785960167590",
+   "initiated_by": "3560af05-6093-4c19-a9bd-a28067e6f59c",
+   "outcomes": 0,
+   "reference": "ZZEFR-1785960167590",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": null,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2082.7158420469444444",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-05 20:42:07.12637+00",
+   "debt": null,
+   "email": "<email-redacted-13>",
+   "entries": null,
+   "id": "46d28505-3db9-4caf-838e-a4848e356c68",
+   "idempotency_key": null,
+   "initiated_by": "542370f1-088a-4f4c-8c64-e1f7e407560b",
+   "outcomes": 0,
+   "reference": "REF-1785962529147-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2081.4644739308333333",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-05 21:57:12.051588+00",
+   "debt": [
+    {
+     "debt": "b9ee9c94-daa0-4a6d-ad51-d4a5eac7d14f",
+     "group": "4c3dabcf-e937-4081-8e9e-68cde32f19a7",
+     "group_name": "ZZ_TEST_EFD_GROUP_1785967011944",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-14>",
+   "entries": [
+    {
+     "acct": "85f957d9-d62b-43d8-80b9-1c5fd1691cab",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "561d8da1-fbe0-4b42-b8a1-f27e517b9fd0",
+     "owner": "4c3dabcf-e937-4081-8e9e-68cde32f19a7",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "0a0efc8e-a9f6-49d0-8aad-6e3359fe465f",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "68551593-5fa1-4384-b0f6-2fc97d0fc56f",
+     "owner": "d1e89560-f06e-4ed6-9a85-a007e0548282",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "3c4e52e9-ea56-4c1a-8128-0cdb383e534f",
+   "idempotency_key": null,
+   "initiated_by": "d1e89560-f06e-4ed6-9a85-a007e0548282",
+   "outcomes": 0,
+   "reference": "REF-1785967034063-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "b9ee9c94-daa0-4a6d-ad51-d4a5eac7d14f",
+     "id": "0b0cdb30-d9df-4128-8859-9a6f3ce6fb19",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2081.1518648741666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-05 22:15:57.444192+00",
+   "debt": [
+    {
+     "debt": "46c0c66a-ca13-4604-a033-cd79c81145a4",
+     "group": "6e345268-5208-4bc6-8fb1-920d211bb4e3",
+     "group_name": "ZZ_TEST_EFD_GROUP_1785968137642",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-15>",
+   "entries": [
+    {
+     "acct": "513e99a4-2c01-47bc-8fa3-65da1e030804",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "1ef8de60-c37e-4370-8c59-20195832b435",
+     "owner": "6e345268-5208-4bc6-8fb1-920d211bb4e3",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "5e7a7691-099d-4064-8dbb-061fc24d1d49",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "be3a4e37-a537-4475-a184-a27b56a14caa",
+     "owner": "d09dacb1-093d-44d0-be7f-d4284ee5ce4a",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "d7f1ee00-b94a-4247-a093-b0974cbb4703",
+   "idempotency_key": null,
+   "initiated_by": "d09dacb1-093d-44d0-be7f-d4284ee5ce4a",
+   "outcomes": 0,
+   "reference": "REF-1785968159434-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "46c0c66a-ca13-4604-a033-cd79c81145a4",
+     "id": "a1ca6b6a-3ac7-4025-9518-5ac8148e109a",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "2079.6881758675000000",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-05 23:43:46.724616+00",
+   "debt": null,
+   "email": "<email-redacted-16>",
+   "entries": null,
+   "id": "ffa384f8-9d7e-4c88-96f6-5e4c30b707df",
+   "idempotency_key": null,
+   "initiated_by": "8cf23c4a-2bfa-4ff3-9815-30f0c1f0a3ab",
+   "outcomes": 0,
+   "reference": "REF-1785973428703-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1922.<phone-redacted-1>11111",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-12 13:20:09.628496+00",
+   "debt": null,
+   "email": "<email-redacted-17>",
+   "entries": null,
+   "id": "077c3cd6-8483-46a7-b9ed-cad1ed013d29",
+   "idempotency_key": null,
+   "initiated_by": "f9143d30-6017-49cd-b1cc-01c7cf9dbfe4",
+   "outcomes": 0,
+   "reference": "REF-1786540813073-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1915.8595814261111111",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-12 19:33:29.664605+00",
+   "debt": [
+    {
+     "debt": "356126f4-e019-4724-9e0b-0fadf8aa898c",
+     "group": "bd6ef76a-19a2-4b59-b4fc-89a832786a25",
+     "group_name": "ZZ_TEST_EFD_GROUP_1786563188851",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-18>",
+   "entries": [
+    {
+     "acct": "4f6e83be-aa09-49f7-a478-9a3ddec97bf1",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "86cf8b23-844a-448f-86ee-2a1fd76befb7",
+     "owner": "bd6ef76a-19a2-4b59-b4fc-89a832786a25",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "e1b4bf56-0f99-46c9-84b2-74b63635f7d3",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "afa72172-9cf7-4404-a2fd-4901072f262b",
+     "owner": "2edee0ec-da9d-417d-a90e-50329be06e32",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "e56cc114-3d00-4973-99b5-40bf88cfe9d9",
+   "idempotency_key": null,
+   "initiated_by": "2edee0ec-da9d-417d-a90e-50329be06e32",
+   "outcomes": 0,
+   "reference": "REF-1786563212795-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "356126f4-e019-4724-9e0b-0fadf8aa898c",
+     "id": "abd55b13-0e54-4246-b356-66880d1204d5",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1901.9618364069444444",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-13 09:27:21.546674+00",
+   "debt": [
+    {
+     "debt": "9a07b86c-addf-4dbb-9537-1a4d9d84d74c",
+     "group": "31940b7f-ea9c-4911-b185-a5aba309b7f7",
+     "group_name": "ZZ_TEST_EFD_GROUP_1786613221081",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-19>",
+   "entries": [
+    {
+     "acct": "84cba53d-332d-4df2-af15-0cd25ffd6038",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "6db6405b-d711-4b38-a793-5e2608d629b3",
+     "owner": "514882f1-dc74-4f5e-b0ae-3136d153c740",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "ffe659c0-eb58-418e-bcd8-33945c224e35",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "756a42de-7a77-4a1f-b48c-f9629d6946ea",
+     "owner": "31940b7f-ea9c-4911-b185-a5aba309b7f7",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "d7c796e1-2f2f-437b-9759-f912f77c634b",
+   "idempotency_key": null,
+   "initiated_by": "514882f1-dc74-4f5e-b0ae-3136d153c740",
+   "outcomes": 0,
+   "reference": "REF-1786613244442-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "9a07b86c-addf-4dbb-9537-1a4d9d84d74c",
+     "id": "44fa7bf7-69cd-4075-9852-dfc4ab151da8",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1897.7830614275000000",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-13 13:38:05.1366+00",
+   "debt": null,
+   "email": "<email-redacted-20>",
+   "entries": null,
+   "id": "1be3988f-c009-41da-8983-d71ca749f652",
+   "idempotency_key": null,
+   "initiated_by": "6e777187-5179-4049-be50-c6b633734006",
+   "outcomes": 0,
+   "reference": "REF-1786628288911-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1890.0993419283333333",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-13 21:19:06.526797+00",
+   "debt": [
+    {
+     "debt": "86923be5-e791-4d91-947c-04b925d8dc8a",
+     "group": "44be667e-0ee3-41b7-a9d2-b37502089282",
+     "group_name": "ZZ_TEST_EFD_GROUP_1786655933935",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-21>",
+   "entries": [
+    {
+     "acct": "62403e67-361f-4091-8341-dce47db957cc",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "59390d5e-4952-48ec-a21f-c99285a446f9",
+     "owner": "44be667e-0ee3-41b7-a9d2-b37502089282",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "bd46dac9-9a04-4112-8e86-ff0467aa80e9",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "c43e70b2-6db5-495e-a0d0-ef789757521f",
+     "owner": "f835d0c1-ae4f-409b-b684-c9b492900b65",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "368c4629-2778-4f7b-bd32-50f288791320",
+   "idempotency_key": null,
+   "initiated_by": "f835d0c1-ae4f-409b-b684-c9b492900b65",
+   "outcomes": 0,
+   "reference": "REF-1786655949858-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "86923be5-e791-4d91-947c-04b925d8dc8a",
+     "id": "f23dd2e6-724c-40d3-a9d9-da6e9299a2f8",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1889.9998221366666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-13 21:25:04.798047+00",
+   "debt": null,
+   "email": "<email-redacted-22>",
+   "entries": null,
+   "id": "cc0450b0-0652-4cc8-86bc-f4cd1bff39b8",
+   "idempotency_key": null,
+   "initiated_by": "676d8c46-fcf6-4047-92c4-1f22c5fc2733",
+   "outcomes": 0,
+   "reference": "REF-1786656308103-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1876.8364681411111111",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-14 10:34:52.872431+00",
+   "debt": [
+    {
+     "debt": "aeac3842-d561-4121-a490-220c2e0a787c",
+     "group": "30a4ad01-c146-4b4d-8fa8-290fbe9ce05a",
+     "group_name": "ZZ_TEST_EFD_GROUP_1786703679870",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-23>",
+   "entries": [
+    {
+     "acct": "908e1d7d-115e-48f1-ae9b-2a8588f1e73e",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "3a059e70-28f2-462f-b953-567fd7a2d4cd",
+     "owner": "f5afbe8b-c415-45a5-b1a5-6d0b1eaf18de",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "a77745e0-c016-4359-93a6-bc283738ad44",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "c77a62e3-1df4-4c8f-9762-350075f2c2b6",
+     "owner": "30a4ad01-c146-4b4d-8fa8-290fbe9ce05a",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "5fa6aca0-3831-423d-b2f7-5891f264fe46",
+   "idempotency_key": null,
+   "initiated_by": "f5afbe8b-c415-45a5-b1a5-6d0b1eaf18de",
+   "outcomes": 0,
+   "reference": "REF-1786703696146-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "aeac3842-d561-4121-a490-220c2e0a787c",
+     "id": "3139af99-da65-4a3e-8fc2-a8a3d5cfb9e0",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1843.2306870866666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-15 20:11:13.684227+00",
+   "debt": [
+    {
+     "debt": "9637ebea-d97d-4418-8e20-3f097dcd470f",
+     "group": "810be1aa-fad0-49f8-b809-004ab2f70508",
+     "group_name": "ZZ_TEST_EFD_GROUP_1786824653407",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-24>",
+   "entries": [
+    {
+     "acct": "8e346dad-1f64-4ccd-ae40-143553a493ec",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "9d9e9d9e-132a-453d-9b38-b5ddc89be6db",
+     "owner": "ec79d081-60f5-4def-9060-1c6a73fbc2fe",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "942003e0-2a8d-4d04-8ae1-8ec885453dd7",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "aa4eaa0c-b969-45cf-8c80-46410cd74532",
+     "owner": "810be1aa-fad0-49f8-b809-004ab2f70508",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "bda816bb-8cf5-4f27-b074-20fbf28939e7",
+   "idempotency_key": null,
+   "initiated_by": "ec79d081-60f5-4def-9060-1c6a73fbc2fe",
+   "outcomes": 0,
+   "reference": "REF-1786824673150-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "9637ebea-d97d-4418-8e20-3f097dcd470f",
+     "id": "31263056-7751-42f1-a856-f25ef6d87463",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1841.6167942225000000",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-15 21:48:03.698538+00",
+   "debt": [
+    {
+     "debt": "256f8d29-dcd7-4aae-8354-f78986d040fc",
+     "group": "dc5c5706-fa2d-41fb-a628-88b51976f145",
+     "group_name": "ZZ_TEST_EFD_GROUP_1786830453992",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-25>",
+   "entries": [
+    {
+     "acct": "6bbe167a-d019-43a6-88e8-3ffb0a99f3ae",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "6a925657-447c-47a4-9aa6-04dcf349f612",
+     "owner": "4f3fda5d-8976-485c-845f-9599e804ce09",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "085df59e-4e8e-4771-9e11-073a5e37901c",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "9828c169-5d78-4227-b8d3-c1e2a5cfc91a",
+     "owner": "dc5c5706-fa2d-41fb-a628-88b51976f145",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "7b44bf06-8bfe-4ddb-b465-fb9ee05341fa",
+   "idempotency_key": null,
+   "initiated_by": "4f3fda5d-8976-485c-845f-9599e804ce09",
+   "outcomes": 0,
+   "reference": "REF-1786830483142-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "256f8d29-dcd7-4aae-8354-f78986d040fc",
+     "id": "af011bed-5809-4717-901c-bb5505caa41a",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1732.6324098269444444",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-20 10:47:07.482362+00",
+   "debt": null,
+   "email": "<email-redacted-26>",
+   "entries": null,
+   "id": "37cb429b-54bd-4c71-98d5-fbbdf7cc93b6",
+   "idempotency_key": null,
+   "initiated_by": "c588df8f-d5ab-43a7-904b-39dec054a78f",
+   "outcomes": 0,
+   "reference": "REF-1787222829151-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "1730.7759694788888889",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-08-20 12:38:30.667615+00",
+   "debt": null,
+   "email": "<email-redacted-27>",
+   "entries": null,
+   "id": "39eeeb95-916e-482c-906d-4acf2d88d804",
+   "idempotency_key": null,
+   "initiated_by": "ad1e54a2-a8c1-4854-8771-ad7bac23ab46",
+   "outcomes": 0,
+   "reference": "REF-1787229512282-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "881.6135794841666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-24 21:48:15.271596+00",
+   "debt": [
+    {
+     "debt": "1beaf315-0c8c-4c70-a90a-125983525a73",
+     "group": "8f1f5113-568e-41ea-83b6-9c779ba8261c",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790286477411",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-28>",
+   "entries": [
+    {
+     "acct": "cd9653b3-1439-4518-aa8d-3e04f3ba89eb",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "3c903f32-c344-4cee-aa33-5272c4b9793c",
+     "owner": "ee19392c-2b18-4475-b4ce-12679f595241",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "9ef1e9a5-5c97-4844-a347-92ab7828ae15",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "9655345f-a3dc-4736-93b0-9ae244063dff",
+     "owner": "8f1f5113-568e-41ea-83b6-9c779ba8261c",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "22d9c961-6775-45b9-aa71-7adc15075c46",
+   "idempotency_key": null,
+   "initiated_by": "ee19392c-2b18-4475-b4ce-12679f595241",
+   "outcomes": 0,
+   "reference": "REF-1790286494972-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "1beaf315-0c8c-4c70-a90a-125983525a73",
+     "id": "fd44c68f-49d2-48c5-a8b1-97817ab4a5c7",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "881.3649787747222222",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-24 22:03:10.23415+00",
+   "debt": [
+    {
+     "debt": "32630b60-7aee-428e-8891-993254b2e45b",
+     "group": "60830da1-f87f-4d63-be1a-94bdfe2021d4",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790287358260",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-29>",
+   "entries": [
+    {
+     "acct": "e7207fef-60d9-4229-a723-966598d5dafa",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "a0823aca-5c10-4952-b4c7-0be849f0e0e6",
+     "owner": "dca07a65-5b29-4e9c-9e1a-6903dee3633a",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "28230776-7810-415e-b31b-224b58bfbfba",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "c58cc1cd-6b3f-40ef-be5b-9c956f1fbb8d",
+     "owner": "60830da1-f87f-4d63-be1a-94bdfe2021d4",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "7232f2f0-8a50-440f-aa35-2684a24df59f",
+   "idempotency_key": null,
+   "initiated_by": "dca07a65-5b29-4e9c-9e1a-6903dee3633a",
+   "outcomes": 0,
+   "reference": "REF-1790287389930-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "32630b60-7aee-428e-8891-993254b2e45b",
+     "id": "c4ca422a-1de1-4ee2-bc25-6e9e7262c778",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "881.1120145955555556",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-24 22:18:20.905195+00",
+   "debt": null,
+   "email": "<email-redacted-30>",
+   "entries": null,
+   "id": "548ccde7-35df-48c1-bd12-b1196c52c52b",
+   "idempotency_key": null,
+   "initiated_by": "7001496b-255b-402d-acd5-184218b6b72f",
+   "outcomes": 0,
+   "reference": "REF-1790288300563-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "854.7782518175000000",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-26 00:38:22.451196+00",
+   "debt": [
+    {
+     "debt": "01cc0f05-0230-46ca-9197-7a611dada42d",
+     "group": "5dd527bc-8e19-4477-a06d-d6deb2f1548a",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790383085001",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-31>",
+   "entries": [
+    {
+     "acct": "163ea376-22cd-4d22-9de2-57011278d1c5",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "95395bf0-0659-413c-b023-b847f609f09e",
+     "owner": "73623c4c-d0ff-4f8f-88f1-ed2dfd7bac6b",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "edf999a0-d083-4962-b86a-a8f75d650e22",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "c9e6c144-7dea-4b70-8f21-680d1425fbd2",
+     "owner": "5dd527bc-8e19-4477-a06d-d6deb2f1548a",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "1512ed51-e505-46c2-9fec-309a2b2b926d",
+   "idempotency_key": null,
+   "initiated_by": "73623c4c-d0ff-4f8f-88f1-ed2dfd7bac6b",
+   "outcomes": 0,
+   "reference": "REF-1790383102059-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "01cc0f05-0230-46ca-9197-7a611dada42d",
+     "id": "2712e7e0-451d-4237-9652-5aa9ac6291a8",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "838.6111738466666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-26 16:48:23.931891+00",
+   "debt": [
+    {
+     "debt": "1369aebe-0137-42d1-9699-59ef7dd97136",
+     "group": "858ec0d7-c480-4b34-9ddc-d7c1785b12ce",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790441278483",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-32>",
+   "entries": [
+    {
+     "acct": "eb92e87e-5b07-4983-98bc-74eb64e4f2e1",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "49ea53fe-548b-47b7-918b-96435b112e88",
+     "owner": "6f5ca021-4630-4aa4-9f6a-8bf7495345cb",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "5df6c6ba-3232-4d54-94af-7c4484148346",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "7f4c31e9-ed54-4cff-b8e0-80a052c351f8",
+     "owner": "858ec0d7-c480-4b34-9ddc-d7c1785b12ce",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "ba65fb59-f4ca-49d3-9957-d3ca837c29dd",
+   "idempotency_key": null,
+   "initiated_by": "6f5ca021-4630-4aa4-9f6a-8bf7495345cb",
+   "outcomes": 0,
+   "reference": "REF-1790441302317-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "1369aebe-0137-42d1-9699-59ef7dd97136",
+     "id": "14af08a6-43d6-4548-a3c5-2ccea2ec7cbe",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "832.9100169502777778",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-26 22:30:28.096718+00",
+   "debt": [
+    {
+     "debt": "8527746a-8c1a-4b6b-926c-80950e25ac7a",
+     "group": "e162e2ff-df0f-4e23-aa9a-1b6b3913cbb8",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790461786431",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-33>",
+   "entries": [
+    {
+     "acct": "bd0bcf89-e754-42e7-b8d2-ee78fbdbbb59",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "05f65309-c17b-4479-bd19-59b3a53f9ecd",
+     "owner": "e162e2ff-df0f-4e23-aa9a-1b6b3913cbb8",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "37b5e64e-581e-41b3-90f7-a0f1851c1764",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "b8503206-877e-4b87-92ec-40e1eee21b22",
+     "owner": "b0e1eb11-981f-4c23-9e4f-929a59a1970e",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "4f6728e8-38f1-4a41-96f8-c7076d8e0d1e",
+   "idempotency_key": null,
+   "initiated_by": "b0e1eb11-981f-4c23-9e4f-929a59a1970e",
+   "outcomes": 0,
+   "reference": "REF-1790461827409-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "8527746a-8c1a-4b6b-926c-80950e25ac7a",
+     "id": "542803db-103c-4562-8f7b-f9bdad7fb3ec",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "822.6579209819444444",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-27 08:45:35.642204+00",
+   "debt": null,
+   "email": "<email-redacted-34>",
+   "entries": null,
+   "id": "682ab210-a8ff-43c4-a1f3-27775ed62b13",
+   "idempotency_key": null,
+   "initiated_by": "85449a73-96c2-49d4-8db6-250a037b16c4",
+   "outcomes": 0,
+   "reference": "REF-1790498734297-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "822.4347034447222222",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-09-27 08:58:59.225338+00",
+   "debt": [
+    {
+     "debt": "285ff56f-c565-4255-b402-6a8da0022977",
+     "group": "80d2559f-0795-48cd-a4a1-f5f8999c79bf",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790499516394",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-35>",
+   "entries": [
+    {
+     "acct": "495d0895-6329-4e00-a9d3-f7b119e37058",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "13757800-119d-405e-b768-9f85677afd74",
+     "owner": "80d2559f-0795-48cd-a4a1-f5f8999c79bf",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "3530d839-bb3a-423a-aa69-d61e90ad8bcd",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "2a0d945d-8898-4b95-ad37-6c8ca8586465",
+     "owner": "f4ffbb0b-c164-46ac-b538-32ce3cad3f40",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "a1fb373b-9957-49a4-9da2-df248583cc14",
+   "idempotency_key": null,
+   "initiated_by": "f4ffbb0b-c164-46ac-b538-32ce3cad3f40",
+   "outcomes": 0,
+   "reference": "REF-1790499538175-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "285ff56f-c565-4255-b402-6a8da0022977",
+     "id": "23953d5e-c4ff-4f09-9972-d82e783ad8c3",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "684.7480173441666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-03 02:40:11.2953+00",
+   "debt": [
+    {
+     "debt": "9a1dec4d-51ef-436e-93ae-dee929b218cc",
+     "group": "be5bb533-294b-49ab-9f4f-1ac58e127e58",
+     "group_name": "ZZ_TEST_EFD_GROUP_1790995194998",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-36>",
+   "entries": [
+    {
+     "acct": "e3372cbf-3a60-4a50-9bd3-a0b9d28e8524",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "86fe07d7-5921-4aac-ac34-c504865bc876",
+     "owner": "3b964262-8eb2-408a-b01d-d1b68859c134",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "c9e2594a-2e51-46bc-9f4d-1cf664bdd4a3",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "a7ab2a7c-1051-4262-8120-b7ab221f57a4",
+     "owner": "be5bb533-294b-49ab-9f4f-1ac58e127e58",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "a284ad26-7b57-428c-ad43-629ec7745125",
+   "idempotency_key": null,
+   "initiated_by": "3b964262-8eb2-408a-b01d-d1b68859c134",
+   "outcomes": 0,
+   "reference": "REF-1790995212208-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "9a1dec4d-51ef-436e-93ae-dee929b218cc",
+     "id": "e9957f74-ebbb-4129-9bbe-0a0536f4e46a",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "672.1336125563888889",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-03 15:17:03.152536+00",
+   "debt": [
+    {
+     "debt": "148d5d6e-6c22-48b8-bf00-4d1df987175c",
+     "group": "45fdc0e6-2d8e-4bbb-89e7-12f50df2381d",
+     "group_name": "ZZ_TEST_EFD_GROUP_1791040606339",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-37>",
+   "entries": [
+    {
+     "acct": "b41bc800-5760-4769-9c79-ee36364015fa",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "680d54d4-e34b-45af-b1e6-9c9a72ea71a1",
+     "owner": "c433046e-9b3e-433e-bf00-f3f0c058e966",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "154d6a22-d746-4e83-997a-d2f0cf7f19ab",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "f11aeaa2-92e9-4b52-8231-8219ec02518b",
+     "owner": "45fdc0e6-2d8e-4bbb-89e7-12f50df2381d",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "dce01c9c-0b4f-45f3-9243-6b38948ff709",
+   "idempotency_key": null,
+   "initiated_by": "c433046e-9b3e-433e-bf00-f3f0c058e966",
+   "outcomes": 0,
+   "reference": "REF-1791040623726-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "148d5d6e-6c22-48b8-bf00-4d1df987175c",
+     "id": "f2c7c8af-488b-49c0-96bc-008940aab4bf",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "649.8703219683333333",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-04 13:32:50.998653+00",
+   "debt": [
+    {
+     "debt": "699617cd-f432-4e41-a62f-47af2a351e57",
+     "group": "4c739d59-f16e-4022-aa63-cd9837bd5bfd",
+     "group_name": "ZZ_TEST_EFD_GROUP_1791120731150",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-38>",
+   "entries": [
+    {
+     "acct": "0bee5106-a0f7-477e-913b-5e1718ee00cf",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "9136de8f-e751-41d1-b76e-91f90492b920",
+     "owner": "1d0c66b4-05a5-41ce-908d-71ad57b7e95b",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "3a9b1edc-65dd-4430-a873-10310e460433",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "937d0000-e8bc-455e-afb6-5b078a853d9e",
+     "owner": "4c739d59-f16e-4022-aa63-cd9837bd5bfd",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "86344d23-0881-4507-a4f8-663f42daeb33",
+   "idempotency_key": null,
+   "initiated_by": "1d0c66b4-05a5-41ce-908d-71ad57b7e95b",
+   "outcomes": 0,
+   "reference": "REF-1791120772442-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "699617cd-f432-4e41-a62f-47af2a351e57",
+     "id": "c5db8371-449e-4556-81dc-fc9e48f67c74",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "647.8581326738888889",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-04 15:33:34.880113+00",
+   "debt": null,
+   "email": "<email-redacted-39>",
+   "entries": null,
+   "id": "84d96fc1-4a38-47f9-954d-ea65326afcd4",
+   "idempotency_key": null,
+   "initiated_by": "e869435e-b94b-4caa-8185-b0dcc261ccef",
+   "outcomes": 0,
+   "reference": "REF-1791128016285-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "646.9033079316666667",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-04 16:30:52.249185+00",
+   "debt": null,
+   "email": "<email-redacted-40>",
+   "entries": null,
+   "id": "12048196-785f-452c-9fb4-fe0ccfd790e0",
+   "idempotency_key": null,
+   "initiated_by": "a487b3e0-0fc2-4fab-b2ab-19a7d0846fdc",
+   "outcomes": 0,
+   "reference": "REF-1791131453704-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "638.5492702108333333",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-05 00:52:06.78498+00",
+   "debt": null,
+   "email": "<email-redacted-41>",
+   "entries": null,
+   "id": "d3a461a2-aed4-4786-9b38-85636f2130b1",
+   "idempotency_key": null,
+   "initiated_by": "fb82ce28-7bc9-4578-9bf9-05ead531d2ac",
+   "outcomes": 0,
+   "reference": "REF-1791161528184-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "637.8547967713888889",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-05 01:33:46.889362+00",
+   "debt": [
+    {
+     "debt": "da550be7-77fc-49e7-904e-9d8b078ca98d",
+     "group": "6066501e-fd3c-4ac9-9f4c-40b6565bbb80",
+     "group_name": "ZZ_TEST_EFD_GROUP_1791164004405",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-42>",
+   "entries": [
+    {
+     "acct": "87454443-d389-487f-ae41-000408546074",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "04a0490a-04c8-460a-8a1f-8904461bc753",
+     "owner": "6066501e-fd3c-4ac9-9f4c-40b6565bbb80",
+     "owner_type": "group",
+     "type": "credit"
+    },
+    {
+     "acct": "ec9638e5-757e-4221-b757-688c5e4a9f7e",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "7230889b-7f9d-496d-905b-b77aae3fa802",
+     "owner": "5c8ef292-0e57-465a-87ec-1314e603efaf",
+     "owner_type": "user",
+     "type": "debit"
+    }
+   ],
+   "id": "bb61194e-e8cf-4186-b551-c8aa3e5335da",
+   "idempotency_key": null,
+   "initiated_by": "5c8ef292-0e57-465a-87ec-1314e603efaf",
+   "outcomes": 0,
+   "reference": "REF-1791164028439-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "da550be7-77fc-49e7-904e-9d8b078ca98d",
+     "id": "645431e3-00e1-43f6-83b7-e87e35de6f89",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "534.6417169752777778",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-09 08:46:33.976628+00",
+   "debt": [
+    {
+     "debt": "65d7e641-4da7-46ac-ba50-bad3cfba3773",
+     "group": "22cc54db-a671-4dc4-8340-8416ce283486",
+     "group_name": "ZZ_TEST_EFD_GROUP_1791535574466",
+     "group_test": true,
+     "repaid": 1000,
+     "repayment_sum": 1000
+    }
+   ],
+   "email": "<email-redacted-43>",
+   "entries": [
+    {
+     "acct": "32e217c0-beca-4256-ba97-80b7e6a30c74",
+     "acct_type": "user_main",
+     "amount": 1000,
+     "entry": "b9a9c940-632c-4fa5-9247-61326ee9c863",
+     "owner": "55aeb8d5-134e-4d71-8e45-d1dfcdb43491",
+     "owner_type": "user",
+     "type": "debit"
+    },
+    {
+     "acct": "c51f198d-dc9d-4240-92c0-399f0ef552d1",
+     "acct_type": "group_emergency_fund",
+     "amount": 1000,
+     "entry": "fea1306a-d840-4095-9d4f-efa70ae3f4da",
+     "owner": "22cc54db-a671-4dc4-8340-8416ce283486",
+     "owner_type": "group",
+     "type": "credit"
+    }
+   ],
+   "id": "391f0b63-e288-4455-afb7-e1e4aa41d7c2",
+   "idempotency_key": null,
+   "initiated_by": "55aeb8d5-134e-4d71-8e45-d1dfcdb43491",
+   "outcomes": 0,
+   "reference": "REF-1791535592949-RACEB",
+   "repayments": [
+    {
+     "amount": 1000,
+     "debt": "65d7e641-4da7-46ac-ba50-bad3cfba3773",
+     "id": "e386b87a-5248-4509-8ff5-36703b323e1e",
+     "type": "voluntary"
+    }
+   ],
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  },
+  {
+   "active_queries": 0,
+   "age_hours": "526.4967329288888889",
+   "all_groups_zz": true,
+   "amount": "1000",
+   "claims": null,
+   "created_at": "2026-10-09 16:55:15.919195+00",
+   "debt": null,
+   "email": "<email-redacted-44>",
+   "entries": null,
+   "id": "0a366408-8b90-46da-907e-ba51fbccb323",
+   "idempotency_key": null,
+   "initiated_by": "48c089a8-1456-41df-9d03-923bb10ad459",
+   "outcomes": 0,
+   "reference": "REF-1791564910862-RACEB",
+   "repayments": null,
+   "same_key_other": 0,
+   "status": "pending",
+   "test_user": true,
+   "transaction_type": "emergency_fund_repayment"
+  }
+ ]
+}

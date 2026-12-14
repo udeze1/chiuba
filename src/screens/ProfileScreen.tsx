@@ -10,6 +10,7 @@ import { useTheme } from "../theme/ThemeProvider";
 import { typography } from "../theme/typography";
 import { apiRequest } from "../lib/apiClient";
 import { clearSession } from "../lib/session";
+import { unregisterPushToken } from "../lib/pushRegistration";
 import { useProfile } from "../hooks/useProfile";
 import { useAvatarActions } from "../hooks/useAvatarActions";
 import { UserAvatar } from "../components/UserAvatar";
@@ -21,6 +22,7 @@ type MyGroup = {
   contributionAmount: number;
   frequency: string;
   currentCycle: number;
+  cycleInRotation?: number;
   totalCyclesPlanned: number;
 };
 
@@ -97,6 +99,7 @@ export function ProfileScreen() {
   async function handleLogout() {
     setLoggingOut(true);
     try {
+      await unregisterPushToken();
       await apiRequest("/auth/logout", { method: "POST" }).catch(() => {
         // Best-effort — logout must still succeed locally even if this call fails
         // (offline, expired token, etc). The client dropping its token is what matters.
@@ -227,7 +230,7 @@ export function ProfileScreen() {
                       {group.name}
                     </Text>
                     <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 2 }]}>
-                      Cycle {group.currentCycle} of {group.totalCyclesPlanned} · {group.status === "forming" ? "Forming" : "Active"}
+                      Cycle {group.cycleInRotation ?? group.currentCycle} of {group.totalCyclesPlanned} · {group.status === "forming" ? "Forming" : "Active"}
                     </Text>
                     <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
                       ₦{group.contributionAmount.toLocaleString()} / {group.frequency}
@@ -382,7 +385,7 @@ export function ProfileScreen() {
         visible={showLogoutModal}
         transparent
         animationType="fade"
-        onRequestClose={() => !loggingOut && setShowLogoutModal(false)}
+        onRequestClose={() => { if (!loggingOut) setShowLogoutModal(false); }}
       >
         <View
           className="flex-1 items-center justify-center px-8"

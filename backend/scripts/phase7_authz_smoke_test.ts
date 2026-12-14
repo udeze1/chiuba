@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 // Phase 7 — live route-level authorization smoke test. Same pattern as the
 // Phase 5/6 live smoke tests (raw fetch against the real running server) —
 // deliberately not a new committed supertest suite, matching this

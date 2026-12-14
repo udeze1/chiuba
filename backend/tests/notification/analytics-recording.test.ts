@@ -1,7 +1,7 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { supabase } from "../../src/lib/supabase";
 import { generateNotification } from "../../src/lib/notificationDecisionEngine";
-import { processNotificationQueue } from "../../src/lib/notificationQueue";
+import { drainNotification } from "../helpers/drainQueue";
 import { createTestUser } from "../helpers/testUser";
 
 // Covers: analytics recording. There's no separate notification_analytics
@@ -47,7 +47,7 @@ describe("Analytics recording (delivery lifecycle fields)", () => {
     expect(result.outcome).toBe("generated");
     if (result.outcome !== "generated") return;
 
-    await processNotificationQueue(50);
+    await drainNotification(result.notificationId);
 
     const { data: delivery } = await supabase
       .from("notification_deliveries")
@@ -77,7 +77,7 @@ describe("Analytics recording (delivery lifecycle fields)", () => {
     expect(result.outcome).toBe("generated");
     if (result.outcome !== "generated") return;
 
-    await processNotificationQueue(50);
+    await drainNotification(result.notificationId);
 
     const { data: deliveries } = await supabase
       .from("notification_deliveries")
@@ -105,7 +105,7 @@ describe("Analytics recording (delivery lifecycle fields)", () => {
     expect(result.outcome).toBe("generated");
     if (result.outcome !== "generated") return;
 
-    await processNotificationQueue(50);
+    await drainNotification(result.notificationId);
 
     const { data: deliveries } = await supabase
       .from("notification_deliveries")

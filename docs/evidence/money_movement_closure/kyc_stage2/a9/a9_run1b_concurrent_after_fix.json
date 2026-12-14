@@ -1,0 +1,85 @@
+{
+ "id": "S4b",
+ "desc": "A9_08 five simultaneous first-time verify-identity requests AFTER the 409 fix",
+ "http": [
+  409,
+  409,
+  409,
+  201,
+  409
+ ],
+ "bodies": [
+  "Your account is already being set up. Please wait a moment and try again.",
+  "Your account is already being set up. Please wait a moment and try again.",
+  "Your account is already being set up. Please wait a moment and try again.",
+  "Identity verified and account created",
+  "We need to check your details with our team before you can continue. You don't need to do anything now: we'll be in touch."
+ ],
+ "db": {
+  "profile": {
+   "t": 1,
+   "s": "tier1_verified"
+  },
+  "record": {
+   "t": 1,
+   "s": "tier1_verified"
+  },
+  "actions": [
+   {
+    "a": "verify_cleared",
+    "tb": 0,
+    "ta": 1,
+    "sb": "pending",
+    "sa": "tier1_verified",
+    "has_actor": false,
+    "notes": ""
+   }
+  ],
+  "events": {
+   "account_created": 1,
+   "kyc_submitted": 1,
+   "identity_verification_completed": 1
+  },
+  "claims": 1,
+  "bvn_checks": 1,
+  "ledger": 0
+ },
+ "retry": {
+  "http": 200,
+  "body": {
+   "success": true,
+   "alreadyVerified": true,
+   "stage": "liveness",
+   "message": "Identity already verified for this account"
+  }
+ },
+ "dbAfterRetry": {
+  "profile": {
+   "t": 1,
+   "s": "tier1_verified"
+  },
+  "record": {
+   "t": 1,
+   "s": "tier1_verified"
+  },
+  "actions": [
+   {
+    "a": "verify_cleared",
+    "tb": 0,
+    "ta": 1,
+    "sb": "pending",
+    "sa": "tier1_verified",
+    "has_actor": false,
+    "notes": ""
+   }
+  ],
+  "events": {
+   "account_created": 1,
+   "kyc_submitted": 1,
+   "identity_verification_completed": 1
+  },
+  "claims": 1,
+  "bvn_checks": 1,
+  "ledger": 0
+ }
+}

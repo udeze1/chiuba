@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Maintenance Mode System (Layer 21), live verification.
  *

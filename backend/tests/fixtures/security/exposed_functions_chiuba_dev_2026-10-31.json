@@ -1,0 +1,349 @@
+{
+ "_comment": "The 43 public functions executable by anon/authenticated on Chiuba-dev on 2026-10-31 (read-only catalog snapshot). Used by tests/security/function-permission-matrix.live.test.ts.",
+ "functions": [
+  {
+   "sig": "public.admit_member_atomic(uuid,uuid,integer,boolean)",
+   "name": "admit_member_atomic",
+   "args": "p_member_id uuid, p_user_id uuid, p_max_active_groups integer, p_increment_count boolean",
+   "returns": "text",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.block_group_member_history_change()",
+   "name": "block_group_member_history_change",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.create_group_with_pool(uuid,text,uuid,numeric,text,integer,text,text,text,text)",
+   "name": "create_group_with_pool",
+   "args": "p_group_id uuid, p_name text, p_created_by uuid, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_invite_code text, p_visibility text",
+   "returns": "void",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.create_group_with_pool(uuid,text,uuid,numeric,text,integer,text,text,text,text,text)",
+   "name": "create_group_with_pool",
+   "args": "p_group_id uuid, p_name text, p_created_by uuid, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_invite_code text, p_visibility text, p_location text",
+   "returns": "void",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.create_migrated_group_with_pool(uuid,uuid,uuid,text,numeric,text,integer,text,text,text)",
+   "name": "create_migrated_group_with_pool",
+   "args": "p_group_id uuid, p_checkpoint_id uuid, p_created_by uuid, p_name text, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_visibility text",
+   "returns": "void",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.create_user_onboarding(uuid,text,text,text,text,text,text,text)",
+   "name": "create_user_onboarding",
+   "args": "p_user_id uuid, p_phone text, p_email text, p_full_name text, p_account_number text, p_referral_code text, p_provider text, p_provider_reference text",
+   "returns": "void",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.delete_user_account(uuid,text)",
+   "name": "delete_user_account",
+   "args": "p_user_id uuid, p_tombstone_phone text",
+   "returns": "void",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.detect_fan_concentration(integer,integer)",
+   "name": "detect_fan_concentration",
+   "args": "p_window_days integer, p_min_counterparties integer",
+   "returns": "record",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.detect_reciprocal_transfer_pairs(integer,integer)",
+   "name": "detect_reciprocal_transfer_pairs",
+   "args": "p_window_days integer, p_min_each_direction integer",
+   "returns": "record",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.enforce_leadership_cap()",
+   "name": "enforce_leadership_cap",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.enforce_leadership_cap_on_group_revival()",
+   "name": "enforce_leadership_cap_on_group_revival",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.enforce_membership_limit()",
+   "name": "enforce_membership_limit",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.enforce_membership_limit_on_group_revival()",
+   "name": "enforce_membership_limit_on_group_revival",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.enforce_new_device_outflow_cap()",
+   "name": "enforce_new_device_outflow_cap",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.enforce_security_alerts_not_fully_disabled()",
+   "name": "enforce_security_alerts_not_fully_disabled",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.fn_behavioral_metrics_history()",
+   "name": "fn_behavioral_metrics_history",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.fn_behavioral_signals_history()",
+   "name": "fn_behavioral_signals_history",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.fn_capacity_metrics_history()",
+   "name": "fn_capacity_metrics_history",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.fn_group_behavior_metrics_history()",
+   "name": "fn_group_behavior_metrics_history",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.fn_rule_definitions_history()",
+   "name": "fn_rule_definitions_history",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.fn_trust_engine_history()",
+   "name": "fn_trust_engine_history",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.join_group_atomic(uuid,uuid,uuid)",
+   "name": "join_group_atomic",
+   "args": "p_group_id uuid, p_user_id uuid, p_member_id uuid",
+   "returns": "text",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.leave_group_with_succession_atomic(uuid,uuid,uuid)",
+   "name": "leave_group_with_succession_atomic",
+   "args": "p_group_id uuid, p_leaving_member_id uuid, p_successor_member_id uuid",
+   "returns": "text",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.list_stale_capital_intelligence_accounts()",
+   "name": "list_stale_capital_intelligence_accounts",
+   "args": "",
+   "returns": "uuid",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.notify_event()",
+   "name": "notify_event",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.prevent_ledger_mutation()",
+   "name": "prevent_ledger_mutation",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.prevent_state_history_mutation()",
+   "name": "prevent_state_history_mutation",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_capital_intelligence_ingestion(uuid)",
+   "name": "process_capital_intelligence_ingestion",
+   "args": "p_account_id uuid",
+   "returns": "record",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_emergency_fund_debt_voluntary_repayment(uuid,uuid,uuid,uuid,numeric,text)",
+   "name": "process_emergency_fund_debt_voluntary_repayment",
+   "args": "p_member_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_debt_id uuid, p_amount numeric, p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_group_contribution_split(uuid,uuid,uuid,uuid,numeric,numeric,numeric,text)",
+   "name": "process_group_contribution_split",
+   "args": "p_sender_account_id uuid, p_pool_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_total_amount numeric, p_pool_amount numeric, p_ef_amount numeric, p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_group_payout_with_debt_repayment(uuid,uuid,uuid,uuid,numeric,uuid[],text)",
+   "name": "process_group_payout_with_debt_repayment",
+   "args": "p_pool_account_id uuid, p_recipient_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_payout_amount numeric, p_debt_ids uuid[], p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_ledger_credit(uuid,uuid,numeric,text,uuid,text,jsonb)",
+   "name": "process_ledger_credit",
+   "args": "p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_ledger_debit(uuid,uuid,numeric,text,uuid,text,jsonb)",
+   "name": "process_ledger_debit",
+   "args": "p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_platform_expense(uuid,uuid,uuid,numeric,text)",
+   "name": "process_platform_expense",
+   "args": "p_operating_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_platform_fee_charge(uuid,uuid,uuid,numeric,text)",
+   "name": "process_platform_fee_charge",
+   "args": "p_payer_account_id uuid, p_operating_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_platform_fee_reversal(uuid,uuid,uuid,numeric,text)",
+   "name": "process_platform_fee_reversal",
+   "args": "p_payer_account_id uuid, p_operating_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.process_wallet_transfer(uuid,uuid,uuid,numeric,text)",
+   "name": "process_wallet_transfer",
+   "args": "p_sender_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.record_group_member_status()",
+   "name": "record_group_member_status",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": true,
+   "searchPathBefore": "search_path=public"
+  },
+  {
+   "sig": "public.remove_leader_with_succession_atomic(uuid,uuid,uuid,text)",
+   "name": "remove_leader_with_succession_atomic",
+   "args": "p_group_id uuid, p_removed_member_id uuid, p_successor_member_id uuid, p_removal_reason text",
+   "returns": "text",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.rls_auto_enable()",
+   "name": "rls_auto_enable",
+   "args": "",
+   "returns": "event_trigger",
+   "securityDefiner": true,
+   "searchPathBefore": "search_path=pg_catalog"
+  },
+  {
+   "sig": "public.set_updated_at()",
+   "name": "set_updated_at",
+   "args": "",
+   "returns": "trigger",
+   "securityDefiner": false,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.transfer_group_leadership_atomic(uuid,uuid,uuid)",
+   "name": "transfer_group_leadership_atomic",
+   "args": "p_group_id uuid, p_from_member_id uuid, p_to_member_id uuid",
+   "returns": "text",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  },
+  {
+   "sig": "public.verify_ledger_chain_integrity(uuid)",
+   "name": "verify_ledger_chain_integrity",
+   "args": "p_account_id uuid",
+   "returns": "record",
+   "securityDefiner": true,
+   "searchPathBefore": ""
+  }
+ ]
+}

@@ -1,0 +1,112 @@
+--- a/backend/src/routes/admin.ts
++++ b/backend/src/routes/admin.ts
+@@ -38,7 +38,8 @@
+ import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
+ import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
+ import { runInBackground } from "../lib/backgroundTask";
+-import { checkMembershipCap, checkLeadershipCap, checkGroupReactivationCap } from "../lib/groupLimits";
++import { checkMembershipCap, checkLeadershipCap } from "../lib/groupLimits";
++import { freezeGroup, unfreezeGroup } from "../lib/groupFreeze";
+ 
+ // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
+ //
+@@ -1324,38 +1325,19 @@
+   }
+ 
+   try {
+-    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
+-    if (!group) {
+-      res.status(404).json({ error: "Group not found" });
++    // Every write is checked and a failure part-way is put back (lib/groupFreeze.ts), so members are told the group is frozen only
++    // after it really is. A frozen group is 'paused' (an existing status); only an ACTIVE group can be frozen.
++    const result = await freezeGroup({ groupId, actorId: req.userId!, orgId: ORG_ID, reason });
++    if (!result.ok) {
++      res.status(result.httpStatus).json({ error: result.error });
+       return;
+     }
+-
+-    const beforeState = { status: group.status };
+-
+-    await Promise.all([
+-      supabase.from("groups").update({ status: "frozen" }).eq("id", groupId),
+-      supabase.from("group_admin_state").upsert({
+-        group_id:   groupId,
+-        org_id:     ORG_ID,
+-        status:     "frozen",
+-        updated_at: new Date().toISOString(),
+-        updated_by: req.userId,
+-      }, { onConflict: "group_id" }),
+-      supabase.from("group_admin_actions").insert({
+-        group_id:     groupId,
+-        org_id:       ORG_ID,
+-        action_type:  "freeze_group",
+-        actor_id:     req.userId,
+-        before_state: beforeState,
+-        after_state:  { status: "frozen", reason },
+-        reason,
+-      }),
+-    ]);
++    const group = { name: result.groupName };
+ 
+     await logAdminAction({
+       actorId: req.userId, actionType: "freeze_group",
+       targetEntityType: "group", targetEntityId: groupId,
+-      beforeState, afterState: { status: "frozen" }, reason,
++      beforeState: { status: "active" }, afterState: { status: "paused" }, reason,
+     });
+ 
+     // GS-17 goes to every active member, same fan-out pattern as GS-03 —
+@@ -1397,46 +1379,19 @@
+   const { reason } = req.body as { reason?: string };
+ 
+   try {
+-    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
+-    if (!group) {
+-      res.status(404).json({ error: "Group not found" });
++    // Only a group that is 'paused' AND recorded as frozen by an admin returns to 'active'. This route can no longer activate a
++    // forming group (no schedule), reopen a completed one, or bring a dissolved one back.
++    const result = await unfreezeGroup({ groupId, actorId: req.userId!, orgId: ORG_ID, reason });
++    if (!result.ok) {
++      res.status(result.httpStatus).json({ error: result.error });
+       return;
+     }
+-
+-    // Un-dissolving puts the group's leader back on the live-led count (dissolved groups consume no leadership slot), so it must
+-    // not be a way around the limit.
+-    if (group.status === "dissolved") {
+-      const cap = await checkGroupReactivationCap(groupId);
+-      if (!cap.ok) {
+-        res.status(409).json({ error: `Cannot reactivate a dissolved group: ${cap.reason}` });
+-        return;
+-      }
+-    }
+-
+-    await Promise.all([
+-      supabase.from("groups").update({ status: "active" }).eq("id", groupId),
+-      supabase.from("group_admin_state").upsert({
+-        group_id:   groupId,
+-        org_id:     ORG_ID,
+-        status:     "active",
+-        updated_at: new Date().toISOString(),
+-        updated_by: req.userId,
+-      }, { onConflict: "group_id" }),
+-      supabase.from("group_admin_actions").insert({
+-        group_id:     groupId,
+-        org_id:       ORG_ID,
+-        action_type:  "unfreeze_group",
+-        actor_id:     req.userId,
+-        before_state: { status: "frozen" },
+-        after_state:  { status: "active" },
+-        reason:       reason ?? null,
+-      }),
+-    ]);
++    const group = { name: result.groupName };
+ 
+     await logAdminAction({
+       actorId: req.userId, actionType: "unfreeze_group",
+       targetEntityType: "group", targetEntityId: groupId,
+-      beforeState: { status: "frozen" }, afterState: { status: "active" }, reason,
++      beforeState: { status: "paused" }, afterState: { status: "active" }, reason,
+     });
+ 
+     const { data: activeMembers } = await supabase

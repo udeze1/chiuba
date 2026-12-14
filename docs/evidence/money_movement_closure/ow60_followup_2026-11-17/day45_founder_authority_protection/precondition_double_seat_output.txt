@@ -1,0 +1,2 @@
+ERROR:  Refusing: 1 administrator(s) hold more than one founder seat. Nothing was changed.
+PRECOND_OBJECTS_LEFT|0|0

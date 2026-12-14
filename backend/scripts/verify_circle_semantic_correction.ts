@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Cycle/Circle Semantic Correction: live verification.
  *

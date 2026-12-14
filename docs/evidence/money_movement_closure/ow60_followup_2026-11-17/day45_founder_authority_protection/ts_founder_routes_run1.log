@@ -1,0 +1,22 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > invitation lifetime setting (unit) > unset -> the documented 72 hour default 6ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > invitation lifetime setting (unit) > accepts a plain whole number of hours from 1 to 168 2ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > invitation lifetime setting (unit) > refuses empty, NaN-like, malformed, zero, negative, fractional, hex, exponent and oversized values 2ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > POST /admin/staff/invitations > a malformed lifetime setting refuses the request BEFORE any token or write exists 241ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > POST /admin/staff/invitations > unset lifetime -> the invitation expires in 72 hours and stores only a token HASH 28ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > POST /admin/staff/invitations > 168 hours is the largest accepted lifetime 12ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > POST /admin/staff/invitations > a founder seat is refused for any role other than founder_owner (even another wildcard role); nothing is written 16ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > POST /admin/staff/invitations > (legitimate) a founder_owner invitation for a free seat is created 16ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > POST /admin/staff/invitations > an occupied seat is refused before any write 5ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > authority routes: only the authenticated caller is passed; founder refusals are relayed as 403 > revoke sends p_actor = the authenticated user, ignores any body-supplied actor/owner flag, and relays founder_protected as 403 10ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > authority routes: only the authenticated caller is passed; founder refusals are relayed as 403 > role change relays founder_protected and founder_role_via_invitation_only as 403 and passes only the authenticated actor 31ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > authority routes: only the authenticated caller is passed; founder refusals are relayed as 403 > permission edit relays founder_role_protected as 403 17ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts > authority routes: only the authenticated caller is passed; founder refusals are relayed as 403 > (legitimate) an ordinary revoke still answers 200 16ms
+
+ Test Files  1 passed (1)
+      Tests  13 passed (13)
+   Start at  22:42:11
+   Duration  5.85s (transform 418ms, setup 197ms, import 4.04s, tests 445ms, environment 0ms)
+

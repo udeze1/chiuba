@@ -1,0 +1,10 @@
+20261117110000 balance_check_multi_posting
+   function assert_balance_matches_ledger | in baseline: true | signature matches: true | body identical: true
+20261117120000 wallet_transfer_self_guard
+   function process_wallet_transfer | in baseline: true | signature matches: true | body identical: true
+20261117140000 transaction_status_transitions
+   function guard_transaction_status_transition | in baseline: true | signature matches: true | body identical: true
+   trigger  trg_transactions_status_transition | in baseline: true
+20261117150000 financial_integrity_findings
+   function financial_integrity_report | in baseline: true | signature matches: true | body identical: true
+   function financial_integrity_findings | in baseline: true | signature matches: true | body identical: true

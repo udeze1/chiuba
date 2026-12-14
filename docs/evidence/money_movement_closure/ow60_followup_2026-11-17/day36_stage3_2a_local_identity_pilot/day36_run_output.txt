@@ -1,0 +1,37 @@
+=== START 2026-11-20T14:11:46+01:00
+identity: opfund_verify_d36|5432|postgres
+memory gate: free=1226MB (target >=1000, minimum >=600, abort floor 250)
+seeded org for the regression suite = the application's configured org id (as on Day 34)
+admin_users=0 active=0 | admin_roles=1 | staff_invitations=0 | seats_unassigned=0 | audit_logs=0 | admin_actions=0 | auth.users=0 | users=0 | profiles=0 | active_wildcard_admins=0
+memory monitor pid=7876
+PostgREST: POSTGREST_PID=5260
+shim pid=616
+PostgREST connections by database: opfund_verify_d36=2
+runner pins TEST_DB_NAME=opfund_verify_d36: 1; shim 54369: 1; publishable key env set: 1; the secret key is not the publishable key: yes (anon-role JWT from rehearsal_env.js anon)
+
+--- PHASE R: regression (Day 34 constrained suite, 41 tests) with the pilot installed
+memory gate: free=1077MB (target >=1000, minimum >=600, abort floor 250)
+identity: opfund_verify_d36|5432|postgres
+vitest exit=0 duration=47s
+[test target database] opfund_verify_d36 (from the environment; local PostgreSQL 127.0.0.1)
+[d25 cleanup] synthetic administrator rows deactivated: 33; still active: 0
+ Test Files  1 passed (1)
+      Tests  41 passed (41)
+
+--- PHASE P: the pilot live suite
+memory gate: free=996MB (target >=1000, minimum >=600, abort floor 250)
+identity: opfund_verify_d36|5432|postgres
+vitest exit=0 duration=23s; memory abort marker: no
+[test target database] opfund_verify_d36 (from the environment; local PostgreSQL 127.0.0.1)
+ Test Files  1 passed (1)
+      Tests  34 passed (34)
+
+--- AFTER
+identity: opfund_verify_d36|5432|postgres
+admin_users=50 active=0 | admin_roles=37 | staff_invitations=0 | seats_unassigned=0 | audit_logs=6 | admin_actions=6 | auth.users=38 | users=0 | profiles=0 | active_wildcard_admins=0
+schema fingerprint UNCHANGED by the test runs
+function definitions/owners/grants UNCHANGED by the test runs
+founder_positions rows: 0 (baseline holds none; must stay 0); active administrators left: 0 (synthetic rows are deactivated, never deleted, by test convention)
+=== END 2026-11-20T14:13:17+01:00
+--- stopping what this task started
+postgrest running: 0; shim listening: 0; postgrest port listening: 0

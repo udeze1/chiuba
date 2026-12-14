@@ -1,0 +1,1497 @@
+{
+ "generated": "2026-11-10T16:11:11.745Z",
+ "mode": "apply",
+ "decision": "D-MF-03 approved 2026-11-10 after a fresh verified backup",
+ "backup": {
+  "dir": "dmf03_2026-11-10T15-57-53-186Z",
+  "mismatchesSha256": "34837410184bee3461d9e54d7fe7738f2ae2b9e7a151f9e43e22ab128d93e102",
+  "balanceTotalAtBackup": 190237408,
+  "ledgerEntriesAtBackup": 19044
+ },
+ "results": [
+  {
+   "finding_id": "4914d78a-53c3-4ae9-a790-27c0f55be1cb",
+   "issue_type": "success_without_ledger",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "eb014cf6-892a-485c-8af2-868ec9cdd5a2",
+   "issue_type": "unbalanced_transaction",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "ea447686-5764-4abe-bbc8-112594e539d8",
+   "issue_type": "unbalanced_transaction",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "93128a85-9f20-4560-90a4-1c360b65ab44",
+   "issue_type": "unbalanced_transaction",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "12fd791e-8b88-4c94-a5b7-6a7adb0ba837",
+   "issue_type": "unbalanced_transaction",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "12ac9b23-1506-4c60-b6d3-486fe8d87df9",
+   "issue_type": "success_without_ledger",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "b8df6ed8-5b54-4223-99f8-34e5c3bf71d0",
+   "issue_type": "missing_emergency_fund_account",
+   "class": "N2 stale EF account",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "groupId": "a8134326-1a4e-44de-96c0-071f995a3771",
+    "accounts": [
+     {
+      "type": "group_pool",
+      "balance": 0,
+      "ledgerNet": 0
+     },
+     {
+      "type": "group_emergency_fund",
+      "balance": 0,
+      "ledgerNet": 0
+     }
+    ],
+    "ledgerEntries": 0,
+    "ledgerTransactions": []
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "ba73b368-0ef8-4138-9d53-b3d8f08ae0b9",
+   "issue_type": "missing_emergency_fund_account",
+   "class": "N2 stale EF account",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "groupId": "532e28e2-b2d7-4de8-8a03-37ede33c5038",
+    "accounts": [
+     {
+      "type": "group_pool",
+      "balance": 0,
+      "ledgerNet": 0
+     },
+     {
+      "type": "group_emergency_fund",
+      "balance": 0,
+      "ledgerNet": 0
+     }
+    ],
+    "ledgerEntries": 0,
+    "ledgerTransactions": []
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "a87e8ee3-525b-4532-b0db-dea745401c3c",
+   "issue_type": "missing_emergency_fund_account",
+   "class": "N2 stale EF account",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "groupId": "150830db-53ea-4732-83cc-ae6e941327b0",
+    "accounts": [
+     {
+      "type": "group_pool",
+      "balance": 0,
+      "ledgerNet": 0
+     },
+     {
+      "type": "group_emergency_fund",
+      "balance": 0,
+      "ledgerNet": 0
+     }
+    ],
+    "ledgerEntries": 0,
+    "ledgerTransactions": []
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "7334c9e2-7997-4f9a-9781-1fa4dd7787ed",
+   "issue_type": "missing_emergency_fund_account",
+   "class": "N2 stale EF account",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "groupId": "ed9692e1-db32-47cc-a862-45d6abc7cd2f",
+    "accounts": [
+     {
+      "type": "group_pool",
+      "balance": 0,
+      "ledgerNet": 0
+     },
+     {
+      "type": "group_emergency_fund",
+      "balance": 0,
+      "ledgerNet": 0
+     }
+    ],
+    "ledgerEntries": 0,
+    "ledgerTransactions": []
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "b8897ff6-511a-4023-b48c-c0c6a9318e6b",
+   "issue_type": "missing_emergency_fund_account",
+   "class": "N2 stale EF account",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "groupId": "3b7b9b09-e6d4-4110-bb66-353e84c2c080",
+    "accounts": [
+     {
+      "type": "group_pool",
+      "balance": 0,
+      "ledgerNet": 0
+     },
+     {
+      "type": "group_emergency_fund",
+      "balance": 0,
+      "ledgerNet": 0
+     }
+    ],
+    "ledgerEntries": 3,
+    "ledgerTransactions": [
+     "2a8bc476-ce98-4c05-9a46-11771041fba1",
+     "6739da0c-9759-467a-9367-07604ab33958",
+     "f726a08b-fe75-41c2-a28b-c7706559f3a1"
+    ]
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "484f8801-cd53-4ec2-a204-7d06abc29a74",
+   "issue_type": "missing_emergency_fund_account",
+   "class": "N2 stale EF account",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "groupId": "b8a1c71d-5966-4bb4-a2e4-797d67fd536c",
+    "accounts": [
+     {
+      "type": "group_pool",
+      "balance": 0,
+      "ledgerNet": 0
+     },
+     {
+      "type": "group_emergency_fund",
+      "balance": 0,
+      "ledgerNet": 0
+     }
+    ],
+    "ledgerEntries": 0,
+    "ledgerTransactions": []
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "289ff67f-abd5-4695-8b4c-30e349fa8ccd",
+   "issue_type": "unbalanced_transaction",
+   "class": "G orphan deposit",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "transactionId": "a895a19a-9fca-4db4-bbc2-17d0a8603a97",
+    "type": "deposit",
+    "status": "success",
+    "amount": 5000,
+    "reference": "DEP-1783885801933-GSAD1X",
+    "providerReferences": [
+     "VFD-DEP-MOCK-1783885803866"
+    ],
+    "ledgerEntries": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "7e4578d1-39bf-4ad3-8bd5-aa24c6f01aa4",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "fa415a09-c2e5-4a22-8625-2949565047e6",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "e05f97c4-8c6e-420b-9eca-3ce1512f3ae3",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "0248719a-46c3-4bfe-96a5-1908be26e493",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "2634a077-166c-46ec-8aa5-d1a4483af563",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "3015fd1f-4ca2-470b-8299-31abf2cd4ac7",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "c83b0882-f390-483d-aad0-27a0549868b9",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "1e90a72e-8593-4a97-aa8b-39069ed1065c",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "3f7ae0d8-3e27-4ea8-92d8-d0c1c3ff3e44",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "de5c03a4-003b-4a86-baec-4528857599b1",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "b5e9216e-5918-4d85-9830-d44972901563",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "37ff5d71-ede3-4b30-81be-4320170b67b9",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "a33d474c-2283-4983-967f-00fbb68a4e66",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "d988c96c-99a9-4242-856e-5fa8d155cad4",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "4ed98e4d-bbc0-4b76-90d8-206bdac57485",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "f0909618-c30b-4918-bb7b-44bff9d24731",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "52f050d2-5ef4-4a54-8c7a-8f586c0ddbab",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "6b4358b0-87c7-4508-94a4-3fb1a6a46c04",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "6b90e50d-3019-4b4a-981c-8a38e5242238",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "60e2679e-7032-4ecd-881c-fa1dfe996aa9",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "66ca3f58-1b2f-4d11-9f2b-123316fd6d2c",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "9854a8f5-17bb-4ded-a988-adc50955f993",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "636fcaa2-525e-47c8-8fa4-67054b14b3eb",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "bedabb5d-eb92-417c-bb78-5c50d2fac13c",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "6a713108-8966-4502-a7b3-2197c485922d",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "69345d4d-7109-46fa-b837-d6691888662e",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "492ff85e-35ec-4eca-99bb-7d59e9140c40",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "b4097fb5-fdac-4770-a450-1b1b6f6248ed",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "88493087-9859-4ae9-bc3b-a7bbbd63c082",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "bedabb5d-eb92-417c-bb78-5c50d2fac13c",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "637c3317-1c9f-4218-97f7-07791f9676a3",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "69345d4d-7109-46fa-b837-d6691888662e",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "7b3a7a17-9d04-439f-bf9e-29cf76ed24bd",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "377ee1cc-64fb-4b13-ac66-df51fc882965",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "267c0eee-bcab-4f47-badc-1c25a564c746",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "6089a9d3-2e8f-406f-8483-616f760a5e05",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "5afeda86-e87a-4350-ae23-db0e15c91c76",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "bedabb5d-eb92-417c-bb78-5c50d2fac13c",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "8cff7eca-d073-44bb-a407-ef841444ac0f",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "69345d4d-7109-46fa-b837-d6691888662e",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "1211316a-5b8a-42bb-a3f5-0da8c6d474b7",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "377ee1cc-64fb-4b13-ac66-df51fc882965",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "d1e9770e-7ef6-43f7-8ceb-214daa1d9fb8",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "7d9f1aa9-c9d4-4dce-951a-8156685ef904",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "a9da8118-e4b2-4331-9f42-4fe54ada33a9",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "bedabb5d-eb92-417c-bb78-5c50d2fac13c",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "2ad4467b-d6c9-4d8f-a968-5c7607374dbb",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "69345d4d-7109-46fa-b837-d6691888662e",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "df0df2de-20ba-4491-9ce9-52256814e901",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "377ee1cc-64fb-4b13-ac66-df51fc882965",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "93eb9592-5d03-434d-b557-4e4902d07453",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "32e5ae30-afe0-41ac-8b70-be69a929c4e6",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "0e2f3774-7112-4329-96b9-c675b8f3462d",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "bedabb5d-eb92-417c-bb78-5c50d2fac13c",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "27251e26-294e-46fe-9bc9-15dd2f564e26",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "69345d4d-7109-46fa-b837-d6691888662e",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "d9b6b66b-5a29-4c4e-8c90-5900827b540e",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "377ee1cc-64fb-4b13-ac66-df51fc882965",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "c2bee6a6-7112-4f25-b860-961712104b79",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "c9cb1766-8161-4862-9d2a-48cfbfe4adf1",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "90a1c45c-b6df-4f29-b8e0-2cfce181769e",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "8f2314ee-1b1e-42f2-8042-99f61745d6a7",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "9a3a341b-7752-4b03-8562-21506621d92e",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a0ca9d7f-681a-49df-889b-f93b49d9413a",
+    "claimedRepaidNaira": 1000,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "889b4843-8348-4d64-b20a-20ea39440c01",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "bedabb5d-eb92-417c-bb78-5c50d2fac13c",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "d520eb4e-301d-4be1-a976-c1987f21f313",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "69345d4d-7109-46fa-b837-d6691888662e",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "8dbc8d3f-8e58-4f05-a7aa-fcb7be862bc4",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "377ee1cc-64fb-4b13-ac66-df51fc882965",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "0c5e0492-e0f4-45c1-b64b-a6b4170aedb6",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "c9cb1766-8161-4862-9d2a-48cfbfe4adf1",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "edabe8a6-73a9-434d-92c8-dc711bf70dbc",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "16bd295f-6fa0-40b8-a633-70062dba205a",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "919117bb-ccf8-4631-8b2c-7c3f68697842",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "75c2a653-a60f-4af9-b4fc-5f4b0eb8e067",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "43a186a9-0b8d-4216-be2f-7cb689c001e5",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "54472107-2c21-4fc3-a914-33a341d1d61a",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "c8d5c2a3-6e11-48bd-aae9-2fbd739d94e5",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "6a7ee957-b140-468e-bf4a-c23a581214a4",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "d4ad249e-1463-4983-8d36-dc7a0d2071d9",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "5d48f48e-dbaa-4fdb-9063-922af2a576b8",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "30abbd28-4a66-4b14-9599-433df99dd0e5",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "6eeb4b91-1a21-46f4-a7fe-fcf474a08955",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "dd381524-0d8a-4029-9816-6b9f965a8ec5",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "7a6e463a-9e32-43ee-986f-3faafc772881",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "f389e9af-cfce-4ae3-850f-d5c46ffe3b13",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "b2fae4bd-075f-452c-b584-d17e3913c831",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "1b5038dc-5887-43a0-b329-058a787f8633",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "a04f5404-a78c-44f8-ba54-b4cda12cfdc8",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "2fe3f655-5348-45f0-98ff-88fbf091f9d7",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "af1d63a9-e622-4653-8cac-ce23694ad04a",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "78b0df55-51b1-4e41-bfec-2719b048ebfa",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "9c5aebc7-845e-4b13-885c-81df15832788",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "7a96c3a8-8ec3-4c5b-9038-7aaa99fef57b",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "80d19706-c081-4e7b-96f7-7b4360d29247",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "b8cd53d4-4aa1-45fa-995b-baf4169cf859",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "21d8b92d-c7a4-4105-a7e5-7e1a5dcffdbe",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "5e4a0f08-1a4e-438c-b12b-bd24b219e76c",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "e07f77ec-325a-4755-a540-52197274a4b0",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "20b1a032-2d9b-42e8-bb53-fc512f9153e4",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "2ee998c7-3bf0-4417-a0e8-f13a414675b7",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "8d6da00d-5cee-43eb-9368-a925979017d0",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "77948b3b-742b-4542-906f-799e7f3a8a19",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "441f9a26-fb31-47e8-84f0-3fd001335de7",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "27925228-072c-4895-9bf9-973bc9d531bf",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "4076972f-47dc-408a-a40a-bb4aced7eacc",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "84cbe6af-4c11-4a61-9934-48b4d54db297",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "f2957b52-c66b-408f-acbf-fc9d4f895540",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "1343e381-263b-4a13-94db-1b6c6e28a2ac",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "164bd97f-478d-43c1-80c6-785dd41dbbb8",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "0b67286d-8bfe-41c0-8c11-4b1ebea826d1",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "add4288f-bbc4-4271-bc12-feb5ea0c5830",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "2ffb1fac-16b7-4b5f-8dbf-0b833f9431b3",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "084a6bab-a8b2-44cc-b1d3-3e22ad5672ed",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "f71a1284-0099-4522-a369-a676323ef83f",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  },
+  {
+   "finding_id": "d3f023d7-e3fd-4665-b6de-c3d73cd56ff6",
+   "issue_type": "emergency_fund_debt_repayment_log_mismatch",
+   "class": "N3 repayment-log mismatch",
+   "eligible": true,
+   "failedChecks": [],
+   "evidence": {
+    "debtId": "82e8f708-bfb4-4724-9f04-81f52302941f",
+    "claimedRepaidNaira": 15,
+    "debtRows": 0,
+    "repaymentRows": 0,
+    "ledgerMentions": 0
+   },
+   "closed": true,
+   "note": "closed with audit row"
+  }
+ ]
+}

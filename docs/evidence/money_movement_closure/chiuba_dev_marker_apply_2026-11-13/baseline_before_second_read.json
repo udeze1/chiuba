@@ -1,0 +1,1053 @@
+{
+ "audit": {
+  "h": "f096b2c3fb540d30acfad2ec3322db6e",
+  "n": 5282
+ },
+ "ledger": {
+  "h": "f5783294c894969902aa57d2a7f4e507",
+  "n": 19044,
+  "amt": 225436625
+ },
+ "objects": {
+  "opctl_table": false,
+  "policy_table": false,
+  "marker_columns": 0,
+  "marker_functions": 0
+ },
+ "outputs": {
+  "ops_growth": {
+   "newUsers": 127,
+   "activated": 63,
+   "everFunded": 63,
+   "totalUsers": 127,
+   "newUsersPrev": 0,
+   "activatedPrev": 0,
+   "verifiedUsers": 12,
+   "everTransacted": 67,
+   "cohortWithFirstTx": 66,
+   "timeToFirstTxMedianHours": 0.00194282694444444
+  },
+  "ops_revenue": {
+   "gross": 3300,
+   "byGroup": [
+    {
+     "groupId": "1fc6c195-5be6-444d-9342-1c0a74fb77be",
+     "revenue": 900
+    },
+    {
+     "groupId": "9024b45f-699a-4ba8-ba5c-c6142d34dbd5",
+     "revenue": 600
+    },
+    {
+     "groupId": "3b00d941-a510-4830-87f6-c39a9cd4d3dd",
+     "revenue": 600
+    },
+    {
+     "groupId": "ce956595-42c4-4af7-9cd8-bf64ccd15332",
+     "revenue": 400
+    },
+    {
+     "groupId": "5ff4c8c4-2a7e-4841-9c24-65d281d892f7",
+     "revenue": 400
+    },
+    {
+     "groupId": "0e8e654d-8b7b-488e-ba80-27051f964e5f",
+     "revenue": 400
+    }
+   ],
+   "byReason": {
+    "contribution_fee": 3300
+   },
+   "feeCount": 33,
+   "payingUsers": 29,
+   "feeReversals": {
+    "n": 3,
+    "amt": 300
+   },
+   "platformCosts": {
+    "total": 95839,
+    "byType": {
+     "refund": 6666,
+     "reward": 58173,
+     "reversal": 31000
+    }
+   },
+   "operatingAccountFound": true,
+   "topPayersShareOfGross": 0.42424242424242425
+  },
+  "ops_balances": {
+   "byType": {
+    "suspense": {
+     "balance": 320002,
+     "accounts": 1
+    },
+    "user_main": {
+     "balance": 137912199,
+     "accounts": 9677
+    },
+    "group_pool": {
+     "balance": 9372524,
+     "accounts": 903
+    },
+    "mfb_mirror": {
+     "balance": 19,
+     "accounts": 1
+    },
+    "chiuba_operating": {
+     "balance": -86076,
+     "accounts": 1
+    },
+    "group_emergency_fund": {
+     "balance": 42711240,
+     "accounts": 901
+    }
+   },
+   "userWallets": {
+    "balance": 1601530,
+    "accounts": 122
+   }
+  },
+  "ops_retention": {
+   "days": 30,
+   "cohort": 65,
+   "retained": 0
+  },
+  "ops_daily_series": [
+   {
+    "tpv": 0,
+    "date": "2026-10-01",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-02",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 46060,
+    "date": "2026-10-03",
+    "revenue": 0,
+    "newUsers": 6,
+    "transactions": 9
+   },
+   {
+    "tpv": 6291900,
+    "date": "2026-10-04",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 107
+   },
+   {
+    "tpv": 2911080,
+    "date": "2026-10-05",
+    "revenue": 0,
+    "newUsers": 3,
+    "transactions": 92
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-06",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 1110000,
+    "date": "2026-10-07",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 14
+   },
+   {
+    "tpv": 100000,
+    "date": "2026-10-08",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 2
+   },
+   {
+    "tpv": 3797110,
+    "date": "2026-10-09",
+    "revenue": 3300,
+    "newUsers": 40,
+    "transactions": 120
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-10",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-11",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-12",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-13",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-14",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-15",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-16",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-17",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-18",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-19",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-20",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-21",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-22",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-23",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-24",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-25",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-26",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-27",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-28",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-29",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-30",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-10-31",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-01",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-02",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-03",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-04",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-05",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-06",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-07",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-08",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-09",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-10",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-11",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-12",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   },
+   {
+    "tpv": 0,
+    "date": "2026-11-13",
+    "revenue": 0,
+    "newUsers": 0,
+    "transactions": 0
+   }
+  ],
+  "ops_cohort_matrix": [
+   {
+    "size": 29,
+    "active": {
+     "0": 13
+    },
+    "cohort": "2026-06"
+   },
+   {
+    "size": 30,
+    "active": {
+     "0": 9
+    },
+    "cohort": "2026-07"
+   },
+   {
+    "size": 3,
+    "active": {
+     "0": 3
+    },
+    "cohort": "2026-08"
+   },
+   {
+    "size": 16,
+    "active": {
+     "0": 4
+    },
+    "cohort": "2026-09"
+   },
+   {
+    "size": 49,
+    "active": {
+     "0": 37
+    },
+    "cohort": "2026-10"
+   }
+  ],
+  "ops_money_summary": {
+   "tpv": 30452969,
+   "byType": {
+    "bill": {
+     "attempted": 49,
+     "failed_count": 1,
+     "failed_value": 3000,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 48,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 73300
+    },
+    "data": {
+     "attempted": 11,
+     "failed_count": 0,
+     "failed_value": 0,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 11,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 3300
+    },
+    "payout": {
+     "attempted": 8,
+     "failed_count": 0,
+     "failed_value": 0,
+     "pending_count": 1,
+     "pending_value": 1000,
+     "success_count": 7,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 72080
+    },
+    "airtime": {
+     "attempted": 20,
+     "failed_count": 1,
+     "failed_value": 500,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 19,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 4900
+    },
+    "deposit": {
+     "attempted": 649,
+     "failed_count": 2,
+     "failed_value": 20000,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 647,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 29919442
+    },
+    "transfer": {
+     "attempted": 247,
+     "failed_count": 2,
+     "failed_value": 55000,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 245,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 203947
+    },
+    "withdrawal": {
+     "attempted": 70,
+     "failed_count": 1,
+     "failed_value": 500,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 47,
+     "reversed_count": 22,
+     "reversed_value": 14200,
+     "success_volume": 100000
+    },
+    "contribution": {
+     "attempted": 35,
+     "failed_count": 0,
+     "failed_value": 0,
+     "pending_count": 0,
+     "pending_value": 0,
+     "success_count": 35,
+     "reversed_count": 0,
+     "reversed_value": 0,
+     "success_volume": 76000
+    }
+   },
+   "attempted": 1089,
+   "failedCount": 7,
+   "failedValue": 79000,
+   "pendingCount": 1,
+   "pendingValue": 1000,
+   "successCount": 1059,
+   "reversedCount": 22
+  },
+  "ops_trust_summary": {
+   "bandMovement": [
+    {
+     "to": "known",
+     "from": "new",
+     "users": 5
+    },
+    {
+     "to": "emerging",
+     "from": "new",
+     "users": 80
+    }
+   ],
+   "distribution": {
+    "known": 5,
+    "emerging": 80
+   },
+   "identityClasses": {
+    "emerging": 6
+   },
+   "usersWithHistory": 85,
+   "financialIdentities": 6,
+   "usersWithTrustRecord": 85
+  },
+  "ops_user_activity": {
+   "dau": 0,
+   "mau": 0,
+   "wau": 0,
+   "priorMau": 41,
+   "priorActiveStillActive": 0
+  },
+  "ops_repeat_activity": {
+   "activeUsers": 67,
+   "repeatUsers": 42,
+   "transactions": 149
+  },
+  "money_integrity_report_all": {
+   "scope": {
+    "overdue_minutes": 60,
+    "exclude_test_fixtures": false
+   },
+   "ledger": {
+    "entries": 19044,
+    "accounts_checked": 11500,
+    "balance_vs_ledger": {
+     "sample": [
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "6cc13222-e99f-40c5-aeb0-08e70fe144bc",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "8281909a-0e18-4ac5-bf2b-fd791f951d57",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "2a883c71-cf4e-46ee-98aa-6ade8287d257",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "20123f2f-92b5-4d5f-bc60-bda722bf1d99",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "29eec469-0cd5-41ae-ac76-e36627a17d7e",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "566d8f1d-3703-4784-bfa5-0e3fff46899f",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "0a919286-d2a5-497e-8862-00e6748bc4c8",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "88bf61a2-3b34-4b40-bdf5-a3579d9a4bb8",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "de195fc8-fc00-4655-b84d-a8755586b41d",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "6165dcb3-87e6-4f2a-ba32-45db17bc6ea5",
+       "ledger_net": -50000
+      }
+     ],
+     "total_difference": 511655,
+     "accounts_diverging": 23
+    },
+    "hash_chain_breaks": 2,
+    "duplicate_postings": 3,
+    "balance_vs_last_entry": 13,
+    "entry_arithmetic_breaks": 15,
+    "entries_without_transaction": 0
+   },
+   "verdict": "attention",
+   "suspense": {
+    "balance": 320002,
+    "held_credits": 19,
+    "oldest_credit_hours": 2859
+   },
+   "generated_at": "2026-11-13T00:12:23.543426+00:00",
+   "transactions": {
+    "by_status": {
+     "failed": 84,
+     "pending": 255,
+     "success": 15807,
+     "reversed": 71
+    },
+    "overdue_pending": {
+     "count": 255,
+     "by_type": {
+      "bill": 5,
+      "data": 2,
+      "payout": 56,
+      "airtime": 32,
+      "transfer": 20,
+      "withdrawal": 140
+     },
+     "oldest_minutes": 149127
+    },
+    "success_without_ledger": {
+     "count": 4759,
+     "sample": [
+      "0488cf9d-a13f-4ed5-9e16-72aa430b9c67",
+      "be160271-86b1-4b29-b3bf-7a9a4573aa3f",
+      "3489b45f-a989-49dc-8c83-e62fa0af038c",
+      "fe061d8e-f4e1-41da-82a3-e9dcf02424be",
+      "d42beb3a-6e0a-43a3-bd03-65c8cf750a79",
+      "334717c4-8d58-4820-aa72-13c6689ae0d1",
+      "117395a2-c4ab-41f7-b049-4409257d0e23",
+      "06f658e1-09d5-4101-89cd-17c58404824c",
+      "2983e9e6-b28d-4285-bd2c-42103f8d7a43",
+      "782ffb5d-c04c-4d31-af5f-31f85945cebb"
+     ],
+     "by_type": {
+      "fee": 6,
+      "bill": 143,
+      "refund": 6,
+      "reward": 6,
+      "airtime": 129,
+      "deposit": 38,
+      "reversal": 6,
+      "transfer": 48,
+      "withdrawal": 32,
+      "contribution": 23,
+      "emergency_fund_disbursement": 4322
+     }
+    },
+    "failed_with_net_movement": {
+     "count": 0,
+     "sample": []
+    },
+    "reversed_not_compensated": {
+     "count": 12,
+     "amount": 7200,
+     "sample": [
+      "b160bff7-6b4f-408d-90d2-e67177de6bbf",
+      "ac88de6b-4c7c-4078-879e-524d4ec19125",
+      "0f117571-b4c5-4435-88db-23aa43bfcb2d",
+      "21d0783f-e59d-4c2f-b470-6beffb120e19",
+      "bb8be9c6-0724-42e2-b0fa-d8c225706897",
+      "a452907f-a7f2-45e5-a90c-ce93bc9eb009",
+      "172cfd7f-9022-49d6-af76-c4924e730764",
+      "c58bb3bc-6a9b-4f81-970d-5a0754a895a6",
+      "69a508c2-e65f-4de9-8a4a-b75e06bd36c4",
+      "51f6013e-51be-4b60-8d96-7d7b411b85dc"
+     ]
+    },
+    "unknown_provider_outcome": 0,
+    "duplicate_idempotency_keys": 0,
+    "duplicate_provider_references": 0,
+    "pending_with_ledger_entries_overdue": {
+     "count": 53,
+     "amount": 141200,
+     "sample": [
+      "18c8b030-1319-4b77-9f80-1729257ed76b",
+      "c7c06b6e-1275-4a5f-b018-5c238c52f6da",
+      "c2af2e30-fb9b-4397-b1a9-78f21885da20",
+      "12d15876-979e-4a3e-bbde-c7f36243641f",
+      "ba695fcb-ed25-49c3-b248-7f3b07e63862",
+      "cb7b89cd-cfbb-4bbe-afed-9276bc40c6c6",
+      "164b467c-692f-4dfc-b1ef-34babe183cf9",
+      "af9885cf-962e-44dd-8949-060031d16163",
+      "db3e11d8-b16d-4304-9a5c-788f6f1ad5ae",
+      "1256b92c-27d8-42dc-a67d-76fcd98c1f37"
+     ]
+    }
+   },
+   "emergency_fund": {
+    "debts": 2576,
+    "unproven_disbursement": 1542,
+    "repayments_without_ledger": 0,
+    "repaid_vs_repayments_mismatch": 0
+   },
+   "reconciliation": {
+    "open_findings": 34,
+    "open_by_severity": {
+     "low": 22,
+     "high": 12
+    },
+    "last_completed_run": "2026-10-09T17:46:41.95+00:00",
+    "oldest_open_finding_days": 99,
+    "hours_since_last_completed_run": 822
+   },
+   "needs_attention": [
+    "balance_differs_from_ledger",
+    "balance_differs_from_last_entry",
+    "entry_arithmetic_broken",
+    "hash_chain_broken",
+    "duplicate_ledger_postings",
+    "success_without_ledger",
+    "reversed_without_full_compensation",
+    "overdue_pending_with_ledger_entries",
+    "overdue_pending_transactions",
+    "ef_debt_without_proven_disbursement",
+    "suspense_balance_held",
+    "reconciliation_not_run_in_36h",
+    "open_reconciliation_findings"
+   ]
+  },
+  "money_integrity_report_excl": {
+   "scope": {
+    "overdue_minutes": 60,
+    "exclude_test_fixtures": true
+   },
+   "ledger": {
+    "entries": 19044,
+    "accounts_checked": 330,
+    "balance_vs_ledger": {
+     "sample": [
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "6165dcb3-87e6-4f2a-ba32-45db17bc6ea5",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "6cc13222-e99f-40c5-aeb0-08e70fe144bc",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "8281909a-0e18-4ac5-bf2b-fd791f951d57",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "2a883c71-cf4e-46ee-98aa-6ade8287d257",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "20123f2f-92b5-4d5f-bc60-bda722bf1d99",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "29eec469-0cd5-41ae-ac76-e36627a17d7e",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "566d8f1d-3703-4784-bfa5-0e3fff46899f",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "0a919286-d2a5-497e-8862-00e6748bc4c8",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "88bf61a2-3b34-4b40-bdf5-a3579d9a4bb8",
+       "ledger_net": -50000
+      },
+      {
+       "type": "user_main",
+       "balance": 0,
+       "account_id": "de195fc8-fc00-4655-b84d-a8755586b41d",
+       "ledger_net": -50000
+      }
+     ],
+     "total_difference": 504662,
+     "accounts_diverging": 14
+    },
+    "hash_chain_breaks": 2,
+    "duplicate_postings": 0,
+    "balance_vs_last_entry": 4,
+    "entry_arithmetic_breaks": 6,
+    "entries_without_transaction": 0
+   },
+   "verdict": "attention",
+   "suspense": {
+    "balance": 320002,
+    "held_credits": 19,
+    "oldest_credit_hours": 2859
+   },
+   "generated_at": "2026-11-13T00:12:23.543426+00:00",
+   "transactions": {
+    "by_status": {
+     "failed": 8,
+     "pending": 1,
+     "success": 5459,
+     "reversed": 22
+    },
+    "overdue_pending": {
+     "count": 1,
+     "by_type": {
+      "payout": 1
+     },
+     "oldest_minutes": 142809
+    },
+    "success_without_ledger": {
+     "count": 4343,
+     "sample": [
+      "fb259788-d75d-4c7b-ab9b-d6deee1e55e3",
+      "b33a2898-190c-4d5a-9371-ac9dbfb12991",
+      "dbab7488-74db-4fde-b8c9-773bfa6075bb",
+      "c37a939c-c19c-48bf-90db-2c6ef537245d",
+      "6edc3990-eb48-48cc-b759-4f3109b4feff",
+      "585cf93b-e431-4e3f-bf99-8994f7840521",
+      "0182f4fc-6ba1-4de0-b654-248757543211",
+      "1b1bed05-d4f0-494b-ba17-b737d3e531b6",
+      "13dc545b-5d0f-4e60-a66b-38030230c0a1",
+      "e5cd4813-1a1f-4077-a93a-2929ab0f0c49"
+     ],
+     "by_type": {
+      "deposit": 22,
+      "emergency_fund_disbursement": 4321
+     }
+    },
+    "failed_with_net_movement": {
+     "count": 0,
+     "sample": []
+    },
+    "reversed_not_compensated": {
+     "count": 12,
+     "amount": 7200,
+     "sample": [
+      "b160bff7-6b4f-408d-90d2-e67177de6bbf",
+      "ac88de6b-4c7c-4078-879e-524d4ec19125",
+      "0f117571-b4c5-4435-88db-23aa43bfcb2d",
+      "21d0783f-e59d-4c2f-b470-6beffb120e19",
+      "bb8be9c6-0724-42e2-b0fa-d8c225706897",
+      "a452907f-a7f2-45e5-a90c-ce93bc9eb009",
+      "172cfd7f-9022-49d6-af76-c4924e730764",
+      "c58bb3bc-6a9b-4f81-970d-5a0754a895a6",
+      "69a508c2-e65f-4de9-8a4a-b75e06bd36c4",
+      "51f6013e-51be-4b60-8d96-7d7b411b85dc"
+     ]
+    },
+    "unknown_provider_outcome": 0,
+    "duplicate_idempotency_keys": 0,
+    "duplicate_provider_references": 0,
+    "pending_with_ledger_entries_overdue": {
+     "count": 0,
+     "amount": 0,
+     "sample": []
+    }
+   },
+   "emergency_fund": {
+    "debts": 2576,
+    "unproven_disbursement": 1542,
+    "repayments_without_ledger": 0,
+    "repaid_vs_repayments_mismatch": 0
+   },
+   "reconciliation": {
+    "open_findings": 34,
+    "open_by_severity": {
+     "low": 22,
+     "high": 12
+    },
+    "last_completed_run": "2026-10-09T17:46:41.95+00:00",
+    "oldest_open_finding_days": 99,
+    "hours_since_last_completed_run": 822
+   },
+   "needs_attention": [
+    "balance_differs_from_ledger",
+    "balance_differs_from_last_entry",
+    "entry_arithmetic_broken",
+    "hash_chain_broken",
+    "success_without_ledger",
+    "reversed_without_full_compensation",
+    "overdue_pending_transactions",
+    "ef_debt_without_proven_disbursement",
+    "suspense_balance_held",
+    "reconciliation_not_run_in_36h",
+    "open_reconciliation_findings"
+   ]
+  }
+ },
+ "pending": {
+  "n": 255,
+  "amt": 12145931
+ },
+ "accounts": {
+  "h": "642e10ceded235ae9f8d4527d53c668b",
+  "n": 11500,
+  "bal": 190237408
+ },
+ "database": "postgres",
+ "profiles": {
+  "h": "df221358c0177db879e1da4c5e8c960f",
+  "n": 9682,
+  "zz": 9555
+ },
+ "timezone": "UTC",
+ "by_status": {
+  "failed": 84,
+  "pending": 255,
+  "success": 15807,
+  "reversed": 71
+ },
+ "migrations": {
+  "n": 214,
+  "latest": "20261112120000",
+  "has_opctl": false,
+  "has_marker": false
+ },
+ "output_md5": {
+  "ops_growth": "c39d765c0875fc2c4206f00f2655c52a",
+  "ops_revenue": "fbc7b71c98d1a8f213afd9f21bab70a7",
+  "ops_balances": "75273ebac46a1d46819251d05dd65588",
+  "ops_retention": "66836c16287089eae7d7c01e3be328d6",
+  "ops_daily_series": "c70fae1c43da2097adde74dff673b4c8",
+  "ops_cohort_matrix": "1ffaa6115844da2cd167df11b11e73f9",
+  "ops_money_summary": "effb2de07a2cdc17a20f8c8cf0f52d97",
+  "ops_trust_summary": "361f368e52871e6173cfb6d180888768",
+  "ops_user_activity": "97147e9bd7d67812f5361d0c5a3e33b9",
+  "ops_repeat_activity": "363196b69834f745c7649640f621d222",
+  "money_integrity_report_all": "b29066b06c9b970eadf740b2b1aac3ee",
+  "money_integrity_report_excl": "63876503a36791a808e362e38a135c6b"
+ },
+ "no_initiator": 5284,
+ "transactions": {
+  "h": "8d65778af47149a555dd58354096378d",
+  "n": 16217,
+  "amt": 227964446
+ },
+ "reconciliation": {
+  "disc": 0,
+  "mism": 4394
+ },
+ "server_version": "17.6",
+ "operating_balance": -86076,
+ "metric_function_count": 11,
+ "metric_function_fingerprints": {
+  "ops_growth": "4f21b5ea3fa6ba0faa99330bfb5bde8a",
+  "ops_revenue": "f04f2dd5d6f305e913011f8f2dc23d3a",
+  "ops_balances": "6dbd4b5bd1f1c8a0162b4176d574295f",
+  "ops_retention": "6969ee435a146427caff173f7f9e71ec",
+  "ops_daily_series": "b0d49ae673c5755f13d56a7fcfecbf91",
+  "ops_cohort_matrix": "94eef3d307ed433bcf6cd2a354600284",
+  "ops_money_summary": "2d2750f138d703c74b97b29d70b15225",
+  "ops_trust_summary": "db3eb57370e459337f124e86913c6d44",
+  "ops_user_activity": "6ce44956879aa1ed6fda2289a5fd201f",
+  "ops_repeat_activity": "64f86f4c279053c2ece51c0d232a479d",
+  "money_integrity_report": "325944ed304ab984f96d48ebc54c6723"
+ },
+ "profile_transaction_trigger_count": 2
+}

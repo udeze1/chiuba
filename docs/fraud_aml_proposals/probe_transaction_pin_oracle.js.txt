@@ -1,0 +1,21 @@
+const fs=require("fs");let s=fs.readFileSync("tests/security/pin-takeover-chain.isolated.test.ts","utf8").replace(/\r\n/g,"\n");
+let h=s.slice(0,s.indexOf('describe("FG-34: phone control alone'));
+h=h.replace('import { signedHeaders } from "../helpers/deviceSigning";','import { signedHeaders } from "../helpers/deviceSigning";\nimport { createTransactionPin, currentTransactionLock } from "../../src/lib/transactionPin";\nimport { isAcceptableNewLoginPin, loginPinWindows } from "../../src/lib/pinPolicy";');
+h+=`
+describe("PROBE transaction-PIN oracle", () => {
+  it("attacker on their OWN new phone with only the code", async () => {
+    const TX = "8264";
+    await createAccountPin("u1", "739150"); await createTransactionPin("u1", TX);
+    const before = mem.db.rows("account_pins")[0].verifier;
+    bind("dev-attacker", attacker, ago(0), "replacement"); await codeSignIn("s-a", "dev-attacker");
+    const cand: string[] = []; for (let n = 100003; cand.length < 40 && n < 999999; n += 7919) { const p = String(n); if (isAcceptableNewLoginPin(p) && !loginPinWindows(p).includes(TX)) cand.push(p); }
+    const answers: Record<string, number> = {};
+    for (const p of cand) { const r = await call("/auth/pin/reset", { newPin: p }, "s-a", attacker); const k = r.status + " " + r.body.code; answers[k] = (answers[k] ?? 0) + 1; }
+    const lockAfterNo = await currentTransactionLock("u1");
+    let hit = ""; for (let n = 100000; n < 999999 && !hit; n++) { const p = String(n); if (p.slice(0, 4) === TX && isAcceptableNewLoginPin(p)) hit = p; }
+    const y = await call("/auth/pin/reset", { newPin: hit }, "s-a", attacker);
+    console.log("PO no-answers:", JSON.stringify(answers), "| tx PIN locked after them:", lockAfterNo.locked, "| yes-answer:", y.status, y.body.code, "| login PIN unchanged:", mem.db.rows("account_pins")[0].verifier === before);
+  });
+});
+`;
+fs.writeFileSync("tests/zzprobe/oracle.isolated.test.ts",h);

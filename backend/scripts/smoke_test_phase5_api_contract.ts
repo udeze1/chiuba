@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 // Phase 5 API-contract smoke test — exercises the exact sequence of calls
 // the ops-dashboard frontend makes, against the real running backend, using
 // a real admin session (not mocked). This does NOT verify the rendered UI

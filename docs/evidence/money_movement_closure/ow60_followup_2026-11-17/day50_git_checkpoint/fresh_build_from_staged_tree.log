@@ -1,0 +1,13 @@
+== build from the STAGED tree (scripts/build-fresh-database.sh as committed)
+1/3 platform prerequisites
+2/3 schema baseline
+3/3 migrations newer than the baseline (version > 20261121100000), excluding the held one
+  applying 20261122090000_staff_identity_pilot.sql
+  applying 20261123090000_founder_authority_protection.sql
+done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerprint_*.json
+identity: opfund_verify_d50x|5432
+pilot+day45 present after the build alone: true/true/3
+== explicit re-apply of the pilot (what the Day 45/48 scripts do after building):
+psql:supabase/proposed/20261122090000_staff_identity_pilot.sql:33: ERROR:  relation "admin_users_one_active_per_user" already exists
+== Day 45 founder-protection SQL suite (75 checks) on the staged-tree-built database
+SUMMARY|pass=75|fail=0|total=75

@@ -1,29 +1,51 @@
+import { normalizeNigerianMobile } from "../lib/phone";
 import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
+import suspenseRefundRoutes from "./adminSuspenseRefund";   // R-01 (Day 106): gated ENABLED path of the corrected suspense refund; does nothing unless SUSPENSE_EXTERNAL_REFUND_ENABLED=true
+import frozenDebitRoutes from "./adminFrozenDebit";   // W7 (Day 82): frozen-debit authorisation workflow
 import { supabase } from "../lib/supabase";
-import { creditAccount, debitAccount, transferBetweenAccounts, verifyLedgerChainIntegrity, chargePlatformExpense } from "../lib/ledger";
+import { checkMismatchRelease } from "../lib/heldDepositReview";
+import { creditAccount, transferBetweenAccounts, verifyLedgerChainIntegrity } from "../lib/ledger";
+import { atomicKeys, postOperatingCreditResilient, AtomicPostingError } from "../lib/atomicPosting";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
-import { logAdminAction, hasPermission } from "../lib/security";
+import { hasPermission } from "../lib/security";
+import { tierAIntent, requestKeyPart } from "../middleware/auditIntent";
+import { parseAccessReason, readPrivateFile, sendReleasedFile, maskDocumentNumber } from "../lib/sensitiveDocuments";
+import { auditIntentFirst, auditCompletion, newAuditKey, auditBestEffort, auditAsync } from "../lib/auditReliable";
+import { transitionAmlCase, amlTransitionHttp } from "../lib/amlCaseTransition";
+import { recordSensitiveView, flagViewAudit, VIEW_REFUSED } from "../lib/viewAudit";
+import { randomUUID } from "node:crypto";
+import { recordStep, confirmStep, resolveStep } from "../lib/attributionAuthority";
+import { correctStep, effectiveAttribution, loadCorrections } from "../lib/attributionCorrections";
+import { loadReadinessFacts, evaluateReadiness, evaluateAll, currentActivation, isActivationMechanismEnabled, ACTIVATION_VERSION } from "../lib/intelligenceActivation";
+import { RESOLVER_CONSUMERS, RESOLVER_SWITCH_ENV } from "../lib/obligationAssessment";
+import { loadFailureAttributions, deriveAttribution, type FailureCause } from "../lib/failureAttribution";
+import { sanitizeSearchTerm } from "../lib/opsSearch";
+import { checkApproval, consumeApproval } from "../lib/adminApprovals";
 import { healthBand, HEALTH_BAND_FLOORS, getGroupComposition, triggerGroupHealth } from "../lib/groupHealth";
 import { removeDefaultingMember } from "../lib/groupMembership";
+import { applyKycDecision } from "../lib/kycDecision";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
 import { getEmergencyFundDebtSummary } from "../lib/analytics";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
-import { recomputeRiskProfile } from "../lib/fraud";
+import { recomputeRiskProfile, hasRecordedSanctionsMatch } from "../lib/fraud";
 import { writeAuditLog } from "../lib/compliance";
 import { reverseFee } from "../lib/feeReversal";
 import { listFeeRules, createFeeRule, setFeeRuleActive } from "../lib/fees";
 import { listRiskPolicies, createRiskPolicy, setRiskPolicyActive } from "../lib/riskPolicy";
 import { listReferralRewardPolicies, createReferralRewardPolicy, setReferralRewardPolicyActive, type ReferralRewardPolicyConfig } from "../lib/referralRewardPolicy";
 import { releaseHeldWithdrawal, rejectHeldWithdrawal } from "../lib/withdrawalRelease";
-import { triggerLiquidityEvent } from "../lib/treasury";
+import { cancelHeldUtilityPayment, resendCancellationNotice, listCancelledHoldsWithoutNotice } from "../lib/heldUtilityCancellation";
+import { alertOpsAdmins } from "../lib/opsAlerts";
+import { triggerLiquidityEvent, findReversibleFloatEvent } from "../lib/treasury";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { sendPlatformBroadcast, type BroadcastType } from "../lib/broadcasts";
 import { getSuspenseAccount, getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { findIdempotentReplay, insertIdempotentTransaction } from "../lib/idempotency";
-import { paymentProvider } from "../lib/payments";
+import { refundMemberOnDissolution, type MemberRefund } from "../lib/adminGroupDissolution";
+import { viewDecisionExplanation } from "../lib/decisionExplanations";
 import {
   createCheckpoint, listCheckpoints, getCheckpointDetail, addMemberClaim,
   submitForConfirmation, resolveLeader, linkMember, resolveDispute,
@@ -35,7 +57,10 @@ import {
 } from "../lib/ai/aiFindings";
 import { investigateTrustFinding } from "../lib/ai/trustIntelligence";
 import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
+import { runInBackground } from "../lib/backgroundTask";
+import { checkMembershipCap, checkLeadershipCap, isMembershipLimitError, isLeadershipLimitError, MEMBERSHIP_LIMIT_MEMBER, LEADERSHIP_LIMIT_SUCCESSOR } from "../lib/groupLimits";
 
+import { adminOrigin, postingOriginMetadata } from "../lib/transactionOrigin";
 // ── Layer 16 — Admin & Operations Dashboard ────────────────────────────────────
 //
 // All routes in this file require requireAuth + requireAdmin (applied in index.ts
@@ -70,6 +95,7 @@ import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 //   reverse_transactions  — reverse a transaction or a fee (moves real money —
 //                          deliberately separate from flag_transactions)
 //   freeze_group          — freeze/unfreeze a group
+//   view_decisions        — read one decision snapshot's explanation (held by no role; super-admin only; off by ENABLE_DECISION_EXPLANATIONS)
 //   dissolve_group        — dissolve an active group with real pooled funds
 //   seed_group            — admin-created group (trust-gate bypass)
 //   remove_member         — manually remove a defaulting member
@@ -88,6 +114,9 @@ import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 //   resolve_fraud         — resolve a fraud flag
 //   manage_disputes       — open/assign/resolve/close a dispute case
 //   manage_risk_flags     — create/resolve a manual risk flag
+//   record_failure_cause  — FD-06: record a suspected or established cause of a failed payment/freeze/flag (held by no role by default)
+//   confirm_failure_attribution — FD-06: a DIFFERENT person confirms a member-responsibility finding (held by no role by default; never the recorder)
+//   resolve_attribution_conflict — FD-06: senior review of conflicting causes (held by no role by default)
 //   manage_system         — Layer 20: ingest/update system events, trigger a
 //                          risk-cluster detection scan or metrics recompute,
 //                          resolve a risk cluster (the /system/* mutating
@@ -126,7 +155,13 @@ import { resolveEvidenceForDisplay } from "../lib/ai/aiEvidenceResolver";
 // permission starter mapping and why it's a starting point, not a fixed policy.
 
 const router = Router();
+// R-01 (Day 106): gated router for the corrected suspense refund, registered before any /suspense route; it calls next() unless SUSPENSE_EXTERNAL_REFUND_ENABLED is "true" (see routes/adminSuspenseRefund.ts).
+router.use("/suspense", suspenseRefundRoutes);
 const ORG_ID = process.env.CHIUBA_ORG_ID ?? "chiuba-main";
+
+// Columns of profiles that GET /admin/users/:userId returns. Deliberately EXCLUDES date_of_birth, address, bvn_hash and nin_hash (sensitive identity; see the route). Exported so a test can assert the list.
+export const ADMIN_USER_PROFILE_COLUMNS =
+  "user_id, full_name, gender, profile_image_url, language, occupation, phone_number, kyc_tier, kyc_status, account_status, onboarding_completed, pin_set, wallet_id, referral_code, referred_by, is_test_origin, created_at, updated_at";
 
 // recordOutcome()'s OperationType is narrower than the real transaction_type
 // enum (fee/reversal/reward/interest/refund/emergency_fund_disbursement/
@@ -154,7 +189,9 @@ router.get("/users", async (req, res) => {
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
-    if (search)    query = query.or(`full_name.ilike.%${search}%,phone_number.ilike.%${search}%`);
+    // search text goes into a PostgREST filter: strip filter-grammar characters first
+    const term = sanitizeSearchTerm(search);
+    if (term)      query = query.or(`full_name.ilike.%${term}%,phone_number.ilike.%${term}%`);
     if (status)    query = query.eq("account_status", status);
     if (kyc_tier)  query = query.eq("kyc_tier", parseInt(kyc_tier));
 
@@ -174,7 +211,9 @@ router.get("/users/:userId", async (req, res) => {
       profileRes, accountRes, kycRes, trustRes,
       riskRes, fraudRes, recentTxRes, adminStateRes,
     ] = await Promise.all([
-      supabase.from("profiles").select("*").eq("user_id", userId).maybeSingle(),
+      // Administrator authority, Step 1 (Day 27): an explicit column list instead of select("*"). The general user view must not carry date of birth, residential address or the
+      // BVN / NIN hashes. (view_sensitive_identity exists as a role-template key but nothing in the backend enforces it, so it is NOT used here; the fields are simply omitted.)
+      supabase.from("profiles").select(ADMIN_USER_PROFILE_COLUMNS).eq("user_id", userId).maybeSingle(),
       supabase.from("accounts").select("id, account_number, balance, account_status, owner_type").eq("owner_id", userId).maybeSingle(),
       supabase.from("kyc_profiles").select("*").eq("user_id", userId).maybeSingle(),
       supabase.from("financial_identity_snapshots").select("trust_score, identity_class, trajectory, snapshot_date").eq("user_id", userId).order("snapshot_date", { ascending: false }).limit(1).maybeSingle(),
@@ -189,6 +228,8 @@ router.get("/users/:userId", async (req, res) => {
       return;
     }
 
+    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_customer_record", targetEntityType: "user", targetEntityId: userId });
+    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
     res.json({
       success:      true,
       profile:      profileRes.data,
@@ -199,6 +240,7 @@ router.get("/users/:userId", async (req, res) => {
       fraudFlags:   fraudRes.data ?? [],
       recentTx:     recentTxRes.data ?? [],
       adminState:   adminStateRes.data ?? null,
+      ...flagViewAudit(view),
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch user" });
@@ -304,6 +346,24 @@ router.post("/users/:userId/trust-engine/explain", async (req, res) => {
   }
 });
 
+/** D1: the organisation of the ACTING administrator, read from the authoritative administrator record (not the CHIUBA_ORG_ID default, which is not a uuid). Throws when the actor is not an active administrator, so a freeze can never be recorded without one. */
+async function actingAdminOrg(userId: string | undefined): Promise<string> {
+  const { data, error } = await supabase.from("admin_users").select("org_id").eq("user_id", userId ?? "").eq("is_active", true).maybeSingle();
+  if (error || !data?.org_id) throw new Error("The acting administrator's organisation could not be established");
+  return String(data.org_id);
+}
+
+/** D1: database refusals of set_account_status as HTTP answers. CG050 invalid status, CG051 no customer account, CG052 closed is terminal, CG053 unchanged status; 22023 invalid input. null = not one of these (the caller treats it as a server error). */
+export function mapAccountStatusError(e: { code?: string; message?: string } | null | undefined): { status: number; body: Record<string, unknown> } | null {
+  switch (e?.code) {
+    case "CG052": return { status: 409, body: { error: "A closed account is terminal and cannot be changed", code: "account_closed" } };
+    case "CG053": return { status: 409, body: { error: "The account is already in that state", code: "unchanged_status" } };
+    case "CG051": return { status: 404, body: { error: "User not found", code: "no_customer_account" } };
+    case "CG050": case "22023": return { status: 400, body: { error: e?.message ?? "Invalid request", code: "invalid_request" } };
+    default: return null;
+  }
+}
+
 router.post("/users/:userId/freeze", async (req, res) => {
   if (!hasPermission(req.adminRole, "freeze_user")) {
     res.status(403).json({ error: "Missing permission: freeze_user" });
@@ -319,49 +379,17 @@ router.post("/users/:userId/freeze", async (req, res) => {
   }
 
   try {
-    const [profileRes, accountRes] = await Promise.all([
-      supabase.from("profiles").select("account_status, full_name").eq("user_id", userId).maybeSingle(),
-      supabase.from("accounts").select("id, account_status").eq("owner_id", userId).maybeSingle(),
-    ]);
+    // D1 (founder-approved, Day 83): accounts.account_status is the single source of truth. The route reads the ACCOUNT (never profiles.account_status) and changes status ONLY through set_account_status, one database transaction
+    // (account row under its lock, administrator state, the audit row); profiles.account_status follows by trigger. The function writes the audit row, so this route does NOT write a second one. Closed is terminal (CG052); an unchanged status is refused (CG053).
+    // DEPLOYMENT ORDER: needs migration 20261125120000 (M6a); it must be applied before this code runs against a database. No fallback to the old three-write path exists on purpose.
+    const accountRes = await supabase.from("accounts").select("id, account_status").eq("owner_id", userId).eq("owner_type", "user").eq("account_type", "user_main").maybeSingle();
+    if (accountRes.error) throw new Error(`Could not read the account: ${accountRes.error.message}`);
+    if (!accountRes.data) { res.status(404).json({ error: "User not found" }); return; }
+    if (accountRes.data.account_status === "closed") { res.status(409).json({ error: "A closed account is terminal and cannot be frozen", code: "account_closed" }); return; }
+    if (accountRes.data.account_status === "frozen") { res.status(409).json({ error: "Account is already frozen", code: "already_frozen" }); return; }
 
-    if (!profileRes.data) {
-      res.status(404).json({ error: "User not found" });
-      return;
-    }
-    if (profileRes.data.account_status === "frozen") {
-      res.status(409).json({ error: "Account is already frozen" });
-      return;
-    }
-
-    const beforeState = { account_status: profileRes.data.account_status };
-
-    await Promise.all([
-      // Update admin state record
-      supabase.from("user_admin_state").upsert({
-        user_id:       userId,
-        org_id:        ORG_ID,
-        status:        "frozen",
-        freeze_reason: reason,
-        updated_at:    new Date().toISOString(),
-        updated_by:    req.userId,
-      }, { onConflict: "user_id" }),
-      // Freeze the account itself
-      accountRes.data
-        ? supabase.from("accounts").update({ account_status: "frozen" }).eq("id", accountRes.data.id)
-        : Promise.resolve(),
-      // Freeze in profiles table
-      supabase.from("profiles").update({ account_status: "frozen" }).eq("user_id", userId),
-    ]);
-
-    await logAdminAction({
-      actorId:          req.userId,
-      actionType:       "freeze_account",
-      targetEntityType: "user",
-      targetEntityId:   userId,
-      beforeState,
-      afterState:       { account_status: "frozen", freeze_reason: reason },
-      reason,
-    });
+    const setStatus = await (supabase as any).rpc("set_account_status", { p_user_id: userId, p_new_status: "frozen", p_actor: req.userId, p_reason: reason, p_org: await actingAdminOrg(req.userId) });   // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (setStatus.error) { const m = mapAccountStatusError(setStatus.error); if (m) { res.status(m.status).json(m.body); return; } throw new Error(`Freeze failed: ${setStatus.error.message}`); }
 
     const frozenEvent = await emitEvent({
       eventType: "account_frozen",
@@ -377,16 +405,45 @@ router.post("/users/:userId/freeze", async (req, res) => {
     // significant event about this user was invisible to Trust/Behavioral
     // Intelligence. intentClass is "neutral" (an admin decision, not a
     // reflection of the user's own behavior).
-    emitSignal({
-      userId, eventId: frozenEvent.id, eventType: "account_frozen", ruleId: RULES.ADMIN_ACCOUNT_FROZEN,
-      signalCore: "stability", rawSignal: -0.3, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] account_frozen failed:", (err as Error).message));
+    // FD-02: freezing an account. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+    // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+    // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+    // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
 
     res.json({ success: true, message: `Account frozen for user ${userId}` });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Freeze failed" });
   }
 });
+
+// Wave 8: freeze ONE account when the ordinary freeze cannot be recorded. Evidence and the freeze are one database transaction (supabase/proposed/emergency_account_freeze.sql, NOT yet applied); there is no emergency release.
+router.post("/users/:userId/emergency-freeze", async (req, res) => {
+  if (!hasPermission(req.adminRole, "freeze_user")) { res.status(403).json({ error: "Missing permission: freeze_user" }); return; }
+  const { userId } = req.params;
+  const { kind, reason, evidence } = (req.body ?? {}) as { kind?: unknown; reason?: unknown; evidence?: unknown };
+  const text = (v: unknown): v is string => typeof v === "string" && v.trim().length >= 10;
+  if ((kind !== "fraud" && kind !== "sanctions") || !text(reason) || !text(evidence)) { res.status(400).json({ error: "kind (fraud or sanctions), reason and evidence (10 characters or more) are required" }); return; }
+  const { data, error } = await (supabase as any).rpc("emergency_freeze_account", { p_user_id: userId, p_kind: kind, p_actor: req.userId, p_reason: reason.trim(), p_evidence: evidence.trim() });   // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (error) {
+    const missing = error.code === "PGRST202" || error.code === "42883";
+    console.error("[EMERGENCY_FREEZE] failed:", error.message);
+    const mapped = mapAccountStatusError(error);
+    res.status(mapped?.status ?? (missing ? 503 : 500)).json({ frozen: false, error: `The account was NOT frozen. ${missing ? "The emergency freeze is not installed in this database." : "The freeze and its evidence could not be saved."} Use the ordinary freeze or escalate now.`, code: missing ? "emergency_freeze_not_installed" : "emergency_freeze_failed" });
+    return;
+  }
+  const alert = await alertOpsAdmins("scheduled_job_failure_alert", { jobName: `emergency_freeze:${kind}`, errors: [`customer ${userId}`] }).catch(() => null);
+  const alertAccepted = alert?.reachedAnyone === true;
+  if (!alertAccepted) console.error("[EMERGENCY_FREEZE] account frozen but the alert reached NO operator", { userId });
+  res.json({ success: true, frozen: true, freezeId: (data as { freeze_id?: string } | null)?.freeze_id ?? null, alertAccepted, warning: alertAccepted ? "The alert was accepted for delivery. Delivery is not proven: tell the responsible person directly." : "The account IS frozen, but no alert could be sent. Tell the responsible person directly now." });
+});
+
+// A recorded sanctions match or sanctions emergency freeze is never lifted here. Unknown = refuse.
+async function sanctionsBlocksUnfreeze(userId: string): Promise<boolean> {
+  if ((await hasRecordedSanctionsMatch(userId)) !== false) return true;
+  const { data, error } = await (supabase as any).from("emergency_account_freezes").select("id").eq("user_id", userId).eq("kind", "sanctions").limit(1);   // eslint-disable-line @typescript-eslint/no-explicit-any
+  if (error) return !["42P01", "PGRST205"].includes(error.code ?? "");        // table not installed: no such record can exist
+  return !!data?.length;
+}
 
 router.post("/users/:userId/unfreeze", async (req, res) => {
   if (!hasPermission(req.adminRole, "freeze_user")) {
@@ -398,43 +455,16 @@ router.post("/users/:userId/unfreeze", async (req, res) => {
   const { reason } = req.body as { reason?: string };
 
   try {
-    const [profileRes, accountRes] = await Promise.all([
-      supabase.from("profiles").select("account_status").eq("user_id", userId).maybeSingle(),
-      supabase.from("accounts").select("id, account_status").eq("owner_id", userId).maybeSingle(),
-    ]);
+    // D1: the ACCOUNT decides (not profiles.account_status); one database transaction through set_account_status; the function's own audit row is the only audit row. Needs migration 20261125120000 (M6a) first.
+    const accountRes = await supabase.from("accounts").select("id, account_status").eq("owner_id", userId).eq("owner_type", "user").eq("account_type", "user_main").maybeSingle();
+    if (accountRes.error) throw new Error(`Could not read the account: ${accountRes.error.message}`);
+    if (!accountRes.data) { res.status(404).json({ error: "User not found" }); return; }
+    if (accountRes.data.account_status === "closed") { res.status(409).json({ error: "A closed account is terminal and cannot be unfrozen", code: "account_closed" }); return; }
+    if (accountRes.data.account_status !== "frozen") { res.status(409).json({ error: "Account is not frozen", code: "not_frozen" }); return; }
+    if (await sanctionsBlocksUnfreeze(userId)) { res.status(409).json({ error: "This account cannot be unfrozen here: it has a sanctions match, or that could not be checked.", code: "sanctions_hold" }); return; }
 
-    if (!profileRes.data) {
-      res.status(404).json({ error: "User not found" });
-      return;
-    }
-    if (profileRes.data.account_status !== "frozen") {
-      res.status(409).json({ error: "Account is not frozen" });
-      return;
-    }
-
-    await Promise.all([
-      supabase.from("user_admin_state").upsert({
-        user_id:    userId,
-        org_id:     ORG_ID,
-        status:     "active",
-        updated_at: new Date().toISOString(),
-        updated_by: req.userId,
-      }, { onConflict: "user_id" }),
-      accountRes.data
-        ? supabase.from("accounts").update({ account_status: "active" }).eq("id", accountRes.data.id)
-        : Promise.resolve(),
-      supabase.from("profiles").update({ account_status: "active" }).eq("user_id", userId),
-    ]);
-
-    await logAdminAction({
-      actorId:          req.userId,
-      actionType:       "unfreeze_account",
-      targetEntityType: "user",
-      targetEntityId:   userId,
-      beforeState:      { account_status: "frozen" },
-      afterState:       { account_status: "active" },
-      reason,
-    });
+    const setStatus = await (supabase as any).rpc("set_account_status", { p_user_id: userId, p_new_status: "active", p_actor: req.userId, p_reason: typeof reason === "string" && reason.trim() ? reason : "unfrozen", p_org: await actingAdminOrg(req.userId) });   // eslint-disable-line @typescript-eslint/no-explicit-any
+    if (setStatus.error) { const m = mapAccountStatusError(setStatus.error); if (m) { res.status(m.status).json(m.body); return; } throw new Error(`Unfreeze failed: ${setStatus.error.message}`); }
 
     const unfrozenEvent = await emitEvent({
       eventType: "account_unfrozen",
@@ -445,10 +475,10 @@ router.post("/users/:userId/unfreeze", async (req, res) => {
       source: "admin",
     });
 
-    emitSignal({
-      userId, eventId: unfrozenEvent.id, eventType: "account_unfrozen", ruleId: RULES.ADMIN_ACCOUNT_UNFROZEN,
-      signalCore: "stability", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] account_unfrozen failed:", (err as Error).message));
+    // FD-02: unfreezing an account. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+    // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+    // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+    // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
 
     res.json({ success: true, message: `Account unfrozen for user ${userId}` });
   } catch (err: unknown) {
@@ -476,7 +506,7 @@ router.get("/kyc/pending", async (_req, res) => {
   }
 });
 
-router.post("/kyc/:kycUserId/approve", async (req, res) => {
+router.post("/kyc/:kycUserId/approve", tierAIntent("kyc_approve", { targetType: "user" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "review_kyc")) {
     res.status(403).json({ error: "Missing permission: review_kyc" });
     return;
@@ -487,6 +517,11 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
 
   if (!newTier || ![1, 2, 3].includes(newTier)) {
     res.status(400).json({ error: "newTier must be 1, 2, or 3" });
+    return;
+  }
+  // Stage 3 (Batch 2, Decision 3): Tier 2 and Tier 3 approvals are DISABLED until independent two-person review exists. Refused here and, independently, inside apply_kyc_decision.
+  if (newTier !== 1) {
+    res.status(403).json({ error: "Tier 2 and Tier 3 approvals are not enabled. They need independent two-person review, which is not operating yet.", code: "TIER_NOT_ENABLED" });
     return;
   }
 
@@ -502,28 +537,36 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
       return;
     }
 
+    // Stage 3 (Batch 3, Decision 4): an ordinary approval never releases a sanctions hold. Refused here and, independently, inside apply_kyc_decision (after its row locks).
+    if (existing.kyc_status === "sanctions_review") {
+      res.status(409).json({ error: "This customer is under sanctions review. An ordinary approval cannot release the hold; a two-person release is required.", code: "SANCTIONS_HOLD_ACTIVE" });
+      return;
+    }
+
+    // Stage 4 (KYC-04, D-K7): an approval is a decision on EVIDENCE: a verified BVN or NIN and a verified selfie must be on record, and the reviewer states the reason. (The database refuses a tier of
+    // 1 or more without the same evidence, for every writer.)
+    if (typeof notes !== "string" || notes.trim().length < 10) {
+      res.status(400).json({ error: "A reason of at least 10 characters is required for an approval.", code: "REASON_REQUIRED" });
+      return;
+    }
+    const { data: evidenceRow, error: evidenceError } = await supabase.from("identity_verification").select("bvn_verified, nin_verified, selfie_verified").eq("user_id", kycUserId).maybeSingle();
+    const ev = evidenceRow as { bvn_verified?: boolean; nin_verified?: boolean; selfie_verified?: boolean } | null;
+    if (evidenceError) { res.status(503).json({ error: "The verification evidence could not be read. Nothing was changed.", code: "KYC_EVIDENCE_UNREADABLE" }); return; }
+    if (!ev || !(ev.bvn_verified || ev.nin_verified) || !ev.selfie_verified) {
+      res.status(409).json({ error: "This customer has no verified BVN or NIN together with a verified selfie on record. A tier cannot be approved without that evidence.", code: "KYC_EVIDENCE_REQUIRED" });
+      return;
+    }
+
     const beforeState = { kyc_status: existing.kyc_status, kyc_tier: existing.kyc_tier };
 
-    await Promise.all([
-      supabase.from("kyc_profiles").update({
-        kyc_status:  "approved",
-        kyc_tier:    newTier,
-        approved_at: new Date().toISOString(),
-      }).eq("user_id", kycUserId),
-      supabase.from("profiles").update({
-        kyc_status: "approved",
-        kyc_tier:   newTier,
-      }).eq("user_id", kycUserId),
-      supabase.from("kyc_actions").insert({
-        kyc_id:      kycUserId,
-        org_id:      ORG_ID,
-        action_type: "approved",
-        actor_id:    req.userId,
-        notes:       notes ?? null,
-      }),
-    ]);
+    // Stage 2 (FI-013): ONE atomic decision (both tables and the audit row), idempotent by request id. A client-supplied requestId makes a double click or a retry replay; without one the key
+    // is stable for the same administrator, customer and tier within one minute. A failure is returned, never swallowed, and nothing is announced.
+    const requestId = typeof (req.body as { requestId?: unknown }).requestId === "string" && (req.body as { requestId: string }).requestId.length >= 8 ? (req.body as { requestId: string }).requestId : `${req.userId}:${newTier}:${Math.floor(Date.now() / 60000)}`;
+    const decision = await applyKycDecision({ userId: kycUserId, action: "approve", tier: newTier, actor: req.userId, notes: notes ?? null, key: `kyc-approve:${kycUserId}:${requestId}` });
+    if (decision.kind === "error") { res.status(500).json({ error: "The KYC decision could not be recorded. Nothing was changed.", code: "KYC_DECISION_FAILED" }); return; }
+    if (decision.kind === "diverged") { res.status(409).json({ error: "The verification record and the profile copy disagree. Repair them before another decision.", code: "KYC_RECORDS_DIVERGED" }); return; }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "kyc_approved",
       targetEntityType: "user",
@@ -539,7 +582,7 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
     // same "only fire on the actual crossing" pattern already used for
     // GS-14/IG-08 — no event if the tier didn't actually change (e.g. an
     // admin re-approving the same tier after updating notes).
-    const approvedEvent = await emitEvent({
+    const approvedEvent = decision.replayed ? null : await emitEvent({
       eventType: "kyc_approved",
       aggregateId: kycUserId,
       aggregateType: "user",
@@ -554,12 +597,9 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
     // and Compliance are independent inputs to the Rule Engine, not merged
     // into each other). "Invisible" and "not a scoring input" are different
     // things; this closes the former without touching the latter.
-    emitSignal({
-      userId: kycUserId, eventId: approvedEvent.id, eventType: "kyc_approved", ruleId: RULES.ADMIN_KYC_APPROVED,
-      signalCore: "engagement", rawSignal: 0.15, signalDirection: "positive", intentClass: "good_intent", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] kyc_approved failed:", (err as Error).message));
+    // Stage 3 / Phase 3: A KYC approval is an identity fact, not behaviour (D-S3-04). Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
 
-    if (newTier !== existing.kyc_tier) {
+    if (!decision.replayed && newTier !== existing.kyc_tier) {
       await emitEvent({
         eventType: newTier > (existing.kyc_tier ?? 0) ? "tier_upgraded" : "tier_downgraded",
         aggregateId: kycUserId,
@@ -576,7 +616,39 @@ router.post("/kyc/:kycUserId/approve", async (req, res) => {
   }
 });
 
-router.post("/kyc/:kycUserId/reject", async (req, res) => {
+// Stage 4 (KYC-02, D-K3/D-K4): the ONLY way a verified name or date of birth changes. Needs review_kyc AND view_sensitive_identity, a written reason, an evidence reference (for example the
+// reviewed document id or case number) and the acting administrator, who cannot be the customer. The database function records before and after in an append-only history; the audit intent
+// is persisted first (Tier A). The administrator is the actor of record; there is no second approver today (one holder of all authority), so this is single-person and says so.
+router.post("/kyc/:kycUserId/identity-correction", tierAIntent("kyc_identity_correction", { targetType: "user", targetParam: "kycUserId" }), async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_kyc") || !hasPermission(req.adminRole, "view_sensitive_identity")) {
+    res.status(403).json({ error: "Missing permission: review_kyc and view_sensitive_identity" });
+    return;
+  }
+  const { kycUserId } = req.params;
+  const b = (req.body ?? {}) as { field?: unknown; newValue?: unknown; reason?: unknown; evidenceRef?: unknown; requestId?: unknown };
+  if (b.field !== "full_name" && b.field !== "date_of_birth") { res.status(400).json({ error: "field must be full_name or date_of_birth", code: "FIELD_NOT_ALLOWED" }); return; }
+  if (typeof b.newValue !== "string" || !b.newValue.trim() || b.newValue.length > 200) { res.status(400).json({ error: "newValue is required", code: "VALUE_REQUIRED" }); return; }
+  if (b.field === "date_of_birth" && !/^\d{4}-\d{2}-\d{2}$/.test(b.newValue.trim())) { res.status(400).json({ error: "date_of_birth must be YYYY-MM-DD", code: "VALUE_INVALID" }); return; }
+  if (typeof b.reason !== "string" || b.reason.trim().length < 10 || b.reason.length > 500) { res.status(400).json({ error: "A reason of 10 to 500 characters is required.", code: "REASON_REQUIRED" }); return; }
+  if (typeof b.evidenceRef !== "string" || b.evidenceRef.trim().length < 4 || b.evidenceRef.length > 200) { res.status(400).json({ error: "An evidence reference is required.", code: "EVIDENCE_REQUIRED" }); return; }
+  if (kycUserId === req.userId) { res.status(403).json({ error: "You cannot correct your own verified identity.", code: "SELF_CORRECTION_REFUSED" }); return; }
+  const key = typeof b.requestId === "string" && b.requestId.length >= 8 ? `${kycUserId}:${b.requestId}` : `${kycUserId}:${req.userId}:${b.field}:${Math.floor(Date.now() / 60000)}`;
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const { data, error } = await (supabase as any).rpc("correct_verified_identity", { p_user_id: kycUserId, p_field: b.field, p_new_value: b.newValue, p_actor: req.userId, p_reason: b.reason, p_evidence_ref: b.evidenceRef, p_key: key });
+    if (error) {
+      if (/profile_not_found/.test(error.message ?? "")) { res.status(404).json({ error: "Customer profile not found" }); return; }
+      if (error.code === "22023") { res.status(400).json({ error: "The correction was refused.", code: "CORRECTION_REFUSED" }); return; }
+      res.status(500).json({ error: "The correction could not be recorded. Nothing was changed.", code: "CORRECTION_FAILED" });
+      return;
+    }
+    res.json({ success: true, outcome: (data as { outcome?: string } | null)?.outcome ?? "corrected" });
+  } catch {
+    res.status(500).json({ error: "The correction could not be recorded. Nothing was changed.", code: "CORRECTION_FAILED" });
+  }
+});
+
+router.post("/kyc/:kycUserId/reject", tierAIntent("kyc_reject", { targetType: "user" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "review_kyc")) {
     res.status(403).json({ error: "Missing permission: review_kyc" });
     return;
@@ -602,23 +674,13 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
       return;
     }
 
-    await Promise.all([
-      supabase.from("kyc_profiles").update({
-        kyc_status:        "rejected",
-        rejected_at:       new Date().toISOString(),
-        rejection_reason:  reason,
-      }).eq("user_id", kycUserId),
-      supabase.from("profiles").update({ kyc_status: "rejected" }).eq("user_id", kycUserId),
-      supabase.from("kyc_actions").insert({
-        kyc_id:      kycUserId,
-        org_id:      ORG_ID,
-        action_type: "rejected",
-        actor_id:    req.userId,
-        notes:       reason,
-      }),
-    ]);
+    // Stage 2 (FI-013): one atomic, idempotent decision with written notes (see approve above).
+    const requestId = typeof (req.body as { requestId?: unknown }).requestId === "string" && (req.body as { requestId: string }).requestId.length >= 8 ? (req.body as { requestId: string }).requestId : `${req.userId}:reject:${Math.floor(Date.now() / 60000)}`;
+    const decision = await applyKycDecision({ userId: kycUserId, action: "reject", tier: null, actor: req.userId, notes: reason, key: `kyc-reject:${kycUserId}:${requestId}` });
+    if (decision.kind === "error") { res.status(500).json({ error: "The KYC decision could not be recorded. Nothing was changed.", code: "KYC_DECISION_FAILED" }); return; }
+    if (decision.kind === "diverged") { res.status(409).json({ error: "The verification record and the profile copy disagree. Repair them before another decision.", code: "KYC_RECORDS_DIVERGED" }); return; }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "kyc_rejected",
       targetEntityType: "user",
@@ -633,7 +695,7 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
     // shipping a copy stub). logAdminAction() above is the compliance audit
     // trail; this is the separate events-table write eventProcessor.ts
     // consumes for user-facing notifications.
-    const rejectedEvent = await emitEvent({
+    const rejectedEvent = decision.replayed ? null : await emitEvent({
       eventType: "kyc_rejected",
       aggregateId: kycUserId,
       aggregateType: "user",
@@ -643,10 +705,7 @@ router.post("/kyc/:kycUserId/reject", async (req, res) => {
     });
     // intentClass "neutral", not "bad_intent" — a rejection is often a
     // document-quality issue, not evidence the user acted in bad faith.
-    emitSignal({
-      userId: kycUserId, eventId: rejectedEvent.id, eventType: "kyc_rejected", ruleId: RULES.ADMIN_KYC_REJECTED,
-      signalCore: "engagement", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
-    }).catch(err => console.error("[SIGNAL] kyc_rejected failed:", (err as Error).message));
+    // Stage 3 / Phase 3: A KYC rejection is an identity fact, not behaviour (D-S3-04). Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
 
     res.json({ success: true, message: "KYC rejected." });
   } catch (err: unknown) {
@@ -663,6 +722,19 @@ router.get("/kyc/:userId/documents", async (req, res) => {
     res.status(403).json({ error: "Missing permission: review_kyc" });
     return;
   }
+  // Stage 3 (Batch 2): identity documents need the narrow permission view_sensitive_identity as well (it was granted to a role but never enforced).
+  if (!hasPermission(req.adminRole, "view_sensitive_identity")) {
+    res.status(403).json({ error: "Missing permission: view_sensitive_identity" });
+    return;
+  }
+
+  // Stage 3 (Batch 3, Tier A, intent-first): the access record is persisted BEFORE any document data is read or returned. If it cannot be persisted, nothing is released.
+  const userIdParam = String(req.params.userId);
+  const intent = await auditIntentFirst({ actorId: req.userId, actionType: "kyc_documents_viewed", targetEntityType: "user", targetEntityId: userIdParam, afterState: { access: "document_list" }, key: `docview:${req.userId}:${userIdParam}:${randomUUID()}` });
+  if (!intent.ok) {
+    res.status(503).json({ error: "Identity documents cannot be shown right now because the access could not be recorded. Nothing was released.", code: "AUDIT_UNAVAILABLE" });
+    return;
+  }
 
   try {
     const { data, error } = await supabase
@@ -671,9 +743,40 @@ router.get("/kyc/:userId/documents", async (req, res) => {
       .eq("user_id", req.params.userId)
       .order("uploaded_at", { ascending: false });
     if (error) throw error;
-    res.json({ success: true, documents: data ?? [] });
+    // Stage 3 (Batch 4): the storage path and the full ID number never leave the backend. The file is opened only through POST /admin/kyc/documents/:id/content (reason + audit first).
+    const documents = (data ?? []).map(({ document_url, document_number, ...rest }) => ({ ...rest, document_number_masked: maskDocumentNumber(document_number), has_file: !!document_url }));
+    res.json({ success: true, documents });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity documents" });
+    console.error("[ADMIN] identity documents could not be served:", err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "Identity documents could not be loaded right now." });
+  }
+});
+
+// POST /admin/kyc/documents/:documentId/content — the ONLY way an identity document's file is released (Stage 3, Batch 4).
+// Needs review_kyc + view_sensitive_identity and a written reason. The access record (intent) is persisted BEFORE any byte is read; if it cannot be persisted nothing is released.
+// The browser receives the bytes with no-store headers; it never receives a storage path or URL.
+router.post("/kyc/documents/:documentId/content", async (req, res) => {
+  if (!hasPermission(req.adminRole, "review_kyc")) { res.status(403).json({ error: "Missing permission: review_kyc" }); return; }
+  if (!hasPermission(req.adminRole, "view_sensitive_identity")) { res.status(403).json({ error: "Missing permission: view_sensitive_identity" }); return; }
+  const reason = parseAccessReason((req.body as { reason?: unknown } | undefined)?.reason);
+  if (!reason) { res.status(400).json({ error: "A reason of 10 to 500 characters is required to open an identity document.", code: "REASON_REQUIRED" }); return; }
+  const documentId = String(req.params.documentId);
+  try {
+    const { data: doc } = await supabase.from("identity_documents").select("id, user_id, document_type, document_url").eq("id", documentId).maybeSingle();
+    if (!doc || !doc.document_url) { res.status(404).json({ error: "Document not found" }); return; }
+    const auditP = { actorId: req.userId, actionType: "kyc_document_content_released", targetEntityType: "identity_document", targetEntityId: documentId, reason, afterState: { customerUserId: doc.user_id, documentType: doc.document_type }, key: `docfile:${req.userId}:${documentId}:${requestKeyPart(req)}` };
+    const intent = await auditIntentFirst(auditP);
+    if (!intent.ok) { res.status(503).json({ error: "The document cannot be opened right now because the access could not be recorded. Nothing was released.", code: "AUDIT_UNAVAILABLE" }); return; }
+    const file = await readPrivateFile("identity-documents", doc.document_url);
+    if (!file.ok) {
+      await auditCompletion(auditP, "failed", { error: file.reason });
+      res.status(file.reason === "missing" ? 404 : 502).json({ error: "The document file could not be retrieved." }); return;
+    }
+    sendReleasedFile(res, file);
+    await auditCompletion(auditP, "completed", { bytes: file.bytes.length, contentType: file.contentType });
+  } catch (err: unknown) {
+    console.error("[ADMIN] identity document release failed:", err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ error: "The document could not be opened right now." });
   }
 });
 
@@ -687,6 +790,10 @@ router.get("/kyc/:userId/documents", async (req, res) => {
 router.patch("/kyc/documents/:documentId/review", async (req, res) => {
   if (!hasPermission(req.adminRole, "review_kyc")) {
     res.status(403).json({ error: "Missing permission: review_kyc" });
+    return;
+  }
+  if (!hasPermission(req.adminRole, "view_sensitive_identity")) {
+    res.status(403).json({ error: "Missing permission: view_sensitive_identity" });
     return;
   }
 
@@ -708,21 +815,22 @@ router.patch("/kyc/documents/:documentId/review", async (req, res) => {
       return;
     }
 
+    // Stage 3 (Batch 3, Tier A, intent-first): the intent is persisted BEFORE the review is applied; a completion (or failure) record follows. No intent => no review.
+    const auditP = { actorId: req.userId, actionType: "identity_document_reviewed", targetEntityType: "identity_document", targetEntityId: documentId, beforeState: { status: existing.status }, afterState: { status }, reason: notes, key: `docreview:${req.userId}:${documentId}:${status}` };
+    const intent = await auditIntentFirst(auditP);
+    if (!intent.ok) {
+      res.status(503).json({ error: "The review could not be recorded, so it was not applied.", code: "AUDIT_UNAVAILABLE" });
+      return;
+    }
     const { error } = await supabase
       .from("identity_documents")
       .update({ status, reviewed_at: new Date().toISOString() })
       .eq("id", documentId);
-    if (error) throw error;
-
-    await logAdminAction({
-      actorId:          req.userId,
-      actionType:       "identity_document_reviewed",
-      targetEntityType: "identity_document",
-      targetEntityId:   documentId,
-      beforeState:      { status: existing.status },
-      afterState:       { status },
-      reason:           notes,
-    });
+    if (error) {
+      await auditCompletion(auditP, "failed", { error: (error as { code?: string }).code ?? "update_failed" });
+      throw error;
+    }
+    await auditCompletion(auditP, "completed");
 
     res.json({ success: true, message: `Document ${status}.` });
   } catch (err: unknown) {
@@ -793,7 +901,7 @@ router.get("/transactions/:txId", async (req, res) => {
   }
 });
 
-router.post("/transactions/:txId/flag", async (req, res) => {
+router.post("/transactions/:txId/flag", tierAIntent("flag_transaction", { targetType: "transaction" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "flag_transactions")) {
     res.status(403).json({ error: "Missing permission: flag_transactions" });
     return;
@@ -819,7 +927,7 @@ router.post("/transactions/:txId/flag", async (req, res) => {
       metadata:       { reason, flagged_by: req.userId },
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "flag_transaction",
       targetEntityType: "transaction",
@@ -835,7 +943,7 @@ router.post("/transactions/:txId/flag", async (req, res) => {
   }
 });
 
-router.post("/transactions/:txId/reverse", async (req, res) => {
+router.post("/transactions/:txId/reverse", tierAIntent("reverse_transaction", { targetType: "transaction" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) {
     res.status(403).json({ error: "Missing permission: reverse_transactions" });
     return;
@@ -862,6 +970,13 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     }
     if (tx.status !== "success") {
       res.status(400).json({ error: `Cannot reverse a transaction with status "${tx.status}". Only successful transactions can be reversed.` });
+      return;
+    }
+
+    // Maker-checker: a large reversal needs a second admin's approval (adminApprovals.ts).
+    const approval = await checkApproval({ action: "reverse_transaction", targetType: "transaction", targetId: txId, amount: Number(tx.total_amount ?? 0), requesterId: req.userId, reason });
+    if (approval.blocked) {
+      res.status(approval.status).json(approval.body);
       return;
     }
 
@@ -908,7 +1023,18 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     // signal. Every value needed for this row is already known before any
     // credit happens (tx.total_amount is fixed, not a result of the
     // credit), so nothing here needs the credit to have happened first.
-    const reversalTxId = uuidv4();
+    // OW-84c (Day 61): an original that has ALREADY been refunded through a chargeback is not reversed again (that would compensate the customer twice). The authoritative guard is the database: the chargeback
+    // refund function claims the original in transaction_reversals, so the claim below answers 409 even without this check. This earlier check gives the clear answer and also covers a refund recorded before that claim existed.
+    {
+      const { data: priorRefund, error: priorRefundError } = await supabase.from("transactions").select("id").eq("transaction_type", "refund").eq("metadata->>originalTransactionId", txId).in("status", ["pending", "success"]).limit(1).maybeSingle();
+      if (priorRefundError) throw new Error("Failed to check for an existing refund");
+      if (priorRefund) {
+        res.status(409).json({ error: "This transaction has already been refunded through a chargeback and cannot also be reversed.", code: "ALREADY_REFUNDED_BY_CHARGEBACK" });
+        return;
+      }
+    }
+
+    let reversalTxId = "";   // set by the atomic posting below (the database creates the reversal transaction)
     const beforeState = { status: tx.status, amount: tx.total_amount };
     const { error: claimError } = await supabase.from("transaction_reversals").insert({
       org_id:                ORG_ID,
@@ -931,6 +1057,8 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       .from("accounts")
       .select("id")
       .eq("owner_id", tx.initiated_by)
+      .eq("owner_type", "user")
+      .eq("account_type", "user_main")   // W3: the credit goes to the customer wallet only (post_operating_credit validates it again)
       .maybeSingle();
 
     if (!account) {
@@ -953,36 +1081,28 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     // released — otherwise it would permanently block any future retry of
     // a reversal that never actually happened.
     try {
-      // 1. The ledger entry below points transaction_id at reversalTxId, not
-      // the original txId — since ledger_entries_transaction_id_fkey now
-      // enforces this at the DB level, it needs its own transactions row
-      // first or the credit write fails outright (an orphaned ledger entry
-      // was never possible here — this endpoint would simply throw). Same
-      // pattern as wallet.ts's withdrawal reversal and utilities.ts's
-      // utility reversal.
-      await supabase.from("transactions").insert({
-        id:               reversalTxId,
-        reference:        `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "reversal",
-        status:           "success",
-        total_amount:     tx.total_amount,
-        currency:         "NGN",
-        initiated_by:     req.userId,
-        metadata:         { originalTransactionId: txId, reason, reversedBy: req.userId },
-      });
-
-      // 2. Write compensating credit entry — NEVER delete the original debit.
-      // Atomic: debits chiuba_operating, credits the user, one RPC — real
-      // double-entry, not the prior one-sided credit.
-      await chargePlatformExpense({
+      // W3 Family 3 (OW-92): the reversal row and the compensating credit are ONE database transaction (post_operating_credit('reversal')): it debits chiuba_operating and credits the owner of the
+      // original (never delete the original debit), keyed by the original (the same key family as the inline reversal, so the initiator check turns a collision into CG040 and the LEDGER check
+      // refuses a second reversal by any path, CG043), validates that the account is the original owner's customer wallet and that the amount does not exceed the original, and leaves NO row behind when
+      // the posting fails. The transaction_reversals claim above stays the first atomic referee for the administrator route (and for the chargeback refund).
+      const reversal = await postOperatingCreditResilient({
+        type: "reversal",
         operatingAccountId: operatingAccount.id,
         recipientAccountId: account.id,
-        transactionId: reversalTxId,
+        userId: req.userId,
         amount: tx.total_amount,
+        key: atomicKeys.outwardReversal(txId),
         description: `Admin reversal: ${reason}`,
+        metadata: { originalTransactionId: txId, reason, reversedBy: req.userId, ...postingOriginMetadata(adminOrigin(req.userId)) },
       });
+      reversalTxId = reversal.transactionId;
     } catch (moneyMovementErr) {
       await supabase.from("transaction_reversals").delete().eq("transaction_id", txId);
+      if (moneyMovementErr instanceof AtomicPostingError && (moneyMovementErr.atomicCode === "CG043" || moneyMovementErr.atomicCode === "CG040")) {
+        // Another path (the automatic reversal or a legacy reversal) already credited this original: nothing was posted now and the claim just taken is released.
+        res.status(409).json({ error: "This transaction has already been reversed.", code: "ALREADY_REVERSED" });
+        return;
+      }
       throw moneyMovementErr;
     }
 
@@ -990,7 +1110,9 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     // actually debited float when it originally succeeded (a real outflow),
     // so reversing it is a real inflow back. Unconditional now, since this
     // branch is unreachable for any other transaction type (rejected above).
-    triggerLiquidityEvent({ eventType: "reversal_credit", amount: tx.total_amount, referenceId: txId, referenceType: "transaction" });
+    // OW-85 (Day 17): point the reversal at the float event it reverses when one exists with the same amount (the database refuses a mismatched link); an unlinked reversal stays valid.
+    const reversesEventId = await findReversibleFloatEvent(txId, tx.total_amount).catch(() => null);
+    triggerLiquidityEvent({ eventType: "reversal_credit", amount: tx.total_amount, referenceId: txId, referenceType: "transaction", reversesEventId });
 
     // 3. Mark original transaction reversed + write admin audit record.
     // transaction_reversals is already written above (the atomic claim) —
@@ -1027,18 +1149,7 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     });
 
     if (tx.initiated_by) {
-      emitSignal({
-        userId:          tx.initiated_by,
-        eventId:         reversedEvent.id,
-        eventType:       "withdrawal_reversed",
-        ruleId:          RULES.WITHDRAWAL_REVERSED,
-        signalCore:      "recovery",
-        rawSignal:       -0.3,
-        signalDirection: "negative",
-        intentClass:     "neutral",
-        productType:     "daily_utilities",
-        transactionId:   txId,
-      }).catch(err => console.error("[SIGNAL] admin reversal withdrawal_reversed failed:", (err as Error).message));
+      // Stage 3 / Phase 3: An administrative reversal is an administrative action. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
     }
 
     // Found during the Operational Intelligence review: this generic
@@ -1049,7 +1160,9 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
     // types recordOutcome's own OperationType union actually covers (a
     // reversed fee/reward/refund/etc. isn't a modeled operation type here).
     if (OPERATION_TYPES_FOR_OUTCOMES.has(tx.transaction_type)) {
-      recordOutcome({
+      // Not awaited (as before): the reversal has already happened and the outcome record must never delay or fail it. Tracked, so a
+      // failure is logged and a shutdown waits for it.
+      runInBackground("admin-reversal-outcome", () => recordOutcome({
         transactionId:  txId,
         eventId:        reversedEvent.id,
         operationType:  tx.transaction_type as OperationType,
@@ -1060,10 +1173,10 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
         frictionType:   "reversal",
         resolvedBy:     req.userId,
         metadata:       { reason, adminReversal: true },
-      });
+      }), { context: { transactionId: txId } });
     }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "reverse_transaction",
       targetEntityType: "transaction",
@@ -1072,6 +1185,7 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
       afterState:       { status: "reversed", reason, reversal_tx_id: reversalTxId },
       reason,
     });
+    await consumeApproval(approval, { action: "reverse_transaction", targetType: "transaction", targetId: txId, actorId: req.userId });
 
     res.json({
       success:                true,
@@ -1093,6 +1207,18 @@ router.post("/transactions/:txId/reverse", async (req, res) => {
 // POST /admin/groups/:groupId/unfreeze                — unfreeze group
 // POST /admin/groups/:groupId/dissolve                — admin-dissolves ANY status group, refunds pooled contributions
 // POST /admin/groups/:groupId/members/:memberId/remove-for-default — manual trigger for the (currently unwired) auto-removal function
+
+// Stage 2 (register D-S2-07, approved in principle): restricted, audit-logged read of ONE decision snapshot's explanation. Permission `view_decisions` (held by no role;
+// the all-permissions super-admin role passes). OFF by its own switch ENABLE_DECISION_EXPLANATIONS until the privacy/legal review (D-S2-06) is done: while off this
+// answers 404 and reads nothing. The access is audit-logged BEFORE any data is returned.
+router.get("/decisions/:id", async (req, res) => {
+  try {
+    const out = await viewDecisionExplanation({ actorId: req.userId, role: req.adminRole, snapshotId: req.params.id });
+    res.status(out.status).json(out.body);
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to read decision" });
+  }
+});
 
 router.get("/groups", async (req, res) => {
   const {
@@ -1201,7 +1327,7 @@ router.get("/groups/:groupId", async (req, res) => {
 // as the intended way the first groups get created. Skips the trust-band
 // check in rules.ts (POST /groups/create's enforceRules call) on purpose —
 // an admin vetting a group by hand IS the trust check for this path.
-router.post("/groups/create-seeded", async (req, res) => {
+router.post("/groups/create-seeded", tierAIntent("seed_group", { targetType: "group" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "seed_group")) {
     res.status(403).json({ error: "Missing permission: seed_group" });
     return;
@@ -1236,6 +1362,15 @@ router.post("/groups/create-seeded", async (req, res) => {
       return;
     }
 
+    // Seeding bypasses the trust gate on purpose, but not the platform limits: the
+    // leader still becomes an active member and the leader of a new group.
+    const [memberCap, leaderCap] = await Promise.all([checkMembershipCap(leaderUserId), checkLeadershipCap(leaderUserId)]);
+    if (!memberCap.ok || !leaderCap.ok) {
+      const blocked = !memberCap.ok ? memberCap : leaderCap;
+      res.status(400).json({ error: blocked.ok ? "Group limit reached" : blocked.reason, code: "GROUP_LIMIT" });
+      return;
+    }
+
     const groupId = uuidv4();
     const poolAccountNumber = generateGroupAccountNumber();
     const inviteCode = await generateInviteCode();
@@ -1252,14 +1387,22 @@ router.post("/groups/create-seeded", async (req, res) => {
       p_pool_account_number: poolAccountNumber,
       p_invite_code: inviteCode,
       p_visibility: visibility ?? "private",
+      // Always pass the location. Two overloads of this function exist (with and without it), so
+      // leaving it out made the call ambiguous and every admin-seeded group failed to create.
+      p_location: typeof req.body.location === "string" && req.body.location.trim() ? req.body.location.trim() : null,
     });
 
     if (rpcError) {
+      // The database's last-resort limits refused (a simultaneous request got there first); the create rolled back whole.
+      if (isMembershipLimitError(rpcError) || isLeadershipLimitError(rpcError)) {
+        res.status(409).json({ error: isMembershipLimitError(rpcError) ? MEMBERSHIP_LIMIT_MEMBER() : LEADERSHIP_LIMIT_SUCCESSOR(), code: "GROUP_LIMIT" });
+        return;
+      }
       res.status(500).json({ error: `Failed to create group: ${rpcError.message}` });
       return;
     }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "seed_group",
       targetEntityType: "group", targetEntityId: groupId,
       afterState: { name, leaderUserId, contributionAmount, frequency, maxMembers },
@@ -1281,151 +1424,26 @@ router.post("/groups/create-seeded", async (req, res) => {
   }
 });
 
-router.post("/groups/:groupId/freeze", async (req, res) => {
+// Group freeze / unfreeze are deliberately UNAVAILABLE (HTTP 501) until a complete policy is approved (docs/ADMIN_GROUP_FREEZE_PROPOSAL.md).
+// The earlier implementation wrote an invalid status and ignored its own errors, told members a group was frozen when it was not, and
+// could activate a forming, completed or dissolved group. These handlers therefore check permission and then answer 501 BEFORE any read or
+// write: no group status change, no group_admin_state or audit row, no notification, no stability signal.
+const GROUP_FREEZE_UNAVAILABLE = { error: "Group freeze and unfreeze are not available yet; no change was made", code: "not_implemented" };
+
+router.post("/groups/:groupId/freeze", (req, res) => {
   if (!hasPermission(req.adminRole, "freeze_group")) {
     res.status(403).json({ error: "Missing permission: freeze_group" });
     return;
   }
-
-  const { groupId } = req.params;
-  const { reason } = req.body as { reason: string };
-
-  if (!reason) {
-    res.status(400).json({ error: "Freeze reason is required" });
-    return;
-  }
-
-  try {
-    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
-    if (!group) {
-      res.status(404).json({ error: "Group not found" });
-      return;
-    }
-
-    const beforeState = { status: group.status };
-
-    await Promise.all([
-      supabase.from("groups").update({ status: "frozen" }).eq("id", groupId),
-      supabase.from("group_admin_state").upsert({
-        group_id:   groupId,
-        org_id:     ORG_ID,
-        status:     "frozen",
-        updated_at: new Date().toISOString(),
-        updated_by: req.userId,
-      }, { onConflict: "group_id" }),
-      supabase.from("group_admin_actions").insert({
-        group_id:     groupId,
-        org_id:       ORG_ID,
-        action_type:  "freeze_group",
-        actor_id:     req.userId,
-        before_state: beforeState,
-        after_state:  { status: "frozen", reason },
-        reason,
-      }),
-    ]);
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "freeze_group",
-      targetEntityType: "group", targetEntityId: groupId,
-      beforeState, afterState: { status: "frozen" }, reason,
-    });
-
-    // GS-17 goes to every active member, same fan-out pattern as GS-03 —
-    // one event per member keeps the one-event-one-user mapping contract intact.
-    const { data: activeMembers } = await supabase
-      .from("group_members")
-      .select("user_id")
-      .eq("group_id", groupId)
-      .eq("status", "active");
-
-    for (const member of activeMembers ?? []) {
-      const frozenEvent = await emitEvent({
-        eventType: "group_frozen",
-        aggregateId: member.user_id,
-        aggregateType: "user",
-        payload: { groupId, groupName: group.name },
-        initiatedBy: req.userId,
-        source: "admin",
-      });
-      emitSignal({
-        userId: member.user_id, eventId: frozenEvent.id, eventType: "group_frozen", ruleId: RULES.ADMIN_GROUP_FROZEN,
-        signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "group_savings", groupId,
-      }).catch(err => console.error("[SIGNAL] group_frozen failed:", (err as Error).message));
-    }
-
-    res.json({ success: true, message: `Group ${groupId} frozen.` });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Group freeze failed" });
-  }
+  res.status(501).json(GROUP_FREEZE_UNAVAILABLE);
 });
 
-router.post("/groups/:groupId/unfreeze", async (req, res) => {
+router.post("/groups/:groupId/unfreeze", (req, res) => {
   if (!hasPermission(req.adminRole, "freeze_group")) {
     res.status(403).json({ error: "Missing permission: freeze_group" });
     return;
   }
-
-  const { groupId } = req.params;
-  const { reason } = req.body as { reason?: string };
-
-  try {
-    const { data: group } = await supabase.from("groups").select("status, name").eq("id", groupId).maybeSingle();
-    if (!group) {
-      res.status(404).json({ error: "Group not found" });
-      return;
-    }
-
-    await Promise.all([
-      supabase.from("groups").update({ status: "active" }).eq("id", groupId),
-      supabase.from("group_admin_state").upsert({
-        group_id:   groupId,
-        org_id:     ORG_ID,
-        status:     "active",
-        updated_at: new Date().toISOString(),
-        updated_by: req.userId,
-      }, { onConflict: "group_id" }),
-      supabase.from("group_admin_actions").insert({
-        group_id:     groupId,
-        org_id:       ORG_ID,
-        action_type:  "unfreeze_group",
-        actor_id:     req.userId,
-        before_state: { status: "frozen" },
-        after_state:  { status: "active" },
-        reason:       reason ?? null,
-      }),
-    ]);
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "unfreeze_group",
-      targetEntityType: "group", targetEntityId: groupId,
-      beforeState: { status: "frozen" }, afterState: { status: "active" }, reason,
-    });
-
-    const { data: activeMembers } = await supabase
-      .from("group_members")
-      .select("user_id")
-      .eq("group_id", groupId)
-      .eq("status", "active");
-
-    for (const member of activeMembers ?? []) {
-      const unfrozenEvent = await emitEvent({
-        eventType: "group_unfrozen",
-        aggregateId: member.user_id,
-        aggregateType: "user",
-        payload: { groupId, groupName: group.name },
-        initiatedBy: req.userId,
-        source: "admin",
-      });
-      emitSignal({
-        userId: member.user_id, eventId: unfrozenEvent.id, eventType: "group_unfrozen", ruleId: RULES.ADMIN_GROUP_UNFROZEN,
-        signalCore: "stability", rawSignal: 0.1, signalDirection: "positive", intentClass: "neutral", productType: "group_savings", groupId,
-      }).catch(err => console.error("[SIGNAL] group_unfrozen failed:", (err as Error).message));
-    }
-
-    res.json({ success: true, message: `Group ${groupId} unfrozen.` });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Group unfreeze failed" });
-  }
+  res.status(501).json(GROUP_FREEZE_UNAVAILABLE);
 });
 
 // Admin-only dissolve of a group in ANY status — unlike the leader self-service
@@ -1441,7 +1459,7 @@ router.post("/groups/:groupId/unfreeze", async (req, res) => {
 // this is exactly the kind of "what if step 2 of 5 fails" case CLAUDE.md
 // requires planning for), failed refunds are reported back individually
 // rather than silently dropped, so ops can follow up by hand.
-router.post("/groups/:groupId/dissolve", async (req, res) => {
+router.post("/groups/:groupId/dissolve", tierAIntent("admin_dissolve_group", { targetType: "group" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "dissolve_group")) {
     res.status(403).json({ error: "Missing permission: dissolve_group" });
     return;
@@ -1470,12 +1488,20 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
       .from("group_members")
       .select("id, user_id, total_amount_contributed, payout_collected, payout_amount")
       .eq("group_id", groupId)
-      .eq("status", "active");
+      .eq("status", "active")
+      // G-26: a deterministic order. When the pool cannot cover everyone, WHICH member is refunded first must not depend on the order the database happens to return rows in.
+      .order("joined_at", { ascending: true })
+      .order("id", { ascending: true });
 
     const poolAccount = await getGroupPoolAccount(groupId);
+    if (!poolAccount) {
+      res.status(409).json({ error: "The group has no pool account; nothing was changed." });
+      return;
+    }
 
-    const refunds: { userId: string; amount: number; status: "refunded" | "skipped_zero" | "failed"; error?: string }[] = [];
-
+    // Every refund is a real `refund` transaction with a deterministic key (group + member): a repeated or concurrent request finds the same row, never a
+    // second refund (lib/adminGroupDissolution.ts). Money moves only through the guarded atomic transfer, decided by the ledger.
+    const refunds: MemberRefund[] = [];
     for (const member of activeMembers ?? []) {
       const netOwed = (member.total_amount_contributed ?? 0) - (member.payout_collected ? (member.payout_amount ?? 0) : 0);
       if (netOwed <= 0) {
@@ -1484,22 +1510,37 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
       }
       try {
         const memberAccount = await getUserAccount(member.user_id);
-        if (!memberAccount || !poolAccount) throw new Error("Missing account");
-        await transferBetweenAccounts({
-          senderAccountId: poolAccount.id,
-          recipientAccountId: memberAccount.id,
-          transactionId: uuidv4(),
-          amount: netOwed,
-          description: `Refund — ${group.name} dissolved by admin`,
-        });
-        refunds.push({ userId: member.user_id, amount: netOwed, status: "refunded" });
+        if (!memberAccount) throw new Error("Missing account");
+        refunds.push(await refundMemberOnDissolution({
+          groupId, groupName: group.name, memberId: member.id, userId: member.user_id, amount: netOwed,
+          poolAccountId: poolAccount.id, memberAccountId: memberAccount.id, adminId: req.userId, reason,
+        }));
       } catch (err: unknown) {
         refunds.push({ userId: member.user_id, amount: netOwed, status: "failed", error: err instanceof Error ? err.message : "Refund failed" });
       }
     }
 
+    // A group is dissolved only when every refund is recorded as done. Otherwise it stays as it was, the outcome is audited, and the SAME request can be
+    // repeated safely: finished refunds are recognised by their key and skipped, the rest are retried.
+    const unfinished = refunds.filter(r => r.status === "failed" || r.status === "unknown");
     const beforeState = { status: group.status };
-    await supabase.from("groups").update({ status: "dissolved", updated_at: new Date().toISOString() }).eq("id", groupId);
+    if (unfinished.length > 0) {
+      await supabase.from("group_admin_actions").insert({
+        group_id: groupId, org_id: ORG_ID, action_type: "admin_dissolve_group_incomplete", actor_id: req.userId,
+        before_state: beforeState, after_state: { status: group.status, refunds }, reason,
+      });
+      res.status(409).json({
+        success: false, groupId, status: group.status, refunds,
+        message: `${group.name} was NOT dissolved: ${unfinished.length} refund(s) did not complete (${unfinished.map(r => r.status).join(", ")}). Completed refunds are kept and will not be repeated. A refund closed as failed has spent its key and needs manual follow-up by operations; an unknown one is settled from the ledger by the reconciliation job, after which this request can be repeated.`,
+      });
+      return;
+    }
+    const dissolved = await supabase.from("groups").update({ status: "dissolved", updated_at: new Date().toISOString() }).eq("id", groupId).neq("status", "dissolved").select("id");
+    if (dissolved.error) throw new Error(dissolved.error.message);
+    if (!dissolved.data || dissolved.data.length === 0) {
+      res.status(400).json({ error: "Group is already dissolved" });     // a concurrent request finished first; its refunds are the same rows, nothing was repeated
+      return;
+    }
 
     await supabase.from("group_admin_actions").insert({
       group_id:     groupId,
@@ -1511,7 +1552,7 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
       reason,
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "admin_dissolve_group",
       targetEntityType: "group", targetEntityId: groupId,
       beforeState, afterState: { status: "dissolved", refunds }, reason,
@@ -1526,10 +1567,7 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
-      emitSignal({
-        userId: member.user_id, eventId: dissolvedEvent.id, eventType: "group_dissolved", ruleId: RULES.ADMIN_GROUP_DISSOLVED,
-        signalCore: "stability", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "group_savings", groupId,
-      }).catch(err => console.error("[SIGNAL] group_dissolved failed:", (err as Error).message));
+      // Stage 3 / Phase 3: An administrative group dissolution is not any member's conduct. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
     }
 
     const failedRefunds = refunds.filter(r => r.status === "failed");
@@ -1553,7 +1591,7 @@ router.post("/groups/:groupId/dissolve", async (req, res) => {
 // docs/WHAT_NOT_DONE_YET.md, GS-04/06/07/08/09). Until that's built, this
 // lets an ops admin do by hand what the automated version would eventually
 // do on its own, after confirming with the group leader off-platform.
-router.post("/groups/:groupId/members/:memberId/remove-for-default", async (req, res) => {
+router.post("/groups/:groupId/members/:memberId/remove-for-default", tierAIntent("admin_remove_member", { targetType: "group" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "remove_member")) {
     res.status(403).json({ error: "Missing permission: remove_member" });
     return;
@@ -1586,7 +1624,7 @@ router.post("/groups/:groupId/members/:memberId/remove-for-default", async (req,
 
     await removeDefaultingMember({ groupId, memberId, reason });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "admin_remove_member",
       targetEntityType: "group_member", targetEntityId: memberId,
       beforeState: { status: "active" }, afterState: { status: "removed" }, reason,
@@ -1694,9 +1732,10 @@ router.post("/groups/migrate/checkpoint/:checkpointId/members", async (req, res)
     res.status(403).json({ error: "Missing permission: migrate_group" });
     return;
   }
-  const { phone, displayName, assignedPayoutPosition, claimedContributionsMade, claimedContributionsMissed, claimedPayoutReceived, claimedPayoutCycle, claimedPayoutAmount } = req.body;
+  const { displayName, assignedPayoutPosition, claimedContributionsMade, claimedContributionsMissed, claimedPayoutReceived, claimedPayoutCycle, claimedPayoutAmount } = req.body;
+  const phone = normalizeNigerianMobile(req.body.phone);       // one canonical form, so (checkpoint, phone) uniqueness cannot be dodged by spelling
   if (!phone || !assignedPayoutPosition) {
-    res.status(400).json({ error: "phone and assignedPayoutPosition are required" });
+    res.status(400).json({ error: "a valid Nigerian mobile phone and assignedPayoutPosition are required" });
     return;
   }
   const result = await addMemberClaim({
@@ -1724,7 +1763,7 @@ router.post("/groups/migrate/checkpoint/:checkpointId/submit", async (req, res) 
   res.json({ success: true });
 });
 
-router.post("/groups/migrate/checkpoint/:checkpointId/leader", async (req, res) => {
+router.post("/groups/migrate/checkpoint/:checkpointId/leader", tierAIntent("migrate_group_leader_resolved", { targetType: "group_migration_checkpoint" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "migrate_group")) {
     res.status(403).json({ error: "Missing permission: migrate_group" });
     return;
@@ -1783,7 +1822,7 @@ router.post("/groups/migrate/checkpoint/:checkpointId/disputes/:memberClaimId/re
 // even though the ledger itself is untouched by migration; a mistake found
 // after this point is corrected via new, separate compensating admin
 // actions, never by reversing this one).
-router.post("/groups/migrate/checkpoint/:checkpointId/activate", async (req, res) => {
+router.post("/groups/migrate/checkpoint/:checkpointId/activate", tierAIntent("migrate_group_activated", { targetType: "group_migration_checkpoint" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "migrate_group")) {
     res.status(403).json({ error: "Missing permission: migrate_group" });
     return;
@@ -1851,6 +1890,19 @@ router.get("/suspense", async (req, res) => {
   }
 });
 
+// GET /admin/group-payout-holds — A4 (Day 78): group payouts HELD because the recipient's wallet is restricted (read only). There is deliberately no release endpoint: a hold ends only when the account is active
+// again (see lib/payoutHold.ts). Visible to administrators who can freeze users (the people who can end the restriction). ?status=held (default) | released | all.
+router.get("/group-payout-holds", async (req, res) => {
+  if (!hasPermission(req.adminRole, "freeze_user")) { res.status(403).json({ error: "Missing permission: freeze_user" }); return; }
+  const status = typeof req.query.status === "string" ? req.query.status : "held";
+  if (!["held", "released", "all"].includes(status)) { res.status(400).json({ error: "status must be held, released or all" }); return; }
+  let q = supabase.from("group_payout_holds").select("id, group_id, cycle_number, recipient_user_id, account_id, reason, account_status, status, created_at, notified_at, released_at, release_note").order("created_at", { ascending: false }).limit(200);
+  if (status !== "all") q = q.eq("status", status);
+  const { data, error } = await q;
+  if (error) { res.status(500).json({ error: error.message }); return; }
+  res.json({ holds: data ?? [] });
+});
+
 // POST /admin/suspense/:transactionId/resolve — move a staged item to its
 // real, now-identified destination user. Atomic (process_wallet_transfer,
 // the same primitive every internal transfer already uses) — suspense debit
@@ -1868,7 +1920,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
   }
 
   const { transactionId } = req.params;
-  const { userId, reason } = req.body as { userId?: string; reason?: string };
+  const { userId, reason, fundsConfirmed, confirmationSource, confirmedAmount } = req.body as { userId?: string; reason?: string; fundsConfirmed?: boolean; confirmationSource?: string; confirmedAmount?: number };
   if (!userId || !reason) {
     res.status(400).json({ error: "userId and reason are required" });
     return;
@@ -1877,7 +1929,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
   try {
     const { data: suspenseTx } = await supabase
       .from("transactions")
-      .select("id, total_amount, metadata")
+      .select("id, total_amount, currency, metadata")
       .eq("id", transactionId)
       .eq("transaction_type", "suspense_credit")
       .eq("status", "success")
@@ -1901,6 +1953,25 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
       return;
     }
 
+    // D-MF-15: money staged because a provider confirmed a DIFFERENT deposit amount is released only against proof (same customer, amount equal to the provider-confirmed amount,
+    // NGN, same provider reference, staff confirmation that the funds arrived and where that was confirmed). Any other suspense item keeps the ordinary rules.
+    const mismatch = (meta.amountMismatch ?? null) as { depositTransactionId?: string } | null;
+    type DepositRow = { id: string; initiated_by: string | null; total_amount: number; currency: string | null; metadata: Record<string, unknown> | null };
+    let originalDeposit = null as DepositRow | null;
+    if (mismatch?.depositTransactionId) {
+      originalDeposit = ((await supabase.from("transactions").select("id, initiated_by, total_amount, currency, metadata").eq("id", mismatch.depositTransactionId).maybeSingle()).data as DepositRow | null) ?? null;
+      const providerMock = process.env.VFD_MOCK_MODE !== "false";
+      const check = checkMismatchRelease({
+        suspense: { total_amount: Number(suspenseTx.total_amount), currency: (suspenseTx as { currency?: string | null }).currency ?? null, metadata: meta, providerReference: (meta.providerReference as string | undefined) ?? null },
+        deposit: originalDeposit, destinationUserId: userId, evidence: { fundsConfirmed, confirmationSource, confirmedAmount }, providerMock,
+      });
+      if (!check.ok) {
+        await writeAuditLog({ action: "suspense_mismatch_release_refused", userId: req.userId, entityId: transactionId, entityType: "transaction", metadata: { problems: check.problems } });
+        res.status(422).json({ error: "This deposit was confirmed by the provider for a different amount. It cannot be released yet.", problems: check.problems });
+        return;
+      }
+    }
+
     const amount = suspenseTx.total_amount;
     const resolutionTxId = uuidv4();
     const idempotencyKey = `suspense-resolve-${transactionId}`;
@@ -1920,6 +1991,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
         .limit(1)
         .maybeSingle();
       if (existingEntry) {
+        await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", replay.transactionId).eq("status", "pending");
         res.json({ success: true, transactionId: replay.transactionId, idempotentReplay: true });
       } else {
         res.status(409).json({
@@ -1934,8 +2006,8 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
     const txInsert = await insertIdempotentTransaction({
       id: resolutionTxId,
       reference: `SUSRES-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-      transaction_type: "deposit",
-      status: "success",
+      transaction_type: "deposit", ...adminOrigin(req.userId),
+      status: "pending",       // marked successful only AFTER the movement is posted: the first-debit guard refuses to start a movement under an already-successful transaction
       total_amount: amount,
       currency: "NGN",
       initiated_by: userId,
@@ -1950,6 +2022,7 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
         .limit(1)
         .maybeSingle();
       if (existingEntry) {
+        await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", txInsert.transaction.transactionId).eq("status", "pending");
         res.json({ success: true, transactionId: txInsert.transaction.transactionId, idempotentReplay: true });
       } else {
         res.status(409).json({
@@ -1970,17 +2043,24 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
       amount,
       description: `Suspense resolved to user: ${reason}`,
     });
+    const marked = await supabase.from("transactions").update({ status: "success", updated_at: new Date().toISOString() }).eq("id", resolutionTxId).eq("status", "pending");
+    if (marked.error) console.error("[ADMIN] suspense resolution moved the money but could not mark it successful (a retry completes it):", resolutionTxId, marked.error.message);
 
     await supabase.from("transactions").update({
       metadata: { ...meta, resolutionStatus: "resolved", resolvedTo: userId, resolvedBy: req.userId, resolvedAt: new Date().toISOString(), resolutionTransactionId: resolutionTxId, resolutionReason: reason },
     }).eq("id", transactionId);
 
+    if (originalDeposit) {
+      // The original deposit stays as it was (failed, evidence kept); it records how the held money was released, which also lifts it out of the customer's "held for review" view.
+      const av = (originalDeposit.metadata?.amountVerification ?? {}) as Record<string, unknown>;
+      await supabase.from("transactions").update({ metadata: { ...(originalDeposit.metadata ?? {}), amountVerification: { ...av, resolution: { kind: "released", releasedAmount: amount, resolutionTransactionId: resolutionTxId, releasedBy: req.userId, releasedAt: new Date().toISOString(), fundsConfirmationSource: confirmationSource ?? null } } }, updated_at: new Date().toISOString() }).eq("id", originalDeposit.id);
+    }
     await writeAuditLog({
       action: "suspense_resolved",
       userId: req.userId,
       entityId: transactionId,
       entityType: "transaction",
-      metadata: { resolvedTo: userId, amount, resolutionTransactionId: resolutionTxId, reason },
+      metadata: { resolvedTo: userId, amount, resolutionTransactionId: resolutionTxId, reason, ...(originalDeposit ? { mismatchRelease: { depositTransactionId: originalDeposit.id, fundsConfirmationSource: confirmationSource ?? null, providerMock: process.env.VFD_MOCK_MODE !== "false" } } : {}) },
     });
 
     // Intelligence fires ONLY now — the money has reached its real,
@@ -2029,162 +2109,22 @@ router.post("/suspense/:transactionId/resolve", async (req, res) => {
   }
 });
 
-// POST /admin/suspense/:transactionId/refund — the item can't be matched to
-// any real user; send it back out. Debits suspense (process_ledger_debit,
-// the same primitive every single-sided debit in this system already uses),
-// then attempts a real external transfer back to the source if bank details
-// are provided — the webhook payload doesn't always carry enough of the
-// sender's own bank details to do this automatically, so this is admin-
-// supplied. If no bank details are given, the debit + refund transaction
-// still correctly closes out the suspense item; the actual external send
-// is a manual follow-up outside this endpoint's scope. NEVER fires any
-// deposit-success intelligence — a refund is, by definition, not resolved
-// to any CHiUBA user.
+// POST /admin/suspense/:transactionId/refund — PAUSED (F5/F3 safety containment, Day 76). The previous handler sent to the provider BEFORE
+// recording anything, swallowed provider errors as "failed", inserted the refund row directly as 'success', and debited suspense even when
+// nothing left the bank ("refunded internally"). None of that is safe, and the ledger insert guard (W5) would refuse its success insert after
+// money had been sent. Until the W4 provider-boundary design (durable intent, deterministic reference, confirmed outcome before posting) is
+// built and approved, this endpoint does NOTHING except answer 503: no provider call, no name enquiry, no transaction, no ledger entry, no
+// balance change, no suspense status change, no audit event, no approval consumed, no intent record. There is deliberately no fallback path.
+// Assigning an item to a Chiuba customer (POST /admin/suspense/:transactionId/resolve above) is unaffected. Permission is still checked
+// first so that a caller without it gets the same 403 as before.
+export const SUSPENSE_REFUND_PAUSED_CODE = "suspense_refund_paused";
+export const SUSPENSE_REFUND_PAUSED_MESSAGE = "Suspense refunds are temporarily paused for a financial-safety upgrade. Resolving suspense to a Chiuba customer remains available.";
 router.post("/suspense/:transactionId/refund", async (req, res) => {
   if (!hasPermission(req.adminRole, "reverse_transactions")) {
     res.status(403).json({ error: "Missing permission: reverse_transactions" });
     return;
   }
-
-  const { transactionId } = req.params;
-  const { reason, bankCode, bankAccountNumber } = req.body as { reason?: string; bankCode?: string; bankAccountNumber?: string };
-  if (!reason) {
-    res.status(400).json({ error: "reason is required" });
-    return;
-  }
-
-  try {
-    const { data: suspenseTx } = await supabase
-      .from("transactions")
-      .select("id, total_amount, metadata")
-      .eq("id", transactionId)
-      .eq("transaction_type", "suspense_credit")
-      .eq("status", "success")
-      .maybeSingle();
-
-    if (!suspenseTx) {
-      res.status(404).json({ error: "Suspense item not found" });
-      return;
-    }
-    const meta = (suspenseTx.metadata ?? {}) as Record<string, unknown>;
-    if (meta.resolutionStatus !== "pending") {
-      res.status(409).json({ error: `This suspense item is already ${meta.resolutionStatus as string}` });
-      return;
-    }
-
-    const suspense = await getSuspenseAccount();
-    if (!suspense) throw new Error("Suspense account not found");
-
-    const amount = suspenseTx.total_amount;
-    const refundTxId = uuidv4();
-    const idempotencyKey = `suspense-refund-${transactionId}`;
-    const replay = await findIdempotentReplay(idempotencyKey);
-    if (replay) {
-      // Same real defect as the resolve endpoint above: this row is
-      // inserted with status:'success' BEFORE debitAccount() actually runs
-      // — verify the real ledger entry exists before trusting the row.
-      const { data: existingEntry } = await supabase
-        .from("ledger_entries")
-        .select("id")
-        .eq("transaction_id", replay.transactionId)
-        .limit(1)
-        .maybeSingle();
-      if (existingEntry) {
-        res.json({ success: true, transactionId: replay.transactionId, idempotentReplay: true });
-      } else {
-        res.status(409).json({
-          error: "A previous refund attempt for this suspense item did not complete — no funds were moved. Check the suspense item's status before retrying.",
-          transactionId: replay.transactionId,
-          idempotentReplay: true,
-        });
-      }
-      return;
-    }
-
-    let externalSendAttempted = false;
-    let externalSendSucceeded = false;
-    if (bankCode && bankAccountNumber) {
-      externalSendAttempted = true;
-      const nameEnquiry = await paymentProvider.nameEnquiry(bankAccountNumber, bankCode).catch(() => ({ success: false } as const));
-      if (nameEnquiry.success) {
-        const transferResult = await paymentProvider.transfer({
-          reference: `SUSREF-${Date.now()}`,
-          amount,
-          destinationAccountNumber: bankAccountNumber,
-          destinationBankCode: bankCode,
-          narration: `Suspense refund: ${reason}`,
-        }).catch(() => ({ success: false } as const));
-        externalSendSucceeded = !!transferResult.success;
-      }
-    }
-
-    const txInsert = await insertIdempotentTransaction({
-      id: refundTxId,
-      reference: `SUSREF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-      transaction_type: "refund",
-      status: "success",
-      total_amount: amount,
-      currency: "NGN",
-      initiated_by: req.userId,
-      idempotency_key: idempotencyKey,
-      metadata: { refundedFromSuspense: transactionId, refundedBy: req.userId, reason, externalSendAttempted, externalSendSucceeded, bankCode: bankCode ?? null, bankAccountNumber: bankAccountNumber ?? null },
-    });
-    if (txInsert.isReplay) {
-      const { data: existingEntry } = await supabase
-        .from("ledger_entries")
-        .select("id")
-        .eq("transaction_id", txInsert.transaction.transactionId)
-        .limit(1)
-        .maybeSingle();
-      if (existingEntry) {
-        res.json({ success: true, transactionId: txInsert.transaction.transactionId, idempotentReplay: true });
-      } else {
-        res.status(409).json({
-          error: "A previous refund attempt for this suspense item did not complete — no funds were moved. Check the suspense item's status before retrying.",
-          transactionId: txInsert.transaction.transactionId,
-          idempotentReplay: true,
-        });
-      }
-      return;
-    }
-
-    await debitAccount({
-      accountId: suspense.id,
-      transactionId: refundTxId,
-      amount,
-      description: `Suspense refunded out: ${reason}`,
-      referenceType: "refund",
-    });
-
-    if (externalSendSucceeded) {
-      triggerLiquidityEvent({ eventType: "withdrawal_processed", amount, referenceId: refundTxId, referenceType: "transaction" });
-    }
-
-    await supabase.from("transactions").update({
-      metadata: { ...meta, resolutionStatus: "refunded", refundedBy: req.userId, refundedAt: new Date().toISOString(), refundTransactionId: refundTxId, resolutionReason: reason },
-    }).eq("id", transactionId);
-
-    await writeAuditLog({
-      action: "suspense_refunded",
-      userId: req.userId,
-      entityId: transactionId,
-      entityType: "transaction",
-      metadata: { amount, refundTransactionId: refundTxId, reason, externalSendAttempted, externalSendSucceeded },
-    });
-
-    res.json({
-      success: true,
-      transactionId: refundTxId,
-      amount,
-      externalSendAttempted,
-      externalSendSucceeded,
-      message: externalSendAttempted
-        ? (externalSendSucceeded ? "Refunded and sent back externally." : "Refunded internally — external send failed, needs manual follow-up.")
-        : "Refunded internally — no bank details supplied, external send needs manual follow-up.",
-    });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Suspense refund failed" });
-  }
+  res.status(503).json({ error: SUSPENSE_REFUND_PAUSED_MESSAGE, code: SUSPENSE_REFUND_PAUSED_CODE, paused: true, noChangeMade: true, alternative: "POST /admin/suspense/:transactionId/resolve" });
 });
 
 // GET /admin/ledger/:accountId/verify-chain — on-demand hash-chain integrity
@@ -2216,7 +2156,7 @@ router.get("/fees", async (_req, res) => {
   }
 });
 
-router.post("/fees", async (req, res) => {
+router.post("/fees", tierAIntent("create_fee_rule", { targetType: "fee_rule" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_fees")) {
     res.status(403).json({ error: "Missing permission: manage_fees" });
     return;
@@ -2245,7 +2185,7 @@ router.post("/fees", async (req, res) => {
       createdBy: req.userId,
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "create_fee_rule",
       targetEntityType: "fee_rule", targetEntityId: rule.id,
       afterState: { name, appliesTo, feeType, config, isActive: true },
@@ -2257,7 +2197,7 @@ router.post("/fees", async (req, res) => {
   }
 });
 
-router.patch("/fees/:ruleId", async (req, res) => {
+router.patch("/fees/:ruleId", tierAIntent("update_fee_rule", { targetType: "fee_rule" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_fees")) {
     res.status(403).json({ error: "Missing permission: manage_fees" });
     return;
@@ -2274,7 +2214,7 @@ router.patch("/fees/:ruleId", async (req, res) => {
   try {
     await setFeeRuleActive(ruleId, isActive);
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: isActive ? "activate_fee_rule" : "deactivate_fee_rule",
       targetEntityType: "fee_rule", targetEntityId: ruleId,
       afterState: { isActive },
@@ -2322,6 +2262,33 @@ router.post("/withdrawals/:transactionId/release", async (req, res) => {
   } catch (err: unknown) {
     res.status(400).json({ error: err instanceof Error ? err.message : "Failed to release withdrawal" });
   }
+});
+
+// FG-25: close a utility payment held before Wave 7, only with proof nothing was debited or sent (lib/heldUtilityCancellation.ts). Same permission as rejecting a held withdrawal.
+router.post("/utility-holds/:transactionId/cancel", async (req, res) => {
+  if (!hasPermission(req.adminRole, "release_withdrawal")) { res.status(403).json({ error: "Missing permission: release_withdrawal" }); return; }
+  const { reason } = (req.body ?? {}) as { reason?: string };
+  if (!reason) { res.status(400).json({ error: "reason is required" }); return; }
+  try {
+    // FG-25 interim (approved 10 December 2026): the cancellation is committed once this returns; `warnings` lists anything that failed AFTER it (completed audit record, outcome record, customer notice) and each needs follow-up. Not atomic: see lib/heldUtilityCancellation.ts.
+    const result = await cancelHeldUtilityPayment(req.params.transactionId, req.userId, reason);
+    res.json({ success: true, message: "Held payment cancelled. Nothing had been taken.", customerNotified: result.customerNotified, warnings: result.warnings });
+  }
+  catch (err: unknown) { res.status(400).json({ error: err instanceof Error ? err.message : "Failed to cancel the held payment" }); }
+});
+
+// FG-25: re-send the customer notice for a cancelled hold whose notice was not recorded (idempotent per transaction; a simultaneous double call can in theory record two: documented in lib/heldUtilityCancellation.ts). Same permission as the cancel.
+router.post("/utility-holds/:transactionId/resend-notice", async (req, res) => {
+  if (!hasPermission(req.adminRole, "release_withdrawal")) { res.status(403).json({ error: "Missing permission: release_withdrawal" }); return; }
+  try { const r = await resendCancellationNotice(req.params.transactionId, req.userId); res.json({ success: true, ...r }); }
+  catch (err: unknown) { res.status(400).json({ error: err instanceof Error ? err.message : "Failed to re-send the notice" }); }
+});
+
+// FG-25 reconciliation (read only): cancelled never-debited holds with no customer notice in the event log.
+router.get("/utility-holds/unnotified-cancellations", async (req, res) => {
+  if (!hasPermission(req.adminRole, "release_withdrawal")) { res.status(403).json({ error: "Missing permission: release_withdrawal" }); return; }
+  try { const rows = await listCancelledHoldsWithoutNotice(); res.json({ success: true, count: rows.length, cancellations: rows }); }
+  catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to list cancelled holds" }); }
 });
 
 router.post("/withdrawals/:transactionId/reject", async (req, res) => {
@@ -2399,7 +2366,7 @@ router.get("/risk-policies", async (_req, res) => {
   }
 });
 
-router.post("/risk-policies", async (req, res) => {
+router.post("/risk-policies", tierAIntent("create_risk_policy", { targetType: "risk_policy" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_risk_policies")) {
     res.status(403).json({ error: "Missing permission: manage_risk_policies" });
     return;
@@ -2423,7 +2390,7 @@ router.post("/risk-policies", async (req, res) => {
       createdBy: req.userId,
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "create_risk_policy",
       targetEntityType: "risk_policy", targetEntityId: policy.id,
       afterState: { name, policyType, config, isActive: true },
@@ -2435,7 +2402,7 @@ router.post("/risk-policies", async (req, res) => {
   }
 });
 
-router.patch("/risk-policies/:policyId", async (req, res) => {
+router.patch("/risk-policies/:policyId", tierAIntent("update_risk_policy", { targetType: "risk_policy" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_risk_policies")) {
     res.status(403).json({ error: "Missing permission: manage_risk_policies" });
     return;
@@ -2452,7 +2419,7 @@ router.patch("/risk-policies/:policyId", async (req, res) => {
   try {
     await setRiskPolicyActive(policyId, isActive);
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: isActive ? "activate_risk_policy" : "deactivate_risk_policy",
       targetEntityType: "risk_policy", targetEntityId: policyId,
       afterState: { isActive },
@@ -2486,7 +2453,7 @@ router.get("/referral-reward-policies", async (_req, res) => {
   }
 });
 
-router.post("/referral-reward-policies", async (req, res) => {
+router.post("/referral-reward-policies", tierAIntent("create_referral_reward_policy", { targetType: "referral_policy" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_referral_policies")) {
     res.status(403).json({ error: "Missing permission: manage_referral_policies" });
     return;
@@ -2509,7 +2476,7 @@ router.post("/referral-reward-policies", async (req, res) => {
   try {
     const policy = await createReferralRewardPolicy({ name, config, createdBy: req.userId });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "create_referral_reward_policy",
       targetEntityType: "referral_reward_policy", targetEntityId: policy.id,
       afterState: { name, config, isActive: true },
@@ -2521,7 +2488,7 @@ router.post("/referral-reward-policies", async (req, res) => {
   }
 });
 
-router.patch("/referral-reward-policies/:policyId", async (req, res) => {
+router.patch("/referral-reward-policies/:policyId", tierAIntent("update_referral_reward_policy", { targetType: "referral_policy" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_referral_policies")) {
     res.status(403).json({ error: "Missing permission: manage_referral_policies" });
     return;
@@ -2538,7 +2505,7 @@ router.patch("/referral-reward-policies/:policyId", async (req, res) => {
   try {
     await setReferralRewardPolicyActive(policyId, isActive);
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: isActive ? "activate_referral_reward_policy" : "deactivate_referral_reward_policy",
       targetEntityType: "referral_reward_policy", targetEntityId: policyId,
       afterState: { isActive },
@@ -2557,7 +2524,7 @@ router.patch("/referral-reward-policies/:policyId", async (req, res) => {
 router.get("/settlement/batches", async (req, res) => {
   const { status } = req.query as Record<string, string | undefined>;
   try {
-    let query = supabase.from("settlement_batches").select("*").order("batch_date", { ascending: false });
+    let query = supabase.from("settlement_batches").select("*").order("batch_date", { ascending: false }).limit(200);
     if (status) query = query.eq("status", status);
 
     const { data, error } = await query;
@@ -2574,7 +2541,16 @@ router.get("/settlement/batches", async (req, res) => {
 // POST /admin/aml/cases/:caseId/assign    — assign to investigator
 // POST /admin/aml/cases/:caseId/resolve   — close case
 
+// AML case states that may still be assigned or decided. 'cleared' and 'closed' are final in this version.
+const AML_UNDECIDED = ["open", "investigating", "escalated"];
+
 router.get("/aml/cases", async (req, res) => {
+  // AML case content is restricted: staff without case-management rights must not
+  // see who is under review (tipping-off protection).
+  if (!hasPermission(req.adminRole, "manage_aml_cases")) {
+    res.status(403).json({ error: "Missing permission: manage_aml_cases" });
+    return;
+  }
   const { status, priority } = req.query as Record<string, string | undefined>;
   try {
     let query = supabase
@@ -2589,13 +2565,18 @@ router.get("/aml/cases", async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
+    // FAD-02: who looked at which cases. Identifiers only, never case content. A failed write is kept in the audit fallback and alerted.
+    const seen = await recordSensitiveView({ actorId: req.userId, actionType: "view_aml_cases", targetEntityType: "aml_case",
+      metadata: { filters: { status: status ?? null, priority: priority ?? null }, caseIds: (data ?? []).map((c: { id: string }) => c.id) } });
+    if (seen !== "recorded") { res.status(503).json(VIEW_REFUSED); return; }      // cases are never shown unlogged
+
     res.json({ success: true, count: (data ?? []).length, cases: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch AML cases" });
   }
 });
 
-router.post("/aml/cases/:caseId/assign", async (req, res) => {
+router.post("/aml/cases/:caseId/assign", tierAIntent("assign_aml_case", { targetType: "aml_case" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_aml_cases")) {
     res.status(403).json({ error: "Missing permission: manage_aml_cases" });
     return;
@@ -2608,6 +2589,10 @@ router.post("/aml/cases/:caseId/assign", async (req, res) => {
     res.status(400).json({ error: "assignTo (userId) is required" });
     return;
   }
+  if (typeof assignTo !== "string" || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(assignTo)) {
+    res.status(400).json({ error: "assignTo must be a user id (uuid)", code: "AML_ASSIGN_INVALID" });
+    return;
+  }
 
   try {
     const { data: amlCase } = await supabase.from("aml_cases").select("user_id, case_status").eq("id", caseId).maybeSingle();
@@ -2616,16 +2601,21 @@ router.post("/aml/cases/:caseId/assign", async (req, res) => {
       return;
     }
 
-    await supabase.from("aml_cases").update({
-      assigned_to:  assignTo,
-      case_status:  "investigating",
-      updated_at:   new Date().toISOString(),
-    }).eq("id", caseId);
+    const prior = amlCase.case_status as string;
+    if (!AML_UNDECIDED.includes(prior)) {          // FAD-02: assigning must never silently reopen a decided case
+      res.status(409).json({ error: `This case is already '${prior}' and cannot be assigned.`, code: "AML_CASE_DECIDED" });
+      return;
+    }
+    const nextStatus: "escalated" | "investigating" = prior === "escalated" ? "escalated" : "investigating";
+    // Status, assignee and the add-only history row change together in ONE database transaction (aml_case_transition, migration 20261204100000); there is no direct UPDATE fallback.
+    const moved = await transitionAmlCase({ caseId, expectedStatus: prior, newStatus: nextStatus, actorId: req.userId, reason: `Assigned to ${assignTo}`, assignTo });
+    if (!moved.ok) { const h = amlTransitionHttp(moved); if (moved.kind === "error" || moved.kind === "unavailable") console.error("[ADMIN] AML assign refused by the database function:", moved.kind, moved.message); res.status(h.status).json(h.body); return; }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "assign_aml_case",
       targetEntityType: "aml_case", targetEntityId: caseId,
-      afterState: { assigned_to: assignTo, case_status: "investigating" },
+      beforeState: { case_status: prior },
+      afterState: { assigned_to: assignTo, case_status: nextStatus },
     });
 
     res.json({ success: true, message: `AML case assigned to ${assignTo}` });
@@ -2634,32 +2624,93 @@ router.post("/aml/cases/:caseId/assign", async (req, res) => {
   }
 });
 
-router.post("/aml/cases/:caseId/resolve", async (req, res) => {
+router.post("/aml/cases/:caseId/resolve", tierAIntent("resolve_aml_case", { targetType: "aml_case" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_aml_cases")) {
     res.status(403).json({ error: "Missing permission: manage_aml_cases" });
     return;
   }
 
   const { caseId } = req.params;
-  const { resolution, reason } = req.body as { resolution: "cleared" | "escalated" | "closed"; reason: string };
+  const { resolution, reason, strDisposition } = req.body as { resolution: "cleared" | "escalated" | "closed"; reason: string; strDisposition?: { reason?: unknown } };
 
   if (!resolution || !reason) {
     res.status(400).json({ error: "resolution and reason are required" });
     return;
   }
 
+  if (!["cleared", "escalated", "closed"].includes(resolution)) {
+    res.status(400).json({ error: "resolution must be 'cleared', 'escalated' or 'closed'", code: "AML_RESOLUTION_INVALID" });
+    return;
+  }
+
   try {
-    const { data: amlCase } = await supabase.from("aml_cases").select("case_status, user_id").eq("id", caseId).maybeSingle();
+    const { data: amlCase, error: readError } = await supabase.from("aml_cases").select("case_status, user_id, metadata, priority").eq("id", caseId).maybeSingle();
+    if (readError) throw new Error(readError.message);
     if (!amlCase) {
       res.status(404).json({ error: "AML case not found" });
       return;
     }
+    const prior = amlCase.case_status as string;
+    if (!AML_UNDECIDED.includes(prior) || prior === resolution) {
+      res.status(409).json({ error: `This case is already '${prior}'.`, code: "AML_CASE_DECIDED" });
+      return;
+    }
 
-    await supabase.from("aml_cases").update({
-      case_status: resolution,
-      updated_at:  new Date().toISOString(),
-      metadata:    { resolution_reason: reason, resolved_by: req.userId, resolved_at: new Date().toISOString() },
-    }).eq("id", caseId);
+    // W52/W53 (founder decision D-W45-2, Option B in principle): a CRITICAL (priority 4) case must not be cleared or closed while its STR is unresolved, or while an STR the system EXPECTED was never drafted.
+    // WHICH CASES EXPECT AN STR: only the two code paths that create priority-4 cases do (fraud severity 4 in lib/fraud.ts and every sanctions match in lib/sanctionsScreening.ts); both set auto_escalated and both draft an STR at creation. So "expected" = auto_escalated and priority >= 4, the same rule lib/strReconciliation.ts uses.
+    // (1) an expected STR with NO row at all (its generation failed) REFUSES the decision (409 AML_CASE_STR_MISSING) and leaves an audit row; the way out is to get the draft made (the reconciliation job, or a manual run of reconcileMissingStrDrafts), NOT to override: until then the case stays open. This is deliberate: closing a critical case with no report ever drafted is the unsafe outcome.
+    // (2) an STR in draft or pending_review REFUSES the decision unless an authorised human records strDisposition.reason (manage_aml_cases AND review_str). The reason is free text: its length (10 characters) only guards against an empty or mistyped entry. It is NOT proof of a valid disposition; what counts as one is for counsel, and the human review and the audit trail (who, when, why) are the control.
+    // (3) an STR already dismissed or submitted, a case that expects none (not auto_escalated), a lower priority, or an escalation: unchanged behaviour. The STR is never changed or dismissed, and no status changes silently. If the STR state cannot be read the decision is REFUSED (503, fail closed).
+    // RACE: this check and the update below are two separate statements; the only protection is the existing compare-and-set on the case status. Once an expected STR must exist, a NEW unresolved STR cannot appear for a case that passed (one draft per case; an STR is only created at case creation or by the reconciliation, which skips decided cases), but a cross-server write could still land in the gap. So the STR state is re-read after the update and a late unresolved STR is recorded (aml_case_closed_with_late_open_str) and reported, never ignored. TRUE ATOMICITY needs the database: see the closure register (a locking decision function or a trigger on aml_cases); that needs a migration, M1 to M3 and approval, and is NOT built.
+    let dispositionRecord: Record<string, unknown> | null = null;
+    const criticalCase = Number((amlCase as { priority?: unknown }).priority) >= 4;
+    const strExpected = criticalCase && ((amlCase.metadata ?? {}) as Record<string, unknown>).auto_escalated === true;
+    const refuseClosure = async (status: number, code: string, error: string, extra: Record<string, unknown> = {}) => {
+      await writeAuditLog({ action: "aml_case_closure_refused", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { code, resolution, requestedBy: req.userId, ...extra } }).catch(e => console.error("[ADMIN] closure-refused audit failed:", (e as Error).message));
+      res.status(status).json({ error, code, ...extra });
+    };
+    if (criticalCase && (resolution === "cleared" || resolution === "closed")) {
+      const { data: strRows, error: strReadError } = await supabase.from("str_reports").select("id, status").eq("risk_reference_id", caseId);
+      if (strReadError || !Array.isArray(strRows)) { await refuseClosure(503, "AML_STR_STATE_UNKNOWN", "The state of this case's STR report could not be read, so the case was not decided. Try again."); return; }
+      const all = (strRows as { id: string; status: string }[]).map(x => ({ id: x.id, status: x.status }));
+      if (all.length === 0 && strExpected) { await refuseClosure(409, "AML_CASE_STR_MISSING", "This critical case should have an STR report but none was recorded (its drafting failed). The case was not decided. Have the missing draft created first; it can then be reviewed and the case decided."); return; }
+      const open = all.filter(x => x.status === "draft" || x.status === "pending_review");
+      if (open.length > 0) {
+        if (!strDisposition || typeof strDisposition !== "object") { await refuseClosure(409, "AML_CASE_OPEN_STR", "This critical case still has an STR report that has not been dismissed or submitted. Record a disposition reason to decide the case; the STR itself is not changed.", { openStrReports: open }); return; }
+        if (!hasPermission(req.adminRole, "review_str")) { res.status(403).json({ error: "Missing permission: review_str (needed to record a disposition for an open STR report)", code: "AML_STR_DISPOSITION_FORBIDDEN" }); return; }
+        const dReason = typeof strDisposition.reason === "string" ? strDisposition.reason.trim() : "";
+        if (dReason.length < 10) { res.status(400).json({ error: "strDisposition.reason must be at least 10 characters", code: "AML_STR_DISPOSITION_INVALID" }); return; }
+        dispositionRecord = { recordedBy: req.userId, reason: dReason, openStrReports: open, strReportChanged: false };
+      }
+    }
+
+    // FAD-02: the original evidence stays exactly as it was. Decisions are APPENDED; nothing already recorded is replaced.
+    const at = new Date().toISOString();
+    const existing = (amlCase.metadata && typeof amlCase.metadata === "object" ? amlCase.metadata : {}) as Record<string, unknown>;
+    const history = Array.isArray(existing.decision_history) ? existing.decision_history : [];
+    const decision = { from: prior, to: resolution, reason, by: req.userId, at, ...(dispositionRecord ? { strDisposition: dispositionRecord } : {}) };
+    // ATOMIC STATUS CHANGE: aml_case_transition() (migration 20261204100000) locks the case, checks the status this request saw, changes it and writes the add-only history row in ONE transaction. There is no direct
+    // UPDATE fallback: a refusal or an error leaves the case exactly as it was. The function cannot carry the structured STR disposition, so the person's reason AND the disposition (who, why, which open STR reports) are
+    // written INTO the history row's reason text, which makes that row complete evidence on its own; the structured copy in metadata.decision_history is appended afterwards (the evidence trigger only allows appends).
+    const eventReason = dispositionRecord
+      ? `${reason} [STR disposition recorded by ${req.userId}: ${(dispositionRecord as { reason: string }).reason}; open STR reports: ${((dispositionRecord as { openStrReports: { id: string; status: string }[] }).openStrReports).map(x => `${x.id}=${x.status}`).join(", ")}; the STR report itself was not changed]`
+      : reason;
+    const moved = await transitionAmlCase({ caseId, expectedStatus: prior, newStatus: resolution, actorId: req.userId, reason: eventReason });
+    if (!moved.ok) { const h = amlTransitionHttp(moved); if (moved.kind === "error" || moved.kind === "unavailable") console.error("[ADMIN] AML resolve refused by the database function:", moved.kind, moved.message); res.status(h.status).json(h.body); return; }
+    // The case is now decided and its history row exists. Append the structured decision to metadata from a FRESH read (so nothing concurrently added is dropped; the trigger refuses any removal or edit of earlier evidence).
+    let decisionHistoryRecorded = false;
+    try {
+      const { data: fresh, error: freshError } = await supabase.from("aml_cases").select("metadata").eq("id", caseId).maybeSingle();
+      if (freshError || !fresh) throw new Error(freshError?.message ?? "case not readable");
+      const freshMeta = (fresh.metadata && typeof fresh.metadata === "object" ? fresh.metadata : {}) as Record<string, unknown>;
+      const freshHistory = Array.isArray(freshMeta.decision_history) ? freshMeta.decision_history : [];
+      const { data: appended, error: appendError } = await supabase.from("aml_cases").update({ metadata: { ...freshMeta, decision_history: [...freshHistory, { ...decision, eventId: moved.eventId }] } }).eq("id", caseId).eq("case_status", resolution).select("id");
+      if (appendError || !appended || appended.length !== 1) throw new Error(appendError?.message ?? "no row matched");
+      decisionHistoryRecorded = true;
+    } catch (e) {
+      console.error(`[ADMIN] AML case ${caseId} is ${resolution} and its history row ${moved.eventId} exists, but metadata.decision_history was NOT appended: ${(e as Error).message}`);
+      await writeAuditLog({ action: "aml_decision_history_append_failed", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { eventId: moved.eventId, resolution, error: (e as Error).message } }).catch(() => undefined);
+    }
 
     if (resolution === "escalated") {
       ingestSystemEvent({
@@ -2673,7 +2724,7 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
       }).catch(err => console.error("[SYSTEM_INTELLIGENCE] aml_case_escalated failed:", (err as Error).message));
     }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "resolve_aml_case",
       targetEntityType: "aml_case", targetEntityId: caseId,
       beforeState: { case_status: amlCase.case_status },
@@ -2686,6 +2737,7 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
     // or sanctions screening, never from a human resolving the case that
     // caused the restriction in the first place.
     await recomputeRiskProfile(amlCase.user_id);
+    let sanctionsHeld = false;
     if (resolution === "cleared") {
       // Only "cleared" gets a signal — a real, unambiguous positive fact.
       // "escalated"/"closed" don't establish anything proven about the user
@@ -2711,7 +2763,12 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
       }).catch(err => console.error("[SIGNAL] aml_case_resolved failed:", (err as Error).message));
 
       const { data: profile } = await supabase.from("risk_profiles").select("risk_state").eq("user_id", amlCase.user_id).maybeSingle();
-      if (profile?.risk_state === "restricted") {
+      // A sanctions match is never released by clearing a case: that needs evidence and authority no process records yet.
+      const sanctionsMatch = profile?.risk_state === "restricted" ? await hasRecordedSanctionsMatch(amlCase.user_id) : false;
+      if (sanctionsMatch !== false) {
+        sanctionsHeld = true;
+        await writeAuditLog({ action: "risk_state_override_refused_sanctions", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { reason: sanctionsMatch ? "recorded_sanctions_match" : "sanctions_record_unreadable", requestedBy: req.userId } });
+      } else if (profile?.risk_state === "restricted") {
         // The automatic recompute is driven by risk_signals decay, which
         // doesn't know a human just declared this specific case a false
         // positive — it would otherwise stay "restricted" from the same
@@ -2729,7 +2786,20 @@ router.post("/aml/cases/:caseId/resolve", async (req, res) => {
       }
     }
 
-    res.json({ success: true, message: `AML case ${resolution}.` });
+    // W46 (visibility only, NO rule): deciding a case does not dispose of its STR. When a cleared/closed case still has an STR in draft or pending_review, say so in the response and leave a durable audit row,
+    // so an orphaned report is visible to the decider and to later review. It blocks nothing and changes no status; whether closure must REQUIRE an STR disposition is founder decision D-W45-2. A failed lookup never affects the decision.
+    let openStrReports: { id: string; status: string }[] = [];
+    let lateOpenStr = false;
+    if (resolution === "cleared" || resolution === "closed") {
+      try {
+        const { data: strs, error: strErr } = await supabase.from("str_reports").select("id, status").eq("risk_reference_id", caseId).in("status", ["draft", "pending_review"]);
+        if (!strErr && Array.isArray(strs)) openStrReports = (strs as { id: string; status: string }[]).map(s => ({ id: s.id, status: s.status }));
+        if (openStrReports.length > 0) await writeAuditLog({ action: "aml_case_decided_with_open_str", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { resolution, decidedBy: req.userId, strReports: openStrReports } });
+        if (openStrReports.length > 0 && criticalCase && !dispositionRecord) { lateOpenStr = true; await writeAuditLog({ action: "aml_case_closed_with_late_open_str", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { resolution, decidedBy: req.userId, strReports: openStrReports, note: "an unresolved STR appeared after the pre-decision check; the case is decided and the STR is untouched" } }); }
+      } catch (strLookupErr) { console.error("[ADMIN] open-STR lookup after case decision failed:", (strLookupErr as Error).message); }
+    }
+
+    res.json({ success: true, message: sanctionsHeld ? `AML case ${resolution}. The restriction stays: a sanctions match cannot be released here.` : `AML case ${resolution}.`, restrictionKept: sanctionsHeld, eventId: moved.eventId, decisionHistoryRecorded, ...(lateOpenStr ? { lateOpenStr: true } : {}), ...(openStrReports.length > 0 ? { openStrReports, note: "This case still has an STR report that has not been dismissed or submitted. Deciding the case does not dispose of it." } : {}) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Resolution failed" });
   }
@@ -2777,6 +2847,9 @@ router.get("/str-reports", async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
+    const seen = await recordSensitiveView({ actorId: req.userId, actionType: "view_str_reports", targetEntityType: "str_report",
+      metadata: { reportIds: (data ?? []).map((r: { id: string }) => r.id) } });                      // FAD-02: identifiers only
+    if (seen !== "recorded") { res.status(503).json(VIEW_REFUSED); return; }
     res.json({ success: true, count: (data ?? []).length, reports: data ?? [] });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch STR reports" });
@@ -2799,13 +2872,14 @@ router.get("/str-reports/:reportId", async (req, res) => {
       return;
     }
 
+    if ((await recordSensitiveView({ actorId: req.userId, actionType: "view_str_report", targetEntityType: "str_report", targetEntityId: (data as { id: string }).id })) !== "recorded") { res.status(503).json(VIEW_REFUSED); return; }
     res.json({ success: true, report: data });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch STR report" });
   }
 });
 
-router.post("/str-reports/:reportId/review", async (req, res) => {
+router.post("/str-reports/:reportId/review", tierAIntent("review_str_report", { targetType: "str_report" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "review_str")) {
     res.status(403).json({ error: "Missing permission: review_str" });
     return;
@@ -2833,15 +2907,16 @@ router.post("/str-reports/:reportId/review", async (req, res) => {
     const newStatus = decision === "escalate" ? "pending_review" : "dismissed";
     const reviewedAt = new Date().toISOString();
 
-    const { error: updateError } = await supabase.from("str_reports").update({
+    const { data: changed, error: updateError } = await supabase.from("str_reports").update({
       status:        newStatus,
       reviewed_by:   req.userId,
       reviewed_at:   reviewedAt,
       review_notes:  notes,
-    }).eq("id", reportId);
+    }).eq("id", reportId).eq("status", "draft").select("id");                      // FAD-02: a concurrent decision is never overwritten
     if (updateError) throw updateError;
+    if (!changed || changed.length !== 1) { res.status(409).json({ error: "This report changed while you were working. Please reload it.", code: "STR_CHANGED" }); return; }
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "review_str_report",
       targetEntityType: "str_report", targetEntityId: reportId,
       beforeState: { status: report.status },
@@ -2855,24 +2930,45 @@ router.post("/str-reports/:reportId/review", async (req, res) => {
   }
 });
 
-router.post("/str-reports/:reportId/mark-submitted", async (req, res) => {
+router.post("/str-reports/:reportId/mark-submitted", tierAIntent("submit_str_report", { targetType: "str_report" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "review_str")) {
     res.status(403).json({ error: "Missing permission: review_str" });
     return;
   }
 
   const { reportId } = req.params;
-  const { notes } = req.body as { notes: string };
+  const { notes, submissionReference: rawSubmissionReference } = req.body as { notes: string; submissionReference?: unknown };
 
   if (!notes) {
     res.status(400).json({ error: "notes (confirmation details — e.g. CBN reference) are required" });
     return;
   }
+  // OPTIONAL: the regulator filing reference a person typed (F9, str_reports.submission_reference). CHiUBA transmits nothing; this only records what the person entered. Validated here so a bad value never fails a submission after the fact.
+  let submissionReference: string | null = null;
+  if (rawSubmissionReference !== undefined && rawSubmissionReference !== null && rawSubmissionReference !== "") {
+    if (typeof rawSubmissionReference !== "string" || rawSubmissionReference.trim() === "" || rawSubmissionReference.trim().length > 200) {
+      res.status(400).json({ error: "submissionReference must be a non-blank text of at most 200 characters" });
+      return;
+    }
+    submissionReference = rawSubmissionReference.trim();
+  }
 
   try {
-    const { data: report } = await supabase.from("str_reports").select("status").eq("id", reportId).maybeSingle();
+    // select("*"), not a column list: the row may or may not have submission_reference (migration 20261214120000), and this read must work either way.
+    const { data: report } = await supabase.from("str_reports").select("*").eq("id", reportId).maybeSingle();
     if (!report) {
       res.status(404).json({ error: "STR report not found" });
+      return;
+    }
+    // RECORD-ONLY RETRY: the status change and the reference are two statements (the approved FG-04 lifecycle refuses the reference during the transition itself; a single transaction would need a database function, which is not installed). If a
+    // previous call submitted the report but could not save the reference, the same request again, with the reference, saves it ONCE on the already-submitted row. It never changes the status, never overwrites a reference, and needs the same permission.
+    if (report.status === "submitted" && submissionReference !== null && (report as { submission_reference?: unknown }).submission_reference == null) {
+      const { data: late, error: lateError } = await supabase.from("str_reports").update({ submission_reference: submissionReference }).eq("id", reportId).eq("status", "submitted").is("submission_reference", null).select("id");
+      const lateRecorded = !lateError && !!late && late.length === 1;
+      await auditBestEffort({ key: newAuditKey(), actorId: req.userId, actionType: "record_str_submission_reference", targetEntityType: "str_report", targetEntityId: reportId,
+        beforeState: { status: "submitted", submission_reference: null }, afterState: { status: "submitted", submissionReference, submissionReferenceRecorded: lateRecorded }, reason: notes });
+      if (!lateRecorded) { res.status(500).json({ success: false, submitted: true, code: "STR_REFERENCE_NOT_RECORDED", error: "The report is submitted but the reference could not be saved. Try again." }); return; }
+      res.json({ success: true, message: "STR submission reference recorded.", submissionReferenceRecorded: true });
       return;
     }
     // Enforces the real lifecycle at the application layer too (not just the
@@ -2887,22 +2983,36 @@ router.post("/str-reports/:reportId/mark-submitted", async (req, res) => {
 
     const submittedAt = new Date().toISOString();
 
-    const { error: updateError } = await supabase.from("str_reports").update({
+    const { data: changed, error: updateError } = await supabase.from("str_reports").update({
       status:        "submitted",
       submitted_by:  req.userId,
       submitted_at:  submittedAt,
-    }).eq("id", reportId);
+    }).eq("id", reportId).eq("status", "pending_review").select("id");
     if (updateError) throw updateError;
+    if (!changed || changed.length !== 1) { res.status(409).json({ error: "This report changed while you were working. Please reload it.", code: "STR_CHANGED" }); return; }
 
-    await logAdminAction({
+    // The filing reference is recorded in a SECOND statement, on the already-submitted row: the approved FG-04 lifecycle (migration 20261214130000) lets submission_reference be set ONCE on a submitted report and refuses it during the status transition itself. Guarded by IS NULL so it can never overwrite. The submission above is already final, so a failure here (for example an environment without migration 20261214120000) is reported, never turned into a failed submission; the person's text is also kept in the audit record below.
+    let submissionReferenceRecorded: boolean | null = null;
+    if (submissionReference !== null) {
+      const { data: refSet, error: refError } = await supabase.from("str_reports").update({ submission_reference: submissionReference }).eq("id", reportId).eq("status", "submitted").is("submission_reference", null).select("id");
+      submissionReferenceRecorded = !refError && !!refSet && refSet.length === 1;
+      if (!submissionReferenceRecorded) console.error("[STR] submission reference for " + reportId + " was NOT recorded on the row (" + (refError?.message ?? "no row matched") + "); it is in the audit record");
+    }
+
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "submit_str_report",
       targetEntityType: "str_report", targetEntityId: reportId,
       beforeState: { status: "pending_review" },
-      afterState:  { status: "submitted" },
+      afterState:  { status: "submitted", ...(submissionReference !== null ? { submissionReference, submissionReferenceRecorded } : {}) },
       reason: notes,
     });
 
-    res.json({ success: true, message: "STR report marked submitted." });
+    if (submissionReferenceRecorded === false) {
+      // The submission itself is final and recorded; only the reference is missing. Do NOT claim success for the whole request: say exactly what happened and how to finish.
+      res.status(500).json({ success: false, submitted: true, code: "STR_REFERENCE_NOT_RECORDED", error: "The report IS marked submitted, but the filing reference could not be saved on it (it is kept in the audit record). Send the same request again with the reference to record it." });
+      return;
+    }
+    res.json({ success: true, message: "STR report marked submitted.", ...(submissionReferenceRecorded === null ? {} : { submissionReferenceRecorded }) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark submitted" });
   }
@@ -3078,13 +3188,15 @@ router.get("/fraud/flags", async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
-    res.json({ success: true, count: (data ?? []).length, flags: data ?? [] });
+    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_fraud_flags", targetEntityType: "fraud_flag", metadata: { count: (data ?? []).length, status: status ?? null } });
+    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
+    res.json({ success: true, count: (data ?? []).length, flags: data ?? [], ...flagViewAudit(view) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch fraud flags" });
   }
 });
 
-router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
+router.post("/fraud/flags/:flagId/resolve", tierAIntent("resolve_fraud_flag", { targetType: "fraud_flag" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "resolve_fraud")) {
     res.status(403).json({ error: "Missing permission: resolve_fraud" });
     return;
@@ -3099,15 +3211,22 @@ router.post("/fraud/flags/:flagId/resolve", async (req, res) => {
   }
 
   try {
-    const { data: flag } = await supabase.from("fraud_flags").select("user_id, flag_type, status").eq("id", flagId).maybeSingle();
+    const { data: flag, error: flagReadError } = await supabase.from("fraud_flags").select("user_id, flag_type, status").eq("id", flagId).maybeSingle();
+    if (flagReadError) throw new Error(flagReadError.message);
     if (!flag) {
       res.status(404).json({ error: "Fraud flag not found" });
       return;
     }
+    // FAD-02 (same pattern as the AML case routes): a decided flag is never decided again (no second audit entry, no second recovery signal), and a failed or lost write is never reported as a resolution.
+    if (flag.status === "resolved") {
+      res.status(409).json({ error: "This fraud flag is already resolved.", code: "FRAUD_FLAG_ALREADY_RESOLVED" });
+      return;
+    }
+    const { data: flagChanged, error: flagUpdateError } = await supabase.from("fraud_flags").update({ status: "resolved" }).eq("id", flagId).eq("status", flag.status).select("id");
+    if (flagUpdateError) throw new Error(flagUpdateError.message);
+    if (!flagChanged || flagChanged.length !== 1) { res.status(409).json({ error: "This fraud flag changed while you were working. Please reload it.", code: "FRAUD_FLAG_CHANGED" }); return; }
 
-    await supabase.from("fraud_flags").update({ status: "resolved" }).eq("id", flagId);
-
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "resolve_fraud_flag",
       targetEntityType: "fraud_flag", targetEntityId: flagId,
       beforeState: { status: flag.status },
@@ -3228,7 +3347,7 @@ router.post("/disputes", async (req, res) => {
       org_id: ORG_ID, dispute_id: dispute.id, action_type: "OPEN", actor_id: req.userId, notes: description,
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "open_dispute",
       targetEntityType: "dispute", targetEntityId: dispute.id,
       afterState: { status: "open", userId, transactionId, groupId },
@@ -3266,7 +3385,7 @@ router.post("/disputes/:disputeId/assign", async (req, res) => {
       supabase.from("dispute_actions").insert({ org_id: ORG_ID, dispute_id: disputeId, action_type: "ASSIGN", actor_id: req.userId, notes: `Assigned to ${assignTo}` }),
     ]);
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "assign_dispute",
       targetEntityType: "dispute", targetEntityId: disputeId,
       beforeState: { status: dispute.status }, afterState: { status: "assigned", assigned_to: assignTo },
@@ -3303,7 +3422,7 @@ router.post("/disputes/:disputeId/resolve", async (req, res) => {
       supabase.from("dispute_actions").insert({ org_id: ORG_ID, dispute_id: disputeId, action_type: "RESOLVE", actor_id: req.userId, notes: resolution }),
     ]);
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "resolve_dispute",
       targetEntityType: "dispute", targetEntityId: disputeId,
       beforeState: { status: dispute.status }, afterState: { status: "resolved", resolution },
@@ -3355,7 +3474,7 @@ router.post("/disputes/:disputeId/close", async (req, res) => {
       supabase.from("dispute_actions").insert({ org_id: ORG_ID, dispute_id: disputeId, action_type: "CLOSE", actor_id: req.userId, notes: null }),
     ]);
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "close_dispute",
       targetEntityType: "dispute", targetEntityId: disputeId,
       beforeState: { status: "resolved" }, afterState: { status: "closed" },
@@ -3394,7 +3513,9 @@ router.get("/risk-flags", async (req, res) => {
     const { data, error } = await query;
     if (error) throw error;
 
-    res.json({ success: true, count: (data ?? []).length, flags: data ?? [] });
+    const view = await recordSensitiveView({ actorId: req.userId, actionType: "view_risk_flags", targetEntityType: "risk_flag", metadata: { count: (data ?? []).length } });
+    if (view === "lost") { res.status(503).json(VIEW_REFUSED); return; }
+    res.json({ success: true, count: (data ?? []).length, flags: data ?? [], ...flagViewAudit(view) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch risk flags" });
   }
@@ -3431,7 +3552,7 @@ router.post("/risk-flags", async (req, res) => {
       .single();
     if (error) throw error;
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "create_risk_flag",
       targetEntityType: entityType, targetEntityId: entityId,
       afterState: { risk_type: riskType, risk_score: riskScore, status: "open" },
@@ -3451,10 +3572,10 @@ router.post("/risk-flags", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
-      emitSignal({
-        userId: entityId, eventId: flaggedEvent.id, eventType: "risk_flag_created", ruleId: RULES.ADMIN_RISK_FLAG_CREATED,
-        signalCore: "stability", rawSignal: -0.15, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities",
-      }).catch(err => console.error("[SIGNAL] risk_flag_created failed:", (err as Error).message));
+      // FD-02: creating a risk flag. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+      // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+      // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+      // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
     }
 
     res.status(201).json({ success: true, flagId: flag.id });
@@ -3463,7 +3584,7 @@ router.post("/risk-flags", async (req, res) => {
   }
 });
 
-router.post("/risk-flags/:flagId/resolve", async (req, res) => {
+router.post("/risk-flags/:flagId/resolve", tierAIntent("resolve_risk_flag", { targetType: "risk_flag" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_risk_flags")) {
     res.status(403).json({ error: "Missing permission: manage_risk_flags" });
     return;
@@ -3477,15 +3598,22 @@ router.post("/risk-flags/:flagId/resolve", async (req, res) => {
   }
 
   try {
-    const { data: flag } = await supabase.from("risk_flags").select("entity_type, entity_id, status").eq("id", flagId).maybeSingle();
+    const { data: flag, error: flagReadError } = await supabase.from("risk_flags").select("entity_type, entity_id, status").eq("id", flagId).maybeSingle();
+    if (flagReadError) throw new Error(flagReadError.message);
     if (!flag) {
       res.status(404).json({ error: "Risk flag not found" });
       return;
     }
+    // FAD-02 (same pattern as the fraud-flag and AML case routes): a decided flag is never decided again, and a failed or lost write is never reported as a resolution.
+    if (flag.status === "resolved") {
+      res.status(409).json({ error: "This risk flag is already resolved.", code: "RISK_FLAG_ALREADY_RESOLVED" });
+      return;
+    }
+    const { data: flagChanged, error: flagUpdateError } = await supabase.from("risk_flags").update({ status: "resolved" }).eq("id", flagId).eq("status", flag.status).select("id");
+    if (flagUpdateError) throw new Error(flagUpdateError.message);
+    if (!flagChanged || flagChanged.length !== 1) { res.status(409).json({ error: "This risk flag changed while you were working. Please reload it.", code: "RISK_FLAG_CHANGED" }); return; }
 
-    await supabase.from("risk_flags").update({ status: "resolved" }).eq("id", flagId);
-
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "resolve_risk_flag",
       targetEntityType: flag.entity_type, targetEntityId: flag.entity_id,
       beforeState: { status: flag.status }, afterState: { status: "resolved" },
@@ -3501,10 +3629,10 @@ router.post("/risk-flags/:flagId/resolve", async (req, res) => {
         initiatedBy: req.userId,
         source: "admin",
       });
-      emitSignal({
-        userId: flag.entity_id, eventId: resolvedEvent.id, eventType: "risk_flag_resolved", ruleId: RULES.ADMIN_RISK_FLAG_RESOLVED,
-        signalCore: "recovery", rawSignal: 0.15, signalDirection: "positive", intentClass: "neutral", productType: "daily_utilities",
-      }).catch(err => console.error("[SIGNAL] risk_flag_resolved failed:", (err as Error).message));
+      // FD-02: resolving a risk flag. The security event, the audit row and the flag/freeze record are unchanged; NO behavioural signal is emitted from them. A freeze or an open
+      // flag is an administrative protection of unestablished cause, so it is not negative personal behaviour. Negative behaviour follows only a member-responsibility
+      // finding confirmed by a second authorised person (lib/attributionAuthority.ts, subject_type account_freeze / risk_flag). The earlier paired positive on
+      // unfreeze/resolution is removed with it so clearing a freeze or flag cannot raise a score that was never lowered.
     }
 
     res.json({ success: true, message: "Risk flag resolved." });
@@ -3514,12 +3642,17 @@ router.post("/risk-flags/:flagId/resolve", async (req, res) => {
 });
 
 // ── ADMIN ROLE MANAGEMENT ─────────────────────────────────────────────────────
-// GET  /admin/roles            — list all admin roles
-// POST /admin/roles            — create a new admin role
-// POST /admin/grant            — grant admin access to a user
-// POST /admin/revoke/:adminId  — revoke admin access
+// GET  /admin/roles            — list all admin roles (needs manage_admins: the list includes every role's permissions)
+// POST /admin/roles            — DISABLED (403 LEGACY_ADMIN_ROUTE_DISABLED) — use /admin/staff
+// POST /admin/grant            — DISABLED (403 LEGACY_ADMIN_ROUTE_DISABLED) — use /admin/staff
+// POST /admin/revoke/:adminId  — DISABLED (403 LEGACY_ADMIN_ROUTE_DISABLED) — use /admin/staff
 
-router.get("/roles", async (_req, res) => {
+router.get("/roles", async (req, res) => {
+  // Administrator authority, Step 1 (Day 27): this read used to be open to any active administrator. Role names and permission sets are administrator-management data.
+  if (!hasPermission(req.adminRole, "manage_admins")) {
+    res.status(403).json({ error: "Missing permission: manage_admins" });
+    return;
+  }
   try {
     const { data, error } = await supabase
       .from("admin_roles")
@@ -3534,122 +3667,35 @@ router.get("/roles", async (_req, res) => {
   }
 });
 
-router.post("/roles", async (req, res) => {
-  // Found live during the Layer 16 review: this endpoint (and /grant, /revoke
-  // below) had no permission gate at all — any active admin, regardless of
-  // their own role, could create a role with { "*": true } and grant it to
-  // themselves. A real privilege-escalation path. Only one role
-  // ("Superadmin", { "*": true }) exists in this DB today so nothing has
-  // exploited it yet, but the schema's own 4-role design makes this a live
-  // hole the moment a lower-tier role is actually assigned to someone.
-  if (!hasPermission(req.adminRole, "manage_admins")) {
-    res.status(403).json({ error: "Missing permission: manage_admins" });
-    return;
-  }
-
-  const { name, permissions } = req.body as { name: string; permissions: Record<string, boolean> };
-  if (!name) {
-    res.status(400).json({ error: "Role name is required" });
-    return;
-  }
-
-  try {
-    const { data, error } = await supabase
-      .from("admin_roles")
-      .insert({ org_id: ORG_ID, name, permissions: permissions ?? {} })
-      .select("id, name, permissions")
-      .single();
-
-    if (error) throw error;
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "create_admin_role",
-      targetEntityType: "admin_role", targetEntityId: data.id,
-      afterState: { name, permissions },
-    });
-
-    res.status(201).json({ success: true, role: data });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create role" });
-  }
-});
-
-router.post("/grant", async (req, res) => {
-  if (!hasPermission(req.adminRole, "manage_admins")) {
-    res.status(403).json({ error: "Missing permission: manage_admins" });
-    return;
-  }
-
-  const { userId, roleId } = req.body as { userId: string; roleId: string };
-  if (!userId || !roleId) {
-    res.status(400).json({ error: "userId and roleId are required" });
-    return;
-  }
-
-  try {
-    const { data, error } = await supabase
-      .from("admin_users")
-      .upsert({ user_id: userId, role_id: roleId, org_id: ORG_ID, is_active: true }, { onConflict: "user_id" })
-      .select("id")
-      .single();
-
-    if (error) throw error;
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "grant_admin",
-      targetEntityType: "user", targetEntityId: userId,
-      afterState: { role_id: roleId, is_active: true },
-    });
-
-    res.status(201).json({ success: true, adminUserId: data.id, message: `Admin access granted to user ${userId}` });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Grant failed" });
-  }
-});
-
-router.post("/revoke/:adminUserId", async (req, res) => {
-  if (!hasPermission(req.adminRole, "manage_admins")) {
-    res.status(403).json({ error: "Missing permission: manage_admins" });
-    return;
-  }
-
-  const { adminUserId } = req.params;
-  const { reason } = req.body as { reason?: string };
-
-  try {
-    const { data: adminUser } = await supabase.from("admin_users").select("user_id, is_active").eq("id", adminUserId).maybeSingle();
-    if (!adminUser) {
-      res.status(404).json({ error: "Admin user not found" });
-      return;
-    }
-    // Self-revocation guard: without this, an admin who fat-fingers their own
-    // adminUserId (or a compromised session) can lock themselves out with no
-    // recovery path other than direct DB access. Someone else with
-    // manage_admins must revoke you.
-    if (adminUser.user_id === req.userId) {
-      res.status(400).json({ error: "Cannot revoke your own admin access — ask another admin with manage_admins permission." });
-      return;
-    }
-
-    await supabase.from("admin_users").update({ is_active: false }).eq("id", adminUserId);
-
-    await logAdminAction({
-      actorId: req.userId, actionType: "revoke_admin",
-      targetEntityType: "user", targetEntityId: adminUser.user_id,
-      beforeState: { is_active: true }, afterState: { is_active: false },
-      reason,
-    });
-
-    res.json({ success: true, message: "Admin access revoked." });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Revoke failed" });
-  }
-});
+// Administrator authority, Step 1 (Day 27): the three legacy WRITE routes are DISABLED. They were a second, weaker way to change administrator authority next to the staff
+// workflow (/admin/staff: invitations, role change, permission edit and revocation, each atomic and audited in the database):
+//   POST /admin/roles               let anyone holding manage_admins create a wildcard ({"*": true}) role;
+//   POST /admin/grant               had no self-grant or founder protection;
+//   POST /admin/revoke/:adminUserId had no last-owner protection and ignored the result of its own update.
+// Every caller, including a wildcard holder, now receives HTTP 403 with the ONE machine-readable code LEGACY_ADMIN_ROUTE_DISABLED; nothing is read or written. Use /admin/staff/*.
+// The three paths stay registered on purpose so the answer is an explicit, stable refusal (not an accidental 404) and no alias or duplicate handler can reappear unnoticed.
+export const LEGACY_ADMIN_ROUTE_DISABLED = "LEGACY_ADMIN_ROUTE_DISABLED";
+const legacyAdminWriteDisabled = (_req: import("express").Request, res: import("express").Response): void => {
+  res.status(403).json({
+    error: "This legacy administrator route is disabled. Use the staff administration routes under /admin/staff.",
+    code: LEGACY_ADMIN_ROUTE_DISABLED,
+  });
+};
+router.post("/roles", legacyAdminWriteDisabled);
+router.post("/grant", legacyAdminWriteDisabled);
+router.post("/revoke/:adminUserId", legacyAdminWriteDisabled);
 
 // ── AUDIT TRAIL ───────────────────────────────────────────────────────────────
 // GET /admin/audit — recent admin actions with optional filters
 
 router.get("/audit", async (req, res) => {
+  // The audit trail holds reasons and before/after states for every sensitive
+  // action, including AML and STR work, so reading it is restricted (tipping-off
+  // protection). Same key as the existing /security/admin-actions reader.
+  if (!hasPermission(req.adminRole, "log_actions")) {
+    res.status(403).json({ error: "Missing permission: log_actions" });
+    return;
+  }
   const { actor, entity_type, action, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(200, parseInt(rawLimit ?? "50") || 50);
@@ -3678,6 +3724,13 @@ router.get("/audit", async (req, res) => {
 
 // GET /admin/audit/system — raw system-level audit_logs (all entity actions)
 router.get("/audit/system", async (req, res) => {
+  // The audit trail holds reasons and before/after states for every sensitive
+  // action, including AML and STR work, so reading it is restricted (tipping-off
+  // protection). Same key as the existing /security/admin-actions reader.
+  if (!hasPermission(req.adminRole, "log_actions")) {
+    res.status(403).json({ error: "Missing permission: log_actions" });
+    return;
+  }
   const { entity_type, entity_id, user_id, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(200, parseInt(rawLimit ?? "50") || 50);
@@ -3690,6 +3743,9 @@ router.get("/audit/system", async (req, res) => {
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
+    // provider_call rows are per-call telemetry (payments/instrument.ts), not audit
+    // events; they would bury the real entries, so they are left out here.
+    query = query.neq("action", "provider_call");
     if (entity_type) query = query.eq("entity_type", entity_type);
     if (entity_id)   query = query.eq("entity_id", entity_id);
     if (user_id)     query = query.eq("user_id", user_id);
@@ -3708,7 +3764,7 @@ router.get("/audit/system", async (req, res) => {
 // incident/outage notice), RL-10 (new feature announcement), RL-11
 // (policy/terms update notice). Sends a real notification to every active
 // user; gated by manage_broadcasts.
-router.post("/broadcasts", async (req, res) => {
+router.post("/broadcasts", tierAIntent("platform_broadcast", { targetType: "broadcast" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "manage_broadcasts")) {
     return res.status(403).json({ error: "Insufficient permissions" });
   }
@@ -3725,7 +3781,7 @@ router.post("/broadcasts", async (req, res) => {
   try {
     const { recipientCount } = await sendPlatformBroadcast({ broadcastType: broadcast_type as BroadcastType, feature });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "platform_broadcast_sent",
       targetEntityType: "system",
@@ -3737,5 +3793,105 @@ router.post("/broadcasts", async (req, res) => {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send broadcast" });
   }
 });
+
+// ── Failure attribution (FD-06 maker-checker) ────────────────────────────────
+// Recording a suspected cause, confirming a MEMBER-responsibility finding, and resolving a conflict are three separate permissions (record_failure_cause,
+// confirm_failure_attribution, resolve_attribution_conflict); none is held by any role by default. The rules live in lib/attributionAuthority.ts; these routes only
+// translate HTTP. The table is created by an UNAPPLIED migration, so until it is applied these routes answer with its error rather than guessing.
+const ATTRIBUTION_SUBJECTS = ["transaction", "risk_flag", "account_freeze"] as const;
+const subjectOf = (v: unknown) => (ATTRIBUTION_SUBJECTS as readonly string[]).includes(String(v)) ? (String(v) as (typeof ATTRIBUTION_SUBJECTS)[number]) : "transaction";
+async function attributionMemberId(subjectType: string, subjectId: string): Promise<string | undefined> {
+  if (subjectType === "account_freeze") return subjectId;
+  if (subjectType === "risk_flag") { const { data } = await supabase.from("risk_flags").select("entity_id, entity_type").eq("id", subjectId).maybeSingle(); return data?.entity_type === "user" ? data.entity_id : undefined; }
+  const { data } = await supabase.from("transactions").select("initiated_by").eq("id", subjectId).maybeSingle(); return data?.initiated_by ?? undefined;
+}
+
+// GET /admin/failure-attributions/:subjectId?subjectType= - the rows (full history) and what currently takes effect.
+router.get("/failure-attributions/:subjectId", async (req, res) => {
+  try {
+    const rows = await loadFailureAttributions(String(req.params.subjectId), subjectOf(req.query.subjectType));
+    // Stage 3B F: `effective` is what was decided (unchanged); `afterCorrections` is what counts now. Both are returned so the original stays reproducible.
+    const corrections = await loadCorrections(rows.map(r => r.id).filter((x): x is number => x != null));
+    res.json({ success: true, effective: deriveAttribution(rows), history: rows, corrections, afterCorrections: effectiveAttribution(rows, corrections) });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to load attributions" }); }
+});
+
+// POST /admin/failure-attributions - { subjectId, subjectType?, cause, basis, evidence }
+router.post("/failure-attributions", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; cause?: FailureCause; basis?: string; evidence?: Record<string, unknown> };
+  if (!b.subjectId || !b.cause || !b.basis) { res.status(400).json({ error: "subjectId, cause and basis are required" }); return; }
+  try {
+    const r = await recordStep({ role: req.adminRole, actorId: req.userId!, subjectId: b.subjectId, subjectType: subjectOf(b.subjectType), cause: b.cause, basis: b.basis, evidence: b.evidence });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.status(201).json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record the attribution" }); }
+});
+
+// POST /admin/failure-attributions/:recordId/confirm - { subjectId, subjectType?, evidence }  (a member finding, by someone other than its recorder)
+router.post("/failure-attributions/:recordId/confirm", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; evidence?: Record<string, unknown> };
+  const recordId = Number(req.params.recordId);
+  if (!b.subjectId || !Number.isInteger(recordId) || !b.evidence) { res.status(400).json({ error: "subjectId, a numeric record id and evidence are required" }); return; }
+  try {
+    const st = subjectOf(b.subjectType);
+    const r = await confirmStep({ role: req.adminRole, actorId: req.userId!, recordId, subjectId: b.subjectId, subjectType: st, evidence: b.evidence, userIdForSignal: await attributionMemberId(st, b.subjectId) });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to confirm" }); }
+});
+
+// POST /admin/failure-attributions/resolve - { subjectId, subjectType?, cause, reason, evidence }  (senior review of a conflict)
+router.post("/failure-attributions/resolve", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; cause?: FailureCause; reason?: string; evidence?: Record<string, unknown>; basisId?: number };
+  if (!b.subjectId || !b.cause || !b.reason || !b.evidence) { res.status(400).json({ error: "subjectId, cause, reason and evidence are required" }); return; }
+  try {
+    const st = subjectOf(b.subjectType);
+    const r = await resolveStep({ role: req.adminRole, actorId: req.userId!, subjectId: b.subjectId, subjectType: st, cause: b.cause, reason: b.reason, evidence: b.evidence, basisId: Number.isInteger(b.basisId) ? b.basisId : undefined, userIdForSignal: await attributionMemberId(st, b.subjectId) });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve" }); }
+});
+
+// POST /admin/failure-attributions/:attributionId/correct - { subjectId, subjectType?, kind: "withdrawn"|"corrected", newCause?, reason, evidence?, signalRef?, supersedesId? }
+// Withdraws or corrects a CONFIRMED member finding that was overturned. Needs the EXPLICIT key correct_failure_attribution (a wildcard role does not satisfy it). Append-only; the original finding
+// and its signal are untouched; a repeated or concurrent request is a replay, not a second record. (Table created by 20261104100000_failure_attribution_corrections.sql.)
+router.post("/failure-attributions/:attributionId/correct", async (req, res) => {
+  const b = req.body as { subjectId?: string; subjectType?: string; kind?: string; newCause?: FailureCause; reason?: string; evidence?: Record<string, unknown>; signalRef?: string; supersedesId?: number };
+  const attributionId = Number(req.params.attributionId);
+  if (!b.subjectId || !Number.isInteger(attributionId) || (b.kind !== "withdrawn" && b.kind !== "corrected") || !b.reason) { res.status(400).json({ error: "subjectId, a numeric attribution id, kind (withdrawn|corrected) and reason are required" }); return; }
+  try {
+    const r = await correctStep({ role: req.adminRole, actorId: req.userId!, subjectId: b.subjectId, subjectType: subjectOf(b.subjectType), attributionId, kind: b.kind, newCause: b.newCause, reason: b.reason, evidence: b.evidence, signalRef: b.signalRef, supersedesId: b.supersedesId });
+    if (!r.ok) { res.status(r.status).json({ error: r.error }); return; }
+    res.status(r.data.replay ? 200 : 201).json({ success: true, ...r.data });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record the correction" }); }
+});
+// ── Intelligence readiness (Stage 3B): what each of the six consumers still needs, and what was last recorded ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+// GET is read-only (any active admin, like the other read routes): it evaluates readiness NOW, per consumer, and shows the last recorded activation decision and the state of each manual switch. It writes nothing and changes
+// no switch. POST /evaluate needs manage_system and runs the same evaluation; it records a transition ONLY if INTELLIGENCE_AUTO_ACTIVATION is on (otherwise it reports "report_only").
+router.get("/intelligence/readiness", async (_req, res) => {
+  try {
+    const facts = await loadReadinessFacts();
+    const consumers = await Promise.all(RESOLVER_CONSUMERS.map(async c => {
+      const r = evaluateReadiness(c, facts); let recorded: unknown = null; let recordedError: string | null = null;
+      try { const row = await currentActivation(c); recorded = row ? { id: row.id, decision: row.decision, reason: row.reason, decidedAt: row.decided_at } : null; } catch (e) { recordedError = (e as Error).message; }   // the idempotency key is internal and not returned
+      return { consumer: c, ready: r.ready, conditions: r.conditions, qualifying: r.qualifying, evidencePeriod: r.evidencePeriod, lastRecorded: recorded, lastRecordedError: recordedError, manualSwitch: process.env[RESOLVER_SWITCH_ENV[c]] ?? "unset" };
+    }));
+    res.json({ success: true, version: ACTIVATION_VERSION, asOf: facts.asOf, mechanismEnabled: isActivationMechanismEnabled(), readable: facts.readable, datedEvents: facts.datedEvents, baselineEvents: facts.baselineEvents, consumers,
+      note: "Readiness is evidence-gated per consumer. Registration counts and elapsed time are never inputs. Nothing here switches anything on." });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to evaluate readiness" }); }
+});
+
+router.post("/intelligence/readiness/evaluate", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_system")) { res.status(403).json({ error: "Missing permission: manage_system" }); return; }
+  try {
+    const out = await evaluateAll();
+    await auditAsync({ key: newAuditKey(),  actorId: req.userId!, actionType: "intelligence_readiness_evaluated", targetEntityType: "intelligence_activation", reason: "readiness evaluation",   // no targetEntityId: admin_actions.target_entity_id is a uuid and there is no single entity
+       metadata: { mechanismEnabled: isActivationMechanismEnabled(), outcomes: out.results.map(r => ({ consumer: r.consumer, ready: r.ready, applied: r.applied.outcome })) } });
+    res.json({ success: true, mechanismEnabled: isActivationMechanismEnabled(), results: out.results.map(r => ({ consumer: r.consumer, ready: r.ready, conditions: r.conditions, applied: r.applied })) });
+  } catch (err: unknown) { res.status(500).json({ error: err instanceof Error ? err.message : "Failed to evaluate readiness" }); }
+});
+
+// W7 (Day 82): request / approve / reject / cancel / inspect / consume the single-use authorisation to debit a restricted wallet. Needs the explicit authorise_frozen_debit key on every route.
+router.use("/frozen-debit", frozenDebitRoutes);
 
 export default router;

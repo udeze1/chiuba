@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Operational Intelligence (operational_outcomes), live verification.
  *
@@ -154,7 +155,8 @@ async function main() {
   // ── Cleanup ─────────────────────────────────────────────────────────────
   await supabase.from("operational_outcomes").delete().in("transaction_id", [testTxId, pendingTxId, resolvedTxId, dupeTxId1, dupeTxId2]);
   await supabase.from("events").delete().in("id", [realEventId, dupeEvent.id].filter(Boolean));
-  await supabase.from("transactions").delete().in("id", [testTxId, pendingTxId, resolvedTxId, dupeTxId1, dupeTxId2]);
+  // OW-60(d): transaction records are not deleted by the application credential (migration 20261117100000, proposed); the synthetic rows stay in this disposable database.
+  console.log("[cleanup] synthetic transactions left in place");
   await supabase.from("admin_users").delete().eq("user_id", admin.userId);
   await supabase.auth.admin.deleteUser(admin.userId);
 

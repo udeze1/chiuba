@@ -7,21 +7,10 @@
 // notification — see the explanation that shipped alongside this file for why
 // the two are kept structurally apart.
 //
-// Not wired to a real send yet. Two things still need to happen before this
-// is live:
-//   1. Termii integration (Step 2 of the notification roadmap — deliberately
-//      not started here).
-//   2. A real architectural change this file does NOT make: production OTP
-//      today (backend/src/routes/auth.ts's /request-otp and /verify-otp)
-//      delegates entirely to Supabase Auth's own phone-OTP mechanism
-//      (supabase.auth.signInWithOtp / verifyOtp) — Supabase generates the
-//      code, sends it via whichever SMS provider is configured in the
-//      Supabase dashboard, and verifies it server-side. None of that path
-//      currently calls this function, or Termii, or any custom message.
-//      Routing OTP through Termii means replacing that delegation with a
-//      self-issued code (generate, hash + expire it in our own storage, send
-//      via Termii, verify against our own record) — real, separate work, not
-//      a byproduct of adding this template.
+// CURRENT WIRING (updated 14 December 2026; the earlier text here said Termii was not started): OTP codes are still generated, expired, rate-limited and
+// verified by Supabase Auth (signInWithOtp / verifyOtp in routes/auth.ts, unchanged). Only DELIVERY is ours: Supabase's "Send SMS" auth hook calls
+// POST /hooks/supabase/send-sms (lib/supabaseSmsHook.ts), which verifies the Standard Webhooks signature, builds THIS message and sends it through Termii
+// (notificationProviders.sendSMS). The hosted hook setting (Auth > Hooks > Send SMS) and the production switches are launch settings that are NOT activated.
 //
 // Plain ASCII punctuation only (no em dashes/curly quotes) — deliberate,
 // unlike the Canonical Registry's templates. A single non-GSM-7 character

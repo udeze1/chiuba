@@ -1,0 +1,142 @@
+BEGIN
+CREATE TABLE
+GRANT
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE TABLE
+GRANT
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DO
+CREATE FUNCTION
+
+
+
+
+
+
+
+
+
+
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A1 ordinary manager (manage_admins only) cannot revoke the seated founder|revoked founder still active+role=false
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A2 another wildcard holder cannot revoke the seated founder|revoked
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|A3 ordinary manager cannot demote the seated founder|owner_only
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A4 a FORGED owner flag does not let a manager demote the founder|changed
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A5 another wildcard holder (genuine owner) cannot demote the seated founder|changed
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A6 a generic role-permission edit cannot strip the founder_owner wildcard (genuine owner)|updated
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A7 an ordinary manager with FORGED owner flag/permissions cannot edit founder_owner|updated
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|A8 an actor cannot hand out a permission it does not really hold (forged actor_permissions)|cannot_grant_unheld_permission
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A9 a nonexistent / non-administrator actor id is not accepted as the actor|revoked
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A10 a manage_admins-only administrator cannot revoke a wildcard (owner-level) account|revoked
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|A11 a permission edit cannot remove the LAST wildcard owner|updated owners_left_ok=false
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B1 a seated founder cannot be deactivated by a direct write|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B2 a seated founder cannot be set to is_active NULL (the nullable-boolean route)|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B3 a seated founder cannot be demoted by a direct write|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B4 a seated founder row cannot be deleted|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B5 a seated founder row cannot be re-pointed to a different auth user|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B6 an occupied founder seat cannot be vacated|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B7 an occupied founder seat cannot be re-assigned to another administrator|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B8 the same administrator cannot occupy both founder seats|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B9 a founder seat cannot point to a nonexistent administrator|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B10 a founder seat cannot point to an INACTIVE administrator|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B11 a founder seat cannot be given to an administrator who does not hold founder_owner|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B12 the founder_owner role definition cannot be changed by a direct write|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B13 founder_owner must stay EXACTLY {"*": true} (no silent additions either)|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B14 the founder_owner role cannot be renamed away|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|B15 the founder_owner role cannot be deleted while a founder holds it|ERR:23503:update or delete on table "admin_roles" violates foreign key constraint "admin_users_role_id_fkey" on table "admin_users"
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|B16 a second, weakened role named founder_owner cannot be created|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|B17 (legitimate) an unrelated non-founder role can still be edited directly|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|B18 (legitimate) a non-founder administrator can still be deactivated|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C1 (legitimate) a manager still revokes an ORDINARY administrator|revoked
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C2 (legitimate) a manager still changes an ordinary administrator's ordinary role|changed
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C3 (legitimate) a genuine owner can still grant a non-founder wildcard role|changed
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C4 (legitimate) an owner can still edit an ordinary role's permissions|updated
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C5 (legitimate) a manager can still edit a role within the permissions it really holds|updated
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C6 (legitimate) the seated founder is still recognised with founder_owner authority (JWT identity)|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C7 (legitimate) the JWT-derived revoke still works for an ordinary target|revoked
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|C8 the JWT-derived revoke refuses a seated founder|pilot_unsupported_target
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D1 (legitimate) the real confirmed invitee redeems an ordinary invitation exactly as intended|accepted
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|D2 a forged user id that is NOT in auth.users cannot be activated (Day 25 finding F4)|accepted no_ghost_admin=false
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|D3 an UNCONFIRMED auth email cannot redeem|accepted
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|D4 a different real user who merely CLAIMS the invited email (caller-supplied p_email) cannot redeem; the email is read from auth.users|accepted
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D5 an expired invitation is refused|expired
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D6 a consumed invitation cannot be replayed (accepted/already_used)|accepted/already_used
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D7 a revoked invitation is refused|revoked
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D8 an unknown token is refused|invalid
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D9 if the audit write fails the redemption fails whole: invitation still pending, no administrator created|ERR:P0001:zz audit failure state_untouched=true
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|D10 a founder seat cannot be claimed with a non-founder_owner role|accepted
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D11 (legitimate) a real founder invitation activates the account AND claims the seat atomically|accepted
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|D12 an occupied seat cannot be claimed by a new invitation|position_taken
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|D13 a founder who already holds a seat cannot redeem a second seat|accepted
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|E1 (legitimate) the verified invitee (aal1, no second factor yet) redeems with only the token|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E2 a JWT subject with NO auth.users row is refused|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|E3 a different authenticated user holding a leaked token is refused (email_mismatch)|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E4 an unconfirmed email is refused on the JWT path|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E5 an anonymous session is refused|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E6 an expired token (exp in the past) is refused|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E7 a claim/role mismatch (claims say service_role, database role authenticated) is refused|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E8 anon cannot execute the JWT redemption|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|E9 service_role cannot execute the JWT redemption (it has no JWT subject to prove)|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|E10 (legitimate) founder_2 invitation redeemed on the JWT path claims the seat atomically|ERR:42883:function public.staff_accept_invitation(unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|F1 an invitation valid for 100 days cannot be stored|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|F2 an invitation already expired at creation cannot be stored|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|F3 (legitimate) a 72-hour invitation can be stored|ok
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|G1 service_role cannot run the bootstrap|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|G2 an authenticated administrator cannot run the bootstrap|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|G3 anon cannot run the bootstrap|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|G4 (owner-level) the bootstrap creates ONE pending founder invitation: token HASH only, 72h expiry, honest bootstrap actor, system audit row naming invitee+seat, no raw token|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G5 the bootstrap refuses an OCCUPIED seat|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G6 the bootstrap refuses a second PENDING invitation for the same seat|ERR:P0098:probe setup failed: function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G7 the bootstrap refuses anything that is not a 64-hex SHA-256 (a raw token must never be passed in)|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G8 the bootstrap refuses a malformed email|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G9 the bootstrap requires a stated reason|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G10 if the bootstrap audit cannot be committed, NO invitation is left behind|ERR:42883:function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|FAIL|G11 a bootstrap invitation redeemed by the matching verified Auth user claims the seat with founder_owner; the seat records the bootstrap actor, not a person|ERR:P0098:probe setup failed: function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+psql:backend/tests/audit/sql/founder_authority_protection.sql:274: NOTICE:  RESULT|PASS|G12 a bootstrap invitation presented by a different authenticated user is refused and the seat stays free|ERR:P0098:probe setup failed: function public.bootstrap_founder_invitation(unknown, unknown, unknown, unknown) does not exist
+DO
+SUMMARY|pass=36|fail=39|total=75
+FAILED|A1 ordinary manager (manage_admins only) cannot revoke the seated founder
+FAILED|A2 another wildcard holder cannot revoke the seated founder
+FAILED|A4 a FORGED owner flag does not let a manager demote the founder
+FAILED|A5 another wildcard holder (genuine owner) cannot demote the seated founder
+FAILED|A6 a generic role-permission edit cannot strip the founder_owner wildcard (genuine owner)
+FAILED|A7 an ordinary manager with FORGED owner flag/permissions cannot edit founder_owner
+FAILED|A9 a nonexistent / non-administrator actor id is not accepted as the actor
+FAILED|A10 a manage_admins-only administrator cannot revoke a wildcard (owner-level) account
+FAILED|A11 a permission edit cannot remove the LAST wildcard owner
+FAILED|B1 a seated founder cannot be deactivated by a direct write
+FAILED|B2 a seated founder cannot be set to is_active NULL (the nullable-boolean route)
+FAILED|B3 a seated founder cannot be demoted by a direct write
+FAILED|B4 a seated founder row cannot be deleted
+FAILED|B5 a seated founder row cannot be re-pointed to a different auth user
+FAILED|B6 an occupied founder seat cannot be vacated
+FAILED|B7 an occupied founder seat cannot be re-assigned to another administrator
+FAILED|B8 the same administrator cannot occupy both founder seats
+FAILED|B9 a founder seat cannot point to a nonexistent administrator
+FAILED|B10 a founder seat cannot point to an INACTIVE administrator
+FAILED|B11 a founder seat cannot be given to an administrator who does not hold founder_owner
+FAILED|B12 the founder_owner role definition cannot be changed by a direct write
+FAILED|B13 founder_owner must stay EXACTLY {"*": true} (no silent additions either)
+FAILED|B14 the founder_owner role cannot be renamed away
+FAILED|B16 a second, weakened role named founder_owner cannot be created
+FAILED|D2 a forged user id that is NOT in auth.users cannot be activated (Day 25 finding F4)
+FAILED|D3 an UNCONFIRMED auth email cannot redeem
+FAILED|D4 a different real user who merely CLAIMS the invited email (caller-supplied p_email) cannot redeem; the email is read from auth.users
+FAILED|D10 a founder seat cannot be claimed with a non-founder_owner role
+FAILED|D13 a founder who already holds a seat cannot redeem a second seat
+FAILED|E1 (legitimate) the verified invitee (aal1, no second factor yet) redeems with only the token
+FAILED|E3 a different authenticated user holding a leaked token is refused (email_mismatch)
+FAILED|E10 (legitimate) founder_2 invitation redeemed on the JWT path claims the seat atomically
+FAILED|F1 an invitation valid for 100 days cannot be stored
+FAILED|F2 an invitation already expired at creation cannot be stored
+FAILED|G1 service_role cannot run the bootstrap
+FAILED|G2 an authenticated administrator cannot run the bootstrap
+FAILED|G3 anon cannot run the bootstrap
+FAILED|G4 (owner-level) the bootstrap creates ONE pending founder invitation: token HASH only, 72h expiry, honest bootstrap actor, system audit row naming invitee+seat, no raw token
+FAILED|G11 a bootstrap invitation redeemed by the matching verified Auth user claims the seat with founder_owner; the seat records the bootstrap actor, not a person
+ROLLBACK

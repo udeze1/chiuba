@@ -1,0 +1,6 @@
+identity: opfund_verify_d45r|5432|postgres
+== day36_pilot: PASS=84 FAIL=0 SQL_ERRORS=0 allpassed_marker=0
+== day25_founder_security: PASS=0 FAIL=0 SQL_ERRORS=24 allpassed_marker=0
+== day25_audit_atomicity: PASS=0 FAIL=0 SQL_ERRORS=13 allpassed_marker=0
+== staff_rbac_day28: PASS=0 FAIL=0 SQL_ERRORS=1 allpassed_marker=0
+DROP DATABASE

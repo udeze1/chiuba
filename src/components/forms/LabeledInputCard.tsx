@@ -4,6 +4,7 @@ import {
   type KeyboardTypeOptions,
   type LayoutChangeEvent,
   type ReturnKeyTypeOptions,
+  type TextInputInstance,
 } from "react-native";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
@@ -18,7 +19,7 @@ type Props = {
   maxLength?: number;
   autoCapitalize?: "none" | "sentences" | "words" | "characters";
   helperText?: string;
-  inputRef?: RefObject<TextInput | null>;
+  inputRef?: RefObject<TextInputInstance | null>;
   onFocus?: () => void;
   onSubmitEditing?: () => void;
   returnKeyType?: ReturnKeyTypeOptions;

@@ -1,0 +1,36 @@
+{
+  "_comment": "R-053 (migration 20261031120000) removed EXECUTE on every public function from PUBLIC, anon and authenticated, so that customers reach no function directly (tests/security/function-permission-matrix.live.test.ts covers the 43 functions that existed on Chiuba-dev on 2026-10-31 and asserts authenticated has none). This file classifies the functions added by supabase/proposed/20261113120000_operating_account_controls.sql into THREE disjoint classes. Only the first class may be executable by `authenticated`; adding a function to it is a security decision and it must refuse an ordinary signed-in customer INSIDE the function.",
+  "reason": "A person's own session is the only thing that can establish who is acting, and a signed-in staff member's database role is `authenticated`. Each function reads the caller's identity from the verified session claims (never from an argument), requires the second factor (aal2) and an explicit funding permission, and is NOT executable by service_role, so a holder of the service key cannot name an approver.",
+  "since": "supabase/proposed/20261113120000_operating_account_controls.sql (proposed 2026-11-13; not applied to any hosted database)",
+  "functions": [
+    "public.propose_operating_funding(bigint,text,text,text)",
+    "public.approve_operating_funding(uuid,text,text)",
+    "public.post_operating_funding(uuid,text)",
+    "public.reject_operating_funding(uuid,text)",
+    "public.cancel_operating_funding(uuid)"
+  ],
+  "mustNotBeExecutableBy": ["PUBLIC", "anon", "service_role"],
+  "helpersNotExecutableByAnyApiRole": [
+    "public.operating_actor()",
+    "public.operating_funds_holds_key(uuid,text)",
+    "public.operating_funding_audit(text,uuid,uuid,text,text,jsonb)",
+    "public.is_discretionary_expense_type(text)",
+    "public.assert_discretionary_spend_allowed(uuid,uuid,numeric)",
+    "public.operating_governance_mode()",
+    "public.operating_governance_mode_locked()",
+    "public.operating_active_key_holders(text)",
+    "public.operating_is_sole_founder(uuid)"
+  ],
+  "triggerFunctionsNotExecutableByAnyApiRole": [
+    "public.guard_protected_funding_grants()",
+    "public.guard_operating_policy()",
+    "public.guard_operating_funding_request()",
+    "public.guard_operating_governance()"
+  ],
+  "serviceRoleOnlyFunctions": [
+    "public.operating_spend_context(uuid,uuid)",
+    "public.list_operating_funding_requests(integer)"
+  ],
+  "serviceRoleOnlyNote": "operating_spend_context and list_operating_funding_requests are called by the backend through the service role (lib/operatingPolicy.ts, routes/adminOperatingFunds.ts). assert_discretionary_spend_allowed is NOT in this class: it is called only from the SECURITY DEFINER function process_platform_expense (as the owner), so it is an internal helper closed to every API role.",
+  "nameFamilyPattern": "funding|operating|discretionary"
+}

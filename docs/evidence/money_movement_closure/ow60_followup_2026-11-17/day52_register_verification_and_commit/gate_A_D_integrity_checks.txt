@@ -1,0 +1,18 @@
+== A. migrations and rollbacks (STAGED blobs)
+  729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27  supabase/proposed/20261122090000_staff_identity_pilot.sql
+  729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27  supabase/migrations/20261122090000_staff_identity_pilot.sql
+  6b3b3b3a9e1d30f3ce63f3f2133c9561854940199820cfef1a5fa1e392c467d6  supabase/proposed/20261123090000_founder_authority_protection.sql
+  6b3b3b3a9e1d30f3ce63f3f2133c9561854940199820cfef1a5fa1e392c467d6  supabase/migrations/20261123090000_founder_authority_protection.sql
+  cc36c6a52d7ab19dc9b698bc94c2fd87bf06105625eb167744b56330c6c73527  supabase/proposed/20261122090000_staff_identity_pilot.down.sql
+  4dd6a788d352babde261b64f1e7421da48c00b3445bf908bb5463e94c6522dbd  supabase/proposed/20261123090000_founder_authority_protection.down.sql
+  expected pilot   729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27
+  expected day45   6b3b3b3a9e1d30f3ce63f3f2133c9561854940199820cfef1a5fa1e392c467d6
+  .down.sql files in supabase/migrations (staged): 0  (on disk: 0; tracked at HEAD: 0)
+  identity migration blobs vs the Day 51 start (Day 50 state):       6 same 
+
+== D. scope markers of unrelated work in ADDED lines of non-evidence, non-baseline, non-register staged files
+  (no lines above = none)
+  deletions or renames staged: 0
+  staged in Day 25-35 evidence folders: 0   .bak staged: 0
+  admin.ts staged hunks: 6  treasury code in staged admin.ts: 0  unstaged hunks preserved: 2
+  staged non-evidence file count: 58

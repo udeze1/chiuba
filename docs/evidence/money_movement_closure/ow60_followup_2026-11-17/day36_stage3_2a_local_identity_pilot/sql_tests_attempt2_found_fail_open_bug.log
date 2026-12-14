@@ -1,0 +1,129 @@
+BEGIN
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE TABLE
+GRANT
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DO
+CREATE FUNCTION
+
+
+
+
+
+
+
+
+
+
+
+INSERT 0 1
+INSERT 0 1
+INSERT 0 2
+SELECT 1
+GRANT
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:60: NOTICE:  RESULT|PASS|G1 the three pilot functions are SECURITY DEFINER with a pinned search_path (pg_temp last), owned by the migration owner|attributes
+
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:62: NOTICE:  RESULT|PASS|G2 EXECUTE: the helper is executable by NO API role; the pilot pair by authenticated only|grants
+
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:63: NOTICE:  RESULT|PASS|G3 signatures contain no actor, owner, founder or permission parameter|staff_actor(); staff_revoke_member(p_admin_user_id uuid, p_reason text); staff_whoami()
+
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:64: NOTICE:  RESULT|PASS|G4 unique index: one ACTIVE row per user (partial, is_active IS TRUE)|CREATE UNIQUE INDEX admin_users_one_active_per_user ON public.admin_users USING btree (user_id) WHERE (is_active IS TRUE)
+
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I1 genuine administrator, role authenticated, aal2: the database derives the identity|{"ok": true, "result": {"role_id": "a1937348-7e5c-4e6e-b3e1-31a306ecd42f", "user_id": "19840530-bf85-41fd-adaa-5fdc36c71e75", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "669a3b8d-5336-48d9-bb00-64498142ab02", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I2 no claims at all (empty request.jwt.claims) -> refused (42501, no_verified_claims)|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I3 claims that are not JSON -> refused (42501, no_verified_claims)|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I4 claims that are a JSON array, not an object -> refused (42501, no_verified_claims)|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I5 claims role "service_role" while the database role is authenticated (contradiction) -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I6 claims role "anon" -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I7 claims role missing -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I8 claims role is not a string -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I9 subject missing -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I10 subject empty string -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I11 subject not a uuid -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I12 subject is 36 dashes (the loose pattern in the funding helper would let this reach a cast error) -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I13 subject is the nil uuid -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I14 subject is a number -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I15 subject is an array -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I16 aal missing -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I17 aal is aal1 -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I18 aal is "AAL2" (wrong case) -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I19 aal is the number 2 -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I20 exp missing -> refused (42501, expired_or_no_exp)|{"ok": false, "detail": "expired_or_no_exp", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I21 exp in the past -> refused (42501, expired_or_no_exp)|{"ok": false, "detail": "expired_or_no_exp", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I22 exp is a string -> refused (42501, expired_or_no_exp)|{"ok": false, "detail": "expired_or_no_exp", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I23 anonymous session (is_anonymous true) -> refused (42501, anonymous_session)|{"ok": false, "detail": "anonymous_session", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I24 an upper-case UUID subject is accepted (a valid UUID is case-insensitive)|{"ok": true, "result": {"role_id": "a1937348-7e5c-4e6e-b3e1-31a306ecd42f", "user_id": "19840530-bf85-41fd-adaa-5fdc36c71e75", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "669a3b8d-5336-48d9-bb00-64498142ab02", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I25 additional ordinary claims (is_anonymous false, amr, session_id) do not disturb a valid session|{"ok": true, "result": {"role_id": "a1937348-7e5c-4e6e-b3e1-31a306ecd42f", "user_id": "19840530-bf85-41fd-adaa-5fdc36c71e75", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "669a3b8d-5336-48d9-bb00-64498142ab02", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:106: NOTICE:  RESULT|PASS|I26 forged actor / owner / founder / permission claims are ignored: the identity is the ordinary administrator named by sub, with no wildcard|{"ok": true, "result": {"role_id": "929122db-acd1-4229-9880-2ee333ff7d32", "user_id": "ae1dd4fd-40d8-4be8-83a6-2cc3e204ebbe", "role_name": "ZZ_TEST d36 ordinary", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "c531ef3b-892c-46e8-a1a1-5ace4b8dcfc9", "permission_keys": ["manage_support"]}}
+DO
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-service_role calling staff_whoami with a perfect admin claim set is DENIED by EXECUTE privilege|{"ok": false, "detail": "", "message": "permission denied for function staff_whoami", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-service_role calling staff_revoke_member with a perfect admin claim set is DENIED|{"ok": false, "detail": "", "message": "permission denied for function staff_revoke_member", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-anon calling staff_whoami with a perfect admin claim set is DENIED by EXECUTE privilege|{"ok": false, "detail": "", "message": "permission denied for function staff_whoami", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-anon calling staff_revoke_member with a perfect admin claim set is DENIED|{"ok": false, "detail": "", "message": "permission denied for function staff_revoke_member", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-service key alone (no human identity at all) cannot revoke anyone|{"ok": false, "detail": "", "message": "permission denied for function staff_revoke_member", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-authenticated cannot call the helper staff_actor() directly|{"ok": false, "detail": "", "message": "permission denied for function staff_actor", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-contrast: the same claims as authenticated succeed|{"ok": true, "result": {"role_id": "a1937348-7e5c-4e6e-b3e1-31a306ecd42f", "user_id": "19840530-bf85-41fd-adaa-5fdc36c71e75", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "669a3b8d-5336-48d9-bb00-64498142ab02", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:129: NOTICE:  RESULT|PASS|R-owner session (role postgres) with authenticated claims set by hand is refused (wrong_role)|staff identity not established
+DO
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E1 ordinary customer (valid signed-in identity, no administrator row) is refused (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E1 ordinary customer (valid signed-in identity, no administrator row) cannot revoke either|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E2 nonexistent administrator is refused (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E2 nonexistent administrator cannot revoke either|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E3 inactive administrator is refused (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E3 inactive administrator cannot revoke either|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E4 role-less administrator is refused (role_required)|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E4 role-less administrator cannot revoke either|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E5 administrator whose role permissions are not an object is refused (role_required)|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:146: NOTICE:  RESULT|PASS|E5 administrator whose role permissions are not an object cannot revoke either|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+DO
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:147: NOTICE:  RESULT|PASS|E6 refused callers wrote nothing: the target is still active, no audit row exists|no partial writes
+
+SAVEPOINT
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:157: NOTICE:  RESULT|PASS|E7 a second ACTIVE row for the same user is refused by the unique index (23505)|duplicate key value violates unique constraint "admin_users_one_active_per_user"
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:157: NOTICE:  RESULT|PASS|E8 an extra INACTIVE history row for the same user is allowed|inserted
+DO
+DROP INDEX
+INSERT 0 1
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:163: NOTICE:  RESULT|PASS|E9 two active rows for one user (index removed for this test): the helper fails closed (ambiguous_administrator)|{"ok": false, "detail": "ambiguous_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+DO
+ROLLBACK
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:165: NOTICE:  RESULT|PASS|E10 after rolling that test back the index exists again and the user has one active row|restored
+
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|FAIL|A1 an administrator WITHOUT manage_admins is denied (42501 missing_permission)|{"ok": true, "result": {"outcome": "revoked", "user_id": "84cf469c-30d2-4a78-b2c5-0f67f43bf182"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|FAIL|A1b ...and the target is untouched, no audit rows|unchanged
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|FAIL|A2 forged actor/owner/permission CLAIMS in the token do not give an ordinary administrator authority|{"ok": true, "result": {"outcome": "already_revoked"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A3 a named p_actor argument cannot be passed: the function does not exist with that signature (42883)|{"ok": false, "detail": "", "message": "function public.staff_revoke_member(p_admin_user_id => uuid, p_reason => unknown, p_actor => uuid) does not exist", "sqlstate": "42883"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A4 an owner flag cannot be passed as a third argument (42883)|{"ok": false, "detail": "", "message": "function public.staff_revoke_member(uuid, unknown, boolean) does not exist", "sqlstate": "42883"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A5 a permission JSON cannot be passed (42883)|{"ok": false, "detail": "", "message": "function public.staff_revoke_member(uuid, unknown, jsonb) does not exist", "sqlstate": "42883"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|FAIL|A6 an administrator holding manage_admins revokes an ordinary administrator|{"ok": true, "result": {"outcome": "already_revoked"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A6b the target is now inactive; nobody else changed|one deactivation
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|FAIL|A7 audit_logs.actor_id is the AUTHENTICATED subject (not a parameter), actor_type staff, action staff_access_revoked, target recorded|{"id":"2c7988ed-1290-4a4d-a84b-c65581c25009","user_id":"84cf469c-30d2-4a78-b2c5-0f67f43bf182","action":"staff_access_revoked","entity_type":"admin_user","entity_id":"ddd64b29-bc07-4602-ac01-0df371ac0dd8","metadata":{"pilot": "stage3_2a", "identity": "database_derived_verified_jwt", "actor_admin_user_id": "c531ef3b-892c-46e8-a1a1-5ace4b8dcfc9"},"created_at":"2026-11-20T14:05:58.258325+01:00","actor_type":"staff","actor_id":"ae1dd4fd-40d8-4be8-83a6-2cc3e204ebbe","outcome":"succeeded","correlation_id":null,"request_id":null,"source":"api","transaction_id":null,"reason":"pilot insufficient permission","before_state":{"role_id": "929122db-acd1-4229-9880-2ee333ff7d32", "is_active": true},"after_state":{"is_active": false}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|FAIL|A8 admin_actions.actor_id is the AUTHENTICATED subject and the metadata marks the database-derived identity|{"id":"8fb64f1a-3f9f-4f91-97ab-c3392fd07bf5","org_id":"6fed8d42-fe7e-4e3b-a9c6-ac08e9ba1109","actor_id":"ae1dd4fd-40d8-4be8-83a6-2cc3e204ebbe","action_type":"revoke_admin","target_entity_type":"user","target_entity_id":"84cf469c-30d2-4a78-b2c5-0f67f43bf182","before_state":{"is_active": true},"after_state":{"is_active": false},"reason":"pilot insufficient permission","metadata":{"pilot": "stage3_2a", "identity": "database_derived_verified_jwt", "actor_admin_user_id": "c531ef3b-892c-46e8-a1a1-5ace4b8dcfc9"},"created_at":"2026-11-20T14:05:58.258325+01:00"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A9 the audit actor is a real administrator row of the authenticated user (not a free-form id)|actor resolves
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A10 the just-revoked administrator is refused at once (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A11 revoking again returns already_revoked and writes nothing more|{"ok": true, "result": {"outcome": "already_revoked"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A12 a wildcard owner revokes a role-less administrator (the Day 33 recommended disposition)|{"ok": true, "result": {"outcome": "revoked", "user_id": "51e04cd2-28da-44a1-9c80-198688733ecf"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A13 a reason shorter than 10 characters is refused (reason_required) and writes nothing|{"ok": true, "result": {"outcome": "reason_required"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A14 self-revocation is refused, compared with the DERIVED actor|{"ok": true, "result": {"outcome": "self_revocation_forbidden"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A15 an unknown target is not_found|{"ok": true, "result": {"outcome": "not_found"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A16 a target in another organisation is not_found and stays active|{"ok": true, "result": {"outcome": "not_found"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A17 a NULL target is not_found|{"ok": true, "result": {"outcome": "not_found"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A18 a holder of a wildcard role is refused by the pilot (pilot_unsupported_target / wildcard_role) and stays active|{"ok": true, "result": {"outcome": "pilot_unsupported_target", "reason_code": "wildcard_role"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A19 a founder-seat holder is refused by the pilot even for a wildcard owner (founder_seat) and stays active|{"ok": true, "result": {"outcome": "pilot_unsupported_target", "reason_code": "founder_seat"}}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:219: NOTICE:  RESULT|PASS|A20 founder seats and every role are exactly as before|unchanged
+DO
+SAVEPOINT
+CREATE FUNCTION
+CREATE TRIGGER
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:230: NOTICE:  RESULT|PASS|F1 a database error while auditing fails the call (nothing is reported as revoked)|{"ok": false, "detail": "", "message": "simulated audit failure", "sqlstate": "XX000"}
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:230: NOTICE:  RESULT|PASS|F2 ...and NOTHING was written: the target is still active and no audit_logs row survived|atomic
+DO
+ROLLBACK
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:236: NOTICE:  RESULT|PASS|F3 missing identity context denies access and revokes nobody|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+DO
+psql:backend/tests/audit/sql/staff_identity_pilot.sql:237: NOTICE:  RESULT|PASS|F4 after every refused call in this file the only writes are the three legitimate revocations (audit rows = +2: A6 and A12)|audit_logs +2
+
+ROLLBACK

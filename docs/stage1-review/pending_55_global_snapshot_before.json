@@ -1,0 +1,21 @@
+{
+ "accounts": 11500,
+ "balance_sum": "190237408",
+ "balances_digest": "91d600f15587d40ac10eb498cfd443a8",
+ "claims_digest": "a0f2bb6a51fd5de948f007725209314e",
+ "claims_null": 5938,
+ "claims_set": 2365,
+ "group_counters_digest": "27a6330ddc84ed9e470e6f26e908c5d1",
+ "ledger_sum": "225436625",
+ "ledger_total": 19044,
+ "member_counters_digest": "273733170eb0dcea94c3e9a5492ffd81",
+ "other_tx_digest": "af6fbb31becc5027bcf1e1e8c6f1c99f",
+ "trust_digest": "42a7e5a554f7354de0c8fd338e46d255",
+ "tx_by_status": {
+  "failed": 51,
+  "pending": 310,
+  "reversed": 71,
+  "success": 15785
+ },
+ "tx_total": 16217
+}

@@ -44,6 +44,8 @@ export type RiskPolicyEvaluation = {
   requiresReview: boolean;
   reason:         string | null; // human-readable, joins every dimension that tripped — safe for an admin review queue, not necessarily the end user
   policyId:       string | null;
+  // FG-07 (founder-approved 10 December 2026): true ONLY when the policy row could not be read (a database error). An absent row is NOT unreadable: it still means "no review".
+  unreadable?:    boolean;
 };
 
 // Reads the single active policy for policyType and evaluates every
@@ -61,7 +63,8 @@ export async function evaluateRiskPolicy(policyType: string, context: RiskPolicy
 
   if (error) {
     console.error("[RISK_POLICY] evaluateRiskPolicy: failed to read risk_policies:", error.message);
-    return { requiresReview: false, reason: null, policyId: null };
+    // FG-07: an unreadable policy is NOT "no review" (that was fail-open). Review is required: a withdrawal is held and a utility payment is refused before any debit (rules.ts Rules 1.5 and 1.6).
+    return { requiresReview: true, reason: "the risk policy could not be read", policyId: null, unreadable: true };
   }
   if (!policy) {
     return { requiresReview: false, reason: null, policyId: null };
@@ -79,7 +82,8 @@ export async function evaluateRiskPolicy(policyType: string, context: RiskPolicy
   if (config.minAccountAgeDays !== undefined && context.accountAgeDays !== undefined && context.accountAgeDays < config.minAccountAgeDays) {
     reasons.push(`account age ${context.accountAgeDays}d below policy minimum ${config.minAccountAgeDays}d`);
   }
-  if (config.requireOnRiskStates !== undefined && context.riskState !== undefined && config.requireOnRiskStates.includes(context.riskState)) {
+  // FAD-01 (founder): "watch" alone never restricts a customer, whatever a stored or newly created policy lists. Amount, "review", "restricted" and every other reason are unaffected.
+  if (config.requireOnRiskStates !== undefined && context.riskState !== undefined && context.riskState !== "watch" && config.requireOnRiskStates.includes(context.riskState)) {
     reasons.push(`risk_state=${context.riskState} is on this policy's review list`);
   }
   if (config.deviceRiskThreshold !== undefined && context.deviceRiskScore !== undefined && context.deviceRiskScore > config.deviceRiskThreshold) {

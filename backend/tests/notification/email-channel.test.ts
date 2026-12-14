@@ -1,9 +1,9 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
 import { supabase } from "../../src/lib/supabase";
 import { generateNotification } from "../../src/lib/notificationDecisionEngine";
-import { processNotificationQueue } from "../../src/lib/notificationQueue";
 import { notificationProviders } from "../../src/lib/notificationProviders";
 import { createTestUser, type TestUser } from "../helpers/testUser";
+import { drainNotification } from "../helpers/drainQueue";
 
 async function setPreference(userId: string, category: string, channel: string, enabled: boolean) {
   await supabase.from("notification_preferences").upsert(
@@ -52,7 +52,7 @@ describe("Email channel (RL-01, SR-13 — supplementary, not tier-wide)", () => 
     // reasoning in notificationDecisionEngine.ts's own comment.
     expect(emailDelivery?.next_retry_at).toBeNull();
 
-    await processNotificationQueue(50);
+    await drainNotification(result.notificationId);
 
     expect(spy).toHaveBeenCalledTimes(1);
     // The real fix under test: the target must be the test user's actual
@@ -99,7 +99,7 @@ describe("Email channel (RL-01, SR-13 — supplementary, not tier-wide)", () => 
     expect(emailDelivery).toBeDefined();
     expect(emailDelivery?.channel_role).toBe("secondary");
 
-    await processNotificationQueue(50);
+    await drainNotification(result.notificationId);
     expect(spy.mock.calls[0][0].emailAddress).toBe(user.email);
 
     // Push dispatched normally too — existing behavior genuinely untouched.
@@ -173,7 +173,7 @@ describe("Email channel (RL-01, SR-13 — supplementary, not tier-wide)", () => 
     // Critical's email retry ladder is 4 attempts (3 retries + initial,
     // same tier-based backoff every other critical channel uses). Drain it.
     for (let i = 0; i < 5; i++) {
-      await processNotificationQueue(50);
+      await drainNotification(result.notificationId);
       const { data: emailRow } = await supabase
         .from("notification_deliveries")
         .select("status, next_retry_at")
@@ -187,7 +187,7 @@ describe("Email channel (RL-01, SR-13 — supplementary, not tier-wide)", () => 
         break; // terminally failed, ladder exhausted
       }
     }
-    await processNotificationQueue(50); // one more pass in case the last retry needed picking up
+    await drainNotification(result.notificationId); // one more pass in case the last retry needed picking up
 
     const { data: allDeliveries } = await supabase
       .from("notification_deliveries")

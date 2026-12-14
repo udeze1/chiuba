@@ -6,6 +6,10 @@ one place to look instead of being archaeology through prompt history.
 
 ---
 
+> Policy decisions, pending approvals, launch blockers and Stage 2 boundaries are recorded in `docs/FOUNDER_DECISION_REGISTER.md`; read it first.
+
+---
+
 ## Group Health
 
 **Decision (MVP / Early Launch):** Group Health is fully calculated and
@@ -78,3 +82,5 @@ always meant to be a live MVP feature, unlike activation enforcement, which
 is deliberately deferred.
 
 No frontend changes were required for this decision.
+
+> **Four operating principles (2026-11-30):** this document's pillars are read through the Matching / Balancing / Risk Management / Trust & Transparency framework — see `docs/CHIUBA_FOUR_PRINCIPLES_OPERATING_FRAMEWORK.md` and register decision D-FP-01 (Part 10 of `docs/CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md`). Its gaps FP-M/B/R/T are launch-readiness items alongside the pillars.

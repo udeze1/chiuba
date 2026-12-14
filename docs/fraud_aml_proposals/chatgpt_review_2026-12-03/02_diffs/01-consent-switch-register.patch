@@ -1,0 +1,33 @@
+diff --git a/backend/src/lib/productionReadinessGate.ts b/backend/src/lib/productionReadinessGate.ts
+index e866aae..83829f5 100644
+--- a/backend/src/lib/productionReadinessGate.ts
++++ b/backend/src/lib/productionReadinessGate.ts
+@@ -115,6 +115,7 @@ export const ACTIVATION_SWITCHES: readonly string[] = [
+   "OBLIGATION_RESOLVER_REMOVAL", "OBLIGATION_RESOLVER_RANKING", "OBLIGATION_RESOLVER_GROUP_BEHAVIOR", "OBLIGATION_RESOLVER_GROUP_HEALTH", "OBLIGATION_RESOLVER_PROMOTION", "OBLIGATION_RESOLVER_EARLY_PAYOUT",
+   "OBLIGATION_RESOLVER_OBSERVE", "TRUST_THREE_STATE_ENFORCEMENT",
+   "ENABLE_DECISION_SNAPSHOTS", "ENABLE_DECISION_EXPLANATIONS", "INTELLIGENCE_EVALUATION_LOG", "AI_EXTERNAL_ESCALATION_ENABLED",
++  "CONSENT_WITHDRAWAL_ENABLED",                                       // B2-04: counsel-blocked consent withdrawal route (routes/consentRights.ts); OFF by default
+   "OUTWARD_FEE_RETRY_ENABLED", "SUSPENSE_EXTERNAL_REFUND_ENABLED",   // R-01 (Day 107): fee retry (Day 104) and the corrected external suspense refund; both OFF by default, and in production neither may be on unless named in LAUNCH_ACTIVATIONS_APPROVED
+ ];
+ /** The activation switches that are ON but not individually approved. Pure. */
+diff --git a/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md b/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
+index 3df62d1..0f85daa 100644
+--- a/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
++++ b/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
+@@ -94,6 +94,7 @@ Verify: `env | grep MOCK_MODE`. Disable: set `"true"` (only possible outside pro
+ |---|---|---|---|
+ | `SCHEDULER_ENABLED` | on (only `"false"` turns it off) | runs **all** scheduled jobs (section 3) in this process | the only global kill switch for jobs; there is no per-job switch |
+ | `OUTWARD_FEE_RETRY_ENABLED` | off (only `"true"` turns it on) | re-collects an outward-payment fee that failed after a confirmed withdrawal, at most 5 attempts, leased; never a retrospective debit without the customer's agreement | **ACTIVATION SWITCH (R-01, Day 107):** registered in the production gate; in production it may be on only if named in `LAUNCH_ACTIVATIONS_APPROVED`. Policy DR-OW3: stays OFF |
++| `CONSENT_WITHDRAWAL_ENABLED` | off (only `"true"` turns it on) | enables consent withdrawal (`routes/consentRights.ts`), which also needs the type listed in `CONSENT_WITHDRAWABLE_TYPES`; blocked pending counsel |
+ | `SUSPENSE_EXTERNAL_REFUND_ENABLED` | off (only `"true"` turns it on) | enables the corrected suspense refund to a bank (`lib/suspenseRefund.ts`; durable intent, one claim, ledger only after a confirmed provider success). OFF means `POST /admin/suspense/:transactionId/refund` answers the existing 503 pause | **ACTIVATION SWITCH (R-01, Day 107):** registered in the production gate. Prerequisites to enable: production VFD evidence, W4 bank-refund readiness, a scheduled recovery job, a reconciliation check, explicit release approval |
+ | `RATE_LIMIT_DEV_BYPASS` | off | relaxes rate limits for development | **production refuses to boot if `"true"`** |
+ | `DEV_TOOLS_ENABLED` | off | developer simulation tools | allowed only in the isolated developer environment (environmentIsolation) |
+@@ -186,7 +187,7 @@ Exact function names behind the abbreviations above (kept literal so a test can
+ - **Evidence required for operational closure.** (a) the hosted process running unattended for a stated period with the independent trigger producing run records; (b) a cron-fired nightly run visible in `scheduler_runs` and `reconciliation_runs`; (c) one controlled critical alert received on a named person's device with the receipt and the time; (d) one induced missing-run (API stopped) detected by the independent trigger and delivered; (e) one induced failed run delivered; (f) the named owner acknowledging. Until (a) to (f) exist, LR-016 is NOT operational and must not be reported as such.
+ 
+ ## 9. How approval works in production
+-`LAUNCH_ACTIVATIONS_APPROVED` is a comma-separated list of switch names. At boot, `runProductionReadinessGate()` refuses to start if any of these switches is `"true"` and not named: `INTELLIGENCE_AUTO_ACTIVATION`, the six `OBLIGATION_RESOLVER_*`, `OBLIGATION_RESOLVER_OBSERVE`, `TRUST_THREE_STATE_ENFORCEMENT`, `ENABLE_DECISION_SNAPSHOTS`, `ENABLE_DECISION_EXPLANATIONS`, `INTELLIGENCE_EVALUATION_LOG`, `AI_EXTERNAL_ESCALATION_ENABLED`. The list in code is tied to the real switch definitions by a test, so a new switch cannot be added without being added here.
++`LAUNCH_ACTIVATIONS_APPROVED` is a comma-separated list of switch names. At boot, `runProductionReadinessGate()` refuses to start if any of these switches is `"true"` and not named: `CONSENT_WITHDRAWAL_ENABLED`, `INTELLIGENCE_AUTO_ACTIVATION`, the six `OBLIGATION_RESOLVER_*`, `OBLIGATION_RESOLVER_OBSERVE`, `TRUST_THREE_STATE_ENFORCEMENT`, `ENABLE_DECISION_SNAPSHOTS`, `ENABLE_DECISION_EXPLANATIONS`, `INTELLIGENCE_EVALUATION_LOG`, `AI_EXTERNAL_ESCALATION_ENABLED`. The list in code is tied to the real switch definitions by a test, so a new switch cannot be added without being added here.
+ 
+ Related boot control: `PRODUCTION_READINESS_ATTESTED` is the comma-separated list of readiness items a named person has attested; the same gate refuses to boot in production if any required item is not attested. Like the approval list it is a deliberate, visible act and is never assumed.
+ 

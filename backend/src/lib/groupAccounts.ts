@@ -51,3 +51,10 @@ export async function getGroupEmergencyFundAccount(groupId: string) {
 // request. See docs/GROUP_MANAGEMENT_MODEL.md and the emergency fund section
 // of the Group Savings production-readiness pass for the full model.
 export const EMERGENCY_FUND_CONTRIBUTION_RATE = 0.03;
+
+// V1 SCOPE (founder decision, recorded 14 December 2026): the Emergency Fund / reserve is NOT part of V1. Off unless EMERGENCY_FUND_ENABLED=true; it is a production activation switch (lib/productionReadinessGate.ts),
+// so production refuses to boot with it on unless the founder lists it in LAUNCH_ACTIVATIONS_APPROVED. When off: no contribution is skimmed (the pool receives the whole contribution), no shortfall cover is paid out of an
+// Emergency Fund and so no Emergency Fund debt can be created, the customer-facing Emergency Fund view is unavailable, and every historical record and table is left untouched.
+export function emergencyFundEnabled(env: Record<string, string | undefined> = process.env): boolean { return env.EMERGENCY_FUND_ENABLED === "true"; }
+/** The skim rate that applies today: the configured 3% only while the Emergency Fund is enabled, otherwise 0. */
+export function effectiveEmergencyFundRate(env: Record<string, string | undefined> = process.env): number { return emergencyFundEnabled(env) ? EMERGENCY_FUND_CONTRIBUTION_RATE : 0; }

@@ -9,6 +9,7 @@ import { otpProvider } from "../../src/lib/otpProvider";
 import { isMockOtpEnabled, otpModeConfigError, MOCK_OTP_CODE } from "../../src/lib/otpMode";
 import { validateEnv } from "../../src/lib/env";
 import authRouter from "../../src/routes/auth";
+import { parseNigerianMobile } from "../../src/lib/phone";
 
 // The mock OTP (000000), the `mockOtp` hint in /request-otp's response and
 // registration auto-confirmation are development-only. This suite proves, at
@@ -131,7 +132,8 @@ describe("Real auth router — 000000 over HTTP", () => {
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
   function uniquePhone(): string {
-    return `07${String(Date.now()).slice(-6)}${String(phoneCounter++).padStart(3, "0")}`;
+    // 0803 is an assigned Nigerian mobile range, so the number passes the current phone contract (src/lib/phone.ts); the old 07<random> form is rejected as not_assigned_range.
+    return `0803${String(Date.now()).slice(-4)}${String(phoneCounter++).padStart(3, "0")}`;
   }
   function setEnv(env: Env) {
     for (const k of ["OTP_MOCK_MODE", "APP_ENV", "NODE_ENV", "VFD_MOCK_MODE"]) vi.stubEnv(k, undefined as unknown as string);
@@ -193,7 +195,8 @@ describe("Real auth router — 000000 over HTTP", () => {
     expect(verified.status).toBe(400);
     expect(verified.body.token).toBeUndefined();
     expect(p.verify).toHaveBeenCalledTimes(1);          // went to the REAL verification path
-    expect(p.verify).toHaveBeenCalledWith(phone, MOCK_OTP_CODE);
+    // The route canonicalises the number (src/lib/phone.ts) before it reaches the provider: +234 form, not the raw input.
+    expect(p.verify).toHaveBeenCalledWith(parseNigerianMobile(phone).ok ? (parseNigerianMobile(phone) as { e164: string }).e164 : phone, MOCK_OTP_CODE);
   });
 
   it("the email OTP follows the same gate (accepted only in explicit development)", async () => {
@@ -236,10 +239,18 @@ describe("Static guards", () => {
     expect(auth).not.toMatch(/function isMockMode/);
     const code = auth.split(/\r?\n/).map(l => l.replace(/\/\/.*$/, "")).join("\n");
     expect(code).not.toMatch(/NODE_ENV\s*!==\s*"production"/);
-    expect(code).not.toMatch(/VFD_MOCK_MODE/);
+    // The only remaining mention is the identity-verification response label (providerMode: "live" | "mock"), which is informational and gives no OTP bypass. Remove that one expression, then NO other use of VFD_MOCK_MODE is allowed.
+    const withoutLabel = code.replace(/providerMode:\s*process\.env\.VFD_MOCK_MODE\s*===\s*"false"\s*\?\s*"live"\s*:\s*"mock"/, "");
+    expect(withoutLabel).not.toMatch(/VFD_MOCK_MODE/);
     // Registration's auto-confirmation uses the same strict gate.
-    expect(code).toMatch(/phone_confirm:\s*isMockOtpEnabled\(\)/);
-    expect(code).toMatch(/email_confirm:\s*isMockOtpEnabled\(\)/);
+    // POST /auth/register was RETIRED (onboarding stage F2), so there is no registration path whose auto-confirmation could skip the OTP gate. The same risk is now guarded by asserting the route
+    // does not exist; the only phone_confirm left sits after a verified OTP (tests/auth/onboarding-routes.isolated.test.ts pins the retirement).
+    expect(code).not.toMatch(/router\.post\(\s*"\/register"/);
+    // Customer accounts are now created ONLY in verify-otp, with confirmed phone/email flags, and only AFTER the OTP was verified (real provider, or the explicit dev mock). Pin that ordering.
+    const verifyAt = code.indexOf("isMockOtpEnabled() && otp === MOCK_OTP_CODE");   // the OTP check of the verify-otp handler (the strict mock gate, else the real provider)
+    const createAt = code.indexOf("auth.admin.createUser({\n        phone: e164Phone");
+    expect(verifyAt).toBeGreaterThan(-1); expect(createAt).toBeGreaterThan(verifyAt);
+    expect(code).not.toMatch(/email_confirm:\s*isMockOtpEnabled\(\)/);
   });
 
   it("otpModeConfigError agrees with the pure gate: any config it calls valid-and-mocked is the explicit dev one", () => {

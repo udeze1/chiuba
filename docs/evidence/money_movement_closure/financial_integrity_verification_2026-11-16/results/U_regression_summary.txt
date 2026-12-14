@@ -1,0 +1,101 @@
+### tests/security/financial-integrity-boundary.live.test.ts
+exit=0 free_start=1046MB tests/security/financial-integrity-boundary.live.test.ts
+ Test Files  1 passed (1)
+      Tests  9 passed (9)
+
+### tests/transactions/money-flows-http.live.test.ts
+exit=0 free_start=1013MB tests/transactions/money-flows-http.live.test.ts
+ Test Files  1 passed (1)
+      Tests  33 passed (33)
+
+### tests/systemIntegration/ledger-remediation-e2e.test.ts
+exit=0 free_start=1018MB tests/systemIntegration/ledger-remediation-e2e.test.ts
+ Test Files  1 passed (1)
+      Tests  5 passed (5)
+
+### tests/systemIntegration/nonnegative-balance-constraint.test.ts
+exit=0 free_start=1005MB tests/systemIntegration/nonnegative-balance-constraint.test.ts
+ Test Files  1 passed (1)
+      Tests  7 passed (7)
+
+### tests/treasury/float-account-types.test.ts
+exit=0 free_start=1003MB tests/treasury/float-account-types.test.ts
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+
+### tests/groupSavings/ownership-attribution.test.ts
+exit=0 free_start=1004MB tests/groupSavings/ownership-attribution.test.ts
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+
+### tests/groupSavings/emergency-fund-debt.test.ts
+SKIPPED_LOW_MEMORY free=979MB tests/groupSavings/emergency-fund-debt.test.ts
+
+### tests/groupSavings/full-lifecycle-simulation.test.ts
+SKIPPED_LOW_MEMORY free=990MB tests/groupSavings/full-lifecycle-simulation.test.ts
+
+### tests/groupSavings/rotation-renewal.live.test.ts
+SKIPPED_LOW_MEMORY free=996MB tests/groupSavings/rotation-renewal.live.test.ts
+
+### tests/groupSavings/admin-dissolve-refund.live.test.ts
+SKIPPED_LOW_MEMORY free=996MB tests/groupSavings/admin-dissolve-refund.live.test.ts
+
+### tests/groupSavings/money-outcome.live.test.ts
+exit=0 free_start=1010MB tests/groupSavings/money-outcome.live.test.ts
+ Test Files  1 skipped (1)
+      Tests  26 skipped (26)
+
+### tests/decisionSnapshots/decision-paths.live.test.ts
+exit=0 free_start=1007MB tests/decisionSnapshots/decision-paths.live.test.ts
+ Test Files  1 skipped (1)
+      Tests  8 skipped (8)
+
+### tests/audit/audit-evidence.live.test.ts
+exit=0 free_start=1001MB tests/audit/audit-evidence.live.test.ts
+ Test Files  1 passed (1)
+      Tests  23 passed (23)
+
+### tests/security/transaction-status-guard.live.test.ts
+exit=0 free_start=1031MB tests/security/transaction-status-guard.live.test.ts
+ Test Files  1 skipped (1)
+      Tests  13 skipped (13)
+
+### tests/security/ledger-movement-key.live.test.ts
+exit=0 free_start=1025MB tests/security/ledger-movement-key.live.test.ts
+ Test Files  1 skipped (1)
+      Tests  6 skipped (6)
+
+### tests/security/function-permission-matrix.live.test.ts
+exit=0 free_start=1025MB tests/security/function-permission-matrix.live.test.ts
+ Test Files  1 skipped (1)
+      Tests  11 skipped (11)
+
+### tests/utilities/airtime-data-journey.test.ts
+exit=0 free_start=1027MB tests/utilities/airtime-data-journey.test.ts
+ Test Files  1 passed (1)
+      Tests  15 passed (15)
+
+### tests/transactions/withdrawal-controls.live.test.ts
+exit=1 free_start=1042MB tests/transactions/withdrawal-controls.live.test.ts
+     × detects a fee that was never charged, a fee charged twice and a fee never posted to the ledger; a correct fee and an older withdrawal without fee facts are NOT exceptions; nothing is changed 669ms
+     × detects a missing and a duplicated liquidity event; a correct one is not an exception; a read-only run changes nothing 2156ms
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed (3)
+
+### tests/security/operating-funding-identity.live.test.ts
+exit=0 free_start=1038MB tests/security/operating-funding-identity.live.test.ts
+ Test Files  1 passed (1)
+      Tests  15 passed (15)
+
+### tests/security/operating-account-controls.live.test.ts
+exit=1 free_start=1021MB tests/security/operating-account-controls.live.test.ts
+       × happy path: propose -> founder -> a DIFFERENT controller -> post: one transaction, one ledger credit, evidence audited; a retry changes nothing 1344ms
+       × self-approval and same-person protections: the proposer cannot be the controller; one person cannot give both approvals; a wrong or wildcard permission is refused 65ms
+       × one bank reference can fund only once; a reused idempotency key with different facts is refused; rejection and cancellation end a request for good 39ms
+       × concurrent posting of one approved request credits exactly once 62ms
+     × REFERRAL FLOW: blocked while unconfigured (no claim row, referral stays 'joined'); a previously failed claim is reopened and paid exactly once when funding, floor and budget allow 36ms
+     × the operating report explains the state in operator words: unconfigured floor, budget 0, blocked reason; negative stays visible 34ms
+ Test Files  1 failed (1)
+      Tests  6 failed | 6 passed | 5 skipped (17)
+
+BATCH COMPLETE 2026-11-16T13:35:19+01:00

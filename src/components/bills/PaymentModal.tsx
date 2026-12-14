@@ -1,16 +1,15 @@
-import { useState } from "react";
 import {
   View,
   Text,
   TouchableOpacity,
   Modal,
-  Switch,
   ScrollView,
   ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
+import { InlineBanner } from "./InlineBanner";
 
 export interface PaymentDetail {
   label: string;
@@ -23,13 +22,14 @@ interface PaymentModalProps {
   onPay: () => void;
   amount: number;
   details: PaymentDetail[];
-  cashback: number;
-  cashbackBalance?: number;
   // Real wallet balance (GET /wallet/balance) — replaces the hardcoded
   // WALLET_BALANCE_BILLS mock every caller used to show here regardless of
   // the user's actual balance. `null` while still loading.
   balance: number | null;
   submitting?: boolean;
+  // Shown INSIDE the sheet: this modal covers the screen, so a banner on the
+  // screen underneath would be invisible while the sheet is open.
+  error?: { tone: "warning" | "error"; message: string } | null;
 }
 
 export function PaymentModal({
@@ -38,14 +38,11 @@ export function PaymentModal({
   onPay,
   amount,
   details,
-  cashback,
-  cashbackBalance = 0,
   balance,
   submitting = false,
+  error = null,
 }: PaymentModalProps) {
   const { tokens } = useTheme();
-  const [useCashback, setUseCashback] = useState(true);
-  const hasCashback = cashback > 0;
   const insufficientBalance = balance != null && amount > balance;
 
   return (
@@ -93,29 +90,7 @@ export function PaymentModal({
             ))}
           </View>
 
-          {hasCashback && (
-            <>
-              <View className="flex-row items-center justify-between mb-2">
-                <View>
-                  <Text style={[typography.cardTitle, { color: tokens.textPrimary }]}>
-                    Use Cashback
-                  </Text>
-                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginTop: 2 }]}>
-                    ₦{cashbackBalance.toFixed(2)} available
-                  </Text>
-                </View>
-                <Switch
-                  value={useCashback}
-                  onValueChange={setUseCashback}
-                  trackColor={{ false: tokens.disabled, true: tokens.primary }}
-                  thumbColor="#fff"
-                />
-              </View>
-              <Text style={[typography.cardTitle, { color: tokens.primary, marginBottom: 24 }]}>
-                +₦{cashback} Cashback
-              </Text>
-            </>
-          )}
+          {error ? <InlineBanner tone={error.tone} message={error.message} /> : null}
 
           <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginBottom: 12 }]}>
             Payment Method
@@ -171,7 +146,7 @@ export function PaymentModal({
               <Text style={[typography.sectionTitle, { color: insufficientBalance ? tokens.textSecondary : tokens.onPrimary }]}>
                 {insufficientBalance
                   ? "Insufficient Balance"
-                  : `Pay ₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
+                  : `${error ? "Try Again · " : ""}Pay ₦${amount.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`}
               </Text>
             )}
           </TouchableOpacity>

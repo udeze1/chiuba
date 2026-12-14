@@ -1,5 +1,7 @@
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import type { Request } from "express";
+import { normalizeNigerianMobile } from "../lib/phone";
+import { sharedStore } from "../lib/rateLimitStore";
 
 // ── Layer 18 — Rate Limiting (Spec: Layer D — Application Security) ───────────
 //
@@ -63,6 +65,7 @@ export const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max:      10,
   skip:     isDevBypassActive,
+  store:    sharedStore("auth-ip:"),          // shared + persistent: a restart or a second instance does not reset it
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many authentication attempts. Try again in 15 minutes." },
@@ -113,6 +116,19 @@ export const earlyAccessLimiter = rateLimit({
   message: { error: "Early access request rate limit exceeded. Only 1 request per 10 minutes." },
 });
 
+// ── Referral invitation SMS — per USER ────────────────────────────────────────
+// Each invitation is a real SMS (Termii) to a number the caller typed, paid by CHiUBA. Without a bound, one signed-in account could send unlimited SMS to arbitrary numbers
+// (cost and harassment abuse). DEFAULT, for the founder to confirm: 10 invitations per user per hour.
+export const referralInviteLimiter = rateLimit({
+  windowMs:     60 * 60 * 1000,
+  max:          10,
+  keyGenerator: userKey,
+  skip:         isDevBypassActive,
+  standardHeaders: true,
+  legacyHeaders:   false,
+  message: { error: "Too many invitations. Please try again later." },
+});
+
 // ── Statement generation — per USER ───────────────────────────────────────────
 // PDF/CSV generation is comparatively expensive (queries a full date range,
 // renders a document, encrypts, uploads) — bounded well below transfer-level
@@ -139,44 +155,54 @@ export const adminLimiter = rateLimit({
   message: { error: "Admin rate limit exceeded." },
 });
 
-// ── OTP request/verify — per IDENTIFIER (phone or email), not per IP ─────────
-// The blanket authLimiter above (10/15min per IP, applied to all of /auth)
-// already guards IP-level brute force and enumeration. This adds the
-// protection IP-based limiting can't: it stops a single phone number or
-// email address from being bombed with OTP requests from many different
-// IPs, and doubles as the resend cooldown — after 3 requests for the same
-// identifier, further attempts are blocked until the window rolls over, so
-// tapping "resend" repeatedly can't become a spam/cost vector even from one
-// legitimate device. Falls back to IP if the body has neither (shouldn't
-// happen — the route handler validates phone/email presence first).
-const otpIdentifierKey = (req: Request): string => {
-  const body = req.body as { phone?: string; email?: string } | undefined;
-  return body?.phone || body?.email || ipKeyGenerator(req.ip ?? "") || "anonymous";
+// ── OTP request / verify (Onboarding Stage F4) ───────────────────────────────────────────────────────────────────────────────────────────────────────────
+// Design, and the trade-offs behind it:
+//  * Counters are SHARED and PERSISTENT (database, lib/rateLimitStore.ts): a restart does not reset them and two backend instances count together.
+//  * The blanket authLimiter (10 per 15 min per IP, all of /auth) bounds one source. Malformed requests (no valid Nigerian number) only ever count there: they
+//    cannot touch any customer's allowance.
+//  * Per number AND source: 3 code requests / 10 min (verify: 5 / 10 min), keyed "number|ip". A stranger who spams a victim's number from their own IP burns only the
+//    stranger's own allowance for that number, not the victim's, so the victim can still ask for a code from their own connection.
+//  * Per number, all sources: a CEILING (10 code requests / hour; verify 20 / 10 min). This caps SMS cost if an attacker rotates IPs, and caps guesses at a 6-digit code
+//    to a number no matter how many IPs are used. The unavoidable cost: an attacker with many IPs can still exhaust that ceiling and delay a victim. That cannot be removed
+//    without authenticating the requester first; it is bounded (an hour at worst for requests, ten minutes for verify), needs many distinct IPs, and every block is
+//    visible to support (429s in the logs). Do not raise a limit to "fix" lockouts without revisiting this note.
+//  * The same Nigerian number typed as 0803..., +234803... or 234803... is one number.
+//  * A blocked caller is told when to retry (Retry-After header and the message).
+// The identity an OTP request is about: a valid Nigerian number (canonical) or a well-formed email address (lower-cased). Anything else has no identity to protect.
+const EMAIL_SHAPE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const validPhone = (req: Request): string | null => {
+  const b = req.body as { phone?: unknown; email?: unknown } | undefined;
+  const p = normalizeNigerianMobile(b?.phone);
+  if (p) return p;
+  return typeof b?.email === "string" && b.email.length <= 254 && EMAIL_SHAPE.test(b.email.trim()) ? b.email.trim().toLowerCase() : null;
 };
-
-export const otpRequestLimiter = rateLimit({
-  windowMs:     10 * 60 * 1000,
-  max:          3,
-  keyGenerator: otpIdentifierKey,
-  skip:         isDevBypassActive,
-  standardHeaders: true,
-  legacyHeaders:   false,
-  message: { error: "Too many verification code requests. Try again in a few minutes." },
+const sourceKey = (req: Request): string => ipKeyGenerator(req.ip ?? "") || "anonymous";
+const retryMessage = (what: string) => (req: Request, res: import("express").Response) => {
+  const reset = (req as Request & { rateLimit?: { resetTime?: Date } }).rateLimit?.resetTime;
+  const seconds = Math.max(1, Math.ceil(((reset?.getTime() ?? Date.now() + 60_000) - Date.now()) / 1000));
+  const minutes = Math.ceil(seconds / 60);
+  res.setHeader("Retry-After", String(seconds));
+  res.status(429).json({ error: `Too many ${what}. Please try again in about ${minutes} minute${minutes === 1 ? "" : "s"}.`, retryAfterSeconds: seconds });
+};
+const otpLimiter = (opts: { prefix: string; windowMs: number; max: number; key: (req: Request) => string; what: string }) => rateLimit({
+  windowMs: opts.windowMs, max: opts.max,
+  keyGenerator: opts.key,
+  skip: (req: Request) => isDevBypassActive() || validPhone(req) === null,   // malformed requests never consume a number's allowance
+  store: sharedStore(opts.prefix),
+  standardHeaders: true, legacyHeaders: false,
+  handler: retryMessage(opts.what),
 });
 
-// Separate, slightly looser limit on the verify step — a real user mistyping
-// a 6-digit code a couple of times shouldn't get locked out of resending, but
-// unlimited verify attempts against one pending code is a brute-force vector
-// (1,000,000 possible 6-digit codes, and a code can live for several minutes).
-export const otpVerifyLimiter = rateLimit({
-  windowMs:     10 * 60 * 1000,
-  max:          5,
-  keyGenerator: otpIdentifierKey,
-  skip:         isDevBypassActive,
-  standardHeaders: true,
-  legacyHeaders:   false,
-  message: { error: "Too many verification attempts. Try again in a few minutes." },
-});
+/** Code requests: 3 per 10 min per number+source, then a 10-per-hour ceiling per number. An array of middleware, in order. */
+export const otpRequestLimiter = [
+  otpLimiter({ prefix: "otp-req-pair:", windowMs: 10 * 60_000, max: 3,  key: req => `${validPhone(req)}|${sourceKey(req)}`, what: "verification code requests" }),
+  otpLimiter({ prefix: "otp-req-num:",  windowMs: 60 * 60_000, max: 10, key: req => validPhone(req)!,                          what: "verification code requests for this number" }),
+];
+/** Code checks: 5 per 10 min per number+source, then a 20-per-10-min ceiling per number (caps online guessing of a 6-digit code across any number of IPs). */
+export const otpVerifyLimiter = [
+  otpLimiter({ prefix: "otp-ver-pair:", windowMs: 10 * 60_000, max: 5,  key: req => `${validPhone(req)}|${sourceKey(req)}`, what: "verification attempts" }),
+  otpLimiter({ prefix: "otp-ver-num:",  windowMs: 10 * 60_000, max: 20, key: req => validPhone(req)!,                          what: "verification attempts for this number" }),
+];
 
 // ── Liveness verification — per USER ──────────────────────────────────────────
 // CBN Instant Payment Guidelines (12 March 2026) liveness check

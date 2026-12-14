@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * Behavioral Metrics (metrics.ts) concurrency investigation — read-only,
  * no production code modified yet. Mirrors the exact method used for

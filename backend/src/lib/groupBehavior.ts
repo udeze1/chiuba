@@ -1,6 +1,12 @@
 import { supabase } from "./supabase";
 import { triggerTrust } from "./trust";
 import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
+import { partitionWithRotationHistory, type RotationRecord } from "./rotationCredit";
+import { getRotationNumbers, isMissingRelation } from "./groupRotation";
+import { loadWindowObligationCounts } from "./groupObligationEvidence";
+import { effectiveCountersFor, memberKey } from "./obligationAssessment";
+import { decisionBand, isTrustThreeStateEnforced } from "./trustThreeState";
+import { loadPostPayoutPerformance, summariseForSnapshot } from "./postPayoutPerformance";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -30,6 +36,8 @@ type GroupRow = {
   contribution_frequency: "weekly" | "biweekly" | "monthly";
   status: "forming" | "active" | "paused" | "completed" | "dissolved";
   current_cycle: number | null;
+  migration_checkpoint_id?: string | null;
+  rotation_number?: number | null;
 };
 
 type EfDebtRow = { created_at: string; status: string; remaining_amount: number };
@@ -78,7 +86,10 @@ async function computeForWindow(
   efDebtRows: EfDebtRow[],
   wStart: Date,
   wEnd: Date,
-  windowType: string
+  windowType: string,
+  rotationRecords: RotationRecord[] = [],
+  // Stage 3 / Phase 6 (F-15): for the 30-day window, the contribution counts of THAT window from dated obligation evidence (null = unavailable, legacy counters used).
+  windowCounts: { made: number; missed: number } | null = null
 ): Promise<void> {
   const now = new Date();
 
@@ -107,12 +118,26 @@ async function computeForWindow(
   // status only ever reaches 'completed' once, at the exact moment an
   // entire rotation finishes. Renamed to circles*; the underlying data and
   // every downstream formula are unchanged.
-  const circlesCompleted = activeMemberships.filter(m => m.status === "completed").length;
-  const circlesAbandoned = activeMemberships.filter(
+  //
+  // Migration trust boundary (lib/migrationTrustBoundary.ts): history that a
+  // leader attested before Chiuba cannot be verified, so a migrated group's
+  // partly-pre-Chiuba rotation earns no completion credit, and its attested
+  // payout positions and paid flags feed nothing below. A no-op for every
+  // ordinary group. Contribution counters (verified Chiuba activity) are NOT
+  // filtered and keep counting.
+  //
+  // Rotation history (lib/rotationCredit.ts): a circle completed in a group that
+  // has since renewed is kept as a permanent record and counted from there, so
+  // renewing does not erase it. Identical to before for anyone without records.
+  const { circleCredit, positionEligible, payoutEligible, priorCompletedCircles } = partitionWithRotationHistory(
+    activeMemberships, rotationRecords, id => groupMap.get(id)
+  );
+  const circlesCompleted = circleCredit.filter(m => m.status === "completed").length + priorCompletedCircles;
+  const circlesAbandoned = circleCredit.filter(
     m => m.status === "defaulted" || m.status === "left" || m.status === "removed"
   ).length;
-  const circlesActive    = activeMemberships.filter(m => m.status === "active").length;
-  const groupsJoined     = activeMemberships.length;
+  const circlesActive    = circleCredit.filter(m => m.status === "active").length;
+  const groupsJoined     = circleCredit.length + priorCompletedCircles;
 
   const circleCompletionRate = (circlesCompleted + circlesAbandoned) > 0
     ? circlesCompleted / (circlesCompleted + circlesAbandoned)
@@ -121,8 +146,11 @@ async function computeForWindow(
   const minimumCirclesReached = circlesCompleted >= 1;
 
   // ── Contributions ───────────────────────────────────────────────────────────
-  const totalMade   = activeMemberships.reduce((sum, m) => sum + (m.total_contributions_made  ?? 0), 0);
-  const totalMissed = activeMemberships.reduce((sum, m) => sum + (m.total_contributions_missed ?? 0), 0);
+  // The 30-day row used LIFETIME counters of any membership active in the window, so a miss from a year ago appeared as a 30-day miss. With dated evidence available,
+  // the 30-day window counts only what happened in the window; lifetime is unchanged (counters).
+  const useWindowCounts = windowType === "30_day" && windowCounts !== null;
+  const totalMade   = useWindowCounts ? windowCounts!.made   : activeMemberships.reduce((sum, m) => sum + (m.total_contributions_made  ?? 0), 0);
+  const totalMissed = useWindowCounts ? windowCounts!.missed : activeMemberships.reduce((sum, m) => sum + (m.total_contributions_missed ?? 0), 0);
   const contributionsTotal = totalMade + totalMissed;
 
   const maxConsecutive = activeMemberships.length > 0
@@ -141,7 +169,7 @@ async function computeForWindow(
   // payout_position directly is both sufficient and correct now — the old
   // payout_order_type condition would have silently excluded a legacy
   // 'manual' group's members from real position data they actually have.
-  const orderedMemberships = activeMemberships.filter(m => m.payout_position !== null);
+  const orderedMemberships = positionEligible;
 
   let earlyPositions   = 0;
   let latePositions    = 0;
@@ -163,13 +191,16 @@ async function computeForWindow(
   // ── Loyalty ─────────────────────────────────────────────────────────────────
   const renewalRate = groupsJoined > 0 ? circlesCompleted / groupsJoined : 0;
 
-  const payoutReceivedMemberships = activeMemberships.filter(m => m.payout_collected === true);
-  const postPayoutCompleted = activeMemberships.filter(
+  const payoutReceivedMemberships = payoutEligible.filter(m => m.payout_collected === true);
+  // A record only exists for a member who completed the rotation, which required
+  // their turn to be paid: it is one payout received and followed through.
+  const payoutsReceived = payoutReceivedMemberships.length + priorCompletedCircles;
+  const postPayoutCompleted = payoutEligible.filter(
     m => m.payout_collected === true && m.status === "completed"
-  ).length;
+  ).length + priorCompletedCircles;
 
-  const postPayoutContinuation = payoutReceivedMemberships.length > 0
-    ? (postPayoutCompleted / payoutReceivedMemberships.length) >= 0.50
+  const postPayoutContinuation = payoutsReceived > 0
+    ? (postPayoutCompleted / payoutsReceived) >= 0.50
     : false;
 
   const payoutSeekingFlag =
@@ -281,6 +312,12 @@ async function computeForWindow(
   // ── Audit fields ────────────────────────────────────────────────────────────
   const idempotencyKey = `${userId}:${windowType}:${wEnd.toISOString().slice(0, 10)}`;
 
+  // Follow-up: observed post-payout obligation performance, stored as EVIDENCE beside the inputs (lifetime window only). Fail-open and not read by any score.
+  let postPayout: Record<string, unknown> | null = null;
+  if (windowType === "lifetime") {
+    try { postPayout = summariseForSnapshot(await loadPostPayoutPerformance(userId, now)); } catch (e) { postPayout = { unavailable: true, reason: (e as Error).message }; }
+  }
+
   const inputsSnapshot = {
     total_memberships:        groupsJoined,
     circles_completed:        circlesCompleted,
@@ -288,6 +325,14 @@ async function computeForWindow(
     max_consecutive:          maxConsecutive,
     circle_multiplier:        circleMultiplier,
     computed_at:              now.toISOString(),
+    post_payout_performance:  postPayout,
+    // FD-03/I-10: which inputs of this score were measured. The score is UNCHANGED; cross-group consistency is 1 - SD of the per-group rates, which is 1 ("perfect") for fewer than two groups.
+    evidence: {
+      groups_with_data: membershipsWithData.length,
+      cross_group_consistency: membershipsWithData.length >= 2 ? "measured" : "insufficient",
+      cross_group_consistency_read_as_perfect_when_insufficient: true,
+      is_cold_start: isColdStart,
+    },
   };
 
   // ── Row ──────────────────────────────────────────────────────────────────────
@@ -415,16 +460,33 @@ async function computeGroupBehaviorForUser(userId: string): Promise<void> {
     .eq("user_id", userId) as { data: EfDebtRow[] | null };
   const efDebtRows: EfDebtRow[] = efDebtRowsRaw ?? [];
 
+  // Permanent records of rotations this user completed (see lib/rotationCredit.ts).
+  // The table may not exist yet; any other failure stops this computation rather
+  // than scoring without a record that should count.
+  let rotationRecords: RotationRecord[] = [];
+  {
+    const { data, error } = await supabase.from("group_rotation_members").select("group_id, outcome, credit_eligible").eq("user_id", userId);
+    if (error && !isMissingRelation(error)) throw new Error(`Could not read rotation history: ${error.message}`);
+    rotationRecords = (data ?? []) as RotationRecord[];
+  }
+
   // 2. Cold start: no memberships found — write cold-start rows for both windows
   if (memErr || !memberships || memberships.length === 0) {
     const lifetimeStart = new Date(0);
     const thirtyDayStart = new Date(now);
     thirtyDayStart.setDate(thirtyDayStart.getDate() - 30);
 
-    await computeForWindow(userId, [], new Map(), [], efDebtRows, lifetimeStart, now, "lifetime");
-    await computeForWindow(userId, [], new Map(), [], efDebtRows, thirtyDayStart, now, "30_day");
+    // Also passes the rotation records: a member whose group is between rotations has no
+    // active membership but still has the circles they completed.
+    await computeForWindow(userId, [], new Map(), [], efDebtRows, lifetimeStart, now, "lifetime", rotationRecords);
+    await computeForWindow(userId, [], new Map(), [], efDebtRows, thirtyDayStart, now, "30_day", rotationRecords);
     return;
   }
+
+  // Stage 3B: with the Group Behaviour switch ON (default OFF) each membership's lifetime made/missed come from the shared resolver (ONE batch read across all of this user's groups; each
+  // unique obligation once, a recovered miss counts as made, only a CURRENT personal default counts as missed). Otherwise `scoredMemberships` is `memberships` itself, unchanged.
+  const effBeh = await effectiveCountersFor("group_behavior", { userId }, new Map(memberships.map(m => [memberKey(m.group_id, userId), { made: m.total_contributions_made ?? 0, missed: m.total_contributions_missed ?? 0 }])));
+  const scoredMemberships = effBeh ? memberships.map(m => { const e = effBeh.get(memberKey(m.group_id, userId)); return e ? { ...m, total_contributions_made: e.made, total_contributions_missed: e.missed } : m; }) : memberships;
 
   // 3. Get unique group IDs
   const groupIds = [...new Set(memberships.map(m => m.group_id))];
@@ -432,13 +494,22 @@ async function computeGroupBehaviorForUser(userId: string): Promise<void> {
   // 4. Fetch groups data
   const { data: groups } = await supabase
     .from("groups")
-    .select("id, created_by, max_members, payout_order_type, contribution_frequency, status, current_cycle")
+    .select("id, created_by, max_members, payout_order_type, contribution_frequency, status, current_cycle, migration_checkpoint_id")
     .in("id", groupIds) as { data: GroupRow[] | null };
 
   // 5. Build groupMap
   const groupMap = new Map<string, GroupRow>();
   for (const g of (groups ?? [])) {
     groupMap.set(g.id, g);
+  }
+  // Which rotation each MIGRATED group is on (only a migrated group's rotation 1
+  // is excluded from credit, see lib/migrationTrustBoundary.ts). Ordinary groups
+  // are never looked up. A failed read stops this computation rather than
+  // guessing: scoring with the wrong rotation would be worse than waiting.
+  const migratedIds = (groups ?? []).filter(g => g.migration_checkpoint_id).map(g => g.id);
+  if (migratedIds.length > 0) {
+    const rotationOf = await getRotationNumbers(migratedIds);
+    for (const id of migratedIds) groupMap.get(id)!.rotation_number = rotationOf.get(id) ?? 1;
   }
 
   // 6. Fetch peer trust scores
@@ -455,23 +526,26 @@ async function computeGroupBehaviorForUser(userId: string): Promise<void> {
   if (peerIds.length > 0) {
     const { data: trustRows } = await supabase
       .from("trust_engine")
-      .select("chiuba_trust_score")
+      .select("chiuba_trust_score, inputs_snapshot")
       .in("user_id", peerIds)
-      .eq("window_type", "30_day") as { data: { chiuba_trust_score: number }[] | null };
+      .eq("window_type", "30_day") as { data: { chiuba_trust_score: number; inputs_snapshot?: unknown }[] | null };
 
+    // Stage 3B T3: with three-state enforcement on, a peer whose Trust evidence is insufficient contributes NOTHING to the network-quality average (neither low nor high): their audit-only score is not a measurement.
     peerTrustScores = (trustRows ?? [])
+      .filter(r => !isTrustThreeStateEnforced() || decisionBand(r as never) !== null)
       .map(r => r.chiuba_trust_score)
       .filter((s): s is number => typeof s === "number");
   }
 
   // 7. Lifetime window
   const lifetimeStart = new Date(0);
-  await computeForWindow(userId, memberships, groupMap, peerTrustScores, efDebtRows, lifetimeStart, now, "lifetime");
+  await computeForWindow(userId, scoredMemberships, groupMap, peerTrustScores, efDebtRows, lifetimeStart, now, "lifetime", rotationRecords);
 
   // 8. 30-day window
   const thirtyDayStart = new Date(now);
   thirtyDayStart.setDate(thirtyDayStart.getDate() - 30);
-  await computeForWindow(userId, memberships, groupMap, peerTrustScores, efDebtRows, thirtyDayStart, now, "30_day");
+  const windowCounts = await loadWindowObligationCounts(userId, thirtyDayStart.toISOString());
+  await computeForWindow(userId, scoredMemberships, groupMap, peerTrustScores, efDebtRows, thirtyDayStart, now, "30_day", rotationRecords, windowCounts);
 }
 
 // ── Public API ─────────────────────────────────────────────────────────────────

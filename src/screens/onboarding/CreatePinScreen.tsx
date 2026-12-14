@@ -7,18 +7,22 @@ import {
   KeyboardAvoidingView,
   Platform,
   ActivityIndicator,
+  Alert,
+  type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import type { RootStackScreenProps } from "../../navigation/types";
 import { apiRequest, ApiError } from "../../lib/apiClient";
-import { derivePassword, savePinHash } from "../../lib/session";
+import { savePinHash, clearSession } from "../../lib/session";
+import { nextScreenAfter, openScreen, isOrderError } from "../../lib/nextStep";
 import { ensureDeviceBound } from "../../lib/deviceKey";
+import { weakPinMessage } from "../../lib/pinPolicy";
 import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 
-const PIN_LENGTH = 4;
+const PIN_LENGTH = 6;                    // the Login PIN is 6 digits (a separate 4-digit Transaction PIN is created at the first payment)
 
 function PinRow({
   label,
@@ -32,7 +36,7 @@ function PinRow({
   value: string[];
   onChange: (digits: string[]) => void;
   onComplete?: () => void;
-  inputRefs: React.MutableRefObject<(TextInput | null)[]>;
+  inputRefs: React.MutableRefObject<(TextInputInstance | null)[]>;
   tokens: ThemeTokens;
 }) {
   function handleChange(text: string, index: number) {
@@ -114,7 +118,7 @@ export function CreatePinScreen({
   route,
 }: RootStackScreenProps<"CreatePin">) {
   const { tokens } = useTheme();
-  const { phoneNumber } = route.params;
+  const { phoneNumber, reset } = route.params;
   const [pin, setPin] = useState<string[]>(Array(PIN_LENGTH).fill(""));
   const [confirmPin, setConfirmPin] = useState<string[]>(
     Array(PIN_LENGTH).fill("")
@@ -122,8 +126,8 @@ export function CreatePinScreen({
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
-  const pinRefs = useRef<(TextInput | null)[]>([]);
-  const confirmRefs = useRef<(TextInput | null)[]>([]);
+  const pinRefs = useRef<(TextInputInstance | null)[]>([]);
+  const confirmRefs = useRef<(TextInputInstance | null)[]>([]);
 
   const isComplete =
     pin.every((d) => d !== "") && confirmPin.every((d) => d !== "");
@@ -138,17 +142,35 @@ export function CreatePinScreen({
     }
 
     const pinValue = pin.join("");
-    const password = derivePassword(phoneNumber, pinValue);
+    const weak = weakPinMessage(pinValue);
+    if (weak) { setError(weak); setPin(Array(PIN_LENGTH).fill("")); setConfirmPin(Array(PIN_LENGTH).fill("")); pinRefs.current[0]?.focus(); return; }
 
     setSubmitting(true);
     try {
-      // The account already exists by this point — created at the identity
-      // verification step (see VerifyIdentityScreen / POST /auth/verify-identity).
-      // This just turns its placeholder password into the real PIN-derived one.
-      await apiRequest("/auth/set-pin", {
-        method: "POST",
-        body: { password },
-      });
+      // The account already exists by this point (created at the identity step). The PIN is sent over TLS to the server, which keeps only a salted, peppered verifier (never the PIN),
+      // so the same PIN works on every phone. A first PIN is set with /auth/set-pin; a forgotten-PIN reset (or an account with no server PIN yet) uses /auth/pin/reset, which the server
+      // allows only within minutes of a phone code accepted on this sign-in, and which alerts the owner and signs the PIN out of every other session.
+      if (reset) {
+        const outcome = await apiRequest<{ code?: string; message?: string }>("/auth/pin/reset", { method: "POST", body: { newPin: pinValue } });
+        // On a phone that was set up with this very code, a code alone cannot reset the PIN: the request goes to the Chiuba team. Nothing has changed, so nothing is saved here.
+        if (outcome?.code === "RECOVERY_PENDING") {
+          Alert.alert("We're checking it's you", outcome.message ?? "For your security, resetting your PIN on a new phone needs a quick review by the Chiuba team. Please try again later or contact support.");
+          navigation.reset({ index: 0, routes: [{ name: "Welcome" }] });
+          return;
+        }
+      }
+      else {
+        // The server finishes onboarding only on a bound phone (FG-33), so bind first and say plainly if it did not work.
+        const bound = await ensureDeviceBound();
+        if (bound === "verification_required") {
+          await clearSession();
+          Alert.alert("Verify this device", "Please sign in again with a verification code to set up this phone.");
+          navigation.reset({ index: 0, routes: [{ name: "GetStarted" }] });
+          return;
+        }
+        if (bound === "skipped") { setError("We couldn't set up this phone just now. Check your connection and try again."); return; }
+        await apiRequest("/auth/set-pin", { method: "POST", body: { pin: pinValue } });
+      }
 
       await savePinHash(pinValue);
 
@@ -161,6 +183,10 @@ export function CreatePinScreen({
         routes: [{ name: "MainTabs" }],
       });
     } catch (err) {
+      if (err instanceof ApiError && isOrderError(err.code)) {            // an earlier step is outstanding on the server: open it
+        openScreen(navigation, await nextScreenAfter(phoneNumber));
+        return;
+      }
       const message = err instanceof ApiError ? err.message : "Couldn't save your PIN. Check your connection and try again.";
       setError(message);
     } finally {
@@ -193,7 +219,7 @@ export function CreatePinScreen({
             </View>
           </View>
           <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 12 }]}>
-            Create a 4-digit PIN to secure{"\n"}your Chiuba account.
+            Create a 6-digit PIN to open{"\n"}your Chiuba account.
           </Text>
 
           <View className="mt-8">

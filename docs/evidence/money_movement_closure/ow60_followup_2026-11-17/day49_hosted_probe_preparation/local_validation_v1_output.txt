@@ -1,0 +1,53 @@
+BEGIN
+{
+    "all_pass": false,
+    "database": "opfund_verify_d49v",
+    "functions": [
+        {
+            "sig": "public.staff_actor()",
+            "owner": "postgres",
+            "secdef": true,
+            "svc_ok": true,
+            "anon_ok": true,
+            "auth_ok": true,
+            "exists_": true,
+            "public_ok": true
+        },
+        {
+            "sig": "public.staff_whoami()",
+            "owner": "postgres",
+            "secdef": true,
+            "svc_ok": true,
+            "anon_ok": true,
+            "auth_ok": true,
+            "exists_": true,
+            "public_ok": true
+        },
+        {
+            "sig": "public.staff_revoke_member(uuid,text)",
+            "owner": "postgres",
+            "secdef": true,
+            "svc_ok": true,
+            "anon_ok": true,
+            "auth_ok": true,
+            "exists_": true,
+            "public_ok": true
+        }
+    ],
+    "current_user": "postgres",
+    "founder_seats": null,
+    "day45_objects_absent": {
+        "staff_invitee": true,
+        "guard_triggers": true
+    },
+    "one_active_index_def": "CREATE UNIQUE INDEX admin_users_one_active_per_user ON public.admin_users USING btree (user_id) WHERE (is_active IS TRUE)",
+    "row_counts_unchanged": {
+        "expected": "111/69/0",
+        "admin_roles": 0,
+        "admin_users": 0,
+        "staff_invitations": 0
+    },
+    "transaction_read_only": "on",
+    "one_active_index_exists": true
+}
+ROLLBACK

@@ -1,0 +1,201 @@
+{
+ "concurrent": [
+  {
+   "account": "A9_15",
+   "userId": "fbe9ea39-fcd7-4212-bfbb-af854fb40350",
+   "http": [
+    409,
+    409,
+    409,
+    409,
+    201
+   ],
+   "messages": [
+    "Your account is already being set up. Please wait a moment and try again.",
+    "Identity verified and account created"
+   ],
+   "cases_before_after": [
+    8,
+    8
+   ],
+   "claims_before_after": [
+    28,
+    29
+   ],
+   "conflict_cases_for_account": 0,
+   "referral_rows": 0,
+   "db": {
+    "profile": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "record": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "actions": [
+     {
+      "a": "verify_cleared",
+      "tb": 0,
+      "ta": 1,
+      "sb": "pending",
+      "sa": "tier1_verified",
+      "has_actor": false,
+      "notes": ""
+     }
+    ],
+    "events": {
+     "account_created": 1,
+     "kyc_submitted": 1,
+     "identity_verification_completed": 1
+    },
+    "claims": 1,
+    "bvn_checks": 1,
+    "ledger": 0
+   },
+   "retry": {
+    "http": 200,
+    "msg": "Identity already verified for this account"
+   }
+  },
+  {
+   "account": "A9_17",
+   "userId": "e21de131-defb-48e9-9bcc-63f08d7db17e",
+   "http": [
+    409,
+    201,
+    409,
+    409,
+    409
+   ],
+   "messages": [
+    "Your account is already being set up. Please wait a moment and try again.",
+    "Identity verified and account created"
+   ],
+   "cases_before_after": [
+    8,
+    8
+   ],
+   "claims_before_after": [
+    29,
+    30
+   ],
+   "conflict_cases_for_account": 0,
+   "referral_rows": 0,
+   "db": {
+    "profile": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "record": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "actions": [
+     {
+      "a": "verify_cleared",
+      "tb": 0,
+      "ta": 1,
+      "sb": "pending",
+      "sa": "tier1_verified",
+      "has_actor": false,
+      "notes": ""
+     }
+    ],
+    "events": {
+     "account_created": 1,
+     "kyc_submitted": 1,
+     "identity_verification_completed": 1
+    },
+    "claims": 1,
+    "bvn_checks": 1,
+    "ledger": 0
+   },
+   "retry": {
+    "http": 200,
+    "msg": "Identity already verified for this account"
+   }
+  },
+  {
+   "account": "A9_18",
+   "userId": "0a859583-fd9d-49d2-a71b-e6ddee1f3f7b",
+   "http": [
+    409,
+    409,
+    409,
+    409,
+    201
+   ],
+   "messages": [
+    "Your account is already being set up. Please wait a moment and try again.",
+    "Identity verified and account created"
+   ],
+   "cases_before_after": [
+    8,
+    8
+   ],
+   "claims_before_after": [
+    30,
+    31
+   ],
+   "conflict_cases_for_account": 0,
+   "referral_rows": 0,
+   "db": {
+    "profile": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "record": {
+     "t": 1,
+     "s": "tier1_verified"
+    },
+    "actions": [
+     {
+      "a": "verify_cleared",
+      "tb": 0,
+      "ta": 1,
+      "sb": "pending",
+      "sa": "tier1_verified",
+      "has_actor": false,
+      "notes": ""
+     }
+    ],
+    "events": {
+     "account_created": 1,
+     "kyc_submitted": 1,
+     "identity_verification_completed": 1
+    },
+    "claims": 1,
+    "bvn_checks": 1,
+    "ledger": 0
+   },
+   "retry": {
+    "http": 200,
+    "msg": "Identity already verified for this account"
+   }
+  }
+ ],
+ "cross_account": {
+  "claimant": "A9_16",
+  "userId": "7bc9a53e-5b00-4e82-96a8-2e8f3f018eb7",
+  "http": 409,
+  "body": {
+   "error": "We need to check your details with our team before you can continue. You don't need to do anything now: we'll be in touch.",
+   "code": "IDENTITY_UNDER_REVIEW"
+  },
+  "cases": [
+   {
+    "kind": "already_claimed",
+    "status": "open"
+   }
+  ],
+  "db": {
+   "actions": [],
+   "events": {},
+   "claims": 0,
+   "bvn_checks": 0,
+   "ledger": 0
+  },
+  "owner_still_holds_claim": 1
+ }
+}

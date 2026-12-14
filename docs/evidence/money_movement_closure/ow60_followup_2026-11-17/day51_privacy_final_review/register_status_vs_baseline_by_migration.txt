@@ -1,0 +1,12 @@
+20261117100000  line 141  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+20261117110000  line 142  ALL of its functions (identical bodies) and triggers are in the 2026-11-20 baseline => APPLIED on Chiuba-dev
+20261117120000  line 143  ALL of its functions (identical bodies) and triggers are in the 2026-11-20 baseline => APPLIED on Chiuba-dev
+20261117130000  line 144  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+20261117140000  line 145  ALL of its functions (identical bodies) and triggers are in the 2026-11-20 baseline => APPLIED on Chiuba-dev
+20261117150000  line 146  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+20261117160000  line 147  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+20261118110000  line 148  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+20261118110500  line 149  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+20261118100000  line 150  none of its functions or triggers are in the baseline => consistent with PROPOSED, NOT APPLIED
+
+rows whose objects are ALL in the baseline: 3 20261117110000,20261117120000,20261117140000

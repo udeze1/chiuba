@@ -1,6 +1,8 @@
 import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import { createDeviceOnlyItems } from "./secureItems";
+import { createPinRecord, checkPinRecord, isPinRecord, pinOwnerMatches } from "./pinHash";
+import { PIN_MAX_ATTEMPTS, parsePinLock, serializePinLock, pinLockState, afterWrongPin, type PinLockState } from "./pinLockout";
 
 const ACCESS_TOKEN_KEY = "chiuba_access_token";
 const REFRESH_TOKEN_KEY = "chiuba_refresh_token";
@@ -9,6 +11,10 @@ const PHONE_KEY = "chiuba_phone";
 const PIN_HASH_KEY = "chiuba_pin_hash";
 const BIOMETRIC_ENABLED_KEY = "chiuba_biometric_enabled";
 const LIVENESS_VERIFIED_KEY = "chiuba_liveness_verified";
+const DISPLAY_NAME_KEY = "chiuba_display_name";
+const PIN_FAILURES_KEY = "chiuba_pin_failures";
+const PIN_LENGTH_KEY = "chiuba_pin_length";    // how many digits this phone's Login PIN has (4 = legacy, 6); absent = 4
+const PIN_OWNER_KEY = "chiuba_pin_owner";      // the user id this phone's PIN belongs to: a PIN is never inherited by a different account
 
 // Everything that can authorise or unlock a session (tokens, user id, phone,
 // PIN hash, liveness flag) is kept device-only — excluded from iCloud/iTunes
@@ -59,9 +65,7 @@ export async function updateTokens(accessToken: string, refreshToken: string): P
   ]);
 }
 
-// Called after a successful POST /auth/change-phone — keeps the locally
-// cached phone (used by derivePassword() if this device ever needs to
-// re-derive a Supabase password) in sync with the real, just-changed value.
+// Called after a successful POST /auth/change-phone — keeps the locally cached phone in sync with the real, just-changed value.
 export async function updateStoredPhone(phone: string): Promise<void> {
   await items.write(PHONE_KEY, phone);
 }
@@ -75,28 +79,105 @@ export async function clearSession(): Promise<void> {
     items.remove(USER_ID_KEY),
     items.remove(PHONE_KEY),
     items.remove(PIN_HASH_KEY),
+    items.remove(PIN_OWNER_KEY),
+    items.remove(PIN_LENGTH_KEY),
     items.remove(LIVENESS_VERIFIED_KEY),
+    items.remove(DISPLAY_NAME_KEY),
+    items.remove(PIN_FAILURES_KEY),
   ]);
+  // Whatever ends a session (logout, switch account, session ended, wrong
+  // device), this phone's push token must stop belonging to the account that
+  // just left. Fire-and-forget and offline-safe: if it can't be released now it
+  // is retried at the next app start. Imported lazily to avoid an import cycle.
+  void import("./pushRegistration").then((m) => m.releasePushTokenIfSignedOut()).catch(() => undefined);
 }
 
-// The 4-digit app PIN never leaves the device — it only gates access to the
-// already-issued Supabase session stored above, it is never sent to the
-// server as-is (see derivePassword below for the one place it feeds into
-// a server call, and even then only as a derived value).
+/**
+ * The session EXPIRED or could not be refreshed. The customer proves the phone again with a code, but this phone's PIN, its wrong-PIN counter and the device key stay: nothing
+ * about the device changed, so there is no reason to make them invent a new PIN. (Device replacement is a different event, handled by the bound-device check, and a deliberate
+ * sign-out or account switch uses clearSession(), which removes everything including the PIN.) The PIN stays tied to its owner (see hasLocalPinFor).
+ */
+export async function clearSessionKeepingPin(): Promise<void> {
+  await Promise.all([
+    items.remove(ACCESS_TOKEN_KEY),
+    items.remove(REFRESH_TOKEN_KEY),
+    items.remove(USER_ID_KEY),
+    items.remove(PHONE_KEY),
+    items.remove(DISPLAY_NAME_KEY),
+  ]);
+  void import("./pushRegistration").then((m) => m.releasePushTokenIfSignedOut()).catch(() => undefined);
+}
+
+// The account holder's real name, cached on this phone (device-only, like the
+// session) so the Login screen can say whose account it is unlocking before
+// anything has been fetched. Sourced from GET /auth/me's profile.fullName —
+// never invented; null until a real name has been seen on this device.
+export async function saveDisplayName(name: string | null | undefined): Promise<void> {
+  const trimmed = name?.trim();
+  if (!trimmed) return;
+  await items.write(DISPLAY_NAME_KEY, trimmed);
+}
+
+export async function getDisplayName(): Promise<string | null> {
+  return items.read(DISPLAY_NAME_KEY);
+}
+
+// Local PIN attempt limit (logic in pinLockout.ts). The PIN only gates the already-issued session on THIS phone, so this is a device-side brake: 5 wrong tries lock the
+// screen, each further round doubles the lock up to 15 minutes, the counter survives restarts, and a clock set backwards does not release a lock.
+export { PIN_MAX_ATTEMPTS };
+export type { PinLockState };
+
+export async function getPinLockState(now: number = Date.now()): Promise<PinLockState> {
+  return pinLockState(parsePinLock(await items.read(PIN_FAILURES_KEY)), now);
+}
+
+export async function recordPinFailure(now: number = Date.now()): Promise<PinLockState> {
+  const next = afterWrongPin(parsePinLock(await items.read(PIN_FAILURES_KEY)), now);
+  await items.write(PIN_FAILURES_KEY, serializePinLock(next));
+  return pinLockState(next, now);
+}
+
+export async function resetPinFailures(): Promise<void> {
+  await items.remove(PIN_FAILURES_KEY);
+}
+
+const randomBytes = (n: number): Uint8Array => Crypto.getRandomBytes(n);
+
+// The 4-digit app PIN never leaves the device and the server never receives it or anything derived from it. It is kept as a salted PBKDF2 record (pinHash.ts) in the platform
+// secure store, bound to the account that chose it.
 export async function savePinHash(pin: string): Promise<void> {
-  const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
-  await items.write(PIN_HASH_KEY, hash);
+  const record = await createPinRecord(pin, randomBytes);
+  await items.write(PIN_HASH_KEY, record);
+  await items.write(PIN_LENGTH_KEY, String(pin.length === 6 ? 6 : 4));
+  const session = await getSession();
+  if (session) await items.write(PIN_OWNER_KEY, session.userId);
+  // A freshly chosen PIN (create / change / forgot-PIN reset) replaces the old one completely and starts with a clean slate.
+  await items.remove(PIN_FAILURES_KEY);
 }
 
 export async function verifyPin(pin: string): Promise<boolean> {
   const stored = await items.read(PIN_HASH_KEY);
-  if (!stored) return false;
-  const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, pin);
-  return hash === stored;
+  const result = await checkPinRecord(pin, stored, randomBytes);
+  if (result.ok && result.upgradedRecord) await items.write(PIN_HASH_KEY, result.upgradedRecord);   // old bare-hash or lower-cost record is replaced the moment the right PIN is entered
+  return result.ok;
 }
 
+/** The length of the Login PIN this phone holds: 6, or 4 for a PIN made before the 6-digit change. */
+export async function getLocalPinLength(): Promise<4 | 6> { return (await items.read(PIN_LENGTH_KEY)) === "6" ? 6 : 4; }
+
 export async function hasLocalPin(): Promise<boolean> {
-  return (await items.read(PIN_HASH_KEY)) !== null;
+  return isPinRecord(await items.read(PIN_HASH_KEY));
+}
+
+/** Does this phone hold a PIN that belongs to THIS account? A PIN left by a different account is not usable: the new account chooses its own. */
+export async function hasLocalPinFor(userId: string): Promise<boolean> {
+  if (!(await hasLocalPin())) return false;
+  return pinOwnerMatches(await items.read(PIN_OWNER_KEY), userId);
+}
+
+/** A PIN created before owners were recorded: adopt it for the signed-in account (done at launch, while that account's session is the one in use). */
+export async function adoptLegacyPinOwner(userId: string): Promise<void> {
+  if ((await hasLocalPin()) && (await items.read(PIN_OWNER_KEY)) === null) await items.write(PIN_OWNER_KEY, userId);
 }
 
 // Same local-flag pattern as hasLocalPin() above — set once POST
@@ -108,6 +189,10 @@ export async function hasLocalPin(): Promise<boolean> {
 // backend is the real source of truth either way.
 export async function markLivenessVerified(): Promise<void> {
   await items.write(LIVENESS_VERIFIED_KEY, "true");
+}
+
+export async function clearLivenessFlag(): Promise<void> {
+  await items.remove(LIVENESS_VERIFIED_KEY);
 }
 
 export async function hasCompletedLiveness(): Promise<boolean> {
@@ -135,9 +220,8 @@ export async function setBiometricLoginEnabled(enabled: boolean): Promise<void> 
 // PIN always re-derives the same password for login — a dev/mock-mode shim
 // until real phone+OTP passwordless auth is turned on (NODE_ENV=production
 // switches backend/src/routes/auth.ts's verify-otp to that path already).
-export function derivePassword(phone: string, pin: string): string {
-  return `chiuba-${phone.replace(/\D/g, "")}-${pin}`;
-}
+// The phone-number contract lives in ./phoneCanonical (one place). Re-exported here only so older imports keep working.
+export { canonicalPhone } from "./phoneCanonical";
 
 // Supabase requires an email for reliable password-based sign-in in mock
 // mode (see backend/src/routes/auth.ts's comments on phone+password support).

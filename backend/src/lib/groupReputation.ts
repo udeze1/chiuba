@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { loadGroupObligationEvidence, type GroupObligationEvidence } from "./groupObligationEvidence";
 
 // ── Group Reputation — member × group relationship intelligence ─────────────
 //
@@ -61,6 +62,14 @@ export type GroupReputationResult = {
   // (GroupLeaderDashboardScreen's history modal) can be pointed at this
   // richer response without losing anything it already renders.
   history: { cycle: number; status: string; date: string | null }[];
+
+  // ── Stage 3 / Phase 6 (F-16, F-48): additive fields. Every field above is unchanged, so the existing API consumers keep working. ──
+  /** Every miss ever recorded, INCLUDING those later recovered (missedContributions counts only rows that are missed right now). */
+  originalDefaults: number;
+  /** The payment completion share. Same value as `participation`, named for what it measures (participation beyond payments is not recorded anywhere). */
+  paymentCompletionRate: number | null;
+  /** The same member and group, derived from the immutable obligation evidence (Stage 1 log) instead of the stored status label; null when unavailable. */
+  obligationEvidence: GroupObligationEvidence | null;
 };
 
 const OUTSTANDING_DEFAULT_PENALTY = 0.25;
@@ -199,6 +208,8 @@ export async function computeGroupReputation(groupId: string, userId: string): P
   }
 
   const confidenceTier = confidenceTierFor(cyclesCompleted);
+  let obligationEvidence: GroupObligationEvidence | null = null;
+  try { obligationEvidence = await loadGroupObligationEvidence({ userId, groupId }); } catch (e) { console.error("[GROUP_REPUTATION] obligation evidence unavailable:", (e as Error).message); }
 
   return {
     groupId,
@@ -226,5 +237,8 @@ export async function computeGroupReputation(groupId: string, userId: string): P
       status: c.status,
       date: c.paid_at ?? dueDateByCycle.get(c.cycle_number) ?? null,
     })),
+    originalDefaults: missedContributions + recoveredContributions,
+    paymentCompletionRate: participation,
+    obligationEvidence,
   };
 }

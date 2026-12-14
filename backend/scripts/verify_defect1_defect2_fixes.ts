@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * Targeted verification of the two Group 1 fixes, against the real dev
  * Supabase instance. Not a re-run of the full Group 1 suite (that's separate,

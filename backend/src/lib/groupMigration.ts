@@ -1,10 +1,14 @@
+import { evaluateMigrationKycEligibility } from "./kycEligibility";
+import { newAuditKey, auditBestEffort } from "./auditReliable";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
-import { logAdminAction } from "./security";
 import { generateGroupAccountNumber } from "./groupAccounts";
 import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
-import { rankPayoutOrder } from "./rules";
-import { generateCycleSchedule, openCycle } from "./groupCycles";
+import { generateCycleSchedule, openCycleOrThrow, rollbackFailedActivation } from "./groupCycles";
+import { admitPendingMember } from "./groupAdmission";
+import { enforceRulesRecorded, DecisionSnapshotError } from "./decisionSnapshots";
+import { isLeadershipLimitError, LEADERSHIP_LIMIT_SUCCESSOR } from "./groupLimits";
+import { planMigrationActivation, validateScheduleRecipients, type MigrationActivationFacts } from "./migrationActivationPlan";
 import { triggerGroupHealth } from "./groupHealth";
 import { emitEvent } from "./events";
 
@@ -108,7 +112,7 @@ export async function createCheckpoint(params: CreateCheckpointParams): Promise<
     return { ok: false, error: error.message };
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: params.initiatedByAdminId,
     actionType: "migrate_group_checkpoint_created",
     targetEntityType: "group_migration_checkpoint",
@@ -170,7 +174,7 @@ export async function addMemberClaim(params: AddMemberClaimParams): Promise<{ ok
     return { ok: false, error: error.message };
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: params.actorAdminId,
     actionType: "migrate_group_member_claim_added",
     targetEntityType: "group_migration_checkpoint",
@@ -205,7 +209,7 @@ export async function submitForConfirmation(checkpointId: string, actorAdminId: 
     .eq("status", "draft");
   if (error) return { ok: false, error: error.message };
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_submitted_for_confirmation",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
   });
@@ -224,7 +228,7 @@ export async function submitForConfirmation(checkpointId: string, actorAdminId: 
 export async function resolveLeader(checkpointId: string, leaderUserId: string, actorAdminId: string): Promise<{ ok: true; groupId: string } | { ok: false; error: string }> {
   const { data: checkpoint } = await supabase
     .from("group_migration_checkpoints")
-    .select("id, status, group_id, name, contribution_amount, contribution_frequency, external_start_date, total_members")
+    .select("id, status, group_id, name, contribution_amount, contribution_frequency, external_start_date, total_members, designated_leader_user_id")
     .eq("id", checkpointId)
     .maybeSingle();
   if (!checkpoint) return { ok: false, error: "Migration checkpoint not found" };
@@ -242,9 +246,50 @@ export async function resolveLeader(checkpointId: string, leaderUserId: string, 
     return { ok: false, error: "The designated leader has not completed KYC verification yet" };
   }
 
+  // Becoming a leader is subject to the same rules however it happens: the
+  // Emergency Fund debt gate and the limit on groups led.
+  let leadRule;
+  try { leadRule = await enforceRulesRecorded(leaderUserId, "group_lead_transfer", { groupId: checkpoint.group_id ?? undefined }, { requestKey: `migration-leader:${checkpointId}`, process: "lib/groupMigration.ts resolveLeader", decisionType: "leader_transfer_eligibility" }); }
+  catch (e) { if (e instanceof DecisionSnapshotError) return { ok: false, error: "The decision could not be safely recorded, so nothing was changed. Please try again in a moment." }; throw e; }
+  if (!leadRule.allowed) return { ok: false, error: leadRule.reason };
+
   await supabase.from("group_migration_checkpoints").update({ designated_leader_user_id: leaderUserId, updated_at: new Date().toISOString() }).eq("id", checkpointId);
 
-  if (checkpoint.group_id) return { ok: true, groupId: checkpoint.group_id };
+  if (checkpoint.group_id) {
+    // Re-designating after members were linked: exactly one leader row. Both writes are checked: the database's leadership-cap
+    // trigger can refuse the promotion when this request raced another one that made the same person a leader elsewhere, and a
+    // refused promotion after the demotion would otherwise leave the group with no leader while reporting success. On any failure
+    // the previous leader (and the previous designation) are put back and the caller is told, so nothing is half-done.
+    const { data: demoted, error: demoteError } = await supabase.from("group_members").update({ role: "member" }).eq("group_id", checkpoint.group_id).eq("migration_checkpoint_id", checkpointId).eq("role", "leader").neq("user_id", leaderUserId).select("id");
+    if (demoteError) {
+      await supabase.from("group_migration_checkpoints").update({ designated_leader_user_id: checkpoint.designated_leader_user_id ?? null, updated_at: new Date().toISOString() }).eq("id", checkpointId);
+      return { ok: false, error: "Could not change the group's leader. Nothing was changed; please try again." };
+    }
+    const { error: promoteError } = await supabase.from("group_members").update({ role: "leader" }).eq("group_id", checkpoint.group_id).eq("user_id", leaderUserId);
+    if (promoteError) {
+      const demotedIds = (demoted ?? []).map(d => d.id as string);
+      let restored = true;
+      if (demotedIds.length > 0) {
+        const { error: restoreError } = await supabase.from("group_members").update({ role: "leader" }).in("id", demotedIds);
+        if (restoreError) {
+          restored = false;
+          console.error("[MIGRATION] could not restore the previous leader after a refused promotion; needs manual attention:", restoreError.message, { checkpointId, groupId: checkpoint.group_id });
+        }
+      }
+      await supabase.from("group_migration_checkpoints").update({ designated_leader_user_id: checkpoint.designated_leader_user_id ?? null, updated_at: new Date().toISOString() }).eq("id", checkpointId);
+      if (!restored) {
+        // The one case where the group really is left without a leader: say so, and leave a durable record rather than only a log line.
+        await auditBestEffort({ key: newAuditKey(), 
+          actorId: actorAdminId, actionType: "migrate_group_leader_restore_failed",
+          targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
+          afterState: { groupId: checkpoint.group_id, attemptedLeaderUserId: leaderUserId, previousLeaderUserId: checkpoint.designated_leader_user_id ?? null, demotedMemberIds: demotedIds },
+        });
+        return { ok: false, error: "The leader change could not be completed, and the previous leader could not be put back automatically. This group may have no leader right now; it needs to be put right by hand." };
+      }
+      return { ok: false, error: isLeadershipLimitError(promoteError) ? LEADERSHIP_LIMIT_SUCCESSOR() : "Could not assign the leader role. Nothing was changed; please try again." };
+    }
+    return { ok: true, groupId: checkpoint.group_id };
+  }
 
   const groupId = uuidv4();
   const poolAccountNumber = generateGroupAccountNumber();
@@ -262,7 +307,7 @@ export async function resolveLeader(checkpointId: string, leaderUserId: string, 
   });
   if (rpcError) return { ok: false, error: `Failed to create migrated group: ${rpcError.message}` };
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_leader_resolved",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { leaderUserId, groupId },
@@ -280,7 +325,7 @@ export async function resolveLeader(checkpointId: string, leaderUserId: string, 
 export async function linkMember(checkpointId: string, memberClaimId: string, userId: string, actorAdminId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const { data: checkpoint } = await supabase
     .from("group_migration_checkpoints")
-    .select("id, group_id, status, name")
+    .select("id, group_id, status, name, designated_leader_user_id")
     .eq("id", checkpointId)
     .maybeSingle();
   if (!checkpoint) return { ok: false, error: "Migration checkpoint not found" };
@@ -298,9 +343,11 @@ export async function linkMember(checkpointId: string, memberClaimId: string, us
   if (member.excluded) return { ok: false, error: "This member has been excluded from the migration" };
   if (member.user_id) return { ok: false, error: "This member claim is already linked" };
 
-  const { data: profile } = await supabase.from("profiles").select("user_id, kyc_status").eq("user_id", userId).maybeSingle();
+  const { data: profile } = await supabase.from("profiles").select("user_id, kyc_tier, kyc_status").eq("user_id", userId).maybeSingle();
   if (!profile) return { ok: false, error: "No CHiUBA user found for that id" };
-  if (profile.kyc_status !== "tier1_verified") return { ok: false, error: "This user has not completed KYC verification yet" };
+  // KYC-24 / D-K13: eligibility comes from the canonical kyc_profiles record, not the profiles copy.
+  const { data: kycRecord } = await supabase.from("kyc_profiles").select("kyc_tier, kyc_status").eq("user_id", userId).maybeSingle();
+  if (!evaluateMigrationKycEligibility(kycRecord, profile).eligible) return { ok: false, error: "This user has not completed KYC verification yet" };
 
   const { data: existingMembership } = await supabase
     .from("group_members")
@@ -309,6 +356,14 @@ export async function linkMember(checkpointId: string, memberClaimId: string, us
     .eq("user_id", userId)
     .maybeSingle();
   if (existingMembership) return { ok: false, error: "This user is already linked to this migrated group" };
+
+  // The same admission rules apply to a migrated member (Emergency Fund debt,
+  // the membership limit). Checked now so the admin learns early instead of
+  // after the member is stuck at confirmation. Confirming re-checks atomically.
+  let joinRule;
+  try { joinRule = await enforceRulesRecorded(userId, "group_join", { groupId: checkpoint.group_id }, { requestKey: `migration-member:${checkpointId}:${userId}`, process: "lib/groupMigration.ts addMemberClaim", decisionType: "group_join_eligibility" }); }
+  catch (e) { if (e instanceof DecisionSnapshotError) return { ok: false, error: "The decision could not be safely recorded, so nothing was changed. Please try again in a moment." }; throw e; }
+  if (!joinRule.allowed) return { ok: false, error: joinRule.reason };
 
   const groupMemberId = uuidv4();
   // Sequential, single-row inserts only — never batched — is a hard
@@ -322,7 +377,11 @@ export async function linkMember(checkpointId: string, memberClaimId: string, us
     id: groupMemberId,
     group_id: checkpoint.group_id,
     user_id: userId,
-    role: "member",
+    // The designated leader joins as the leader, so the existing leader-only
+    // routes and dashboard recognise them. No new power: same role an
+    // organic group's creator gets. The leader is still 'invited' until they
+    // confirm their own claim like everyone else.
+    role: checkpoint.designated_leader_user_id === userId ? "leader" : "member",
     status: "invited",
     joined_at: joinedAt,
     migration_checkpoint_id: checkpointId,
@@ -342,7 +401,7 @@ export async function linkMember(checkpointId: string, memberClaimId: string, us
   const { data: groupRow } = await supabase.from("groups").select("current_member_count").eq("id", checkpoint.group_id).maybeSingle();
   await supabase.from("groups").update({ current_member_count: (groupRow?.current_member_count ?? 0) + 1 }).eq("id", checkpoint.group_id);
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_member_linked",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { memberClaimId, userId, groupMemberId },
@@ -377,7 +436,21 @@ export async function getOwnClaim(userId: string, checkpointId: string) {
   return data ?? null;
 }
 
+// Members and admins may only change a claim while the checkpoint is still
+// open. After activation, expiry or rejection the history is closed.
+async function checkpointIsOpen(checkpointId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { data: checkpoint } = await supabase.from("group_migration_checkpoints").select("status").eq("id", checkpointId).maybeSingle();
+  if (!checkpoint) return { ok: false, error: "Migration checkpoint not found" };
+  if (checkpoint.status !== "draft" && checkpoint.status !== "pending_member_confirmation") {
+    return { ok: false, error: `This migration is ${checkpoint.status} and can no longer be changed` };
+  }
+  return { ok: true };
+}
+
 export async function confirmOwnClaim(userId: string, checkpointId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const open = await checkpointIsOpen(checkpointId);
+  if (!open.ok) return open;
+
   const { data: member } = await supabase
     .from("group_migration_members")
     .select("id, user_id, excluded, dispute_flag")
@@ -387,13 +460,33 @@ export async function confirmOwnClaim(userId: string, checkpointId: string): Pro
   if (!member) return { ok: false, error: "No migration claim found for you on this group" };
   if (member.excluded) return { ok: false, error: "This claim has been excluded from the migration" };
 
+  // Becoming an active member is an admission like any other: the Emergency Fund
+  // debt gate, the membership limit and the group-status check all apply, and the
+  // flip to active is atomic. The member count already includes this person
+  // (linkMember counted them), so it is not raised again.
+  const { data: membership } = await supabase
+    .from("group_members")
+    .select("id, status")
+    .eq("user_id", userId)
+    .eq("migration_checkpoint_id", checkpointId)
+    .maybeSingle();
+  if (!membership) return { ok: false, error: "You have not been added to this group yet" };
+  if (membership.status === "invited") {
+    const admission = await admitPendingMember({ memberId: membership.id, userId, incrementCount: false });
+    if (!admission.ok) return { ok: false, error: admission.error };
+  } else if (membership.status !== "active") {
+    return { ok: false, error: "Your place in this group is no longer available" };
+  }
+
   await supabase.from("group_migration_members").update({ member_confirmed: true, member_confirmed_at: new Date().toISOString(), dispute_flag: false, dispute_note: null, updated_at: new Date().toISOString() }).eq("id", member.id);
-  await supabase.from("group_members").update({ status: "active" }).eq("user_id", userId).eq("migration_checkpoint_id", checkpointId);
 
   return { ok: true };
 }
 
 export async function disputeOwnClaim(userId: string, checkpointId: string, note: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const open = await checkpointIsOpen(checkpointId);
+  if (!open.ok) return open;
+
   const { data: member } = await supabase
     .from("group_migration_members")
     .select("id, user_id, excluded")
@@ -411,6 +504,9 @@ export async function disputeOwnClaim(userId: string, checkpointId: string, note
 // ── Admin: dispute resolution ─────────────────────────────────────────────────
 
 export async function resolveDispute(checkpointId: string, memberClaimId: string, action: "clear" | "exclude", actorAdminId: string, reason?: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const open = await checkpointIsOpen(checkpointId);
+  if (!open.ok) return open;
+
   const { data: member } = await supabase
     .from("group_migration_members")
     .select("id, checkpoint_id, dispute_flag, user_id")
@@ -425,10 +521,17 @@ export async function resolveDispute(checkpointId: string, memberClaimId: string
     await supabase.from("group_migration_members").update({ excluded: true, excluded_at: new Date().toISOString(), excluded_reason: reason ?? null, dispute_flag: false, updated_at: new Date().toISOString() }).eq("id", memberClaimId);
     if (member.user_id) {
       await supabase.from("group_members").update({ status: "removed", removed_at: new Date().toISOString(), removal_reason: reason ?? "Excluded from migration" }).eq("user_id", member.user_id).eq("migration_checkpoint_id", checkpointId);
+      // linkMember counted this member; the count must follow them out so it
+      // keeps matching the people who can actually take part.
+      const { data: cp } = await supabase.from("group_migration_checkpoints").select("group_id").eq("id", checkpointId).maybeSingle();
+      if (cp?.group_id) {
+        const { data: g } = await supabase.from("groups").select("current_member_count").eq("id", cp.group_id).maybeSingle();
+        await supabase.from("groups").update({ current_member_count: Math.max(0, (g?.current_member_count ?? 0) - 1) }).eq("id", cp.group_id);
+      }
     }
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: action === "clear" ? "migrate_group_dispute_cleared" : "migrate_group_member_excluded",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { memberClaimId, action, reason: reason ?? null },
@@ -484,7 +587,47 @@ export async function checkpointBlockingReason(checkpointId: string): Promise<st
   const unconfirmed = active.filter(m => !m.member_confirmed);
   if (unconfirmed.length > 0) return `${unconfirmed.length} member(s) have not confirmed their history yet`;
 
+  // Everything above says "people have responded". This says the history they
+  // confirmed is internally consistent and yields a complete schedule: counts,
+  // positions, paid claims vs completed cycles, leader, confirmed membership.
+  const facts = await loadActivationFacts(checkpointId);
+  if (!facts) return "Migration checkpoint or its group not found";
+  const planned = planMigrationActivation(facts);
+  if (!planned.ok) return `The migration history is inconsistent: ${planned.problems.join("; ")}`;
+
   return null;
+}
+
+// Loads exactly what planMigrationActivation judges. Read-only.
+async function loadActivationFacts(checkpointId: string): Promise<MigrationActivationFacts | null> {
+  const { data: checkpoint } = await supabase
+    .from("group_migration_checkpoints")
+    .select("id, group_id, total_members, external_cycle_count_completed, designated_leader_user_id")
+    .eq("id", checkpointId)
+    .maybeSingle();
+  if (!checkpoint || !checkpoint.group_id) return null;
+
+  const [claimsRes, groupRes, membersRes] = await Promise.all([
+    supabase.from("group_migration_members")
+      .select("user_id, assigned_payout_position, claimed_payout_received, claimed_payout_cycle")
+      .eq("checkpoint_id", checkpointId).eq("excluded", false),
+    supabase.from("groups").select("total_cycles_planned").eq("id", checkpoint.group_id).maybeSingle(),
+    supabase.from("group_members").select("user_id").eq("group_id", checkpoint.group_id).eq("status", "active"),
+  ]);
+
+  return {
+    totalMembers: checkpoint.total_members,
+    externalCyclesCompleted: checkpoint.external_cycle_count_completed,
+    plannedCycles: groupRes.data?.total_cycles_planned ?? null,
+    leaderUserId: checkpoint.designated_leader_user_id ?? null,
+    claims: (claimsRes.data ?? []).map(c => ({
+      userId: c.user_id ?? null,
+      assignedPosition: c.assigned_payout_position,
+      paid: c.claimed_payout_received === true,
+      paidCycle: c.claimed_payout_cycle ?? null,
+    })),
+    activeMemberUserIds: (membersRes.data ?? []).map(m => m.user_id),
+  };
 }
 
 // ── Scheduled job: expire stale checkpoints ───────────────────────────────────
@@ -540,14 +683,12 @@ export async function listCheckpoints(status?: CheckpointStatus) {
 }
 
 // ── Activation — the one-way step (Phase 3) ───────────────────────────────────
-// Deliberately reuses the exact shape POST /groups/:groupId/activate already
-// uses (groups.ts:1016-1118) — same rankPayoutOrder() call (now migration-
-// aware, see rules.ts — a true no-op for every organic group), same
-// generateCycleSchedule()/openCycle() calls (now accepting optional
-// historical-assignment params, see groupCycles.ts), same group_activated
-// event fan-out, same triggerGroupHealth() baseline call. Never a parallel
-// activation implementation — the organic /activate route's own code is
-// completely untouched by this function's existence.
+// Same generateCycleSchedule()/openCycle() calls, group_activated fan-out and
+// triggerGroupHealth() baseline call POST /groups/:groupId/activate uses. The
+// one difference is deliberate: the INITIAL migrated rotation follows the
+// leader's agreed order (migrationActivationPlan.ts), it is not ranked. Trust
+// ranking applies to later rotations. All validation happens before the first
+// write, and an inconsistent checkpoint is refused, never repaired.
 //
 // Design simplification from docs/MIGRATION_STATE_MACHINE.md: the
 // checkpoint's own status field is not separately advanced to 'confirmed'
@@ -578,57 +719,97 @@ export async function activateMigration(checkpointId: string, actorAdminId: stri
   if (!group) return { ok: false, error: "Group not found" };
   if (group.status !== "forming") return { ok: false, error: `Group is already ${group.status} — cannot activate again` };
 
-  const { data: paidClaims } = await supabase
-    .from("group_migration_members")
-    .select("user_id, assigned_payout_position")
-    .eq("checkpoint_id", checkpointId)
-    .eq("claimed_payout_received", true)
-    .eq("excluded", false);
+  // The whole decision is made BEFORE the first write: the same invariants
+  // checkpointBlockingReason already enforced, re-read now so a change between
+  // the two calls cannot slip through, plus the final schedule check below.
+  const facts = await loadActivationFacts(checkpointId);
+  if (!facts) return { ok: false, error: "Migration checkpoint or its group not found" };
+  const planned = planMigrationActivation(facts);
+  if (!planned.ok) return { ok: false, error: `The migration history is inconsistent: ${planned.problems.join("; ")}` };
+  const { plan } = planned;
 
-  const firstLiveCycleNumber = checkpoint.external_cycle_count_completed + 1;
+  const scheduleProblems = validateScheduleRecipients({
+    totalCycles: plan.totalCycles,
+    recipients: [
+      ...plan.historical.map(h => ({ cycleNumber: h.cycleNumber, userId: h.userId })),
+      ...plan.live.map(l => ({ cycleNumber: plan.firstLiveCycleNumber - 1 + l.position, userId: l.userId })),
+    ],
+    memberUserIds: facts.activeMemberUserIds,
+  });
+  if (scheduleProblems.length > 0) return { ok: false, error: `The payout schedule is not valid: ${scheduleProblems.join("; ")}` };
+
+  const firstLiveCycleNumber = plan.firstLiveCycleNumber;
   const activatedAtDate = new Date();
   const activatedAt = activatedAtDate.toISOString();
 
-  await supabase.from("groups").update({ status: "active", cycle_started_at: activatedAt, current_cycle: firstLiveCycleNumber }).eq("id", groupId);
+  // Claim the activation. Only one caller can move the group forming -> active,
+  // so a duplicate or concurrent activation stops here instead of writing a
+  // second schedule.
+  const { data: claimed, error: claimError } = await supabase
+    .from("groups")
+    .update({ status: "active", cycle_started_at: activatedAt, current_cycle: firstLiveCycleNumber })
+    .eq("id", groupId)
+    .eq("status", "forming")
+    .select("id");
+  if (claimError) return { ok: false, error: claimError.message };
+  if (!claimed || claimed.length === 0) return { ok: false, error: "This group is already being activated" };
 
-  // Preserved historical positions — written directly from the checkpoint's
-  // claims, never computed by ranking (docs/MIGRATION_HISTORICAL_BOUNDARY.md
-  // §2 — this and the ranking exclusion below are the only two places a
-  // historical claim ever becomes an operative flag).
-  for (const claim of paidClaims ?? []) {
-    await supabase
+  // Undo of the claim above, used only if a later step fails: removes whatever
+  // this attempt wrote and puts the group back to 'forming' so the next attempt
+  // starts clean (refuses if money has somehow moved). A database-side single
+  // transaction would make this unnecessary and is tracked as a hardening item.
+  const rollback = async (message: string) => {
+    try { await rollbackFailedActivation(groupId); }
+    catch (err) { return { ok: false as const, error: `${message}. The group could not be reset automatically: ${(err as Error).message}` }; }
+    return { ok: false as const, error: message };
+  };
+
+  // The leader's agreed order for the INITIAL rotation, written as the
+  // operative schedule — never computed by ranking, and never read by trust or
+  // behaviour (see lib/migrationTrustBoundary.ts). Members who were already paid
+  // before Chiuba are recorded with their attested turn; payout_collected here
+  // is leader-attested history, which the trust boundary excludes from scoring.
+  for (const h of plan.historical) {
+    const { error } = await supabase
       .from("group_members")
-      .update({ payout_position: claim.assigned_payout_position, payout_collected: true, payout_collected_at: activatedAt, position_assigned_at: activatedAt })
-      .eq("group_id", groupId).eq("user_id", claim.user_id);
+      .update({ payout_position: h.cycleNumber, payout_collected: true, payout_collected_at: activatedAt, position_assigned_at: activatedAt })
+      .eq("group_id", groupId).eq("user_id", h.userId);
+    if (error) return rollback(`Could not record a historical position: ${error.message}`);
+  }
+  for (const entry of plan.live) {
+    const { error } = await supabase
+      .from("group_members")
+      .update({ payout_position: entry.absolutePosition, position_assigned_at: activatedAt, position_assigned_by: null })
+      .eq("group_id", groupId).eq("user_id", entry.userId);
+    if (error) return rollback(`Could not record a payout position: ${error.message}`);
   }
 
-  // The remaining unpaid members — ranked by the exact same, unmodified
-  // engine every organic group uses (rules.ts's rankPayoutOrder), which
-  // already excludes the members just handled above because groups.
-  // migration_checkpoint_id is now set on this group.
-  const rankedOrder = await rankPayoutOrder(groupId);
-  for (const entry of rankedOrder) {
-    const livePosition = firstLiveCycleNumber - 1 + entry.position;
-    await supabase
-      .from("group_members")
-      .update({ payout_position: livePosition, position_assigned_at: activatedAt, position_assigned_by: null })
-      .eq("id", entry.memberId);
+  // The designated leader gets the leader role (idempotent).
+  if (facts.leaderUserId) {
+    const { error } = await supabase.from("group_members").update({ role: "leader" }).eq("group_id", groupId).eq("user_id", facts.leaderUserId);
+    if (error) return rollback(isLeadershipLimitError(error) ? LEADERSHIP_LIMIT_SUCCESSOR() : `Could not assign the leader role: ${error.message}`);
   }
 
-  const totalCyclesPlanned = group.total_cycles_planned ?? checkpoint.total_members;
-  await generateCycleSchedule({
-    groupId,
-    cycleStartedAt: activatedAtDate,
-    frequency: group.contribution_frequency,
-    totalCyclesPlanned,
-    rankedOrder,
-    historicalAssignments: (paidClaims ?? []).map(c => ({ cycleNumber: c.assigned_payout_position, userId: c.user_id })),
-    firstLiveCycleNumber,
-    migrationCheckpointId: checkpointId,
-  });
-  await openCycle(groupId, firstLiveCycleNumber);
+  const totalCyclesPlanned = plan.totalCycles;
+  try {
+    await generateCycleSchedule({
+      groupId,
+      cycleStartedAt: activatedAtDate,
+      frequency: group.contribution_frequency,
+      totalCyclesPlanned,
+      rankedOrder: plan.live.map(l => ({ userId: l.userId, position: l.position })),
+      historicalAssignments: plan.historical,
+      firstLiveCycleNumber,
+      migrationCheckpointId: checkpointId,
+    });
+  } catch (err) {
+    return rollback(`Could not write the payout schedule: ${(err as Error).message}`);
+  }
+  try { await openCycleOrThrow(groupId, firstLiveCycleNumber); }
+  catch (err) { return rollback((err as Error).message); }
 
-  await supabase.from("group_migration_checkpoints").update({ status: "activated", activated_at: activatedAt, updated_at: activatedAt }).eq("id", checkpointId);
+  const { error: checkpointError } = await supabase.from("group_migration_checkpoints").update({ status: "activated", activated_at: activatedAt, updated_at: activatedAt }).eq("id", checkpointId);
+  if (checkpointError) return rollback(`Could not mark the migration activated: ${checkpointError.message}`);
 
   // Same GS-03 fan-out organic activation already does — a real event about
   // a real activation happening now, sent to every real, confirmed member.
@@ -646,7 +827,7 @@ export async function activateMigration(checkpointId: string, actorAdminId: stri
 
   triggerGroupHealth(groupId).catch(err => console.error("[GROUP_HEALTH] migration activate trigger failed:", (err as Error).message));
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId: actorAdminId, actionType: "migrate_group_activated",
     targetEntityType: "group_migration_checkpoint", targetEntityId: checkpointId,
     afterState: { groupId, firstLiveCycleNumber, totalCyclesPlanned },

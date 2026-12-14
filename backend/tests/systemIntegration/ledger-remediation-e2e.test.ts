@@ -2,6 +2,7 @@ import { describe, it, expect, afterAll } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
+import { insertAccountsFixture, deleteAccountsFixture, ownerAttempt } from "../helpers/financialFixtures";
 import { creditAccount, debitAccount } from "../../src/lib/ledger";
 import { computePosition } from "../../src/lib/treasury";
 import { getUserAccount } from "../../src/lib/groupAccounts";
@@ -34,7 +35,7 @@ afterAll(async () => {
     await supabase.from("groups").delete().eq("id", createdGroupId);
   }
   if (createdGroupAccountIds.length > 0) {
-    await supabase.from("accounts").delete().in("id", createdGroupAccountIds);
+    await deleteAccountsFixture(createdGroupAccountIds);
   }
   // User accounts and every ledger entry created by this scenario are left
   // in place — consistent with this codebase's established convention
@@ -81,7 +82,7 @@ describe("₦10,000,000 end-to-end scenario", () => {
 
     const poolAccountId = uuidv4();
     const efAccountId = uuidv4();
-    const { error: acctError } = await supabase.from("accounts").insert([
+    const { error: acctError } = await insertAccountsFixture([
       { id: poolAccountId, account_number: `ZZT${Date.now()}A`, account_type: "group_pool", owner_type: "group", owner_id: groupId, balance: 0, account_status: "active" },
       { id: efAccountId, account_number: `ZZT${Date.now()}B`, account_type: "group_emergency_fund", owner_type: "group", owner_id: groupId, balance: 0, account_status: "active" },
     ]);
@@ -197,7 +198,12 @@ describe("System-wide invariants — immutability and non-negative balances", ()
 
     const { error: updateError } = await supabase.from("ledger_entries").update({ amount: 999999 }).eq("id", entry.id);
     expect(updateError).not.toBeNull();
-    expect(updateError!.message).toContain("immutable");
+    // Two independent layers. 1) The application credential (service_role) holds no UPDATE privilege on the ledger at all (migration 20261116120000).
+    expect(updateError!.message).toMatch(/permission denied|immutable/);
+    // 2) Even the database OWNER cannot edit a posted row: the immutability trigger (the original assertion, unchanged in substance).
+    const ownerUpdate = ownerAttempt(`update public.ledger_entries set amount = 999999 where id = '${entry.id}'`);
+    expect(ownerUpdate.error).not.toBeNull();
+    expect(ownerUpdate.error!.message).toContain("immutable");
 
     // Confirm it genuinely didn't change.
     const { data: reread } = await supabase.from("ledger_entries").select("amount").eq("id", entry.id).single();
@@ -215,7 +221,10 @@ describe("System-wide invariants — immutability and non-negative balances", ()
 
     const { error: deleteError } = await supabase.from("ledger_entries").delete().eq("id", entry.id);
     expect(deleteError).not.toBeNull();
-    expect(deleteError!.message).toContain("immutable");
+    expect(deleteError!.message).toMatch(/permission denied|immutable/);                       // layer 1: no DELETE privilege for the application credential
+    const ownerDelete = ownerAttempt(`delete from public.ledger_entries where id = '${entry.id}'`);   // layer 2: the immutability trigger refuses even the owner
+    expect(ownerDelete.error).not.toBeNull();
+    expect(ownerDelete.error!.message).toContain("immutable");
 
     const { data: stillThere } = await supabase.from("ledger_entries").select("id").eq("id", entry.id).maybeSingle();
     expect(stillThere).not.toBeNull();

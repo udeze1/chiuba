@@ -20,10 +20,23 @@ declare global {
   }
 }
 
+// A caller-supplied correlation id is accepted only if it is short and made of safe characters; anything else (very long,
+// control characters, markup) is replaced, so a client cannot inject text into the logs or the error responses that echo it.
+const SAFE_REQUEST_ID = /^[A-Za-z0-9._:-]{8,128}$/;
+export function safeRequestId(candidate: unknown): string {
+  return typeof candidate === "string" && SAFE_REQUEST_ID.test(candidate) ? candidate : uuidv4();
+}
+
 export function requestId(req: Request, _res: Response, next: NextFunction): void {
-  req.requestId = (req.headers["x-request-id"] as string) ?? uuidv4();
+  req.requestId = safeRequestId(req.headers["x-request-id"]);
   req.startTime = Date.now();
   next();
+}
+
+// An invitation link's token is a bearer secret and travels in the path (/invite/<token>, /groups/invite/<token>/preview); it must
+// never reach a log line. Everything after "/invite/" up to the next slash is masked.
+export function loggablePath(path: string): string {
+  return path.replace(/(\/invite\/)[^/?#]+/g, "$1[REDACTED]");
 }
 
 export function requestLogger(req: Request, res: Response, next: NextFunction): void {
@@ -33,7 +46,7 @@ export function requestLogger(req: Request, res: Response, next: NextFunction): 
                      : res.statusCode >= 400 ? "warn"
                      : "info";
 
-    logger[level](`${req.method} ${req.path}`, {
+    logger[level](`${req.method} ${loggablePath(req.path)}`, {
       requestId:  req.requestId,
       status:     res.statusCode,
       durationMs,

@@ -1,0 +1,44 @@
+== B. baseline and fingerprint
+  supabase/baseline/chiuba_schema_baseline_2026-11-20.sql staged=5b98f8b1ba52e9a7 working=5b98f8b1ba52e9a7
+  supabase/baseline/chiuba_schema_fingerprint_2026-11-20.json staged=3aa93221f27dc998 working=3aa93221f27dc998
+
+== C. evidence manifests verified from the EXPORT of the staged blobs
+  day36_stage3_2a_local_identity_pilot entries=70 failures=0
+  day37_hosted_identity_verification_preparation entries=13 failures=0
+  day38_a1_read_only_chiuba_dev_preflight entries=8 failures=0
+  day39_a1_read_only_preflight entries=58 failures=0
+  day40_founder_totp_readiness entries=5 failures=0
+  day41_founder_identity_discovery entries=5 failures=0
+  day42_founder_self_identification entries=5 failures=0
+  day43_founder_dashboard_access entries=5 failures=0
+  day45_founder_authority_protection entries=31 failures=0
+  day46_hosted_readonly_preflight entries=15 failures=0
+  day47_jwt_bound_redemption entries=4 failures=0
+  day48_local_e2e_verification entries=27 failures=0
+  day49_hosted_probe_preparation entries=27 failures=0
+  day50_git_checkpoint entries=18 failures=0
+  day51_privacy_final_review entries=50 failures=0
+  day52_register_verification_and_commit entries=10 failures=0
+
+== E. source blobs (.ts/.tsx/backend json/supabase sql) identical to the Day 50 full-suite state:
+  changed source blobs: 0
+
+== F. privacy, path and secret scans of the staged blobs
+  staged files scanned: 425
+  totals: {"home_tilde_tools":12}
+  files with any hit: 12
+  home_tilde_tools files: 12
+  windows_drive_path     hits: 0     files: 0 
+  msys_drive_path        hits: 0     files: 0 
+  appdata                hits: 0     files: 0 
+  session_ids_in_paths   hits: 0     files: 0 
+  computer_name          hits: 0     files: 0 
+  usernames_env          hits: 0     files: 0 
+  ipv4_non_loopback      hits: 0     files: 0 
+  JWT-shaped strings: 0
+  sb_secret_ values: 3 backend/tests/security/forwarded-user-rpc.isolated.test.ts,backend/tests/security/staff-activation-jwt-redemption.isolated.test.ts,docs/evidence/money_m
+  sb_publishable_ values (>=12 chars after prefix): 4 backend/tests/security/admin-step1-routes.isolated.test.ts,backend/tests/security/forwarded-user-rpc.isolated.test.ts,bac
+  private key blocks: 0 
+  secret-like assignments: 0
+  local rehearsal secret present in files: 0 
+  otpauth/recovery: 1 backend/tests/security/admin-step1-routes.isolated.test.ts

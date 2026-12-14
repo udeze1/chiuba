@@ -1,0 +1,3 @@
+staff_actor|postgres|t|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+staff_revoke_member|postgres|t|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,authenticated=X/postgres}
+staff_whoami|postgres|t|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,authenticated=X/postgres}

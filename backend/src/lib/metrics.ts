@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { isAdministrativeOutcomeRule, memberFindingSignalSubject } from "./administrativeOutcomes";
 import { triggerCapacity } from "./capacity";
 import { emitEvent } from "./events";
 
@@ -380,15 +381,17 @@ async function computeAndUpsert(
     ratio_trend:    trend,
 
     // D2 — Consistency
-    consistency_score:   consistencyScore,
-    behavioral_variance: behavioralVariance,
+    // Stage 3 / Phase 4 (F-07, settled decision 1): a spread of values over fewer than MIN_SIGNALS signals says nothing; one signal has zero spread, which is NOT
+    // perfect consistency. Unknown (NULL) below the existing cold-start floor; numbers at or above it are exactly as before.
+    consistency_score:   isColdStart ? null : consistencyScore,
+    behavioral_variance: isColdStart ? null : behavioralVariance,
     timing_variance:     timingVariance,
     schedule_stability:  scheduleStability,
 
     // D7 — Stability Memory
     stability_score:     stabilityScore,
-    volatility_score:    volatilityScore,
-    volatility_index:    volatilityIndex,
+    volatility_score:    isColdStart ? null : volatilityScore,
+    volatility_index:    isColdStart ? null : volatilityIndex,
     equilibrium_index:   equilibriumIndex,
     inflow_stability:    inflowStability,
     outflow_consistency: outflowConsistency,
@@ -470,7 +473,7 @@ async function computeAndUpsert(
 async function computeForContext(userId: string, productContext: ProductContext): Promise<void> {
   let query = supabase
     .from("behavioral_signals")
-    .select("adjusted_signal, signal_direction, signal_core, created_at")
+    .select("adjusted_signal, signal_direction, signal_core, created_at, rule_id, idempotency_key")
     .eq("user_id", userId)
     .order("created_at", { ascending: false });
 
@@ -478,8 +481,15 @@ async function computeForContext(userId: string, productContext: ProductContext)
     query = query.eq("product_type", productContext);
   }
 
-  const { data: all, error } = await query;
-  if (error || !all || all.length === 0) return;
+  const { data: allRows, error } = await query;
+  // Stage 3B D7: historical administrative-outcome signals stay in the table but never count as member behaviour.
+  const notAdmin = (allRows ?? []).filter((r: { rule_id?: string | null }) => !isAdministrativeOutcomeRule(r.rule_id));
+  // Stage 3B F: a negative signal produced by a member finding that was later OVERTURNED (withdrawn/corrected) stays in the table but is no longer current member conduct. Loaded lazily (no import cycle).
+  const subjects = notAdmin.map(r => memberFindingSignalSubject(r)).filter((x): x is string => !!x);
+  let overturned = new Set<string>();
+  if (subjects.length > 0) { const { loadOverturnedSubjects } = await import("./attributionCorrections"); overturned = await loadOverturnedSubjects(subjects); }
+  const all = overturned.size === 0 ? notAdmin : notAdmin.filter(r => { const t = memberFindingSignalSubject(r); return !(t && overturned.has(t)); });
+  if (error || all.length === 0) return;
 
   const now = new Date();
   const windows: WindowType[] = ["7_day", "30_day", "90_day", "lifetime"];

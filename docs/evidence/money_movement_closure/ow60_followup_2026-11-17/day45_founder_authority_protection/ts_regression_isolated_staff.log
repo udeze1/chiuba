@@ -1,0 +1,9 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+
+ Test Files  5 passed (5)
+      Tests  168 passed (168)
+   Start at  22:42:29
+   Duration  16.92s (transform 5.24s, setup 202ms, import 6.89s, tests 7.14s, environment 1ms)
+

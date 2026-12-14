@@ -1,0 +1,43 @@
+{
+ "totals": {
+  "home_tilde_tools": 12
+ },
+ "files": {
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/day36_mutation_control.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/day36_rollback_and_precondition.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/day36_run.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/day39_grant_rehearsal_run.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day43_founder_dashboard_access/02_ENVIRONMENT_IDENTIFICATION.md": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_concurrency.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_live_route_regression.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_migrate_and_test.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_regression_sql.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_concurrency.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_live_e2e.sh": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_regression_sql.sh": {
+   "home_tilde_tools": 1
+  }
+ }
+}

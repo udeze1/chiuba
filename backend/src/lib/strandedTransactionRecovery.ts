@@ -1,37 +1,93 @@
-import { v4 as uuidv4 } from "uuid";
+// Stranded-transaction recovery: credits a customer back after a failed outward payment whose automatic reversal also failed.
+// Part of the frozen "Production Financial Hardening" baseline (CLAUDE.md §17, 2026-08-05); the change below was explicitly
+// approved by the user on 2026-10-27 (Proposal A, docs/RECOVERY_AND_EF_DEBT_FIX_PROPOSALS_2026-10-27.md).
+// Tests: tests/recovery/stranded-recovery.test.ts.
+//
+// What it does, and why (every point traced in the code, see docs/RECOVERY_AND_EF_DEBT_FIX_PROPOSALS_2026-10-27.md):
+//   1. It credits ONLY money the ledger proves was debited and not yet returned. The old job trusted the transaction's own
+//      flags (status=failed, requiresManualReview, a reason, an account id): a row with those flags and no debit got a credit
+//      for money that was never taken (live: ZZORIG, ₦500).
+//   2. It subtracts refunds already posted for the same transaction (reference_id = the original, reference_type 'reversal'),
+//      because the three producers flag a transaction when the reversal CALL throws, and a call can throw after the database
+//      committed it (a lost answer). The old job then paid the customer twice.
+//   3. It refuses when the provider recorded success for the payment (refunding a payment that went out pays twice).
+//   4. It claims the credit with a compare-and-set on the reversal row before posting, so two overlapping runs cannot both
+//      post, and re-verifies the ledger immediately before posting so a stale claim cannot double-pay.
+//   5. A lost answer from the credit is settled by asking the ledger, never by the error.
+//   6. It returns an explicit success flag and its errors: the scheduler (normalizeResult) treats a result without `success`
+//      as success with no errors, so the old job's stillFailing rows were invisible (59 of 59 live runs say "completed").
+// The database has no unique index on (transaction_id, account_id, entry_type) yet; supabase/proposed/20261026000000_ledger_
+// integrity_guards.sql adds one. This file is safe without it, and the index is the hard backstop once applied.
+
 import { supabase } from "./supabase";
-import { creditAccount } from "./ledger";
-import { insertIdempotentTransaction, findIdempotentReplay } from "./idempotency";
+import { findIdempotentReplay } from "./idempotency";
+import { atomicKeys, postReversalCreditResilient, isDatabaseRefusal } from "./atomicPosting";
 import { emitEvent } from "./events";
 import { emitSignal, RULES } from "./signals";
 import { recordOutcome, type OperationType } from "./outcomes";
 
-// Financial Integrity Audit finding (2026-08-05), §6: withdrawal (wallet.ts)
-// and executeUtilityPayment (airtime/data/bill's shared function) both debit
-// the user, then call the external provider; if the provider fails, both
-// issue a real compensating credit — but if THAT credit itself also fails
-// (a transient DB error at exactly the wrong moment), both already-existing
-// code paths mark the transaction `status='failed'` with
-// `metadata.requiresManualReview=true, manualReviewReason='reversal_failed_after_provider_failure'`
-// and log "CRITICAL: ... debit succeeded but reversal failed" — but no
-// evidenced tool could ever act on that flag: admin's generic
-// POST /admin/transactions/:txId/reverse explicitly rejects any transaction
-// whose status isn't 'success', and this one is 'failed'. The user's money
-// was debited, never reached the provider, and had no path back.
-//
-// This is that path — deterministic, idempotent, safe to run as many times
-// as needed until it succeeds. Reuses the exact same "insert a reversal
-// transaction + creditAccount()" shape the original (frozen, untouched)
-// code paths already use — deliberately not refactored into those existing
-// call sites, since they already work correctly for the normal case and
-// "change only what is necessary" argues against touching working code to
-// add a recovery path for a failure IT doesn't hit.
-
 const RECOVERABLE_REASON = "reversal_failed_after_provider_failure";
+/** The four outward-payment types whose producers set the flag after a verified debit. Anything else is left for a human. */
+const RECOVERABLE_TYPES = new Set(["withdrawal", "airtime", "data", "bill"]);
+/** A credit claim older than this is treated as abandoned (the run that took it died). Longer than the 5-minute job timeout. */
+export const CREDIT_CLAIM_STALE_MS = 10 * 60 * 1000;
 
-export type RecoveryResult = { recovered: number; stillFailing: number; errors: string[] };
+export type RecoveryResult = {
+  success: boolean;
+  recovered: number;          // refunded by this run, ledger-verified
+  alreadyRefunded: number;    // the ledger already shows the money returned: closed without posting anything
+  unverified: number;         // blocked: the ledger/provider evidence does not support a refund; left for a human
+  inProgress: number;         // another run holds a fresh claim on the credit
+  stillFailing: number;       // could not finish (read/post error): retried next run
+  errors: string[];
+};
+
+type StuckTx = { id: string; transaction_type: string; total_amount: number; initiated_by: string | null; metadata: Record<string, unknown> | null };
+
+type Verification =
+  | { state: "verified"; creditAmount: number; debited: number; creditedBack: number }
+  | { state: "already_refunded"; debited: number; creditedBack: number }
+  | { state: "unverified"; reason: string }
+  | { state: "unreadable"; reason: string };
+
+const sum = (rows: Array<{ amount: unknown }>) => rows.reduce((s, r) => s + Number(r.amount ?? 0), 0);
+
+/** The ledger decides. Reads: the account's owner, the original debit entries, refunds already posted, any provider success. */
+export async function verifyOriginalDebit(tx: StuckTx, accountId: string): Promise<Verification> {
+  if (!RECOVERABLE_TYPES.has(tx.transaction_type)) return { state: "unverified", reason: `transaction type "${tx.transaction_type}" is not recoverable by this job` };
+  if (!(Number(tx.total_amount) > 0)) return { state: "unverified", reason: "the transaction has no positive amount" };
+
+  const account = await supabase.from("accounts").select("id, owner_id").eq("id", accountId).maybeSingle();
+  if (account.error) return { state: "unreadable", reason: `account read failed: ${account.error.message}` };
+  if (!account.data) return { state: "unverified", reason: "the account named in the transaction does not exist" };
+  if (account.data.owner_id !== tx.initiated_by) return { state: "unverified", reason: "the account is not owned by the user who initiated the transaction" };
+
+  const payments = await supabase.from("payment_references").select("id, status").eq("transaction_id", tx.id);
+  if (payments.error) return { state: "unreadable", reason: `payment records read failed: ${payments.error.message}` };
+  if ((payments.data ?? []).some(p => p.status === "success")) return { state: "unverified", reason: "the provider recorded this payment as successful: a refund could pay out twice" };
+
+  const own = await supabase.from("ledger_entries").select("id, account_id, entry_type, amount").eq("transaction_id", tx.id);
+  if (own.error) return { state: "unreadable", reason: `ledger read failed: ${own.error.message}` };
+  const debited = sum((own.data ?? []).filter(e => e.account_id === accountId && e.entry_type === "debit"));
+  if (debited <= 0) return { state: "unverified", reason: "the ledger has no debit for this transaction on this account: there is nothing to give back" };
+
+  const back = await supabase.from("ledger_entries").select("id, account_id, entry_type, amount, reference_type")
+    .eq("reference_id", tx.id).eq("account_id", accountId).eq("entry_type", "credit");
+  if (back.error) return { state: "unreadable", reason: `refund read failed: ${back.error.message}` };
+  const creditedBack = sum((back.data ?? []).filter(e => e.reference_type === "reversal"));
+
+  const owed = Math.min(debited, Number(tx.total_amount)) - creditedBack;
+  if (owed <= 0) return { state: "already_refunded", debited, creditedBack };
+  return { state: "verified", creditAmount: owed, debited, creditedBack };
+}
+
+// W3 Family 1 (OW-92): the former application-level credit claim (a compare-and-set on the reversal row) was removed: post_reversal_credit locks the ORIGINAL in the database and refuses a second reversal (CG043),
+// so there is one mechanism, not two. CREDIT_CLAIM_STALE_MS is kept only so existing importers keep compiling; nothing uses it.
 
 export async function recoverStrandedTransactions(): Promise<RecoveryResult> {
+  const result: RecoveryResult = { success: true, recovered: 0, alreadyRefunded: 0, unverified: 0, inProgress: 0, stillFailing: 0, errors: [] };
+  const finish = (): RecoveryResult => { result.success = result.errors.length === 0 && result.stillFailing === 0 && result.unverified === 0; return result; };
+
   const { data: stuck, error } = await supabase
     .from("transactions")
     .select("id, transaction_type, total_amount, initiated_by, metadata")
@@ -40,155 +96,138 @@ export async function recoverStrandedTransactions(): Promise<RecoveryResult> {
 
   if (error) {
     console.error("[STRANDED_RECOVERY] failed to fetch stranded transactions:", error.message);
-    return { recovered: 0, stillFailing: 0, errors: [error.message] };
+    result.errors.push(error.message);
+    return finish();
   }
 
-  let recovered = 0;
-  let stillFailing = 0;
-  const errors: string[] = [];
-
-  for (const tx of stuck ?? []) {
+  for (const tx of (stuck ?? []) as StuckTx[]) {
     const meta = (tx.metadata ?? {}) as Record<string, unknown>;
     const accountId = meta.account_id as string | undefined;
     if (!accountId || !tx.initiated_by) {
-      // Missing what we need to safely recover this one — leave it for a
-      // human, don't guess at an account to credit.
-      stillFailing++;
+      // Missing what we need to safely recover this one: leave it for a human, don't guess at an account to credit.
+      result.stillFailing++;
+      result.errors.push(`${tx.id}: no account id or initiator recorded; cannot be recovered automatically`);
       continue;
     }
 
-    // Deterministic key on the ORIGINAL transaction id — this job can run
-    // as many times as needed; once a recovery succeeds, insertIdempotentTransaction's
-    // replay protection guarantees it can never credit the user twice, even
-    // if this same stuck row is picked up again before its status is updated.
-    const idempotencyKey = `recovery-reversal-${tx.id}`;
-    const replay = await findIdempotentReplay(idempotencyKey);
-    if (replay) {
-      // The reversal transaction row already exists — but that alone doesn't
-      // prove the credit posted: insertIdempotentTransaction() and
-      // creditAccount() are two separate calls below, and a run that created
-      // the row then failed on the credit (transient error) would otherwise
-      // have this branch mark the original 'reversed' with no money ever
-      // having moved. Verify the real ledger entry exists before trusting it;
-      // if it doesn't, finish the credit now — safe exactly once, since no
-      // entry for this transactionId exists yet.
-      const { data: existingEntry } = await supabase
-        .from("ledger_entries")
-        .select("id")
-        .eq("transaction_id", replay.transactionId)
-        .limit(1)
-        .maybeSingle();
+    const flagBlocked = async (reason: string) => {
+      result.unverified++;
+      result.errors.push(`${tx.id}: refund blocked (${reason})`);
+      console.error("[STRANDED_RECOVERY] refund blocked, left for a human:", { transactionId: tx.id, reason });
+      const previous = (meta.recoveryBlocked as { reason?: string } | undefined)?.reason;
+      if (previous !== reason) {   // write once per distinct reason, not on every run
+        await supabase.from("transactions").update({ metadata: { ...meta, recoveryBlocked: { reason, at: new Date().toISOString() } } }).eq("id", tx.id).eq("status", "failed");
+      }
+    };
 
-      if (!existingEntry) {
-        try {
-          await creditAccount({
-            accountId,
-            transactionId: replay.transactionId,
-            amount: tx.total_amount,
-            description: `Recovered reversal for ${tx.transaction_type} ${tx.id}`,
-            referenceId: tx.id,
-            referenceType: "reversal",
-            metadata: { originalTransactionId: tx.id, reason: "stranded_transaction_recovery" },
-          });
-        } catch (err) {
-          stillFailing++;
-          errors.push(`${tx.id}: ${(err as Error).message}`);
-          console.error("[STRANDED_RECOVERY] replay found but credit still missing, retry failed:", { transactionId: tx.id, error: (err as Error).message });
+    try {
+      const check = await verifyOriginalDebit(tx, accountId);
+      if (check.state === "unreadable") { result.stillFailing++; result.errors.push(`${tx.id}: ${check.reason}`); continue; }
+      if (check.state === "unverified") { await flagBlocked(check.reason); continue; }
+      if (check.state === "already_refunded") {
+        { const closeErr = await closeOriginal(tx, meta, { note: "refund already posted in the ledger", debited: check.debited, creditedBack: check.creditedBack }); if (closeErr) result.errors.push(`${tx.id}: could not close the original (${closeErr}); the ledger is correct, the next run will close it`); }
+        result.alreadyRefunded++;
+        continue;
+      }
+
+      // W3 Family 1 (OW-92): the reversal row and the credit are ONE database transaction (post_reversal_credit, key recovery-reversal-<original>); the database locks the original, so two overlapping runs,
+      // an inline reversal or an administrator reversal can never both credit it (CG043). The ledger verification above stays: it decides WHETHER and HOW MUCH is owed. A lost answer is retried with the SAME key.
+      // A database refusal (CG040, CG041, CG042, or the account guard) is definitive: it is recorded and left for a human, never retried. NOTE: a remainder owed after an EARLIER PARTIAL refund can no longer be
+      // posted automatically (the database allows one reversal per original, CG043): it is routed to manual review instead (decision B10).
+      let posted = false;
+      let reversalTxId = "";
+      try {
+        const r = await postReversalCreditResilient({
+          accountId,
+          originalId: tx.id,
+          userId: tx.initiated_by,
+          amount: check.creditAmount,
+          key: atomicKeys.recoveryReversal(tx.id),
+          description: `Recovered reversal for ${tx.transaction_type} ${tx.id}`,
+          metadata: { originalTransactionId: tx.id, reason: "stranded_transaction_recovery" },
+        });
+        if (r.kind === "already_reversed") {
+          const fresh = await verifyOriginalDebit(tx, accountId);
+          if (fresh.state === "already_refunded") {
+            { const closeErr = await closeOriginal(tx, meta, { note: "refund already posted in the ledger (the database refused a second reversal, CG043)", debited: fresh.debited, creditedBack: fresh.creditedBack }); if (closeErr) result.errors.push(`${tx.id}: could not close the original (${closeErr}); the ledger is correct, the next run will close it`); }
+            result.alreadyRefunded++;
+          } else {
+            await flagBlocked("the database refused a second reversal of this original (CG043) but the ledger still shows a remainder owed: needs manual review");
+          }
           continue;
         }
+        posted = true;
+        reversalTxId = r.transactionId;
+      } catch (creditErr) {
+        // The ledger decides whether the money moved (the answer may have been lost); a definitive database refusal is recorded for a human.
+        const after = await verifyOriginalDebit(tx, accountId);
+        if (after.state === "already_refunded") {
+          posted = true;
+          const known = await findIdempotentReplay(atomicKeys.recoveryReversal(tx.id));
+          reversalTxId = known?.transactionId ?? "";
+        } else if (isDatabaseRefusal(creditErr)) {
+          await flagBlocked(`the database refused the reversal (${(creditErr as { dbCode?: string }).dbCode ?? "error"}): ${(creditErr as Error).message}`);
+          continue;
+        } else { result.stillFailing++; result.errors.push(`${tx.id}: credit failed (${(creditErr as Error).message}); ledger shows it did not post`); continue; }
       }
 
-      // Already recovered by an earlier run — this row's own status update
-      // must have failed too (an unlikely second failure) — finish closing
-      // it out now rather than leaving it permanently stuck at 'failed'.
-      await supabase.from("transactions").update({
-        status: "reversed",
-        metadata: { ...meta, requiresManualReview: false, recoveredAt: new Date().toISOString(), recoveryTransactionId: replay.transactionId },
-      }).eq("id", tx.id);
-      recovered++;
-      continue;
-    }
-
-    const reversalTxId = uuidv4();
-    try {
-      await insertIdempotentTransaction({
-        id: reversalTxId,
-        reference: `RCV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "reversal",
-        status: "success",
-        total_amount: tx.total_amount,
-        currency: "NGN",
-        initiated_by: tx.initiated_by,
-        idempotency_key: idempotencyKey,
-        metadata: { originalTransactionId: tx.id, reason: "stranded_transaction_recovery" },
-      });
-      await creditAccount({
-        accountId,
-        transactionId: reversalTxId,
-        amount: tx.total_amount,
-        description: `Recovered reversal for ${tx.transaction_type} ${tx.id}`,
-        referenceId: tx.id,
-        referenceType: "reversal",
-        metadata: { originalTransactionId: tx.id, reason: "stranded_transaction_recovery" },
-      });
-
-      await supabase.from("transactions").update({
-        status: "reversed",
-        updated_at: new Date().toISOString(),
-        metadata: { ...meta, requiresManualReview: false, recoveredAt: new Date().toISOString(), recoveryTransactionId: reversalTxId },
-      }).eq("id", tx.id);
-
-      // Same event/outcome shape the original (working) reversal path
-      // already emits for withdrawal/utility failures — a late recovery
-      // should be just as observable as an immediate one. Deliberately NOT
-      // inventing new signal coverage: the original utility_reversed path
-      // (utilities.ts's executeUtilityPayment) never calls emitSignal at
-      // all, only withdrawal_reversed (wallet.ts) does — matched exactly,
-      // not "improved," to avoid a behavior change beyond the recovery itself.
-      const isWithdrawal = tx.transaction_type === "withdrawal";
-      const eventType = isWithdrawal ? "withdrawal_reversed" : "utility_reversed";
-      const billerLabel = (meta.network as string | undefined) ?? (meta.billType as string | undefined) ?? tx.transaction_type;
-      const reversedEvent = await emitEvent({
-        eventType,
-        aggregateId: tx.initiated_by,
-        aggregateType: "user",
-        payload: isWithdrawal
-          ? { transactionId: tx.id, reversalId: reversalTxId, amount: tx.total_amount, reason: "stranded_transaction_recovery" }
-          : { biller_name: billerLabel },
-        amount: tx.total_amount,
-        transactionId: tx.id,
-        source: "scheduler",
-      }).catch(err => { console.error("[STRANDED_RECOVERY] event emit failed:", (err as Error).message); return null; });
-
-      if (reversedEvent && isWithdrawal) {
-        emitSignal({
-          userId: tx.initiated_by,
-          eventId: reversedEvent.id,
-          eventType,
-          ruleId: RULES.WITHDRAWAL_REVERSED,
-          signalCore: "recovery",
-          rawSignal: -0.3,
-          signalDirection: "negative",
-          intentClass: "neutral",
-          productType: "daily_utilities",
-          transactionId: tx.id,
-        }).catch(err => console.error("[STRANDED_RECOVERY] signal emit failed:", (err as Error).message));
-      }
-      if (reversedEvent) {
-        await recordOutcome({ transactionId: tx.id, eventId: reversedEvent.id, operationType: tx.transaction_type as OperationType, product: "daily_utilities", status: "reversed", amount: tx.total_amount, happyPath: false, frictionType: "reversal" });
+      // Detective check after posting: a refund larger than the debit means two credits landed despite the claim.
+      const verify = await verifyOriginalDebit(tx, accountId);
+      if (verify.state === "already_refunded" && verify.creditedBack > verify.debited) {
+        console.error("CRITICAL: over-refund detected for stranded transaction", { transactionId: tx.id, debited: verify.debited, creditedBack: verify.creditedBack });
+        result.errors.push(`${tx.id}: OVER-REFUND, refunded ${verify.creditedBack} against a debit of ${verify.debited}`);
       }
 
-      recovered++;
+      if (posted) {
+        { const closeErr = await closeOriginal(tx, meta, { recoveryTransactionId: reversalTxId }); if (closeErr) result.errors.push(`${tx.id}: could not close the original (${closeErr}); the ledger is correct, the next run will close it`); }
+        result.recovered++;
+        await announce(tx, reversalTxId, meta);
+      }
     } catch (err) {
-      stillFailing++;
-      errors.push(`${tx.id}: ${(err as Error).message}`);
+      result.stillFailing++;
+      result.errors.push(`${tx.id}: ${(err as Error).message}`);
       console.error("[STRANDED_RECOVERY] recovery attempt failed, will retry next run:", { transactionId: tx.id, error: (err as Error).message });
     }
   }
 
-  if (recovered > 0 || stillFailing > 0) {
-    console.log(`[STRANDED_RECOVERY] recovered=${recovered} stillFailing=${stillFailing}`);
+  if (result.recovered > 0 || result.alreadyRefunded > 0 || result.stillFailing > 0 || result.unverified > 0 || result.inProgress > 0) {
+    console.log(`[STRANDED_RECOVERY] recovered=${result.recovered} alreadyRefunded=${result.alreadyRefunded} unverified=${result.unverified} inProgress=${result.inProgress} stillFailing=${result.stillFailing}`);
   }
+  return finish();
+}
 
-  return { recovered, stillFailing, errors };
+/** Closes the original as reversed, only while it is still 'failed' (a concurrent run cannot be overwritten). */
+async function closeOriginal(tx: StuckTx, meta: Record<string, unknown>, extra: Record<string, unknown>): Promise<string | null> {
+  const { recoveryBlocked: _dropped, ...rest } = meta;
+  const { error } = await supabase.from("transactions").update({
+    status: "reversed",
+    updated_at: new Date().toISOString(),
+    metadata: { ...rest, requiresManualReview: false, recoveredAt: new Date().toISOString(), ...extra },
+  }).eq("id", tx.id).eq("status", "failed");
+  return error ? error.message : null;
+}
+
+// Same event/outcome shape the original reversal path emits; a late recovery is as observable as an immediate one.
+async function announce(tx: StuckTx, reversalTxId: string, meta: Record<string, unknown>): Promise<void> {
+  const isWithdrawal = tx.transaction_type === "withdrawal";
+  const eventType = isWithdrawal ? "withdrawal_reversed" : "utility_reversed";
+  const billerLabel = (meta.network as string | undefined) ?? (meta.billType as string | undefined) ?? tx.transaction_type;
+  const reversedEvent = await emitEvent({
+    eventType,
+    aggregateId: tx.initiated_by as string,
+    aggregateType: "user",
+    payload: isWithdrawal
+      ? { transactionId: tx.id, reversalId: reversalTxId, amount: tx.total_amount, reason: "stranded_transaction_recovery" }
+      : { biller_name: billerLabel },
+    amount: tx.total_amount,
+    transactionId: tx.id,
+    source: "scheduler",
+  }).catch(err => { console.error("[STRANDED_RECOVERY] event emit failed:", (err as Error).message); return null; });
+
+  if (reversedEvent && isWithdrawal) {
+    // Stage 3 / Phase 3: A reversal recovering a provider/platform double failure. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
+  }
+  if (reversedEvent) {
+    await recordOutcome({ transactionId: tx.id, eventId: reversedEvent.id, operationType: tx.transaction_type as OperationType, product: "daily_utilities", status: "reversed", amount: tx.total_amount, happyPath: false, frictionType: "reversal" });
+  }
 }

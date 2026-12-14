@@ -1,0 +1,48 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+ ❯ tests/transactions/withdrawal-controls.live.test.ts (3 tests | 2 failed) 3291ms
+     × detects a fee that was never charged, a fee charged twice and a fee never posted to the ledger; a correct fee and an older withdrawal without fee facts are NOT exceptions; nothing is changed 669ms
+     × detects a missing and a duplicated liquidity event; a correct one is not an exception; a read-only run changes nothing 2156ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/transactions/withdrawal-controls.live.test.ts > withdrawal fee control > detects a fee that was never charged, a fee charged twice and a fee never posted to the ledger; a correct fee and an older withdrawal without fee facts are NOT exceptions; nothing is changed
+Error: Platform fee charge failed: insert or update on table "ledger_entries" violates foreign key constraint "ledger_entries_transaction_id_fkey"
+ ❯ chargePlatformFee src/lib/ledger.ts:126:11
+    124|   if (error) {
+    125|     if (error.message?.includes("Insufficient funds")) throw new Error…
+    126|     throw new Error(`Platform fee charge failed: ${error.message}`);
+       |           ^
+    127|   }
+    128|   if (!data || data.length === 0) throw new Error("Platform fee charge…
+ ❯ feeTx tests/transactions/withdrawal-controls.live.test.ts:35:13
+ ❯ tests/transactions/withdrawal-controls.live.test.ts:51:50
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯
+
+ FAIL  tests/transactions/withdrawal-controls.live.test.ts > liquidity event control > detects a missing and a duplicated liquidity event; a correct one is not an exception; a read-only run changes nothing
+AssertionError: expected undefined to be 'liquidity_event_missing' // Object.is equality
+
+- Expected:
+"liquidity_event_missing"
+
++ Received:
+undefined
+
+ ❯ tests/transactions/withdrawal-controls.live.test.ts:81:31
+     79|     const r = await findMissingLiquidityEvents({ windowDays: 1 }); exp…
+     80|     const mine = new Map(r.exceptions.map(e => [e.transactionId, e.pro…
+     81|     expect(mine.get(missing)).toBe("liquidity_event_missing"); expect(…
+       |                               ^
+     82|     expect(mine.has(ok)).toBe(false); expect(mine.has(airOk)).toBe(fal…
+     83|     expect(snap()).toBe(before);
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  2 failed | 1 passed (3)
+   Start at  13:34:37
+   Duration  5.14s (transform 816ms, setup 137ms, import 1.20s, tests 3.29s, environment 0ms)
+

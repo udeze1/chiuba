@@ -1,14 +1,18 @@
+import crypto from "crypto";
+import { newAuditKey, auditBestEffort, auditIntentFirst, auditCompletion } from "../lib/auditReliable";
+import { validate as isUuid } from "uuid";
+import { finishChargebackFollowUps, type ChargebackFollowUp } from "../lib/chargebackFollowUps";
+import { memberAttributionView } from "../lib/attributionAuthority";
+import { loadFailureAttributions } from "../lib/failureAttribution";
 import { Router } from "express";
-import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { requireAdmin } from "../middleware/auth";
-import { logAdminAction, hasPermission } from "../lib/security";
+import { hasPermission } from "../lib/security";
+import { tierAIntent, requestKeyPart } from "../middleware/auditIntent";
+import { parseAccessReason, readPrivateFile, sendReleasedFile } from "../lib/sensitiveDocuments";
+import { getSupportAttention } from "../lib/supportAttention";
 import { emitEvent } from "../lib/events";
 import { emitSignal, RULES } from "../lib/signals";
-import { chargePlatformExpense } from "../lib/ledger";
-import { getChiubaOperatingAccount } from "../lib/platformAccounts";
-import { insertIdempotentTransaction } from "../lib/idempotency";
-import { getUserAccount } from "../lib/groupAccounts";
 import {
   isValidTransition, getValidNextStatuses,
   scorePriority, routeToTeam,
@@ -17,6 +21,9 @@ import {
   validateAttachmentOwnership, signAttachmentUrls,
   generateTicketRef,
 } from "../lib/supportIntelligence";
+import { emitSupportEventSafely } from "../lib/supportDeliveryHealth";
+import { sealSupportText, openSupportText } from "../lib/supportContentCrypto";
+import { safeClientMessage } from "../lib/customerErrors";
 
 // ── Layer 17 — Customer Support System ────────────────────────────────────────
 //
@@ -47,6 +54,62 @@ const CHARGEBACK_ISSUES = new Set([
   "Refund not received",
   "Money not received",
 ]);
+
+const DUPLICATE_TICKET_WINDOW_MS = 2 * 60 * 1000;
+
+function ticketIdempotencyKey(
+  userId: string,
+  body: { topic: string; issue: string; description: string; transactionId?: string; groupId?: string },
+  clientRequestId?: string,
+): string {
+  if (typeof clientRequestId === "string" && /^[A-Za-z0-9_-]{8,100}$/.test(clientRequestId)) {
+    return `c:${clientRequestId}`;
+  }
+  const bucket = Math.floor(Date.now() / DUPLICATE_TICKET_WINDOW_MS);
+  const digest = crypto
+    .createHash("sha256")
+    .update([userId, body.topic, body.issue, body.description.trim(), body.transactionId ?? "", body.groupId ?? ""].join("\u0000"))
+    .digest("hex");
+  return `a:${digest}:${bucket}`;
+}
+
+async function findTicketByIdempotencyKey(userId: string, key: string) {
+  const { data } = await supabase
+    .from("support_tickets")
+    .select("id, created_at, status, priority")
+    .eq("user_id", userId)
+    .eq("idempotency_key", key)
+    .maybeSingle();
+  return data;
+}
+
+// PostgREST answers a page past the last row with PGRST103 ("Requested range not
+// satisfiable") instead of an empty list. The paginated list routes treat that
+// as a normal empty page, and fetch only the total so the caller still learns
+// how many rows exist.
+function isPastLastPage(err: { code?: string } | null): boolean {
+  return err?.code === "PGRST103";
+}
+async function totalForFilters(table: "support_tickets" | "chargeback_cases", filters: Array<[string, string]>): Promise<number> {
+  let q = supabase.from(table).select("id", { count: "exact", head: true });
+  for (const [col, val] of filters) q = q.eq(col, val);
+  return (await q).count ?? 0;
+}
+
+function sendDuplicateTicketResponse(
+  res: import("express").Response,
+  t: { id: string; created_at: string | null; status: string; priority: string | null },
+) {
+  res.status(200).json({
+    success:   true,
+    duplicate: true,
+    ticketId:  t.id,
+    ticketRef: `#${generateTicketRef(t.id, t.created_at!)}`,
+    status:    formatDisplayStatus(t.status),
+    priority:  t.priority,
+    message:   "This ticket was already submitted. We typically respond within 2-24 hours.",
+  });
+}
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -95,6 +158,23 @@ function mapTicketToUI(ticket: {
 // ── USER-FACING ENDPOINTS ─────────────────────────────────────────────────────
 
 // POST /support/tickets
+// OW-84e (Day 61): which part, if any, the signed-in customer has in a transaction they name on a ticket. "initiator" is the person who was debited (the only one a chargeback case may be opened for);
+// "participant" has a ledger entry on it (for example the recipient of a transfer, or the customer a refund was paid to) and may link it to a ticket but never opens a case; anything else, including an id
+// that is not a UUID or does not exist, is "none" (the caller gets one generic not-found answer, so existence is not revealed). A lookup failure throws: it is never treated as ownership.
+async function customerTransactionAccess(userId: string, txId: unknown): Promise<"initiator" | "participant" | "none"> {
+  if (typeof txId !== "string" || !isUuid(txId)) return "none";
+  const { data: tx, error } = await supabase.from("transactions").select("initiated_by, transaction_type, metadata").eq("id", txId).maybeSingle();
+  if (error) throw new Error("transaction ownership lookup failed");
+  if (!tx) return "none";
+  if (tx.initiated_by === userId) return "initiator";
+  const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+  if (tx.transaction_type === "refund" && meta.beneficiary_user_id === userId) return "participant";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data: entry, error: entryError } = await (supabase as any).from("ledger_entries").select("id, accounts!inner(owner_id)").eq("transaction_id", txId).eq("accounts.owner_id", userId).limit(1).maybeSingle();
+  if (entryError) throw new Error("transaction ownership lookup failed");
+  return entry ? "participant" : "none";
+}
+
 // ContactSupportScreen handleSubmit → creates a ticket and optionally a chargeback case
 router.post("/tickets", async (req, res) => {
   const {
@@ -103,9 +183,10 @@ router.post("/tickets", async (req, res) => {
     description,
     transactionId,  // optional — links ticket to a specific transaction
     groupId,        // optional — links ticket to a group
+    clientRequestId, // optional — one random id per form submission, reused on retries
   } = req.body as {
     topic: string; issue: string; description: string;
-    transactionId?: string; groupId?: string;
+    transactionId?: string; groupId?: string; clientRequestId?: string;
   };
 
   if (!topic || !issue) {
@@ -121,7 +202,44 @@ router.post("/tickets", async (req, res) => {
     return;
   }
 
+  // Duplicate-submission protection (double-tap, retry after a lost response,
+  // or the same request landing on two backend instances at once). The real
+  // guarantee is the database: support_tickets has a UNIQUE (user_id,
+  // idempotency_key) index, so only one insert per key can ever succeed no
+  // matter which server handles it. The loser gets the existing ticket back.
+  // The key is the app's per-submission clientRequestId when present; otherwise
+  // it is derived from the content plus a 2-minute time bucket. The content
+  // check below additionally catches an identical ticket across a bucket edge.
+  const idempotencyKey = ticketIdempotencyKey(req.userId!, { topic, issue, description, transactionId, groupId }, clientRequestId);
+
   try {
+    // OW-84e: a named transaction must be the caller's (or one they took part in) BEFORE anything is created, linked or looked up by it. A foreign or unknown id is one generic 404.
+    let ownsDisputedTransaction = false;
+    if (transactionId !== undefined && transactionId !== null && transactionId !== "") {
+      const access = await customerTransactionAccess(req.userId!, transactionId);
+      if (access === "none") { res.status(404).json({ error: "We couldn't find that transaction.", code: "TRANSACTION_NOT_FOUND" }); return; }
+      ownsDisputedTransaction = access === "initiator";
+    }
+    // description is stored encrypted (random IV), so equality is checked after
+    // decrypting the handful of same-topic tickets from the last 2 minutes.
+    const { data: recentCandidates } = await supabase
+      .from("support_tickets")
+      .select("id, created_at, status, priority, description")
+      .eq("user_id", req.userId)
+      .eq("ticket_type", topic)
+      .eq("subject", issue)
+      .gte("created_at", new Date(Date.now() - DUPLICATE_TICKET_WINDOW_MS).toISOString())
+      .order("created_at", { ascending: false })
+      .limit(5);
+    const recentDuplicate = (recentCandidates ?? []).find(c => openSupportText(c.description) === description.trim());
+    const keyed = await findTicketByIdempotencyKey(req.userId!, idempotencyKey);
+    const existingTicket = keyed ?? recentDuplicate;
+
+    if (existingTicket) {
+      sendDuplicateTicketResponse(res, existingTicket);
+      return;
+    }
+
     // Intelligence: score priority before writing
     const priority = await scorePriority({
       issue, topic, description: description.trim(), userId: req.userId!,
@@ -138,22 +256,33 @@ router.post("/tickets", async (req, res) => {
         user_id:        req.userId,
         ticket_type:    topic,
         subject:        issue,
-        description:    description.trim(),
+        description:    sealSupportText(description.trim()),
         status:         "open",
         priority,
         transaction_id: transactionId ?? null,
         group_id:       groupId ?? null,
+        idempotency_key: idempotencyKey,
       })
       .select("id, created_at, status")
       .single();
 
+    // 23505 = the unique index fired: another request (possibly on another
+    // backend instance) inserted this exact submission first. Not an error —
+    // return that ticket, and skip every side effect below (chargeback, events).
+    if (ticketErr?.code === "23505") {
+      const winner = await findTicketByIdempotencyKey(req.userId!, idempotencyKey);
+      if (winner) {
+        sendDuplicateTicketResponse(res, winner);
+        return;
+      }
+    }
     if (ticketErr || !ticket) throw ticketErr ?? new Error("Ticket creation failed");
 
     const ticketRef = generateTicketRef(ticket.id, ticket.created_at!);
 
     // D. Auto-create chargeback — ticket_id is always set (fixes loose linkage gap)
     let chargebackId: string | null = null;
-    if (transactionId && CHARGEBACK_ISSUES.has(issue)) {
+    if (transactionId && ownsDisputedTransaction && CHARGEBACK_ISSUES.has(issue)) {     // OW-84e: a case is opened only for the customer who was debited
       const { data: tx } = await supabase
         .from("transactions")
         .select("total_amount")
@@ -179,7 +308,7 @@ router.post("/tickets", async (req, res) => {
       // CHARGEBACK_ISSUES already recognizes — reused as the template's
       // transaction_description rather than inventing separate copy.
       if (chargebackId) {
-        await emitEvent({
+        await emitSupportEventSafely({
           eventType: "chargeback_opened",
           aggregateId: req.userId!,
           aggregateType: "user",
@@ -195,7 +324,7 @@ router.post("/tickets", async (req, res) => {
     // Intelligence: fraud auto-escalation (runs in background, doesn't block response)
     const fraudEscalated = await checkFraudAutoEscalation(req.userId!, ticket.id);
 
-    await emitEvent({
+    await emitSupportEventSafely({
       eventType: "support_ticket_created",
       aggregateId: req.userId!,
       aggregateType: "user",
@@ -216,12 +345,27 @@ router.post("/tickets", async (req, res) => {
       message:        "Ticket submitted. We typically respond within 2-24 hours.",
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to create ticket" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to create ticket") });
   }
 });
 
 // GET /support/tickets
 // MyTicketsScreen — list current user's tickets, filterable by status
+// GET /support/attributions - what the review of a failed payment found, for the signed-in member's OWN transactions only (FD-06). Outcome and plain explanation only: no
+// reviewer identities, no evidence values, no other member's data. A finding that counts against the member carries the route to challenge it (a support ticket linked to the
+// transaction). Read-only. The table is created by an unapplied migration; until then every failure simply reads as "No review has been recorded".
+router.get("/attributions", async (req, res) => {
+  try {
+    const { data: txs, error } = await supabase.from("transactions").select("id, transaction_type, status, total_amount, created_at").eq("initiated_by", req.userId!).in("status", ["failed", "reversed"]).order("created_at", { ascending: false }).limit(50);
+    if (error) throw error;
+    const out = [];
+    for (const t of txs ?? []) out.push({ transactionId: t.id, type: t.transaction_type, amount: t.total_amount, at: t.created_at, review: memberAttributionView(await loadFailureAttributions(t.id)) });
+    res.json({ success: true, attributions: out });
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to load reviews") });
+  }
+});
+
 router.get("/tickets", async (req, res) => {
   const { status, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
@@ -234,22 +378,26 @@ router.get("/tickets", async (req, res) => {
       .select("id, subject, status, ticket_type, created_at, updated_at", { count: "exact" })
       .eq("user_id", req.userId)
       .order("created_at", { ascending: false })
+      .order("id", { ascending: false })   // stable order across pages when timestamps tie
       .range(offset, offset + limit - 1);
 
+    const filters: Array<[string, string]> = [["user_id", req.userId!]];
     // Map UI status label → DB status value
     if (status && status !== "All") {
       const dbStatus = status === "In Progress" ? "in_progress" : status.toLowerCase();
       query = query.eq("status", dbStatus);
+      filters.push(["status", dbStatus]);
     }
 
-    const { data, count, error } = await query;
+    let { data, count, error } = await query;
+    if (isPastLastPage(error)) { data = []; count = await totalForFilters("support_tickets", filters); error = null; }
     if (error) throw error;
 
     const tickets = (data ?? []).map(mapTicketToUI);
 
     res.json({ success: true, tickets, total: count ?? 0, page, limit });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch tickets" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch tickets") });
   }
 });
 
@@ -287,14 +435,14 @@ router.get("/tickets/:ticketId", async (req, res) => {
 
     res.json({
       success:     true,
-      ticket:      { ...ticket, ref: `#${generateTicketRef(ticket.id, ticket.created_at!)}`, displayStatus: formatDisplayStatus(ticket.status) },
-      messages:    messagesRes.data ?? [],
+      ticket:      { ...ticket, description: openSupportText(ticket.description), ref: `#${generateTicketRef(ticket.id, ticket.created_at!)}`, displayStatus: formatDisplayStatus(ticket.status) },
+      messages:    (messagesRes.data ?? []).map(m => ({ ...m, message: openSupportText(m.message) })),
       attachments,
       chargeback:  chargebackRes.data ?? null,
       sla,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ticket" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ticket") });
   }
 });
 
@@ -334,7 +482,7 @@ router.post("/tickets/:ticketId/messages", async (req, res) => {
         ticket_id:   ticketId,
         sender_id:   req.userId,
         sender_type: "user",
-        message:     message.trim(),
+        message:     sealSupportText(message.trim()),
       })
       .select("id, message, sender_type, created_at")
       .single();
@@ -350,7 +498,7 @@ router.post("/tickets/:ticketId/messages", async (req, res) => {
 
       // SC-03 (Internal — notifies the assigned agent, never the ticket
       // owner; the reply itself is what the user experiences).
-      await emitEvent({
+      await emitSupportEventSafely({
         eventType: "support_ticket_reopened",
         aggregateId: req.userId!,
         aggregateType: "user",
@@ -362,9 +510,9 @@ router.post("/tickets/:ticketId/messages", async (req, res) => {
       await supabase.from("support_tickets").update({ updated_at: new Date().toISOString() }).eq("id", ticketId);
     }
 
-    res.status(201).json({ success: true, message: msg });
+    res.status(201).json({ success: true, message: { ...msg, message: openSupportText(msg.message) } });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send message" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to send message") });
   }
 });
 
@@ -424,7 +572,7 @@ router.post("/tickets/:ticketId/attachments", async (req, res) => {
 
     res.status(201).json({ success: true, attachment });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record attachment" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to record attachment") });
   }
 });
 
@@ -452,7 +600,7 @@ router.get("/upload-url", async (req, res) => {
 
     res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to generate upload URL") });
   }
 });
 
@@ -487,13 +635,25 @@ router.get("/chargebacks", async (req, res) => {
 
     res.json({ success: true, chargebacks: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch chargebacks" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch chargebacks") });
   }
 });
 
 // ── ADMIN-ONLY ENDPOINTS ─────────────────────────────────────────────────────
 // Guard applied once at the path prefix level — all /admin/* routes below are protected.
 router.use("/admin", requireAdmin);
+
+// GET /support/admin/attention — which tickets are waiting on staff (new, or the
+// customer replied last). Polled by the ops dashboard for its nav badge and the
+// "waiting" marker on the ticket list. Read-only, derived from existing data.
+router.get("/admin/attention", async (_req, res) => {
+  try {
+    const attention = await getSupportAttention(ORG_ID);
+    res.json({ success: true, ...attention });
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute support attention") });
+  }
+});
 
 // GET /support/admin/tickets — all tickets across all users
 router.get("/admin/tickets", async (req, res) => {
@@ -508,16 +668,20 @@ router.get("/admin/tickets", async (req, res) => {
       .select("id, user_id, subject, ticket_type, status, priority, assigned_to, transaction_id, created_at, updated_at", { count: "exact" })
       .eq("org_id", ORG_ID)
       .order("created_at", { ascending: false })
+      .order("id", { ascending: false })   // stable order across pages when timestamps tie
       .range(offset, offset + limit - 1);
 
+    const filters: Array<[string, string]> = [["org_id", ORG_ID]];
     if (status && status !== "All") {
       const dbStatus = status === "In Progress" ? "in_progress" : status.toLowerCase();
       query = query.eq("status", dbStatus);
+      filters.push(["status", dbStatus]);
     }
-    if (user)  query = query.eq("user_id", user);
-    if (type)  query = query.eq("ticket_type", type);
+    if (user)  { query = query.eq("user_id", user);      filters.push(["user_id", user]); }
+    if (type)  { query = query.eq("ticket_type", type);  filters.push(["ticket_type", type]); }
 
-    const { data, count, error } = await query;
+    let { data, count, error } = await query;
+    if (isPastLastPage(error)) { data = []; count = await totalForFilters("support_tickets", filters); error = null; }
     if (error) throw error;
 
     res.json({
@@ -528,12 +692,36 @@ router.get("/admin/tickets", async (req, res) => {
       limit,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch tickets" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch tickets") });
+  }
+});
+
+// POST /support/admin/tickets/:ticketId/attachments/:attachmentId/content — staff opening a customer's attachment (Stage 3, Batch 4).
+// Needs manage_support (the existing agent gate) and a written reason; the access record is persisted BEFORE release (fail closed); the browser never receives a storage path or URL.
+router.post("/admin/tickets/:ticketId/attachments/:attachmentId/content", async (req, res) => {
+  if (!hasPermission(req.adminRole, "manage_support")) { res.status(403).json({ error: "Missing permission: manage_support" }); return; }
+  const reason = parseAccessReason((req.body as { reason?: unknown } | undefined)?.reason);
+  if (!reason) { res.status(400).json({ error: "A reason of 10 to 500 characters is required to open an attachment.", code: "REASON_REQUIRED" }); return; }
+  const { ticketId, attachmentId } = req.params;
+  try {
+    const { data: att } = await supabase.from("ticket_attachments").select("id, ticket_id, file_url, file_type").eq("id", attachmentId).eq("ticket_id", ticketId).maybeSingle();
+    if (!att || !att.file_url) { res.status(404).json({ error: "Attachment not found" }); return; }
+    const { data: tk } = await supabase.from("support_tickets").select("user_id").eq("id", ticketId).maybeSingle();
+    const auditP = { actorId: req.userId, actionType: "ticket_attachment_content_released", targetEntityType: "ticket_attachment", targetEntityId: String(attachmentId), reason, afterState: { ticketId, customerUserId: tk?.user_id ?? null, fileType: att.file_type }, key: `attfile:${req.userId}:${attachmentId}:${requestKeyPart(req)}` };
+    const intent = await auditIntentFirst(auditP);
+    if (!intent.ok) { res.status(503).json({ error: "The attachment cannot be opened right now because the access could not be recorded. Nothing was released.", code: "AUDIT_UNAVAILABLE" }); return; }
+    const file = await readPrivateFile("ticket-attachments", att.file_url);
+    if (!file.ok) { await auditCompletion(auditP, "failed", { error: file.reason }); res.status(file.reason === "missing" ? 404 : 502).json({ error: "The attachment could not be retrieved." }); return; }
+    sendReleasedFile(res, file);
+    await auditCompletion(auditP, "completed", { bytes: file.bytes.length, contentType: file.contentType });
+  } catch (err: unknown) {
+    console.error("[SUPPORT] attachment release failed:", err instanceof Error ? err.message : err);
+    if (!res.headersSent) res.status(500).json({ error: "The attachment could not be opened right now." });
   }
 });
 
 // GET /support/admin/tickets/:ticketId — full ticket detail for agent
-router.get("/admin/tickets/:ticketId", async (req, res) => {
+router.get("/admin/tickets/:ticketId", tierAIntent("view_ticket_customer_context", { targetType: "support_ticket" }), async (req, res) => {
   const { ticketId } = req.params;
   try {
     const [ticketRes, messagesRes, attachmentsRes, escalationsRes, chargebackRes, assignmentHistoryRes] = await Promise.all([
@@ -557,12 +745,50 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
     const t = ticketRes.data;
     // A. Compute SLA for admin view
     const sla = await computeTicketSLA({ ticketId, priority: t.priority, status: t.status, createdAt: t.created_at! });
-    const attachments = await signAttachmentUrls(attachmentsRes.data ?? []);
+    // Stage 3 (Batch 4): staff never receive a storage path or a signed URL. Each attachment is opened through POST /support/admin/tickets/:ticketId/attachments/:attachmentId/content (reason + audit first).
+    const attachments = (attachmentsRes.data ?? []).map((a: { id: string; file_type: string | null; created_at: string | null }) => ({ id: a.id, file_type: a.file_type, created_at: a.created_at, contentPath: `/support/admin/tickets/${ticketId}/attachments/${a.id}/content` }));
+
+    // Minimum customer context an agent needs to resolve a ticket safely.
+    // Deliberately excludes BVN/NIN hashes, DOB, address, PIN state and
+    // balances; only agents with manage_support (the same gate as replying)
+    // receive it — read-only admins still see the ticket but not the person.
+    let customer: Record<string, unknown> | null = null;
+    if (hasPermission(req.adminRole, "manage_support")) {
+      const [profileRes, userRes, txRes] = await Promise.all([
+        supabase.from("profiles").select("full_name, phone_number, kyc_status, kyc_tier, account_status, created_at").eq("user_id", t.user_id).maybeSingle(),
+        supabase.from("users").select("email, last_login_at").eq("id", t.user_id).maybeSingle(),
+        supabase.from("transactions")
+          .select("id, reference, transaction_type, status, total_amount, created_at")
+          .eq("initiated_by", t.user_id)
+          .order("created_at", { ascending: false })
+          .limit(5),
+      ]);
+      // Reading a customer's personal context is itself an auditable action.
+      await auditBestEffort({ key: newAuditKey(), 
+        actorId: req.userId, actionType: "view_ticket_customer_context",
+        targetEntityType: "support_ticket", targetEntityId: ticketId,
+        metadata: { customerUserId: t.user_id },
+      });
+      customer = {
+        userId:        t.user_id,
+        name:          profileRes.data?.full_name ?? null,
+        phone:         profileRes.data?.phone_number ?? null,
+        email:         userRes.data?.email ?? null,
+        kycStatus:     profileRes.data?.kyc_status ?? null,
+        kycTier:       profileRes.data?.kyc_tier ?? null,
+        accountStatus: profileRes.data?.account_status ?? null,
+        memberSince:   profileRes.data?.created_at ?? null,
+        lastLoginAt:   userRes.data?.last_login_at ?? null,
+        recentTransactions: txRes.data ?? [],
+        linkedTransactionId: t.transaction_id ?? null,
+      };
+    }
 
     res.json({
       success:           true,
-      ticket:            { ...t, ref: `#${generateTicketRef(t.id, t.created_at!)}`, displayStatus: formatDisplayStatus(t.status) },
-      messages:          messagesRes.data ?? [],
+      ticket:            { ...t, description: openSupportText(t.description), ref: `#${generateTicketRef(t.id, t.created_at!)}`, displayStatus: formatDisplayStatus(t.status) },
+      customer,
+      messages:          (messagesRes.data ?? []).map(m => ({ ...m, message: openSupportText(m.message) })),
       attachments,
       escalations:       escalationsRes.data ?? [],
       chargeback:        chargebackRes.data ?? null,
@@ -570,7 +796,7 @@ router.get("/admin/tickets/:ticketId", async (req, res) => {
       sla,                                                  // A.
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ticket" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ticket") });
   }
 });
 
@@ -623,7 +849,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
         ticket_id:   ticketId,
         sender_id:   req.userId,
         sender_type: "agent",
-        message:     note,
+        message:     sealSupportText(note),
       });
     }
 
@@ -631,7 +857,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
     // real action branching on the new status — SC-04's raw status word is
     // normalized by safeStatusWord() at the mapping layer, never shown raw.
     const ticketRef = generateTicketRef(ticketId, ticket.created_at!);
-    await emitEvent({
+    await emitSupportEventSafely({
       eventType: status === "resolved" ? "support_ticket_resolved" : "support_ticket_status_updated",
       aggregateId: ticket.user_id,
       aggregateType: "user",
@@ -640,7 +866,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
       source: "support",
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId:          req.userId,
       actionType:       "update_ticket_status",
       targetEntityType: "support_ticket",
@@ -652,7 +878,7 @@ router.patch("/admin/tickets/:ticketId/status", async (req, res) => {
 
     res.json({ success: true, ticketId, newStatus: formatDisplayStatus(status) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Status update failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Status update failed") });
   }
 });
 
@@ -682,6 +908,19 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
       return;
     }
 
+    // assigned_to must be a real, active staff member — previously any string
+    // was accepted, so a typo silently parked a ticket on nobody.
+    const { data: agent } = await supabase
+      .from("admin_users")
+      .select("user_id")
+      .eq("user_id", agentId)
+      .eq("is_active", true)
+      .maybeSingle();
+    if (!agent) {
+      res.status(400).json({ error: "agentId is not an active admin user" });
+      return;
+    }
+
     await supabase.from("support_tickets").update({
       assigned_to: agentId,
       status:      "in_progress",
@@ -689,7 +928,7 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
     }).eq("id", ticketId);
 
     // SC-06 (Internal — notifies the assigned agent, never the ticket owner).
-    await emitEvent({
+    await emitSupportEventSafely({
       eventType: "support_ticket_assigned",
       aggregateId: ticket.user_id,
       aggregateType: "user",
@@ -698,7 +937,7 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
       source: "support",
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "assign_ticket",
       targetEntityType: "support_ticket", targetEntityId: ticketId,
       afterState: { assigned_to: agentId, status: "in_progress" },
@@ -706,7 +945,7 @@ router.patch("/admin/tickets/:ticketId/assign", async (req, res) => {
 
     res.json({ success: true, message: `Ticket assigned to ${agentId}` });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Assignment failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Assignment failed") });
   }
 });
 
@@ -743,7 +982,7 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
         ticket_id:   ticketId,
         sender_id:   req.userId,
         sender_type: "agent",
-        message:     message.trim(),
+        message:     sealSupportText(message.trim()),
       })
       .select("id, message, sender_type, created_at")
       .single();
@@ -760,7 +999,7 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
       await supabase.from("support_tickets").update({ updated_at: new Date().toISOString() }).eq("id", ticketId);
     }
 
-    await emitEvent({
+    await emitSupportEventSafely({
       eventType: "support_ticket_replied",
       aggregateId: ticket.user_id,
       aggregateType: "user",
@@ -769,9 +1008,9 @@ router.post("/admin/tickets/:ticketId/messages", async (req, res) => {
       source: "support",
     });
 
-    res.status(201).json({ success: true, message: msg });
+    res.status(201).json({ success: true, message: { ...msg, message: openSupportText(msg.message) } });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to send message" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to send message") });
   }
 });
 
@@ -827,7 +1066,7 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
     // SC-07 (Internal — notifies the receiving specialist team, never the
     // ticket owner; a generic escalation is an operational routing decision,
     // not evidence about the user, so it correctly emits no behavioral signal).
-    await emitEvent({
+    await emitSupportEventSafely({
       eventType: "support_ticket_escalated",
       aggregateId: ticket.user_id,
       aggregateType: "user",
@@ -836,7 +1075,7 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
       source: "support",
     });
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "escalate_ticket",
       targetEntityType: "support_ticket", targetEntityId: ticketId,
       afterState: { from_team: fromTeam, to_team: toTeam, priority: "high" },
@@ -845,33 +1084,48 @@ router.post("/admin/tickets/:ticketId/escalate", async (req, res) => {
 
     res.status(201).json({ success: true, escalation });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Escalation failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Escalation failed") });
   }
 });
 
-// GET /support/admin/chargebacks — list all chargeback cases
+// GET /support/admin/chargebacks — list chargeback cases, paginated like the
+// tickets routes (page/limit, default 50, max 100). `count` keeps its old
+// meaning (total matching cases) so existing readers are unaffected; `total`,
+// `page`, `limit` and `hasMore` are additive.
 router.get("/admin/chargebacks", async (req, res) => {
-  const { status } = req.query as { status?: string };
+  const { status, page: rawPage, limit: rawLimit } = req.query as Record<string, string | undefined>;
+  const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
+  const limit  = Math.min(100, Math.max(1, parseInt(rawLimit ?? "50") || 50));
+  const offset = (page - 1) * limit;
   try {
     let query = supabase
       .from("chargeback_cases")
-      .select("*")
+      .select("*", { count: "exact" })
       .eq("org_id", ORG_ID)
-      .order("created_at", { ascending: false });
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })   // stable order across pages when timestamps tie
+      .range(offset, offset + limit - 1);
 
-    if (status) query = query.eq("status", status);
+    const filters: Array<[string, string]> = [["org_id", ORG_ID]];
+    if (status) { query = query.eq("status", status); filters.push(["status", status]); }
 
-    const { data, error } = await query;
+    let { data, count, error } = await query;
+    if (isPastLastPage(error)) { data = []; count = await totalForFilters("chargeback_cases", filters); error = null; }
     if (error) throw error;
 
-    res.json({ success: true, count: (data ?? []).length, chargebacks: data ?? [] });
+    const total = count ?? 0;
+    res.json({
+      success: true, count: total, total, page, limit,
+      hasMore: offset + (data ?? []).length < total,
+      chargebacks: data ?? [],
+    });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch chargebacks" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch chargebacks") });
   }
 });
 
 // POST /support/admin/chargebacks — manually open a chargeback for any transaction
-router.post("/admin/chargebacks", async (req, res) => {
+router.post("/admin/chargebacks", tierAIntent("open_chargeback", { targetType: "chargeback" }), async (req, res) => {
   if (!hasPermission(req.adminRole, "resolve_chargebacks")) {
     res.status(403).json({ error: "Missing permission: resolve_chargebacks" });
     return;
@@ -893,7 +1147,7 @@ router.post("/admin/chargebacks", async (req, res) => {
   try {
     const { data: tx } = await supabase
       .from("transactions")
-      .select("total_amount, status")
+      .select("total_amount, status, initiated_by")
       .eq("id", transactionId)
       .maybeSingle();
 
@@ -901,16 +1155,26 @@ router.post("/admin/chargebacks", async (req, res) => {
       res.status(404).json({ error: "Transaction not found" });
       return;
     }
+    // OW-84d/e: a case is opened only on a SUCCESSFUL transaction (a pending or failed one moved no money, and a case on it would block the real dispute later)
+    if (String(tx.status) !== "success") {
+      res.status(422).json({ error: `A chargeback can only be opened on a successful transaction (this one is ${tx.status}).`, code: "TRANSACTION_NOT_REFUNDABLE" });
+      return;
+    }
 
     // D. Verify the linked ticket exists
     const { data: linkedTicket } = await supabase
       .from("support_tickets")
-      .select("id")
+      .select("id, user_id")
       .eq("id", ticketId)
       .maybeSingle();
 
     if (!linkedTicket) {
       res.status(404).json({ error: "Linked ticket not found. chargebacks must reference a valid support ticket." });
+      return;
+    }
+    // OW-84e: the ticket must belong to the customer who was debited on this transaction
+    if (linkedTicket.user_id !== tx.initiated_by) {
+      res.status(422).json({ error: "The linked ticket does not belong to the customer who made this transaction.", code: "TICKET_TRANSACTION_MISMATCH" });
       return;
     }
 
@@ -941,7 +1205,7 @@ router.post("/admin/chargebacks", async (req, res) => {
 
     if (error) throw error;
 
-    await logAdminAction({
+    await auditBestEffort({ key: newAuditKey(), 
       actorId: req.userId, actionType: "open_chargeback",
       targetEntityType: "transaction", targetEntityId: transactionId,
       afterState: { chargeback_id: chargeback.id, amount: tx.total_amount, status: "open" },
@@ -949,11 +1213,14 @@ router.post("/admin/chargebacks", async (req, res) => {
 
     res.status(201).json({ success: true, chargeback });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to open chargeback" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to open chargeback") });
   }
 });
 
 // PATCH /support/admin/chargebacks/:caseId/resolve — close a chargeback case
+// Day 61 (OW-84a, OW-84b): a refund is decided and recorded by ONE database transaction (process_chargeback_refund: the refund, the ledger credit, the case, and now the administrator audit row). Everything after
+// that commit (ticket message, ticket resolution, event) is a retryable follow-up that can NEVER turn a committed refund into a reported failure and never moves money. A repeat of a refunded case does not
+// refund again: it finishes any follow-up that was left unfinished and answers 409 with the refund's status.
 router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
   if (!hasPermission(req.adminRole, "resolve_chargebacks")) {
     res.status(403).json({ error: "Missing permission: resolve_chargebacks" });
@@ -975,7 +1242,7 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
   try {
     const { data: chargeback } = await supabase
       .from("chargeback_cases")
-      .select("status, transaction_id, ticket_id, amount")
+      .select("status, transaction_id, ticket_id, amount, resolved_at")
       .eq("id", caseId)
       .maybeSingle();
 
@@ -983,186 +1250,74 @@ router.patch("/admin/chargebacks/:caseId/resolve", async (req, res) => {
       res.status(404).json({ error: "Chargeback case not found" });
       return;
     }
-    if (chargeback.status === "closed" || chargeback.status === "refunded") {
+    // Terminal states: a refunded, closed or DENIED case is never changed again by this route (a denied case cannot be re-opened as refunded here).
+    if (chargeback.status === "closed" || chargeback.status === "refunded" || chargeback.status === "denied") {
+      if (chargeback.status === "refunded" && resolution === "refunded") {
+        // the refund is already committed: NEVER call the refund function again; only finish what a failed earlier attempt left undone
+        const followUp = await finishChargebackFollowUps({
+          caseId, ticketId: chargeback.ticket_id, disputedTransactionId: chargeback.transaction_id, resolution: "refunded", notes, adminId: req.userId!,
+          resolvedAt: chargeback.resolved_at, auditBefore: "open",
+        });
+        res.status(409).json({ error: "Chargeback is already refunded", code: "CB005", refunded: true, followUp });
+        return;
+      }
       res.status(409).json({ error: `Chargeback is already ${chargeback.status}` });
       return;
     }
 
-    await supabase.from("chargeback_cases").update({
-      status:           resolution,
-      resolution_notes: notes,
-      resolved_at:      new Date().toISOString(),
-      resolved_by:      req.userId,
-    }).eq("id", caseId);
-
-    // MM-24 real bug found and fixed (Notification Roadmap Phase 1.2, per
-    // docs/WHAT_NOT_DONE_YET.md's own note): resolving a case as "refunded"
-    // previously only relabeled chargeback_cases.status — it never actually
-    // credited anyone. Confirmed live before this change: 0 "refund"
-    // transactions ever created by this endpoint. Fixed using the already-
-    // provisioned `refund` transaction type, funded from chiuba_operating
-    // via chargePlatformExpense() rather than a one-sided credit.
-    if (resolution === "refunded" && chargeback.transaction_id && chargeback.amount) {
-      const { data: disputedTx } = await supabase
-        .from("transactions")
-        .select("initiated_by")
-        .eq("id", chargeback.transaction_id)
-        .maybeSingle();
-
-      const refundOwnerId = disputedTx?.initiated_by;
-      const refundAccount = refundOwnerId ? await getUserAccount(refundOwnerId) : null;
-
-      if (refundOwnerId && refundAccount) {
-        const refundTransactionId = uuidv4();
-        // Deterministic key — a chargeback case can only ever be resolved
-        // once (the status guard above already rejects a second resolve
-        // call), but the case's own id is still the natural idempotency key
-        // for the money movement itself: closes the race window between
-        // that read and this insert, the same class the status check alone
-        // can't close.
-        const refundIdempotencyKey = `chargeback-refund-${caseId}`;
-        try {
-          const refundTxInsert = await insertIdempotentTransaction({
-            id: refundTransactionId,
-            reference: `REF-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-            transaction_type: "refund",
-            status: "success",
-            total_amount: chargeback.amount,
-            currency: "NGN",
-            initiated_by: req.userId,
-            idempotency_key: refundIdempotencyKey,
-            metadata: { chargebackCaseId: caseId, originalTransactionId: chargeback.transaction_id, notes },
-          });
-          const resolvedRefundTransactionId = refundTxInsert.transaction.transactionId;
-          let alreadyCredited = false;
-          if (refundTxInsert.isReplay) {
-            // The refund transaction row already exists from another
-            // concurrent resolve call — but that alone doesn't prove the
-            // credit posted (insertIdempotentTransaction and
-            // chargePlatformExpense are two separate calls; a prior attempt
-            // could have created the row then failed the credit, and
-            // chargeback_cases.status was already committed 'refunded'
-            // above with no way to re-enter this route afterward — so this
-            // is the only chance to notice and finish an interrupted credit).
-            const { data: existingEntry } = await supabase
-              .from("ledger_entries")
-              .select("id")
-              .eq("transaction_id", resolvedRefundTransactionId)
-              .limit(1)
-              .maybeSingle();
-            alreadyCredited = !!existingEntry;
-          }
-
-          if (alreadyCredited) {
-            console.warn("[support/chargeback-resolve] refund already processed (concurrent resolve) — skipping duplicate credit", { caseId });
-          } else {
-            // Funded FROM chiuba_operating, not a one-sided credit from
-            // nowhere — a refund is a real business expense. Atomic (debit
-            // operating + credit the refunded user, one RPC); the operating
-            // debit is deliberately allowed to go negative — see
-            // docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
-            const operatingAccount = await getChiubaOperatingAccount();
-            if (!operatingAccount) throw new Error("chiuba_operating account not found");
-            await chargePlatformExpense({
-              operatingAccountId: operatingAccount.id,
-              recipientAccountId: refundAccount.id,
-              transactionId: resolvedRefundTransactionId,
-              amount: chargeback.amount,
-              description: `Chargeback refund: ${notes}`,
-            });
-
-            // No recordOutcome() call here, deliberately — this is the same
-            // class of admin-driven credit as feeReversal.ts's fee reversal,
-            // which also doesn't call it. OperationType has no "refund" value,
-            // and neither of its closest fits (deposit/transfer) honestly
-            // describes an admin-issued chargeback refund.
-            await emitEvent({
-              eventType: "chargeback_resolved",
-              aggregateId: refundOwnerId,
-              aggregateType: "user",
-              payload: { chargebackCaseId: caseId },
-              amount: chargeback.amount,
-              transactionId: resolvedRefundTransactionId,
-              initiatedBy: req.userId,
-              source: "support",
-            });
-          }
-        } catch (refundErr) {
-          // Never let a refund-crediting failure block the resolve response
-          // itself — the case status change (already committed above) and
-          // the admin's own action log are the source of truth for "this
-          // was resolved"; a credit failure here needs human follow-up, not
-          // a silently-lost user-facing error on an otherwise-successful call.
-          console.error("[support/chargeback-resolve] refund crediting failed:", (refundErr as Error).message, { caseId, refundTransactionId });
-        }
-      } else {
-        console.error("[support/chargeback-resolve] could not resolve a refund recipient/account", { caseId, transactionId: chargeback.transaction_id });
-      }
-    }
-
-    // If ticket is linked, also resolve the ticket. Previously this cascaded
-    // via a raw update() that bypassed PATCH /admin/tickets/:id/status
-    // entirely — no emitEvent() ever fired, so the ticket owner never got
-    // their "ticket resolved" notification (SC-05) even though their ticket
-    // really was resolved. Fixed to emit the same event that route emits.
-    if (chargeback.ticket_id) {
-      const { data: resolvedTicket } = await supabase
-        .from("support_tickets")
-        .update({ status: "resolved", updated_at: new Date().toISOString() })
-        .eq("id", chargeback.ticket_id)
-        .select("id, user_id, created_at")
-        .single();
-
-      await supabase.from("ticket_messages").insert({
-        org_id:      ORG_ID,
-        ticket_id:   chargeback.ticket_id,
-        sender_id:   req.userId,
-        sender_type: "agent",
-        message:     `Chargeback case resolved: ${resolution}. ${notes}`,
+    let followUp: ChargebackFollowUp;
+    if (resolution === "refunded") {
+      // OW-84: the ENTIRE refund (lock the case, validate eligibility, recipient and amount, claim the original, create the refund transaction, post the credit through the existing
+      // ledger function, mark the transaction successful, mark the case refunded, write the administrator audit row) is ONE database transaction. This route does not create the
+      // refund transaction, post the credit, update the case or write the audit row for a refund, and it reports success only after that transaction has committed.
+      // The amount (principal plus the transaction-specific fee) and the recipient come from the database, never from the request body.
+      const { data: refundRows, error: refundError } = await (supabase as any).rpc("process_chargeback_refund", {
+        p_case_id: caseId, p_admin_id: req.userId, p_notes: notes,
       });
-
-      if (resolvedTicket) {
-        const resolvedEvent = await emitEvent({
-          eventType: "support_ticket_resolved",
-          aggregateId: resolvedTicket.user_id,
-          aggregateType: "user",
-          payload: { ticketRef: generateTicketRef(resolvedTicket.id, resolvedTicket.created_at!), status: "resolved", ticketId: resolvedTicket.id },
-          initiatedBy: req.userId,
-          source: "support",
-        });
-
-        // Only "denied" is a real signal about the user's own behavior — see
-        // RULES.CHARGEBACK_DENIED comment in signals.ts. "refunded" confirms
-        // the platform/provider was at fault, not the user; "closed" is
-        // ambiguous/withdrawn. Neither emits a signal.
-        if (resolution === "denied") {
-          emitSignal({
-            userId: resolvedTicket.user_id,
-            eventId: resolvedEvent.id,
-            eventType: "support_ticket_resolved",
-            ruleId: RULES.CHARGEBACK_DENIED,
-            signalCore: "reliability",
-            rawSignal: -0.3,
-            signalDirection: "negative",
-            intentClass: "neutral",
-            productType: "daily_utilities",
-            transactionId: chargeback.transaction_id,
-          }).catch(err => console.error("[SIGNAL] chargeback_denied failed:", (err as Error).message));
-        }
+      if (refundError) {
+        const code = String(refundError.code ?? "");
+        const businessConflict: Record<string, number> = { CB001: 404, CB002: 409, CB005: 409, CB003: 422, CB004: 422, CB006: 422, CB007: 422, CB008: 403, CB009: 500, CB010: 500, CB011: 422, CB012: 422, CB013: 422 };
+        const status = businessConflict[code];
+        if (status && status < 500) { res.status(status).json({ error: refundError.message, code }); return; }
+        console.error("[support/chargeback-resolve] atomic refund failed, nothing was changed:", refundError.message, { caseId, code });
+        res.status(500).json({ error: "The refund could not be completed. Nothing was changed; it is safe to try again." });
+        return;
       }
+      const refund = Array.isArray(refundRows) ? refundRows[0] : refundRows;
+      if (!refund?.refund_transaction_id) {
+        res.status(500).json({ error: "The refund could not be confirmed. Nothing was reported as completed." });
+        return;
+      }
+      // From here the refund is COMMITTED: nothing below may throw or change the answer into a failure. The chargeback_resolved event, the ticket message, the ticket resolution, the ticket event and the audit row are
+      // all retryable follow-ups (lib/chargebackFollowUps.ts): run here, again by a repeat of this request, and by the scheduled sweep.
+      followUp = await finishChargebackFollowUps({
+        caseId, ticketId: chargeback.ticket_id, disputedTransactionId: chargeback.transaction_id, resolution, notes, adminId: req.userId!, resolvedAt: null, auditBefore: "open",
+      });
+    } else {
+      // denied / closed: a conditional claim, so a concurrent or repeated resolve cannot overwrite a terminal state.
+      const { data: claimed, error: claimError } = await supabase.from("chargeback_cases").update({
+        status:           resolution,
+        resolution_notes: notes,
+        resolved_at:      new Date().toISOString(),
+        resolved_by:      req.userId,
+      }).eq("id", caseId).not("status", "in", "(refunded,denied,closed)").select("id");
+      if (claimError) {
+        console.error("[support/chargeback-resolve] case update failed:", claimError.message, { caseId });
+        res.status(500).json({ error: "The case could not be updated. Nothing was changed." });
+        return;
+      }
+      if (!claimed || claimed.length === 0) {
+        res.status(409).json({ error: "Chargeback was already resolved" });
+        return;
+      }
+      followUp = await finishChargebackFollowUps({
+        caseId, ticketId: chargeback.ticket_id, disputedTransactionId: chargeback.transaction_id, resolution, notes, adminId: req.userId!, resolvedAt: null, auditBefore: chargeback.status,
+      });
     }
 
-    await logAdminAction({
-      actorId: req.userId, actionType: "resolve_chargeback",
-      targetEntityType: "chargeback_case", targetEntityId: caseId,
-      beforeState: { status: chargeback.status },
-      afterState:  { status: resolution, resolution_notes: notes },
-      reason:      notes,
-    });
-
-    res.json({ success: true, caseId, resolution, message: `Chargeback ${resolution}.` });
+    res.json({ success: true, caseId, resolution, message: `Chargeback ${resolution}.`, ...(followUp.complete ? {} : { followUp }) });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Chargeback resolution failed" });
+    res.status(500).json({ error: safeClientMessage(err, "Chargeback resolution failed") });
   }
 });
 
@@ -1174,7 +1329,7 @@ router.get("/admin/sla", async (_req, res) => {
     const dashboard = await getSLADashboard();
     res.json({ success: true, ...dashboard });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute SLA dashboard" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute SLA dashboard") });
   }
 });
 
@@ -1196,7 +1351,7 @@ router.get("/admin/sla/:ticketId", async (req, res) => {
     const sla = await computeTicketSLA({ ticketId, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at! });
     res.json({ success: true, ticketId, sla });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute SLA" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute SLA") });
   }
 });
 
@@ -1206,7 +1361,7 @@ router.get("/admin/workload", async (_req, res) => {
     const workload = await getAgentWorkload();
     res.json({ success: true, agents: workload, leastLoaded: workload[0] ?? null });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to compute workload" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to compute workload") });
   }
 });
 
@@ -1225,7 +1380,7 @@ router.get("/admin/tickets/:ticketId/history", async (req, res) => {
 
     res.json({ success: true, ticketId, history: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ticket history" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ticket history") });
   }
 });
 

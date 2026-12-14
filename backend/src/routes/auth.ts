@@ -2,11 +2,21 @@ import crypto from "crypto";
 import { Router } from "express";
 import { supabase, createAuthClient } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
+import { recordVerifiedEmailChange } from "../lib/recoveryEmailChannel";
+import { requireBoundPhoneForStageBReads } from "../middleware/requireBoundPhoneForStageBReads";
+import { replacementRuleFor, replacementPendingAnswer, replacementPendingFor } from "../lib/deviceReplacement";
 import { recordConsents, writeAuditLog } from "../lib/compliance";
+import { requirePinVerified } from "../middleware/requirePinVerified";
 import { authMiddleware } from "../middleware/auth";
 import { generateUniqueCode } from "../lib/codes";
 import { getKYCProvider } from "../lib/kyc";
+import { claimIdentity, claimIdentityDual, IDENTITY_REVIEW_MESSAGE } from "../lib/identityClaims";
+import { identityHashes, IdentityHashConfigError } from "../lib/identityHash";
+import { applyKycDecision, emitEventOnce, recordIdentityEvidence, kycStepComplete, kycAlert } from "../lib/kycDecision";
+import { evaluateOnboardingLiveness } from "../lib/kyc/onboardingLivenessPolicy";
 import { runSanctionsScreening } from "../lib/sanctionsScreening";
+import { sanctionsRowTrustedForClearance } from "../lib/sanctions";
+import { runIdentityLookup, runLivenessAndMatch } from "../lib/kyc/adapter";
 import { paymentProvider } from "../lib/payments";
 import { otpProvider } from "../lib/otpProvider";
 import { otpRequestLimiter, otpVerifyLimiter, livenessLimiter } from "../middleware/rateLimiter";
@@ -14,34 +24,30 @@ import { trackLoginDeviceAndSession, removeDevice, decodeSupabaseSessionId } fro
 import { linkReferralOnSignup, creditReferralRewardIfEligible } from "../lib/referrals";
 import { checkFinancialObligations } from "../lib/accountDeletionGuard";
 import { isMockOtpEnabled, MOCK_OTP_CODE } from "../lib/otpMode";
+import { normalizeNigerianMobile, parseNigerianMobile, phoneRejectionMessage, toBareInternational, legacyPhoneForms } from "../lib/phone";
+import { checkLock, recordFailure, recordSuccess, lockedMessage, consumeAllowance } from "../lib/attemptGuard";
+import { normaliseEmail, requestEmailChange, verifyEmailChangeCode } from "../lib/emailChange";
+import { bearerToken } from "../lib/forwardedUserRpc";
+import { livenessJsonParser } from "../lib/bodyParsers";
+import { loadOnboardingState } from "../lib/onboardingState";
+import { sessionIdOf, sessionPinState, recordPasswordSession, sessionHasPhoneCodeRecord, getPinRecord, createAccountPin, checkAccountPin, markPinVerified, recordOtpProof, attachDeviceToProof, peppersOrNull } from "../lib/pinService";
+import { isAcceptableNewLoginPin } from "../lib/pinPolicy";
+import { checkSelfieBase64 } from "../lib/selfieImage";
+import { safeClientMessage } from "../lib/customerErrors";
 import {
   issueDeviceChallenge, parseDeviceProof, verifyDeviceProof, activateDevice,
-  getBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
+  getBoundDevice, hasEverBoundDevice, getNewDeviceRestriction, bindDeviceOnSessionIssue, consumeChallengeNonce, type DeviceProof,
 } from "../lib/deviceBinding";
+import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { sensitiveActionGuards, sensitiveActionGuardsWhen } from "../middleware/sensitiveAction";
 
-const PHONE_REGEX = /^0[7-9]\d{9}$/;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const OTP_CODE_REGEX = /^\d{6}$/;
 
 const router = Router();
 
-// Onboarding Remediation Phase 1 — the schema's own convention
-// (profiles.phone_number, PHONE_REGEX above) is local format (0801234567);
-// Supabase Auth's `phone` field wants E.164 digits with no leading '+'
-// (2348012345678), since that's what it would actually dial for a real SMS
-// OTP. These are the single place that conversion happens, so every call
-// site (mock OTP identity resolution, phone-derivation in /verify-identity)
-// agrees on the same mapping. Deliberately NOT used by /auth/request-otp —
-// that route's own phone-format handling is a separate, already-flagged,
-// not-yet-fixed issue (the frontend currently sends "+234..." against a
-// local-format regex) — out of scope for this pass.
-function toE164NoPlus(localOrE164Phone: string): string {
-  const digits = localOrE164Phone.replace(/\D/g, "");
-  return digits.startsWith("234") ? digits : `234${digits.replace(/^0+/, "")}`;
-}
-function toLocalFormat(e164NoPlusPhone: string): string {
-  return `0${e164NoPlusPhone.replace(/\D/g, "").replace(/^234/, "")}`;
-}
+// Phone numbers: ONE canonical form everywhere in Chiuba's own tables, E.164 with the plus (+2348012345678); see lib/phone.ts. Supabase Auth keeps its own
+// copy as digits without the plus (2348012345678), produced by toBareInternational(). Local input (0801...) is accepted by the routes and converted on the way in.
 
 // In mock/dev mode: auto-confirm phone/email so login works without real SMS
 // OTP or an email verification link. In production: require both.
@@ -132,123 +138,23 @@ async function provisionChiubaAccount(input: {
   });
 
   if (rpcError) {
+    // A second simultaneous first-time request for the same customer loses the race on the account's primary key (Postgres rolled its attempt back, nothing was
+    // half-written, and the winning request is finishing the verification). Say that, instead of exposing the database's constraint name; the customer's retry
+    // takes the normal "already verified" path.
+    if ((rpcError as { code?: string }).code === "23505") {
+      return { success: false, statusCode: 409, error: "Your account is already being set up. Please wait a moment and try again." };
+    }
     return { success: false, statusCode: 500, error: `Onboarding failed: ${rpcError.message}` };
   }
 
   return { success: true, userId, accountNumber, referralCode };
 }
 
-// Used only by /auth/register below — the old, unverified path, confirmed
-// (again, this pass) to still not be wired into any onboarding screen.
-// Creates a fresh auth user first, then provisions the CHiUBA account under
-// it, deleting the auth user on any failure — preserved byte-for-byte in
-// behavior from the original createUserAccount(), since this route's users
-// are ephemeral/fresh each call, unlike /verify-identity's new OTP-first
-// flow where the auth identity must survive a failure to stay resumable.
-async function createUserAccount(input: {
-  phone: string;
-  email?: string | null;
-  password: string;
-  fullName?: string | null;
-  verifiedIdentity?: { type: "BVN" | "NIN"; providerReference: string } | null;
-}): Promise<CreateAccountResult> {
-  const { phone, email, password, fullName, verifiedIdentity } = input;
 
-  const { data: authData, error: authError } = await supabase.auth.admin.createUser({
-    phone,
-    email: email ?? undefined,
-    password,
-    phone_confirm: isMockOtpEnabled(),
-    email_confirm: isMockOtpEnabled() && !!email,
-  });
-
-  if (authError || !authData.user) {
-    return { success: false, statusCode: 400, error: authError?.message ?? "Failed to create auth user" };
-  }
-
-  const result = await provisionChiubaAccount({ userId: authData.user.id, phone, email, fullName, verifiedIdentity });
-  if (!result.success) {
-    await supabase.auth.admin.deleteUser(authData.user.id);
-  }
-  return result;
-}
-
-// POST /auth/register
-// Creates auth user + all application records atomically, returns session token
-router.post("/register", async (req, res) => {
-  const { phone, email, password, fullName, consents, referredByCode } = req.body;
-
-  if (!phone || !password) {
-    res.status(400).json({ error: "Phone and password are required" });
-    return;
-  }
-
-  try {
-    const result = await createUserAccount({ phone, email, password, fullName });
-    if (!result.success) {
-      res.status(result.statusCode).json({ error: result.error });
-      return;
-    }
-    const { userId, accountNumber, referralCode } = result;
-
-    // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
-    // fails registration; an invalid/unknown code is silently ignored.
-    linkReferralOnSignup(userId, phone, referredByCode).catch(err =>
-      console.error("[REFERRALS] linkReferralOnSignup failed:", (err as Error).message)
-    );
-
-    // Sign in immediately to return a session token
-    // Phone+password may require explicit Supabase config, so we use email+password (reliable in all configs)
-    // If no email provided in dev mode, token is null — user must call /auth/login separately
-    let token: string | null = null;
-    if (isMockOtpEnabled() && email) {
-      const { data: signInData } = await createAuthClient().auth.signInWithPassword({
-        email,
-        password,
-      });
-      token = signInData?.session?.access_token ?? null;
-    }
-
-    // Record consents — fire-and-forget (never block registration on consent write)
-    recordConsents({
-      userId,
-      policyVersion:           consents?.policyVersion ?? "1.0.0",
-      ipAddress:               req.ip ?? undefined,
-      deviceId:                consents?.deviceId ?? undefined,
-      marketingCommunications: consents?.marketingCommunications ?? false,
-    }).catch(err => console.error("[COMPLIANCE] Consent recording failed:", (err as Error).message));
-
-    // Emit audit event — only after confirmed full success
-    await emitEvent({
-      eventType: "account_created",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { userId, accountNumber, phone, referralCode },
-      initiatedBy: userId,
-      source: "onboarding",
-    });
-
-    await writeAuditLog({
-      action:     "user_registered",
-      userId,
-      entityId:   userId,
-      entityType: "user",
-      metadata:   { phone, accountNumber, ip: req.ip ?? null },
-    });
-
-    res.status(201).json({
-      success: true,
-      userId,
-      accountNumber,
-      referralCode,
-      token,
-      message: "Account created successfully",
-    });
-  } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Registration failed";
-    res.status(500).json({ error: message });
-  }
-});
+// POST /auth/register — RETIRED (Onboarding Stage, F2). It created a customer record (profiles, users, wallet account) for any phone number WITHOUT proof the caller
+// held it: a squatting / pre-hijack risk and a second way to create the same person under a different phone format. The app never called it and no script, test, dashboard
+// or website does. The only routes that create a customer are now the OTP-first ones: /auth/request-otp -> /auth/verify-otp -> /auth/verify-identity.
+// It is removed outright (not stubbed), so it answers like any unknown path; tests/auth/onboarding-routes.isolated.test.ts pins that.
 
 // POST /auth/verify-identity
 // Verifies BVN/NIN through the KYC provider abstraction (backend/src/lib/kyc) and,
@@ -287,31 +193,72 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     // existing means this exact step already completed successfully for
     // this identity; treat a retry as a clean, side-effect-free success
     // rather than attempting it again.
-    const { data: existingProfile } = await supabase
-      .from("profiles")
-      .select("user_id")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (existingProfile) {
-      res.status(200).json({ success: true, alreadyVerified: true, message: "Identity already verified for this account" });
-      return;
+    // "Already done" means the records SAY the identity was verified (a verified BVN/NIN), not merely that a profile row exists. The account is created before the
+    // verification flags are written, so a profile without them is a half-finished earlier attempt: it must be completed, never reported as verified.
+    const onboarding = await loadOnboardingState(userId);
+    // Stage 2 (FI-013): "verified" also means the KYC decision and the identity evidence were actually recorded. A customer whose verification flag was written but whose tier decision or
+    // evidence write failed is FINISHED here (no second provider call: that check was already paid for), never reported as verified over a missing decision.
+    let storedVerification: { verifiedFullName: string | null; providerReference: string } | null = null;
+    if (onboarding.profileExists && onboarding.identityVerified) {
+      const step = await kycStepComplete(userId);
+      if (step === null) { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+      if (step.complete) {
+        // crash-gap repair: the decision committed but the process stopped before the event. A LATER request emits it (once); a replay never emits twice.
+        if (step.tier >= 1 && onboarding.selfieVerified && await emitEventOnce(userId, "identity_verification_completed", { type }, userId, "onboarding")) {
+          creditReferralRewardIfEligible(userId, "kyc_verified").catch(err => console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message));
+        }
+        res.status(200).json({ success: true, alreadyVerified: true, stage: onboarding.stage, message: step.tier >= 1 ? "Identity already verified for this account" : "Your details have been received. We will confirm your verification shortly." });
+        return;
+      }
+      const [ivRow, profRow] = await Promise.all([
+        supabase.from("identity_verification").select("provider_reference").eq("user_id", userId).maybeSingle(),
+        supabase.from("profiles").select("full_name").eq("user_id", userId).maybeSingle(),
+      ]);
+      if (ivRow.error || profRow.error) { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+      storedVerification = { verifiedFullName: (profRow.data as { full_name?: string | null } | null)?.full_name ?? null, providerReference: (ivRow.data as { provider_reference?: string | null } | null)?.provider_reference ?? "" };
     }
+    const resumingPartial = onboarding.profileExists;
 
     const { data: authUserData, error: authUserError } = await supabase.auth.admin.getUserById(userId);
     if (authUserError || !authUserData.user?.phone) {
       res.status(401).json({ error: "Could not resolve your authenticated phone number. Please verify your number again." });
       return;
     }
-    const phoneNumber = toLocalFormat(authUserData.user.phone);
-    const email = authUserData.user.email ?? `${authUserData.user.phone}@chiuba.local`;
-
-    const provider = getKYCProvider();
-    const result = type === "BVN" ? await provider.verifyBVN(value) : await provider.verifyNIN(value);
-
-    if (!result.success) {
-      res.status(422).json({ error: result.message ?? "We couldn't verify your identity. Please check your details and try again." });
+    const phoneNumber = normalizeNigerianMobile(`+${authUserData.user.phone.replace(/^\+/, "")}`);
+    if (!phoneNumber) {
+      res.status(422).json({ error: "The phone number on this sign-in is not a valid Nigerian mobile number. Please verify your number again." });
       return;
     }
+    const email = authUserData.user.email ?? `${toBareInternational(phoneNumber)}@chiuba.local`;
+
+    // A2 (kyc.v1): the provider answer is validated by the adapter. Only a COMPLETED, valid, affirmative lookup verifies the customer; success:true with a missing name or reference is ambiguous; a thrown error,
+    // a pending or ambiguous answer holds (the customer retries, nothing is created); Chiuba-side input problems are refused before any provider call.
+    let result: { success: boolean; verifiedFullName: string | null; providerReference: string; matchScore?: number; message?: string };
+    if (storedVerification) {
+      result = { success: true, ...storedVerification };
+    } else {
+      const lookup = await runIdentityLookup(getKYCProvider(), type, value, undefined, { subjectUserId: userId, provider: "vfd" });
+      if (lookup.outcome === "rejected_input") { res.status(422).json({ error: "Please check the number and try again.", code: "IDENTITY_INPUT_INVALID" }); return; }
+      if (lookup.outcome !== "completed") {
+        console.error("[ONBOARDING] verify-identity: the provider result was not usable:", lookup.outcome, lookup.failureClass);
+        res.status(500).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" });
+        return;
+      }
+      if (lookup.decision !== "positive") { res.status(422).json({ error: lookup.message ?? "We couldn't verify your identity. Please check your details and try again." }); return; }
+      result = { success: true, verifiedFullName: lookup.verifiedFullName, providerReference: lookup.providerReference as string, ...(lookup.matchScore !== null ? { matchScore: lookup.matchScore } : {}) };
+    }
+
+    // One verified BVN / NIN per Chiuba account. Claimed BEFORE anything is created or marked verified, atomically in the database. A conflict is never merged or overwritten and never
+    // says who else holds it: it goes to staff review and the customer stays where they are (they can come back; nothing is lost).
+    // Stage 3 (Batch 5): with no key configured (today, everywhere) this is EXACTLY the legacy unkeyed hash and claim_identity; with a key active the dual-lookup claim is used.
+    let hashes: ReturnType<typeof identityHashes>;
+    try { hashes = identityHashes(type as "BVN" | "NIN", value); }
+    catch (e) { console.error("[IDENTITY] hashing is not configured safely; the request was refused:", e instanceof IdentityHashConfigError ? e.problems.length + " problem(s)" : "unexpected"); res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
+    const valueHash = hashes.current ? hashes.current.hash : hashes.legacy;
+    const hashVersion = hashes.current ? hashes.current.version : 1;
+    const claim = hashes.current ? await claimIdentityDual(userId, type as "BVN" | "NIN", { legacy: hashes.legacy, current: hashes.current }) : await claimIdentity(userId, type as "BVN" | "NIN", valueHash);
+    if (claim === "conflict") { res.status(409).json({ error: IDENTITY_REVIEW_MESSAGE, code: "IDENTITY_UNDER_REVIEW" }); return; }
+    if (claim === "error") { res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" }); return; }
 
     // Legal consent — required before ANY CHiUBA record is created, not a
     // best-effort side effect. Moved to run BEFORE account provisioning
@@ -324,6 +271,7 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       await recordConsents({
         userId,
         policyVersion: consents?.policyVersion ?? "1.0.0",
+        versionDefaulted: !consents?.policyVersion,
         ipAddress: req.ip ?? undefined,
         deviceId: consents?.deviceId ?? undefined,
         // Marketing consent is never bundled with required legal consent —
@@ -340,127 +288,98 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       return;
     }
 
-    const accountResult = await provisionChiubaAccount({
-      userId,
-      phone: phoneNumber,
-      email,
-      fullName: result.verifiedFullName,
-      verifiedIdentity: { type, providerReference: result.providerReference },
-    });
-    if (!accountResult.success) {
-      // No rollback needed: provisionChiubaAccount() never partially writes
-      // (VA failure precedes any DB write; RPC failure is rolled back by
-      // Postgres itself) — the auth identity is untouched either way, and
-      // the user can simply retry.
-      res.status(accountResult.statusCode).json({ error: accountResult.error });
+    let accountNumber: string; let referralCode: string;
+    if (resumingPartial) {
+      // The account, wallet and profile were created by an earlier attempt that stopped before the identity flags were written. They are NOT created again
+      // (the provisioning function is not repeatable); this attempt only finishes the verification and reports the existing account.
+      const [{ data: acct }, { data: prof }] = await Promise.all([
+        supabase.from("accounts").select("account_number").eq("owner_id", userId).eq("owner_type", "user").eq("account_type", "user_main").limit(1).maybeSingle(),
+        supabase.from("profiles").select("referral_code").eq("user_id", userId).maybeSingle(),
+      ]);
+      accountNumber = (acct as { account_number?: string } | null)?.account_number ?? "";
+      referralCode = (prof as { referral_code?: string } | null)?.referral_code ?? "";
+    } else {
+      const accountResult = await provisionChiubaAccount({
+        userId,
+        phone: phoneNumber,
+        email,
+        fullName: result.verifiedFullName,
+        verifiedIdentity: { type, providerReference: result.providerReference },
+      });
+      if (!accountResult.success) {
+        // No rollback needed: provisionChiubaAccount() never partially writes
+        // (VA failure precedes any DB write; RPC failure is rolled back by
+        // Postgres itself) — the auth identity is untouched either way, and
+        // the user can simply retry.
+        res.status(accountResult.statusCode).json({ error: accountResult.error });
+        return;
+      }
+      ({ accountNumber, referralCode } = accountResult);
+      // The account row now exists, so this session's phone-code record can finally be stored (it could not be at /verify-otp). Only a session that just CREATED the account gets it; a failure leaves no record, and binding then asks for a fresh code.
+      await recordOtpProof(sessionIdOf(req.headers.authorization), userId);
+
+      // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
+      // fails verification; an invalid/unknown code is silently ignored.
+      linkReferralOnSignup(userId, phoneNumber, referredByCode).catch(err =>
+        console.error("[REFERRALS] linkReferralOnSignup failed:", (err as Error).message)
+      );
+    }
+
+    // Stage 2 (FI-013, FI-026): evidence first (checked, idempotent), then the verification marker, then ONE atomic KYC decision. Nothing after a failed step reports success, emits an
+    // identity event or starts a reward; the customer retries and the step is finished from where it stopped (no second provider check, no duplicate rows).
+    const evidence = await recordIdentityEvidence({ userId, type: type as "BVN" | "NIN", valueHash, hashVersion, matchScore: result.matchScore ?? null });
+    if (!evidence.ok) {
+      kycAlert("identity evidence could not be recorded", { userId, type, message: evidence.message });
+      res.status(500).json({ error: "We couldn't save your verification just now. Please try again.", code: "IDENTITY_NOT_SAVED" });
       return;
     }
-    const { accountNumber, referralCode } = accountResult;
-
-    // RW-04/RL-07 (Roadmap continuation, Feature 8/9) — never blocks or
-    // fails verification; an invalid/unknown code is silently ignored.
-    linkReferralOnSignup(userId, phoneNumber, referredByCode).catch(err =>
-      console.error("[REFERRALS] linkReferralOnSignup failed:", (err as Error).message)
-    );
-
-    const valueHash = crypto.createHash("sha256").update(value).digest("hex");
-
-    await supabase.from("identity_verification").upsert({
+    // The verification record is what every later step relies on, so a failure to write it is a failure of this request (the customer retries and the step completes),
+    // never silently ignored.
+    const { error: ivError } = await supabase.from("identity_verification").upsert({
       user_id:             userId,
-      bvn_verified:        type === "BVN",
-      nin_verified:        type === "NIN",
+      // Stage 3 (Batch 1): only the flag for the type just verified is written, and only to true: a verified flag is never set back to false (the database now refuses that).
+      ...(type === "BVN" ? { bvn_verified: true } : { nin_verified: true }),
       provider:            "vfd",
       provider_reference:  result.providerReference,
       verification_level:  1,
       verification_status: "verified",
       updated_at:          new Date().toISOString(),
     });
+    if (ivError) {
+      console.error("[ONBOARDING] could not record the identity verification:", ivError.message);
+      res.status(500).json({ error: "We couldn't save your verification just now. Please try again.", code: "IDENTITY_NOT_SAVED" });
+      return;
+    }
 
-    const checksTable = type === "BVN" ? "bvn_checks" : "nin_checks";
-    const hashColumn = type === "BVN" ? "bvn_hash" : "nin_hash";
-    await supabase.from(checksTable).insert({
-      user_id:      userId,
-      [hashColumn]: valueHash,
-      match_score:  result.matchScore ?? null,
-      provider:     "vfd",
-      status:       "verified",
-    });
+    // IG-01 - KYC submitted: the provider confirmed the BVN/NIN and the verification record exists. Emitted once per customer (a retry never repeats it).
+    await emitEventOnce(userId, "kyc_submitted", { type }, userId, "onboarding");
 
-    await supabase.from("profiles").update({ [hashColumn]: valueHash }).eq("user_id", userId);
-
-    // IG-01 — KYC submitted. This is the real submission moment: the
-    // provider has confirmed the BVN/NIN and identity_verification just got
-    // its row. Fires regardless of whether sanctions screening below clears
-    // or holds — "submitted" describes this step, not the outcome.
-    await emitEvent({
-      eventType: "kyc_submitted",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { type },
-      initiatedBy: userId,
-      source: "onboarding",
-    }).catch(err => console.error("[EVENTS] kyc_submitted failed:", (err as Error).message));
-
-    // Sanctions/watchlist screening — must run before any tier is granted,
-    // on the provider-verified legal name (never a user-typed one). A match
-    // does NOT fail the request or reveal anything to the user (never tip
-    // off a screening subject) — it simply withholds the tier grant below
-    // and, via recomputeRiskProfile inside runSanctionsScreening, pushes
-    // risk_state to "restricted", which enforceRules() already blocks all
-    // money-moving actions for. The account and session still proceed
-    // normally from the user's point of view.
+    // Sanctions/watchlist screening runs on the provider-verified legal name before any tier is granted. A match never fails the request or tips off the customer: it withholds the tier.
     const screening = await runSanctionsScreening(userId, result.verifiedFullName ?? "");
+    // S56-08: a provider outage is NOT a sanctions match. Nothing is recorded as a hold or a clearance; the customer gets a plain retryable answer (the resume path finishes this step on retry without a second
+    // paid lookup) and operations are alerted by the screening layer. A genuine match still goes through the hold below.
+    if (screening.outcome === "unavailable") {
+      res.status(503).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" });
+      return;
+    }
 
-    // Successful BVN/NIN verification is CBN Tier 1 — never downgrades an
-    // already-higher tier (e.g. admin-approved Tier 2/3 via POST /admin/kyc/:id/approve).
-    const { data: existingKyc } = await supabase
-      .from("kyc_profiles")
-      .select("kyc_tier")
-      .eq("user_id", userId)
-      .maybeSingle();
-    if (screening.cleared && (!existingKyc || (existingKyc.kyc_tier ?? 0) < 1)) {
-      // profiles.kyc_tier/kyc_status is a denormalized copy the admin dashboard
-      // reads directly (admin.ts's GET /admin/kyc list and the approve/reject
-      // routes keep both tables in sync) — this self-serve path must too, or
-      // the dashboard shows a stale "unverified" user who is actually Tier 1.
-      await Promise.all([
-        supabase.from("kyc_profiles").upsert({
-          user_id:     userId,
-          kyc_tier:    1,
-          kyc_status:  "tier1_verified",
-          submitted_at: new Date().toISOString(),
-          approved_at:  new Date().toISOString(),
-        }),
-        supabase.from("profiles").update({ kyc_tier: 1, kyc_status: "tier1_verified" }).eq("user_id", userId),
-      ]);
-
-      // IG-06 — Identity verification completed. Only here, inside the
-      // genuinely-cleared branch — the sanctions-review-held branch below is
-      // explicitly NOT complete, it's pending, so it must not also fire this.
-      await emitEvent({
-        eventType: "identity_verification_completed",
-        aggregateId: userId,
-        aggregateType: "user",
-        payload: { type },
-        initiatedBy: userId,
-        source: "onboarding",
-      }).catch(err => console.error("[EVENTS] identity_verification_completed failed:", (err as Error).message));
-
-      // RW-05/RL-07/RW-07 — kyc_verified is one of the possible reward
-      // triggers (see referralRewardPolicy.ts). No-ops unless the active
-      // policy is configured for this exact trigger.
-      creditReferralRewardIfEligible(userId, "kyc_verified").catch(err =>
-        console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message)
-      );
-    } else if (!screening.cleared) {
-      // Held for compliance review — kyc_tier deliberately left untouched
-      // (never silently granted, never silently downgraded). Visible to
-      // compliance via kyc_profiles/profiles; invisible to the user, who
-      // still gets a normal-looking session below.
-      await Promise.all([
-        supabase.from("kyc_profiles").upsert({ user_id: userId, kyc_status: "sanctions_review", submitted_at: new Date().toISOString() }),
-        supabase.from("profiles").update({ kyc_status: "sanctions_review" }).eq("user_id", userId),
-      ]);
+    // THE decision: one transaction for kyc_profiles, the profiles copy and the audit row (function installed) or a checked fallback (function pending). Idempotent by key.
+    const cleared = screening.cleared;
+    // Stage 4 (KYC-12, D-K5): a CLEARED customer gets NO tier here. Tier 1 is granted by /auth/verify-liveness, after the selfie also succeeds (the database refuses a tier of 1 without both),
+    // and the completion event and referral reward follow that grant, never this step. Only the sanctions HOLD is recorded at this step.
+    if (!cleared) {
+      const decision = await applyKycDecision({
+        userId, action: "sanctions_hold", tier: null, actor: null, notes: null,
+        key: `kyc-hold:${userId}:${result.providerReference || type}`,
+      });
+      if (decision.kind === "error") {
+        res.status(500).json({ error: "We couldn't finish verifying your account right now. Please try again in a moment.", code: "KYC_DECISION_FAILED" });
+        return;
+      }
+      if (decision.kind === "diverged") {
+        res.status(409).json({ error: IDENTITY_REVIEW_MESSAGE, code: "IDENTITY_UNDER_REVIEW" });
+        return;
+      }
     }
 
     // No new session is issued here — the caller already authenticated at
@@ -469,14 +388,8 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
     // where the frontend could navigate into an authenticated-only screen
     // (LivenessCheck) with no session, if this re-sign-in silently failed —
     // there is no re-sign-in left to fail.
-    await emitEvent({
-      eventType: "account_created",
-      aggregateId: userId,
-      aggregateType: "user",
-      payload: { userId, accountNumber, phone: phoneNumber, referralCode },
-      initiatedBy: userId,
-      source: "onboarding",
-    });
+    // Once per customer: a resumed verification (the account was created by an earlier attempt) must not announce a second account creation.
+    await emitEventOnce(userId, "account_created", { userId, accountNumber, phone: phoneNumber, referralCode }, userId, "onboarding");
 
     await writeAuditLog({
       action:     "kyc_verified",
@@ -486,17 +399,20 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
       metadata:   { type, provider: "vfd", providerReference: result.providerReference, ip: req.ip ?? null },
     });
 
+    // A customer held for screening is never told they are verified, and is not told why either (no tip-off): the response stays a success for the app's flow, with neutral wording.
     res.status(201).json({
       success:          true,
       userId,
       accountNumber,
       referralCode,
-      verifiedFullName: result.verifiedFullName,
-      message:          "Identity verified and account created",
+      verifiedFullName: cleared ? result.verifiedFullName : null,
+      message:          cleared ? "Identity verified and account created" : "Your details have been received. We will confirm your verification shortly.",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Identity verification failed";
-    res.status(500).json({ error: message });
+    // A provider outage or an unexpected failure: log the detail for operators, tell the customer something safe. (The raw message used to be returned, which could expose provider or
+    // configuration text.) Nothing was created before the provider answered, so the customer can simply try again.
+    console.error("[ONBOARDING] verify-identity failed:", err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "We couldn't verify your identity right now. Please try again in a moment.", code: "IDENTITY_UNAVAILABLE" });
   }
 });
 
@@ -511,69 +427,172 @@ router.post("/verify-identity", authMiddleware, async (req, res) => {
 // simply stays false and the user can retry. rules.ts's enforceRules() is
 // what actually keeps an unverified account from moving money; this route
 // only ever writes to identity_verification.
-router.post("/verify-liveness", authMiddleware, livenessLimiter, async (req, res) => {
-  const { selfieImageBase64 } = req.body as { selfieImageBase64?: string };
+// Body parsing order matters here: authenticate, rate-limit per user, and ONLY THEN parse the (up to 3 MB) JSON body (lib/bodyParsers.ts). The global 1 MB parser skips this path.
+router.post("/verify-liveness", authMiddleware, livenessLimiter, livenessJsonParser, async (req, res) => {
+  const { selfieImageBase64 } = (req.body ?? {}) as { selfieImageBase64?: unknown };
+
+  // Order is enforced here, not only by the app's screens: the liveness check follows a verified BVN/NIN, never replaces it.
+  const before = await loadOnboardingState(req.userId!);
+  if (!before.identityVerified) {
+    res.status(409).json({ error: "Please finish verifying your identity first.", code: "IDENTITY_REQUIRED", stage: before.stage });
+    return;
+  }
 
   if (!selfieImageBase64) {
-    res.status(400).json({ error: "selfieImageBase64 is required" });
+    res.status(400).json({ error: "A photo is required.", code: "SELFIE_REQUIRED" });
+    return;
+  }
+  const photo = checkSelfieBase64(selfieImageBase64);
+  if (!photo.ok) {
+    // never echo, log or store the image; only the reason
+    res.status(photo.reason === "too_large" ? 413 : 422).json({ error: photo.message, code: "SELFIE_INVALID", reason: photo.reason });
     return;
   }
 
   try {
-    const provider = getKYCProvider();
-    const result = await provider.verifyLiveness(selfieImageBase64);
+    // A2 (kyc.v1): liveness and image match are separate operations; one provider call that returns both is split into two results. An unusable answer (unavailable, ambiguous, malformed, thrown) is recorded as
+    // an attempt that did not pass and answered 503: never a pass, never the customer's fault.
+    const lm = await runLivenessAndMatch(getKYCProvider(), selfieImageBase64, undefined, { subjectUserId: req.userId!, provider: "vfd" });
+    if (!lm.validated) {
+      const { error: unusableEvidenceError } = await supabase.from("identity_liveness_evidence").insert({
+        user_id: req.userId, provider: "vfd", provider_reference: null, provider_mode: lm.liveness.mode, liveness_score: null, match_score: null, passed: false, reason: "provider_" + lm.liveness.outcome, min_liveness: null, min_match: null,
+      });
+      if (unusableEvidenceError) console.error("[LIVENESS] could not record the unusable attempt:", unusableEvidenceError.code ?? "unknown");
+      kycAlert("liveness provider result was not usable", { userId: req.userId, outcome: lm.liveness.outcome, failureClass: lm.liveness.failureClass });
+      res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "LIVENESS_UNAVAILABLE" });
+      return;
+    }
+    const result = { success: lm.validated.success, livenessScore: lm.validated.livenessScore, matchScore: lm.validated.matchScore, providerReference: lm.validated.providerReference ?? undefined };
 
-    if (!result.success) {
-      res.status(422).json({ error: result.message ?? "We couldn't verify your selfie. Please try again in good lighting, facing the camera directly." });
+    // Stage 4 (KYC-03): the attempt is judged against the configured thresholds (fail closed in live mode when they are unset) and EVERY attempt, passed or not, is kept as evidence.
+    const verdict = evaluateOnboardingLiveness(result);
+    const { error: evidenceError } = await supabase.from("identity_liveness_evidence").insert({
+      user_id: req.userId, provider: "vfd", provider_reference: result.providerReference ?? null, provider_mode: verdict.mode,
+      liveness_score: result.livenessScore ?? null, match_score: result.matchScore ?? null, passed: verdict.passed, reason: verdict.passed ? null : verdict.reason,
+      min_liveness: verdict.thresholds?.minLiveness ?? null, min_match: verdict.thresholds?.minMatch ?? null,
+    });
+    if (evidenceError) {
+      console.error("[LIVENESS] could not record the attempt evidence:", evidenceError.code ?? "unknown");
+      res.status(500).json({ error: "We couldn't record your verification right now. Please try again in a moment." });
+      return;
+    }
+    if (!verdict.passed) {
+      if (verdict.reason === "policy_unset") {
+        kycAlert("liveness policy is not configured; the selfie step cannot pass in live mode", { userId: req.userId });
+        res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "LIVENESS_UNAVAILABLE" });
+        return;
+      }
+      res.status(422).json({ error: "We couldn't verify your selfie. Please try again in good lighting, facing the camera directly.", code: "LIVENESS_NOT_PASSED" });
       return;
     }
 
+    // provider_reference is NOT written here: it belongs to the BVN/NIN verification and used to be overwritten by this step; the liveness reference lives in the evidence row.
     const { error: upsertError } = await supabase.from("identity_verification").upsert({
-      user_id:             req.userId,
-      selfie_verified:     true,
-      liveness_score:      result.livenessScore,
-      provider:            "vfd",
-      provider_reference:  result.providerReference,
-      updated_at:          new Date().toISOString(),
+      user_id:                req.userId,
+      selfie_verified:        true,
+      liveness_score:         result.livenessScore,
+      match_score:            result.matchScore ?? null,
+      liveness_provider_mode: verdict.mode,
+      updated_at:             new Date().toISOString(),
     });
     if (upsertError) {
-      res.status(500).json({ error: `Could not record your verification: ${upsertError.message}` });
+      console.error("[LIVENESS] could not record the verification:", upsertError.code ?? "unknown");   // detail for operators only; the customer gets a plain message
+      res.status(500).json({ error: "We couldn't record your verification right now. Please try again in a moment." });
       return;
     }
 
-    res.json({ success: true, message: "Identity verification complete" });
+    // Stage 4 (KYC-12, KYC-06, D-K5): Tier 1 is granted HERE, only after the BVN/NIN and the selfie have both succeeded (the database refuses a tier of 1 without both). A customer held for sanctions
+    // screening is never given a tier and is not told why. The completion event and the referral reward follow only a recorded decision, once per customer.
+    const userId = req.userId!;
+    const [kycRow, ivRow] = await Promise.all([
+      supabase.from("kyc_profiles").select("kyc_tier, kyc_status").eq("user_id", userId).maybeSingle(),
+      supabase.from("identity_verification").select("bvn_verified, nin_verified").eq("user_id", userId).maybeSingle(),
+    ]);
+    if (kycRow.error || ivRow.error) { res.status(503).json({ error: "We couldn't finish verifying your account right now. Please try again in a moment.", code: "KYC_DECISION_FAILED" }); return; }
+    const kyc = kycRow.data as { kyc_tier?: number; kyc_status?: string } | null;
+    const flags = ivRow.data as { bvn_verified?: boolean; nin_verified?: boolean } | null;
+    let tier = kyc?.kyc_tier ?? 0;
+    if (kyc?.kyc_status !== "sanctions_review" && tier < 1) {
+      // The screening must have been run and must not be a match: a customer whose identity step stopped before screening is sent back to finish it, never given a tier unscreened.
+      // F5-7: in production the stored row must come from a REGISTERED LIVE provider (mock, null, unknown and legacy labels are rejected; historical rows are never trusted by label). Outside production any non-match row is accepted, as before.
+      const screen = await supabase.from("sanctions_checks").select("result, provider").eq("user_id", userId).order("checked_at", { ascending: false }).limit(1).maybeSingle();
+      const screenRow = screen.data as { result?: string | null; provider?: string | null } | null;
+      if (screen.error || !sanctionsRowTrustedForClearance(screenRow)) {
+        res.status(409).json({ error: "Please finish verifying your identity first.", code: "IDENTITY_REQUIRED" });
+        return;
+      }
+      const idType = flags?.bvn_verified ? "BVN" : "NIN";
+      const decision = await applyKycDecision({ userId, action: "verify_cleared", tier: 1, actor: null, notes: null, key: `kyc-verify:${userId}:${idType}` });
+      if (decision.kind === "error") { res.status(500).json({ error: "We couldn't finish verifying your account right now. Please try again in a moment.", code: "KYC_DECISION_FAILED" }); return; }
+      if (decision.kind === "diverged") { res.status(409).json({ error: IDENTITY_REVIEW_MESSAGE, code: "IDENTITY_UNDER_REVIEW" }); return; }
+      tier = decision.tierAfter ?? 0;
+    }
+    if (tier >= 1 && kyc?.kyc_status !== "sanctions_review") {
+      const idType = flags?.bvn_verified ? "BVN" : "NIN";
+      if (await emitEventOnce(userId, "identity_verification_completed", { type: idType }, userId, "onboarding")) {
+        creditReferralRewardIfEligible(userId, "kyc_verified").catch(err => console.error("[REFERRALS] creditReferralRewardIfEligible failed:", (err as Error).message));
+      }
+    }
+
+    // providerMode keeps the mock honest: while VFD_MOCK_MODE is on, this "verification" only checks that a well-formed photo arrived. It is NOT a real liveness check.
+    res.json({ success: true, message: "Identity verification complete", providerMode: verdict.mode });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Liveness verification failed";
+    const message = safeClientMessage(err, "Liveness verification failed");
     res.status(500).json({ error: message });
   }
 });
 
-// POST /auth/set-pin
-// Turns the placeholder-password account created at /auth/verify-identity into
-// one the user can actually log into with their real PIN. Body carries the
-// PIN-derived password (derivePassword() client-side) — the raw PIN itself
-// still never leaves the device.
-router.post("/set-pin", authMiddleware, async (req, res) => {
-  const { password } = req.body as { password?: string };
-
-  if (!password) {
-    res.status(400).json({ error: "password is required" });
-    return;
-  }
-
+// POST /auth/set-pin  { pin }
+// The FIRST PIN of a new customer: becomes the ACCOUNT PIN (checked by the server, usable on any phone). Requires a verified BVN/NIN and a verified liveness check first (the order is
+// enforced here, not only by the screens), completes onboarding, and marks the PIN verified for this session. Never overwrites an existing PIN: a repeat with the SAME PIN (a lost
+// response) completes the step; a different PIN is refused and the customer is asked for the PIN they already chose. Changing or resetting a PIN uses /auth/pin/change and /auth/pin/reset.
+// FG-33 (2026-12-03): onboarding cannot finish on an unbound phone. The app binds (POST /auth/device/bind) before this step.
+router.post("/set-pin", authMiddleware, requireBoundDevice, async (req, res) => {
   try {
-    const { error } = await supabase.auth.admin.updateUserById(req.userId, { password });
-    if (error) {
-      res.status(500).json({ error: `Failed to set PIN: ${error.message}` });
+    const pin = (req.body as { pin?: unknown })?.pin;
+    if (!isAcceptableNewLoginPin(pin)) { res.status(400).json({ error: "Your PIN must be 6 digits and not an easy guess (like 123456 or 111111).", code: "PIN_FORMAT" }); return; }
+    if (!peppersOrNull()) { res.status(503).json({ error: "This isn't available right now. Please try again shortly.", code: "PIN_UNAVAILABLE" }); return; }
+
+    const state = await loadOnboardingState(req.userId!);
+    if (!state.identityVerified) {
+      res.status(409).json({ error: "Please finish verifying your identity first.", code: "IDENTITY_REQUIRED", stage: state.stage });
+      return;
+    }
+    if (!state.selfieVerified) {
+      res.status(409).json({ error: "Please finish the selfie check first.", code: "LIVENESS_REQUIRED", stage: state.stage });
       return;
     }
 
-    await supabase.from("profiles").update({ pin_set: true }).eq("user_id", req.userId);
+    // FG-34 (2026-12-03): an account ALREADY marked as having a PIN but holding no server record is not a new customer finishing onboarding. Creating a PIN for it here would
+    // accept a new PIN with no proof of the old one, so it is refused; the authorised route is the recovery review.
+    const { data: prior, error: priorError } = await supabase.from("profiles").select("pin_set").eq("user_id", req.userId!).maybeSingle();
+    if (priorError) throw new Error(priorError.message);
+    if ((prior as { pin_set?: boolean } | null)?.pin_set === true && !(await getPinRecord(req.userId!))) {
+      res.status(403).json({ error: "For your security, setting up your PIN again needs a review. Please use \"Forgot PIN\" or contact support.", code: "RECOVERY_REQUIRED" });
+      return;
+    }
 
-    res.json({ success: true, message: "PIN set" });
+    const sid = sessionIdOf(req.headers.authorization);
+    let version = await createAccountPin(req.userId!, pin);
+    if (version === null) {
+      // a PIN already exists (the earlier attempt's response was lost): only the same PIN completes the step
+      const check = await checkAccountPin(req.userId!, pin);
+      if (check.kind === "locked") { res.status(429).json({ error: lockedMessage(check.lock), code: "PIN_LOCKED", retryAfterSeconds: check.lock.retryAfterSeconds }); return; }
+      if (check.kind !== "ok") { res.status(409).json({ error: "You already chose a PIN. Please enter it to continue.", code: "PIN_ALREADY_SET" }); return; }
+      version = check.record.pin_version;
+    }
+
+    const { error: profileError } = await supabase.from("profiles").update({ pin_set: true, onboarding_completed: true }).eq("user_id", req.userId!);
+    if (profileError) {
+      res.status(500).json({ error: "We couldn't save your PIN just now. Please try again.", code: "PIN_NOT_SAVED" });
+      return;
+    }
+    await markPinVerified(sid, req.userId!, version, pin);
+
+    res.json({ success: true, message: "PIN set", stage: "complete", pinVersion: version });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to set PIN";
-    res.status(500).json({ error: message });
+    console.error("[ONBOARDING] set-pin failed:", err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "We couldn't save your PIN just now. Please try again.", code: "PIN_NOT_SAVED" });
   }
 });
 
@@ -589,23 +608,38 @@ router.post("/login", async (req, res) => {
     return;
   }
 
+  // Any accepted spelling of a number is the same customer. A phone that is not a valid Nigerian mobile cannot match anyone.
+  const loginPhone = phone ? normalizeNigerianMobile(phone) : null;
+  if (phone && !email && !loginPhone) {
+    res.status(401).json({ error: "No account found with this phone number" });
+    return;
+  }
+
+  // Per-ACCOUNT lockout (Onboarding Stage F5): the password is derived from a 4-digit PIN, so wrong tries are counted whatever IP they come from.
+  const guardKey = `login:${loginPhone ?? String(email).trim().toLowerCase()}`;
+  const lock = await checkLock(guardKey);
+  if (lock.locked) { res.setHeader("Retry-After", String(lock.retryAfterSeconds)); res.status(429).json({ error: lockedMessage(lock), retryAfterSeconds: lock.retryAfterSeconds }); return; }
+
   try {
     let loginEmail = email;
 
-    // If phone login: resolve to email via our users table
-    if (!loginEmail && phone) {
-      const { data: userData, error: lookupError } = await supabase
+    // If phone login: resolve to email via our users table. Rows written before the canonical form was enforced may still be stored as 0801.../234801...,
+    // so look up every shape of this ONE number; if that ever yields more than one customer the login is refused, never guessed.
+    if (!loginEmail && loginPhone) {
+      const { data: matches, error: lookupError } = await supabase
         .from("users")
         .select("email")
-        .eq("phone_number", phone)
-        .single();
+        .in("phone_number", legacyPhoneForms(loginPhone))
+        .limit(2);
 
-      if (lookupError || !userData?.email) {
+      if (lookupError || !matches || matches.length !== 1 || !matches[0].email) {
+        if (matches && matches.length > 1) console.error("[AUTH] ambiguous phone identity at login: more than one record for one number; refused for manual review");
+        await recordFailure(guardKey);
         res.status(401).json({ error: "No account found with this phone number" });
         return;
       }
 
-      loginEmail = userData.email;
+      loginEmail = matches[0].email;
     }
 
     const { data, error } = await createAuthClient().auth.signInWithPassword({
@@ -639,6 +673,7 @@ router.post("/login", async (req, res) => {
           .catch((err: Error) => console.error("[EVENTS] failed_login_attempt user lookup failed:", err.message));
       }
 
+      await recordFailure(guardKey);
       res.status(401).json({ error: "Invalid credentials" });
       return;
     }
@@ -650,7 +685,10 @@ router.post("/login", async (req, res) => {
     // Accounts with no bound device and no proof behave exactly as before.
     const loginProofRaw = (req.body as { device?: unknown }).device;
     const alreadyBound = await getBoundDevice(data.user.id);
-    const bindingApplies = loginProofRaw !== undefined || alreadyBound !== null;
+    // FG-33 (Step 2.2): a password sign-in never claims an account's FIRST device. It only passes through activation when a device is already bound, or the account has had one before (the database
+    // then refuses a different device without a phone code). A never-bound account gets its session with no device; money routes refuse it until a code-verified binding.
+    const bindingApplies = alreadyBound !== null || (loginProofRaw !== undefined && await hasEverBoundDevice(data.user.id));
+    if (!bindingApplies) await recordPasswordSession(data.user.id, decodeSupabaseSessionId(data.session.access_token) ?? null);      // never bound: remember this session started with a password
     if (bindingApplies) {
       const sessionExpiresIso = data.session.expires_at ? new Date(data.session.expires_at * 1000).toISOString() : null;
       // Keep the session row + new-location detection (SR-16) the existing
@@ -665,7 +703,7 @@ router.post("/login", async (req, res) => {
       const loginBinding = await bindDeviceOnSessionIssue({
         userId: data.user.id,
         rawProof: loginProofRaw,
-        context: `login:${phone ?? email}`,
+        context: `login:${loginPhone ?? email}`,
         allowReplacement: false,
         accessToken: data.session.access_token,
         ip: req.ip ?? null,
@@ -674,10 +712,12 @@ router.post("/login", async (req, res) => {
       });
       if (!loginBinding.ok) {
         await supabase.auth.admin.signOut(data.session.access_token, "local").catch(() => undefined);
+        await recordFailure(guardKey);          // right password, wrong device: still tells a guesser the PIN was right, so it counts
         res.status(loginBinding.status).json({ error: loginBinding.error, code: loginBinding.code });
         return;
       }
     }
+    await recordSuccess(guardKey);
 
     // Record login timestamp + audit log
     await Promise.all([
@@ -716,7 +756,7 @@ router.post("/login", async (req, res) => {
       userId: data.user.id,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Login failed";
+    const message = safeClientMessage(err, "Login failed");
     res.status(500).json({ error: message });
   }
 });
@@ -747,7 +787,7 @@ router.post("/refresh", async (req, res) => {
       refreshToken: data.session.refresh_token,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Token refresh failed";
+    const message = safeClientMessage(err, "Token refresh failed");
     res.status(500).json({ error: message });
   }
 });
@@ -758,13 +798,14 @@ router.post("/refresh", async (req, res) => {
 // later doesn't touch this handler. Rate limited per-phone (otpRequestLimiter,
 // also serves as the resend cooldown) on top of the blanket per-IP
 // authLimiter already applied to all of /auth.
-router.post("/request-otp", otpRequestLimiter, async (req, res) => {
-  const { phone } = req.body as { phone?: string };
-
-  if (!phone || !PHONE_REGEX.test(phone)) {
-    res.status(400).json({ error: "A valid Nigerian phone number is required" });
+router.post("/request-otp", ...otpRequestLimiter, async (req, res) => {
+  // Accept 0803..., 803..., 234803... or +234803... (see lib/phone.ts), validate once, and work in the canonical form (+234803...) from here on.
+  const parsed = parseNigerianMobile((req.body as { phone?: unknown }).phone);
+  if (!parsed.ok) {
+    res.status(400).json({ error: phoneRejectionMessage(parsed.reason), code: "PHONE_INVALID", reason: parsed.reason });
     return;
   }
+  const phone = parsed.e164;
 
   try {
     if (isMockOtpEnabled()) {
@@ -781,7 +822,7 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
 
     res.json({ success: true, message: "Verification code sent" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to send verification code";
+    const message = safeClientMessage(err, "Failed to send verification code");
     res.status(500).json({ error: message });
   }
 });
@@ -790,13 +831,14 @@ router.post("/request-otp", otpRequestLimiter, async (req, res) => {
 // Verifies a phone code and returns a session token (mock: accepts "000000").
 // Rate limited per-phone (otpVerifyLimiter) — bounds brute-forcing the
 // 6-digit code independent of the IP it's attempted from.
-router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
-  const { phone, otp } = req.body as { phone?: string; otp?: string };
-
-  if (!phone || !PHONE_REGEX.test(phone)) {
-    res.status(400).json({ error: "A valid Nigerian phone number is required" });
+router.post("/verify-otp", ...otpVerifyLimiter, async (req, res) => {
+  const { otp } = req.body as { otp?: string };
+  const parsed = parseNigerianMobile((req.body as { phone?: unknown }).phone);
+  if (!parsed.ok) {
+    res.status(400).json({ error: phoneRejectionMessage(parsed.reason), code: "PHONE_INVALID", reason: parsed.reason });
     return;
   }
+  const phone = parsed.e164;
   if (!otp || !OTP_CODE_REGEX.test(otp)) {
     res.status(400).json({ error: "A valid 6-digit code is required" });
     return;
@@ -815,7 +857,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       // "mark phone as verified" write this replaced is likewise deferred —
       // that table's row doesn't exist yet either pre-BVN/NIN, and
       // create_user_onboarding will insert it fresh at that step.
-      const e164Phone = toE164NoPlus(phone);
+      const e164Phone = toBareInternational(phone);
       const syntheticEmail = `${e164Phone}@chiuba.local`;
       const placeholderPassword = crypto.randomBytes(24).toString("hex");
       let userId: string;
@@ -846,7 +888,8 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
         signInEmail = existing.email ?? syntheticEmail;
         await supabase.auth.admin.updateUserById(userId, { password: placeholderPassword });
       } else {
-        res.status(500).json({ error: createError?.message ?? "Could not verify your phone number" });
+        console.error("[AUTH] could not create the phone user:", (createError as { code?: string } | null)?.code ?? "unknown");
+        res.status(500).json({ error: "We couldn't verify your phone number right now. Please try again in a moment." });
         return;
       }
 
@@ -861,11 +904,14 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
 
       // CBN device binding (see bindDeviceOnSessionIssue). Existing customers
       // must present a device proof; brand-new signups have no users row yet.
+      // G1 (Option B; the switch in lib/deviceReplacementPolicy.ts is OFF, so today this still replaces by a code alone): with it on, a code never replaces a phone the account has had.
+      const mockRule = await replacementRuleFor(userId);
       const mockBinding = await bindDeviceOnSessionIssue({
         userId,
         rawProof: (req.body as { device?: unknown }).device,
         context: `otp:${phone}`,
-        allowReplacement: true,
+        allowReplacement: mockRule.allowReplacement,
+        pendingInsteadOfRefusal: mockRule.pendingInsteadOfRefusal,
         accessToken: signInData.session.access_token,
         ip: req.ip ?? null,
         sessionExpiresAt: signInData.session.expires_at ? new Date(signInData.session.expires_at * 1000).toISOString() : null,
@@ -877,6 +923,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
         return;
       }
 
+      await recordOtpProof(sessionIdOf("Bearer " + signInData.session.access_token), userId);
       res.json({
         success: true,
         userId,
@@ -884,6 +931,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
         refreshToken: signInData.session.refresh_token,
         message: "Phone verified (mock mode)",
         ...(mockBinding.activation ? { deviceActivation: mockBinding.activation } : {}),
+        ...(mockBinding.activation === "replacement_pending" ? await replacementPendingAnswer(userId) : {}),
         ...(mockBinding.restrictedUntil ? { newDeviceRestrictedUntil: mockBinding.restrictedUntil } : {}),
       });
       return;
@@ -915,11 +963,14 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
     // CBN device binding — the OTP just verified is the new-device step-up, so
     // a different device than the bound one is a replacement activation here.
     // Checked before any side effect below so a rejected sign-in changes nothing.
+    // G1 (Option B; switch OFF today): see the mock branch above.
+    const realRule = await replacementRuleFor(result.userId);
     const realBinding = await bindDeviceOnSessionIssue({
       userId: result.userId,
       rawProof: (req.body as { device?: unknown }).device,
       context: `otp:${phone}`,
-      allowReplacement: true,
+      allowReplacement: realRule.allowReplacement,
+      pendingInsteadOfRefusal: realRule.pendingInsteadOfRefusal,
       accessToken: result.token ?? null,
       ip: req.ip ?? null,
       skipIfNoUserRow: true,
@@ -948,16 +999,18 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
       source: "auth",
     }).catch(err => console.error("[EVENTS] phone_verified failed:", (err as Error).message));
 
+    if (result.token) await recordOtpProof(sessionIdOf("Bearer " + result.token), result.userId);
     res.json({
       success: true,
       token: result.token ?? null,
       refreshToken: result.refreshToken ?? null,
       userId: result.userId,
       ...(realBinding.activation ? { deviceActivation: realBinding.activation } : {}),
+      ...(realBinding.activation === "replacement_pending" ? await replacementPendingAnswer(result.userId) : {}),
       ...(realBinding.restrictedUntil ? { newDeviceRestrictedUntil: realBinding.restrictedUntil } : {}),
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "OTP verification failed";
+    const message = safeClientMessage(err, "OTP verification failed");
     res.status(500).json({ error: message });
   }
 });
@@ -968,7 +1021,7 @@ router.post("/verify-otp", otpVerifyLimiter, async (req, res) => {
 // identifier. shouldCreateUser is forced off inside otpProvider — this is a
 // verification step for an existing flow (e.g. confirming a new email before
 // /auth/change-email commits it), never an implicit signup path.
-router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
+router.post("/request-email-otp", ...otpRequestLimiter, async (req, res) => {
   const { email } = req.body as { email?: string };
 
   if (!email || !EMAIL_REGEX.test(email)) {
@@ -990,7 +1043,7 @@ router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
 
     res.json({ success: true, message: "Verification code sent" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to send verification code";
+    const message = safeClientMessage(err, "Failed to send verification code");
     res.status(500).json({ error: message });
   }
 });
@@ -1002,7 +1055,7 @@ router.post("/request-email-otp", otpRequestLimiter, async (req, res) => {
 // phone, not email). The caller decides what a verified email is used for;
 // nothing currently calls this from change-email — see the summary for why
 // that's a flagged gap, not a silent fix made here.
-router.post("/verify-email-otp", otpVerifyLimiter, async (req, res) => {
+router.post("/verify-email-otp", ...otpVerifyLimiter, async (req, res) => {
   const { email, otp } = req.body as { email?: string; otp?: string };
 
   if (!email || !EMAIL_REGEX.test(email)) {
@@ -1061,14 +1114,33 @@ router.post("/verify-email-otp", otpVerifyLimiter, async (req, res) => {
       userId: result.userId,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Verification failed";
+    const message = safeClientMessage(err, "Verification failed");
     res.status(500).json({ error: message });
   }
 });
 
 // GET /auth/me
 // Returns the authenticated user's profile
-router.get("/me", authMiddleware, async (req, res) => {
+// GET /auth/onboarding-status
+// The single answer to "where is this customer in onboarding?", read from the database (never from anything the phone says). The app calls it on launch and after every step,
+// then opens the first screen that is still outstanding. Read-only, authenticated.
+router.get("/onboarding-status", authMiddleware, async (req, res) => {
+  try {
+    const state = await loadOnboardingState(req.userId!);
+    const { data: authUser } = await supabase.auth.admin.getUserById(req.userId!);
+    const phone = authUser?.user?.phone ? normalizeNigerianMobile("+" + authUser.user.phone.replace(/^\+/, "")) : null;
+    const pin = await sessionPinState(req.userId!, sessionIdOf(req.headers.authorization));
+    // G1: server-derived (the app never decides it, so an app kill and restart resumes correctly). Always "not pending" while the switch is off. A lookup failure fails the whole answer (never "not pending").
+    const replacement = await replacementPendingFor(req.userId!, sessionIdOf(req.headers.authorization));
+    res.json({ stage: state.stage, phone, identityVerified: state.identityVerified, livenessVerified: state.selfieVerified, pinSet: state.pinSet, pinEnrolled: pin.enrolled, pinLength: pin.pinLength, pinVersion: pin.pinVersion, pinVerifiedThisSession: pin.verifiedThisSession,
+      deviceReplacementPending: replacement.pending, ...(replacement.pending ? { deviceReplacementPath: replacement.path } : {}) });
+  } catch (err: unknown) {
+    console.error("[ONBOARDING] status failed:", err instanceof Error ? err.message : err);
+    res.status(500).json({ error: "We couldn't check your progress just now. Please try again.", code: "STATUS_UNAVAILABLE" });
+  }
+});
+
+router.get("/me", authMiddleware, requireBoundPhoneForStageBReads, async (req, res) => {
   try {
     // Split into separate queries rather than one PostgREST embed — accounts.owner_id
     // is polymorphic (a user OR a group), so it carries no real foreign key for
@@ -1163,7 +1235,7 @@ router.get("/me", authMiddleware, async (req, res) => {
       },
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Failed to fetch profile";
+    const message = safeClientMessage(err, "Failed to fetch profile");
     res.status(500).json({ error: message });
   }
 });
@@ -1180,19 +1252,39 @@ router.patch("/profile", authMiddleware, async (req, res) => {
   };
 
   const updates: Record<string, unknown> = {};
+  // Stage 4 (KYC-02, D-K3): once a BVN/NIN is verified, the name and date of birth are the VERIFIED facts. An ordinary edit may repeat the stored value (the app sends the whole form) but
+  // never change it; a change goes through a staff correction with evidence. The database enforces the same rule for every writer.
+  const lockedFieldsRequested = fullName !== undefined || dateOfBirth !== undefined;
+  let verifiedStored: { full_name: string | null; date_of_birth: string | null } | null = null;
+  if (lockedFieldsRequested) {
+    const [ivRes, profRes] = await Promise.all([
+      supabase.from("identity_verification").select("bvn_verified, nin_verified").eq("user_id", req.userId).maybeSingle(),
+      supabase.from("profiles").select("full_name, date_of_birth").eq("user_id", req.userId).maybeSingle(),
+    ]);
+    if (ivRes.error || profRes.error) { res.status(503).json({ error: "We couldn't update your profile right now. Please try again in a moment." }); return; }
+    const iv = ivRes.data as { bvn_verified?: boolean; nin_verified?: boolean } | null;
+    if (iv?.bvn_verified || iv?.nin_verified) verifiedStored = (profRes.data as { full_name: string | null; date_of_birth: string | null } | null) ?? { full_name: null, date_of_birth: null };
+  }
   if (fullName !== undefined) {
     if (!fullName.trim()) {
       res.status(400).json({ error: "Full name cannot be empty" });
       return;
     }
-    updates.full_name = fullName.trim();
+    if (verifiedStored) {
+      if (fullName.trim() !== (verifiedStored.full_name ?? "")) { res.status(403).json({ error: "Your name was confirmed during identity verification and can't be changed here. Contact support if it is wrong.", code: "VERIFIED_IDENTITY_LOCKED" }); return; }
+    } else updates.full_name = fullName.trim();
   }
-  if (dateOfBirth !== undefined) updates.date_of_birth = dateOfBirth || null;
+  if (dateOfBirth !== undefined) {
+    if (verifiedStored) {
+      if ((dateOfBirth || null) !== (verifiedStored.date_of_birth ?? null)) { res.status(403).json({ error: "Your date of birth was confirmed during identity verification and can't be changed here. Contact support if it is wrong.", code: "VERIFIED_IDENTITY_LOCKED" }); return; }
+    } else updates.date_of_birth = dateOfBirth || null;
+  }
   if (gender !== undefined) updates.gender = gender || null;
   if (address !== undefined) updates.address = address || null;
   if (occupation !== undefined) updates.occupation = occupation || null;
 
   if (Object.keys(updates).length === 0) {
+    if (lockedFieldsRequested) { res.json({ success: true }); return; }   // only unchanged verified values were repeated
     res.status(400).json({ error: "No fields to update" });
     return;
   }
@@ -1203,7 +1295,7 @@ router.patch("/profile", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update profile" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update profile") });
   }
 });
 
@@ -1231,7 +1323,7 @@ router.get("/avatar-upload-url", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to generate upload URL") });
   }
 });
 
@@ -1252,7 +1344,7 @@ router.patch("/avatar", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, profileImageUrl: data.publicUrl });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to save avatar" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to save avatar") });
   }
 });
 
@@ -1269,7 +1361,7 @@ router.delete("/avatar", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove avatar" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to remove avatar") });
   }
 });
 
@@ -1307,7 +1399,7 @@ router.get("/identity-document-upload-url", authMiddleware, async (req, res) => 
     if (error) throw error;
     res.json({ success: true, uploadUrl: data.signedUrl, path, token: data.token });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to generate upload URL" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to generate upload URL") });
   }
 });
 
@@ -1350,12 +1442,12 @@ router.post("/identity-documents", authMiddleware, async (req, res) => {
 
     res.json({ success: true, document: doc });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to record identity document" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to record identity document") });
   }
 });
 
 // GET /auth/identity-documents — the current user's own upload history/status.
-router.get("/identity-documents", authMiddleware, async (req, res) => {
+router.get("/identity-documents", authMiddleware, requireBoundDevice, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("identity_documents")
@@ -1365,7 +1457,7 @@ router.get("/identity-documents", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, documents: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch identity documents" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch identity documents") });
   }
 });
 
@@ -1377,7 +1469,7 @@ router.get("/device/challenge", (_req, res) => {
   try {
     res.json({ success: true, ...issueDeviceChallenge() });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Could not issue a challenge" });
+    res.status(500).json({ error: safeClientMessage(err, "Could not issue a challenge") });
   }
 });
 
@@ -1404,6 +1496,20 @@ router.post("/device/bind", authMiddleware, async (req, res) => {
       return;
     }
 
+    // FG-33 (2026-12-03): a LATE first binding (the account already finished onboarding and has never had a device) needs a phone code accepted on this session in the last 10 minutes,
+    // so a session token alone cannot claim the account's first device. The code only shows control of the number; money still needs the Login PIN and per-payment approval.
+    // FG-33 (9 December 2026): an account still in onboarding binds only from a session RECORDED as started with a phone code (written at /auth/verify-otp, or when /auth/verify-identity creates the account). A password session, a missing record and an unknown origin are all refused.
+    if (!(await hasEverBoundDevice(req.userId))) {
+      const { data: prof, error: profError } = await supabase.from("profiles").select("pin_set").eq("user_id", req.userId).maybeSingle();
+      if (profError) throw new Error(profError.message);
+      const sid = sessionIdOf(req.headers.authorization);
+      const proven = (prof as { pin_set?: boolean } | null)?.pin_set === true ? (await sessionPinState(req.userId, sid)).otpFresh : await sessionHasPhoneCodeRecord(req.userId, sid);
+      if (!proven) {
+        res.status(403).json({ error: "Please verify with a code sent to your phone to set up this device.", code: "NEW_DEVICE_VERIFICATION_REQUIRED" });
+        return;
+      }
+    }
+
     const token = req.headers.authorization?.replace("Bearer ", "") ?? null;
     const activation = await activateDevice({
       userId: req.userId,
@@ -1426,6 +1532,7 @@ router.post("/device/bind", authMiddleware, async (req, res) => {
       return;
     }
 
+    if (activation.deviceId) await attachDeviceToProof(sessionIdOf(req.headers.authorization), req.userId, activation.deviceId);
     const restriction = await getNewDeviceRestriction(req.userId);
     res.json({
       success: true,
@@ -1433,7 +1540,7 @@ router.post("/device/bind", authMiddleware, async (req, res) => {
       newDeviceRestrictedUntil: restriction?.windowEndsAt ?? null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Could not bind this device" });
+    res.status(500).json({ error: safeClientMessage(err, "Could not bind this device") });
   }
 });
 
@@ -1441,7 +1548,7 @@ router.post("/device/bind", authMiddleware, async (req, res) => {
 // Real logic lives in deviceTracking.ts; POST /login is the actual writer
 // (via trackLoginDeviceAndSession). These are the self-service "Security
 // settings > devices" list + remove actions.
-router.get("/devices", authMiddleware, async (req, res) => {
+router.get("/devices", authMiddleware, requireBoundPhoneForStageBReads, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("devices")
@@ -1451,11 +1558,11 @@ router.get("/devices", authMiddleware, async (req, res) => {
     if (error) throw error;
     res.json({ success: true, devices: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch devices" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch devices") });
   }
 });
 
-router.delete("/devices/:deviceId", authMiddleware, async (req, res) => {
+router.delete("/devices/:deviceId", authMiddleware, ...sensitiveActionGuards, async (req, res) => {
   try {
     const result = await removeDevice(req.userId!, String(req.params.deviceId));
     if (!result.success) {
@@ -1464,161 +1571,109 @@ router.delete("/devices/:deviceId", authMiddleware, async (req, res) => {
     }
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to remove device" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to remove device") });
   }
 });
 
-// POST /auth/change-email
-// Authenticated, immediate (no separate double-opt-in confirmation link —
-// this app has no real email-sending infrastructure yet, same "mock-mode
-// today, real provider later" position already taken for SMS/push/WhatsApp;
-// see notificationProviders.ts). Security control is the app's existing
-// re-enter-your-PIN gate, enforced client-side before this is ever called
-// (same pattern DeleteAccountScreen already uses for its own destructive
-// action) — this endpoint trusts the authenticated session, exactly like
-// every other authenticated mutation in this file.
-router.post("/change-email", authMiddleware, async (req, res) => {
-  const { newEmail } = req.body as { newEmail?: string };
-  if (!newEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(newEmail)) {
-    res.status(400).json({ error: "A valid email address is required" });
-    return;
-  }
+// POST /auth/change-email  and  POST /auth/change-email/confirm
+// Day 60: an email address is changed ONLY after the customer proves they hold the NEW address. The previous version called the Auth admin API with email_confirm: true, so any
+// signed-in session could claim any unused address as a CONFIRMED one with no proof (and an address that is not yet registered could be taken over before its real owner signed up).
+//   1. /change-email   (signed in) forwards the customer's own token to Auth, which records the new address as PENDING and sends a code to it. Nothing in Auth or the users table
+//      changes. An address that already belongs to another account gets the SAME answer as a free one and no code is sent (no account enumeration).
+//   2. /change-email/confirm   (signed in) Auth verifies the code; only when Auth itself then reports this account's address equal to the new one AND confirmed is the users table
+//      updated. A wrong, expired or reused code is one stable answer; a retry after success is idempotent.
+// The service-role client is used only to READ the account back from Auth and to copy the verified address into the users table. It never sets or confirms an address.
+// In development mock-OTP mode only (the triple-gated isMockOtpEnabled), the code 000000 is accepted so the flow can be exercised without an email provider; that path is impossible
+// in any other environment. Since 8 December 2026 both steps require the server-checked Login PIN, because the address can serve as a recovery confirmation channel.
+const EMAIL_CHANGE_GENERIC = { success: true, pending: true, message: "If that address can be used, we have sent a code to it. Enter the code to finish changing your email." };
+const EMAIL_CODE_BAD = { error: "That code didn't work or has expired. Please request a new one.", code: "EMAIL_CODE_INVALID" };
 
+async function emailInUseByAnother(email: string, userId: string): Promise<boolean> {
+  const { data } = await supabase.from("users").select("id").ilike("email", email.replace(/[\\%_]/g, "\\$&")).neq("id", userId).limit(1).maybeSingle();
+  return !!data;
+}
+
+router.post("/change-email", authMiddleware, requirePinVerified, async (req, res) => {
+  const newEmail = normaliseEmail((req.body as { newEmail?: unknown } | undefined)?.newEmail);
+  if (!newEmail) { res.status(400).json({ error: "A valid email address is required" }); return; }
   try {
-    const { data: existing } = await supabase
-      .from("users").select("id").eq("email", newEmail).neq("id", req.userId).maybeSingle();
-    if (existing) {
-      res.status(409).json({ error: "This email address is already in use" });
-      return;
+    const { data: me } = await supabase.from("users").select("email").eq("id", req.userId!).maybeSingle();
+    if (((me as { email?: string } | null)?.email ?? "").toLowerCase() === newEmail) { res.status(400).json({ error: "That is already your email address.", code: "EMAIL_UNCHANGED" }); return; }
+
+    const perUser = await consumeAllowance(`emailchange-req-user:${req.userId}`, 3600_000, 5);
+    const perAddress = await consumeAllowance(`emailchange-req-addr:${newEmail}`, 3600_000, 3);
+    if (!perUser.allowed || !perAddress.allowed) {
+      const retry = Math.max(perUser.retryAfterSeconds, perAddress.retryAfterSeconds); res.setHeader("Retry-After", String(retry));
+      res.status(429).json({ error: "Too many attempts. Please try again later.", code: "EMAIL_CHANGE_RATE_LIMITED", retryAfterSeconds: retry }); return;
     }
 
-    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
-      email: newEmail,
-      email_confirm: true,
-    });
-    if (authErr) throw authErr;
+    if (await emailInUseByAnother(newEmail, req.userId!)) { res.json(EMAIL_CHANGE_GENERIC); return; }     // same answer as a free address; nothing is sent
 
-    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId);
+    if (isMockOtpEnabled()) { res.json({ ...EMAIL_CHANGE_GENERIC, mockOtp: MOCK_OTP_CODE }); return; }     // development only; no address is stored or changed
+
+    const r = await requestEmailChange(bearerToken(req), newEmail);
+    if (!r.ok) {
+      if (r.kind === "already_registered") { res.json(EMAIL_CHANGE_GENERIC); return; }                   // Auth holds the address for another account: same answer, nothing sent
+      res.status(r.httpStatus).json({ error: "We couldn't start the email change. Please try again.", code: r.code }); return;
+    }
+    res.json(EMAIL_CHANGE_GENERIC);
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to start the email change") });
+  }
+});
+
+router.post("/change-email/confirm", authMiddleware, requirePinVerified, async (req, res) => {
+  const body = (req.body ?? {}) as { newEmail?: unknown; otp?: unknown };
+  const newEmail = normaliseEmail(body.newEmail);
+  if (!newEmail) { res.status(400).json({ error: "A valid email address is required" }); return; }
+  if (typeof body.otp !== "string" || !OTP_CODE_REGEX.test(body.otp)) { res.status(400).json({ error: "A valid 6-digit code is required" }); return; }
+  try {
+    const attempts = await consumeAllowance(`emailchange-confirm-user:${req.userId}`, 15 * 60_000, 8);
+    if (!attempts.allowed) { res.setHeader("Retry-After", String(attempts.retryAfterSeconds)); res.status(429).json({ error: "Too many attempts. Please try again later.", code: "EMAIL_CHANGE_RATE_LIMITED", retryAfterSeconds: attempts.retryAfterSeconds }); return; }
+
+    { const { data: me } = await supabase.from("users").select("email").eq("id", req.userId!).maybeSingle();       // a retry after success (lost response) is idempotent: the address is already this customer's own
+      if (((me as { email?: string } | null)?.email ?? "").toLowerCase() === newEmail) { res.json({ success: true, email: newEmail }); return; } }
+
+    if (!isMockOtpEnabled()) {
+      const v = await verifyEmailChangeCode(newEmail, body.otp);
+      if (!v.ok) { res.status(v.httpStatus).json(v.kind === "invalid_code" ? EMAIL_CODE_BAD : { error: "We couldn't confirm the change. Please try again.", code: v.code }); return; }
+    } else if (body.otp !== MOCK_OTP_CODE) { res.status(400).json(EMAIL_CODE_BAD); return; }
+
+    // The proof is Auth's own record, not this request: copy the address only if Auth now shows THIS account with the new address, confirmed, and nothing still pending.
+    if (!isMockOtpEnabled()) {
+      const { data: au } = await supabase.auth.admin.getUserById(req.userId!);
+      const u = au?.user as { email?: string | null; email_confirmed_at?: string | null; new_email?: string | null } | undefined;
+      if ((u?.email ?? "").toLowerCase() !== newEmail || !u?.email_confirmed_at) {
+        res.status(202).json({ success: false, pending: true, message: "Your new address is confirmed but the change is not complete yet. Check your current email for a second confirmation.", code: "EMAIL_CHANGE_PENDING_SECOND_CONFIRMATION" }); return;
+      }
+    }
+    if (await emailInUseByAnother(newEmail, req.userId!)) { res.status(409).json({ error: "This email address can't be used.", code: "EMAIL_CHANGE_NOT_POSSIBLE" }); return; }
+
+    const changeStartedAt = new Date().toISOString();
+    const { error: userErr } = await supabase.from("users").update({ email: newEmail }).eq("id", req.userId!);
     if (userErr) throw userErr;
 
-    // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-22.
-    // This route previously wrote nothing to any audit trail on success — a
-    // real, confirmed gap (unlike change-pin, which already emits
-    // pin_changed). Fire-and-forget, matches pin_changed's exact convention.
-    emitEvent({
-      eventType: "email_changed",
-      aggregateId: req.userId!,
-      aggregateType: "user",
-      payload: {},
-      initiatedBy: req.userId!,
-      source: "auth",
-    }).catch(err => console.error("[EVENTS] email_changed failed:", (err as Error).message));
+    // FG-38 (E1): the verified-change event is what makes this address usable for recovery later. emitEvent does not throw when its insert fails, so its answer is CHECKED (and one safe retry is made); a failure that
+    // survives is reported to operations by name. It never changes the customer's answer: the change itself has already been verified and applied.
+    await recordVerifiedEmailChange(req.userId!, { sinceIso: changeStartedAt }).catch(err => console.error("[EVENTS] email_changed record failed:", (err as Error).message));
 
     res.json({ success: true, email: newEmail });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update email address" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update email address") });
   }
 });
 
-// POST /auth/change-phone
-// Real, but with one non-obvious requirement: this app's Supabase Auth
-// password is *derived* from (phone, PIN) — see session.ts's
-// derivePassword(). Changing phone_number without also re-deriving and
-// re-setting the password would silently break the next login (the client
-// would derive a password from the new phone that no longer matches what
-// Supabase has on file). The client computes newPassword =
-// derivePassword(newPhone, currentPin) locally (the PIN itself never
-// leaves the device, same rule as everywhere else this derivation is used)
-// and sends both together so they change atomically.
-router.post("/change-phone", authMiddleware, async (req, res) => {
-  const { newPhone, newPassword } = req.body as { newPhone?: string; newPassword?: string };
-  if (!newPhone || !/^0[7-9]\d{9}$/.test(newPhone)) {
-    res.status(400).json({ error: "A valid Nigerian phone number is required" });
-    return;
-  }
-  if (!newPassword) {
-    res.status(400).json({ error: "newPassword is required" });
-    return;
-  }
+// POST /auth/change-phone was removed: it marked a new number confirmed without proving the customer holds it. Changing the number now requires a fresh code to the current number,
+// the account PIN, and a code to the NEW number: see routes/phoneChange.ts (/auth/phone-change/*).
 
-  try {
-    const { data: existing } = await supabase
-      .from("users").select("id").eq("phone_number", newPhone).neq("id", req.userId).maybeSingle();
-    if (existing) {
-      res.status(409).json({ error: "This phone number is already in use" });
-      return;
-    }
-
-    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, {
-      phone: newPhone,
-      phone_confirm: true,
-      password: newPassword,
-    });
-    if (authErr) throw authErr;
-
-    await Promise.all([
-      supabase.from("users").update({ phone_number: newPhone }).eq("id", req.userId),
-      supabase.from("profiles").update({ phone_number: newPhone }).eq("user_id", req.userId),
-    ]);
-
-    // AI Operational Layer V1, Phase 1 (Security Instrumentation) — SR-23.
-    // Same gap and same fix as change-email above.
-    emitEvent({
-      eventType: "phone_changed",
-      aggregateId: req.userId!,
-      aggregateType: "user",
-      payload: {},
-      initiatedBy: req.userId!,
-      source: "auth",
-    }).catch(err => console.error("[EVENTS] phone_changed failed:", (err as Error).message));
-
-    res.json({ success: true, phone: newPhone });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update phone number" });
-  }
-});
-
-// POST /auth/change-pin
-// The 4-digit PIN doubles as this app's real Supabase Auth password, via
-// derivePassword(phone, pin) — see session.ts. Changing it locally
-// (savePinHash) without also updating what Supabase has on file would leave
-// the two silently out of sync, the exact same class of gap change-phone
-// guards against above. The client verifies the *current* PIN locally
-// (against its own SecureStore-held hash) before ever calling this —
-// this endpoint only updates the password to match the new one.
-router.post("/change-pin", authMiddleware, async (req, res) => {
-  const { newPassword } = req.body as { newPassword?: string };
-  if (!newPassword) {
-    res.status(400).json({ error: "newPassword is required" });
-    return;
-  }
-
-  try {
-    const { error: authErr } = await supabase.auth.admin.updateUserById(req.userId!, { password: newPassword });
-    if (authErr) throw authErr;
-
-    // SR-13 — PIN changed. Security alert; never blocks the response.
-    await emitEvent({
-      eventType: "pin_changed",
-      aggregateId: req.userId!,
-      aggregateType: "user",
-      payload: {},
-      initiatedBy: req.userId!,
-      source: "auth",
-    }).catch(err => console.error("[EVENTS] pin_changed failed:", (err as Error).message));
-
-    res.json({ success: true });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update PIN" });
-  }
-});
+// POST /auth/change-pin was removed: PIN changes now go through POST /auth/pin/change (current PIN verified on the server). See routes/authPin.ts.
 
 // PATCH /auth/biometric
 // Toggles fingerprint/face login. authentication.biometric_enabled has
 // existed since onboarding (create_user_onboarding always inserts it false)
 // but nothing has ever read or written it until now (Notification Roadmap
 // Phase 1.3, SR-15) — this is a real, previously-dead column, not a new one.
-router.patch("/biometric", authMiddleware, async (req, res) => {
+router.patch("/biometric", authMiddleware, sensitiveActionGuardsWhen(req => (req.body as { enabled?: unknown } | undefined)?.enabled !== false), async (req, res) => {
   const { enabled } = req.body as { enabled?: boolean };
   if (typeof enabled !== "boolean") {
     res.status(400).json({ error: "enabled (boolean) is required" });
@@ -1643,7 +1698,7 @@ router.patch("/biometric", authMiddleware, async (req, res) => {
 
     res.json({ success: true, biometricEnabled: enabled });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update biometric setting" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update biometric setting") });
   }
 });
 
@@ -1655,7 +1710,7 @@ router.post("/logout", authMiddleware, async (req, res) => {
     // Auth session invalidation is handled by the client dropping the token.
     res.json({ success: true, message: "Logged out" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Logout failed";
+    const message = safeClientMessage(err, "Logout failed");
     res.status(500).json({ error: message });
   }
 });
@@ -1675,7 +1730,7 @@ router.post("/logout", authMiddleware, async (req, res) => {
 // blocks deletion until every obligation — balance, in-flight transactions,
 // unresolved Suspense items addressed to this account, active group
 // memberships, outstanding Emergency Fund debt, open disputes — is settled.
-router.delete("/account", authMiddleware, async (req, res) => {
+router.delete("/account", authMiddleware, ...sensitiveActionGuards, async (req, res) => {
   const userId = req.userId;
 
   try {
@@ -1724,7 +1779,7 @@ router.delete("/account", authMiddleware, async (req, res) => {
 
     res.json({ success: true, message: "Account deleted" });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Account deletion failed";
+    const message = safeClientMessage(err, "Account deletion failed");
     res.status(500).json({ error: message });
   }
 });

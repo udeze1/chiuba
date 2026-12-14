@@ -1,36 +1,25 @@
 import type { Request, Response, NextFunction } from "express";
 import { supabase } from "../lib/supabase";
 import { decodeSupabaseSessionId } from "../lib/deviceTracking";
-import { getBoundDevice, hasEverBoundDevice } from "../lib/deviceBinding";
+import { getBoundDevice } from "../lib/deviceBinding";
 
 // CBN one-device-at-a-time: on every money-movement route (chained AFTER
 // authMiddleware, next to blockDuringMaintenance), the request's session must
 // belong to the user's currently bound device.
 //
-// Fails CLOSED once a user has a bound device — a missing session row, a
-// session on a different device, a revoked session, or a lookup error all
-// block. Users who have NEVER been bound (accounts that predate this feature
-// and haven't opened the updated app yet) pass through unchanged, so nothing
-// existing breaks on deploy; they bind silently on their next app launch. A user
-// who has been bound but currently has no bound device (device removed) is NOT
-// in that group — see hasEverBoundDevice.
+// Fails CLOSED: no bound device (never bound, or removed), a missing session
+// row, a session on a different device, a revoked session, or a lookup error all
+// block. FG-33 (2026-12-03) removed the old pass-through for accounts that had
+// never been bound: such an account binds first (POST /auth/device/bind, or a
+// phone-code sign-in) and then retries.
 export async function requireBoundDevice(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const bound = await getBoundDevice(req.userId);
     if (!bound) {
-      // Pre-feature behaviour applies ONLY to an account that has never had a
-      // device activated. An account that has been bound but has no bound device
-      // right now (its device was removed) must NOT fall back to bearer-only
-      // money movement: it stays blocked until it is re-bound through the OTP
-      // sign-in.
-      if (await hasEverBoundDevice(req.userId)) {
-        res.status(403).json({
-          error: "This device isn't verified for your account. Please sign in again on this device to continue.",
-          code: "DEVICE_NOT_VERIFIED",
-        });
-        return;
-      }
-      next();
+      res.status(403).json({
+        error: "This device isn't verified for your account. Please sign in again on this device to continue.",
+        code: "DEVICE_NOT_VERIFIED",
+      });
       return;
     }
 

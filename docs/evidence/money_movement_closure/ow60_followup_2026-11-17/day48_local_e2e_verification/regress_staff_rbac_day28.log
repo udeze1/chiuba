@@ -1,0 +1,3 @@
+BEGIN
+psql:backend/tests/audit/sql/staff_rbac.sql:52: ERROR:  S1 seats not unassigned
+CONTEXT:  PL/pgSQL function inline_code_block line 17 at RAISE

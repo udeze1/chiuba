@@ -1,4 +1,5 @@
 import type { PaymentProvider } from "./PaymentProvider";
+import { instrumentProvider } from "./instrument";
 
 // The single place that decides which provider handles a given payment
 // operation. Every route/service depends on the router (or on the
@@ -29,7 +30,9 @@ export class PaymentRouter {
   private defaultProviderName: string | null = null;
 
   registerProvider(provider: PaymentProvider, opts?: { asDefault?: boolean }): void {
-    this.providers.set(provider.name, provider);
+    // Every provider is registered through the telemetry wrapper, so no call
+    // site can reach a provider without being timed and recorded.
+    this.providers.set(provider.name, instrumentProvider(provider));
     if (opts?.asDefault || this.providers.size === 1) {
       this.defaultProviderName = provider.name;
     }

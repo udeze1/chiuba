@@ -1,0 +1,65 @@
+// PROPOSED, NOT WIRED, NOT COMPILED (.txt on purpose). Stage 3B Step 5: notify a member when a finding about one of their payments is withdrawn or corrected.
+// To adopt: (1) founder approves the frozen-registry change in registry-template-mapping.patch (event GS-51, count 149 -> 150); (2) compliance reviews and approves the wording below; (3) copy this file to
+// backend/src/lib/attributionCorrectionNotice.ts, call `notifyCorrection` from routes/admin.ts after a NON-replay `correctStep` success, and keep it behind ENABLE_CORRECTION_NOTIFICATIONS (default off).
+//
+// DESIGN RULES (each one is checked by tests/intelligence/stage3b-correction-notification.isolated.test.ts):
+//   * the ORIGINAL finding is never altered: this only reads, and emits one event;
+//   * it identifies the affected obligation in the member's own terms (group name + cycle number) and nothing else: no cause text, no evidence, no reason free text, no staff identity, no account ids of other people;
+//   * the explanation comes from a FIXED list of plain sentences; internal security causes (account restriction, administrative action, fraud/AML related causes) all map to ONE neutral sentence;
+//   * it emits NO behavioural signal and cannot create a positive one;
+//   * one notice per correction row (idempotent on the correction id); a replayed request sends nothing;
+//   * if the obligation cannot be identified (not a group contribution) nothing is sent.
+import { supabase } from "./supabase";
+import { emitEvent } from "./events";
+
+export const ENABLE_CORRECTION_NOTIFICATIONS = "ENABLE_CORRECTION_NOTIFICATIONS";
+
+/** DRAFT WORDING - NOT compliance-reviewed, not approved. */
+export const OUTCOME_LINES = {
+  withdrawn: "The earlier finding has been withdrawn, so it no longer counts against you.",
+  provider: "The earlier finding has been replaced: the problem was with the payment provider, not with you.",
+  platform: "The earlier finding has been replaced: the problem was on CHiUBA's side, not yours.",
+  maintenance: "The earlier finding has been replaced: the payment was affected by planned maintenance, not by you.",
+  neutral: "The earlier finding has been replaced: it was a processing matter on our side and does not reflect how you pay.",
+} as const;
+
+/** ALTERNATIVE for compliance to choose (not selected): no statement about WHO or WHAT caused the original problem, so nothing reads as an admission about a provider or about CHiUBA. */
+export const OUTCOME_LINES_MINIMAL = {
+  withdrawn: "The earlier finding has been withdrawn, so it no longer counts against you.",
+  replaced: "The earlier finding has been replaced. It was not caused by how you pay, and it no longer counts against you.",
+} as const;
+
+export function outcomeLineFor(kind: "withdrawn" | "corrected", newCause: string | null): string {
+  if (kind === "withdrawn") return OUTCOME_LINES.withdrawn;
+  if (newCause === "provider") return OUTCOME_LINES.provider;
+  if (newCause === "platform") return OUTCOME_LINES.platform;
+  if (newCause === "maintenance") return OUTCOME_LINES.maintenance;
+  return OUTCOME_LINES.neutral;            // account_restriction, admin_action, unresolved, anything else: nothing internal is revealed
+}
+
+export async function notifyCorrection(p: { env?: Record<string, string | undefined>; correctionId: number; replay: boolean; kind: "withdrawn" | "corrected"; newCause: string | null; transactionId: string; actorId: string }): Promise<"sent" | "skipped"> {
+  const env = p.env ?? process.env;
+  if (env[ENABLE_CORRECTION_NOTIFICATIONS] !== "true" || p.replay) return "skipped";
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const sb = supabase as any;
+  const { data: tx } = await sb.from("transactions").select("initiated_by").eq("id", p.transactionId).maybeSingle();
+  const { data: ob } = await sb.from("group_cycle_contributions").select("group_id, cycle_number").eq("transaction_id", p.transactionId).maybeSingle();
+  if (!tx?.initiated_by || !ob) return "skipped";                          // cannot identify the member or the obligation: send nothing
+  const { data: g } = await sb.from("groups").select("name").eq("id", ob.group_id).maybeSingle();
+  const { data: dup } = await sb.from("events").select("id").eq("event_type", "attribution_finding_overturned").eq("aggregate_id", tx.initiated_by).contains("payload", { correctionId: p.correctionId }).limit(1);
+  if ((dup ?? []).length > 0) return "skipped";                              // already told
+  await emitEvent({
+    eventType: "attribution_finding_overturned", aggregateId: tx.initiated_by, aggregateType: "user", initiatedBy: p.actorId, source: "admin",
+    payload: { correctionId: p.correctionId, groupName: g?.name ?? "your group", cycleNumber: ob.cycle_number, outcomeLine: outcomeLineFor(p.kind, p.newCause) },
+    // deliberately NO transactionId: emitEvent de-duplicates per transaction and would swallow this event behind the original failure event
+  });
+  return "sent";
+}
+
+/** The ONLY entry point a route should call. The correction is already committed when this runs; a notification problem must never reverse, retry or corrupt it, and must never fail the request. */
+export async function safeNotifyCorrection(p: Parameters<typeof notifyCorrection>[0]): Promise<"sent" | "skipped" | "failed"> {
+  try { return await notifyCorrection(p); }
+  catch (e) { console.error("[CORRECTION_NOTICE] notification failed; the correction stands:", { correctionId: p.correctionId, error: (e as Error).message }); return "failed"; }
+}
+// Wiring (after approval), in routes/admin.ts, AFTER a successful non-replay correctStep and after the response data is built:
+//   runInBackground("attribution_correction_notice", () => safeNotifyCorrection({ correctionId: r.data.id!, replay: r.data.replay, kind: b.kind, newCause: b.newCause ?? null, transactionId: b.subjectId, actorId: req.userId! }));

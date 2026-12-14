@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { recordAudit } from "./audit";
 
 // ── Consent types ─────────────────────────────────────────────────────────────
 // Required = must be true to register. Optional = user may decline.
@@ -22,13 +23,14 @@ export type ConsentInput = {
   ipAddress?:              string;
   deviceId?:               string;
   marketingCommunications?: boolean; // optional consent — defaults to false
+  versionDefaulted?:       boolean;  // true when the CLIENT sent no version and the SERVER supplied one: recorded in the audit entry so a defaulted version is never mistaken for what the customer saw (B2-04)
 };
 
 // ── Consent recording ─────────────────────────────────────────────────────────
 // Records all 7 consent types at registration (or re-consent on policy update).
 // Each consent is a separate row — full audit trail, re-consentable per type.
 export async function recordConsents(input: ConsentInput): Promise<void> {
-  const { userId, policyVersion, ipAddress, deviceId, marketingCommunications = false } = input;
+  const { userId, policyVersion, ipAddress, deviceId, marketingCommunications = false, versionDefaulted = false } = input;
 
   const now = new Date().toISOString();
 
@@ -78,6 +80,7 @@ export async function recordConsents(input: ConsentInput): Promise<void> {
     entityType: "user",
     metadata: {
       policy_version:           policyVersion,
+      version_defaulted_by_server: versionDefaulted,
       required_consents:        CONSENT_TYPES.required,
       marketing_communications: marketingCommunications,
       ip_address:               ipAddress ?? null,
@@ -99,19 +102,13 @@ type AuditLogInput = {
   metadata?:   Record<string, unknown>;
 };
 
+/**
+ * Best-effort audit record (every existing call site). Delegates to recordAudit (lib/audit.ts), so each row now also carries the actor, the request / correlation id and a redacted body, and
+ * a failure is logged loudly and kept in evidence_capture_failures instead of vanishing. `userId` is the customer the action is ABOUT. For a payment, use recordAudit({ required: true })
+ * through the money-route middleware, which refuses the payment when its audit record cannot be written.
+ */
 export async function writeAuditLog(input: AuditLogInput): Promise<void> {
-  const { error } = await supabase.from("audit_logs").insert({
-    action:      input.action,
-    user_id:     input.userId ?? null,
-    entity_id:   input.entityId ?? null,
-    entity_type: input.entityType ?? null,
-    metadata:    input.metadata ?? null,
-    created_at:  new Date().toISOString(),
-  });
-
-  if (error) {
-    console.error("[COMPLIANCE] audit_logs write failed:", { action: input.action, error: error.message });
-  }
+  await recordAudit({ action: input.action, subjectUserId: input.userId ?? null, entityId: input.entityId ?? null, entityType: input.entityType ?? null, metadata: input.metadata ?? null });
 }
 
 // ── STR generation ────────────────────────────────────────────────────────────
@@ -131,6 +128,16 @@ type StrInput = {
 export async function generateStr(input: StrInput): Promise<void> {
   const { userId, amlCaseId, reason, patterns, evidence, riskScore } = input;
 
+  // W44 idempotency: one draft per AML case. A retry, a second server or the reconciliation must not create a second draft for the same case (a dismissed or submitted draft counts: it was a decision, not a gap).
+  // A failing lookup never suppresses the draft (a duplicate draft is reviewable; a missing one is the harm).
+  try {
+    const { data: existing, error: lookupError } = await supabase.from("str_reports").select("id").eq("risk_reference_id", amlCaseId).limit(1);
+    if (!lookupError && Array.isArray(existing) && existing.length > 0) {
+      await writeAuditLog({ action: "str_duplicate_suppressed", userId, entityId: amlCaseId, entityType: "aml_case", metadata: { existingStrId: (existing[0] as { id?: string }).id ?? null } }).catch(e => console.error("[COMPLIANCE] str_duplicate_suppressed audit failed:", (e as Error).message));
+      return;
+    }
+  } catch (lookupErr) { console.error("[COMPLIANCE] STR existing-draft lookup failed; drafting anyway:", (lookupErr as Error).message); }
+
   const { error } = await supabase.from("str_reports").insert({
     user_id:          userId,
     risk_reference_id: amlCaseId,
@@ -148,6 +155,10 @@ export async function generateStr(input: StrInput): Promise<void> {
 
   if (error) {
     console.error("[COMPLIANCE] STR generation failed:", { userId, amlCaseId, error: error.message });
+    // A suspicious-activity draft that could not be written must not vanish into a console line: record the failure (kept in the audit fallback if the database is the problem) and tell the existing operations alert.
+    // Identifiers only, no name or evidence. Neither step may break the caller, which has already opened the AML case.
+    await writeAuditLog({ action: "str_generation_failed", userId, entityId: amlCaseId, entityType: "aml_case", metadata: { reason, risk_score: riskScore, error: error.message } }).catch(e => console.error("[COMPLIANCE] str_generation_failed audit write failed:", (e as Error).message));
+    void import("./opsAlerts").then(async m => { const sent = await m.alertOpsAdmins("scheduled_job_failure_alert", { jobName: "compliance:str_generation_failed", errors: [`aml case ${amlCaseId}`] }); if (sent && sent.reachedAnyone === false) await writeAuditLog({ action: "str_generation_alert_undelivered", userId, entityId: amlCaseId, entityType: "aml_case", metadata: {} }); }).catch(e => console.error("[COMPLIANCE] str_generation_failed alert failed:", (e as Error).message));
     return;
   }
 

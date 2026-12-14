@@ -1,0 +1,20 @@
+# draft migration 20261202100000_identity_event_once on the disposable restore
+sha256 up:   d65a75e71c5a4e506730137eec4926003a6413d9ad12504a1cfd838f93b8d9fc
+sha256 down: b8d2e9f3f517d62f4c8b5ec6c3c591a31f11a9068eb834874517319a24d171c7
+== 1. REFUSAL: the disposable database holds deliberate duplicate test events from the race experiment; the migration must refuse and change nothing
+psql:C:/Users/DELL/chiuba/supabase/proposed/20261202100000_identity_event_once.sql:15: ERROR:  duplicate identity events exist; resolve them before this migration (nothing was changed)
+index present after the refused run: 0
+== 2. SUCCESS path (inside a transaction that is ROLLED BACK): duplicates removed from the disposable copy, migration body applied, behaviour checked, then the rollback file
+psql:C:/Users/DELL/chiuba-tools/tmp_k3/up.sql:8: WARNING:  there is already a transaction in progress
+COMMIT
+index present after the migration body: 1
+ERROR:  SAVEPOINT can only be used in transaction blocks
+ERROR:  duplicate key value violates unique constraint "events_identity_once_per_user"
+DETAIL:  Key (aggregate_id, event_type)=(20000000-0000-4000-8000-000000000001, identity_verification_completed) already exists.
+ERROR:  ROLLBACK TO SAVEPOINT can only be used in transaction blocks
+account_created is NOT restricted (a second account_created row inserts): 1
+kyc_approved may repeat (2 rows): 2
+COMMIT
+index present after the rollback file: 0
+WARNING:  there is no transaction in progress
+== 3. after the transaction: index present: 0 ; test events still in the disposable database: 1

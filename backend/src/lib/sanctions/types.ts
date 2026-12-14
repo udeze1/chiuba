@@ -16,6 +16,8 @@ export type SanctionsScreeningResult = {
   riskLevel:         "low" | "medium" | "high" | "critical";
   matches:           SanctionsMatch[];
   providerReference: string | null;
+  mode?:             "mock" | "live"; // set by the provider. In production a result clears a customer ONLY when mode is "live" AND providerId is a registered live provider (see index.ts); anything else is unavailable
+  providerId?:       string;           // the registered id of the live provider that produced the result; recorded as sanctions_checks.provider
   message?:          string; // present on failure — safe to surface to admins, never to the screened user
 };
 

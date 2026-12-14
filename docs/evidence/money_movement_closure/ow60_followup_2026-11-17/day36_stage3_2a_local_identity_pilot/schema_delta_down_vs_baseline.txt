@@ -1,0 +1,2 @@
+catalog fingerprint: before=5115 after=5115 ADDED=0 REMOVED=0 CHANGED=0
+public functions (body md5 + owner + SECURITY DEFINER + config + ACL): before=159 after=159 ADDED=0 REMOVED=0 CHANGED=0

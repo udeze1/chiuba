@@ -12,6 +12,7 @@ import {
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import * as Clipboard from "expo-clipboard";
+import * as SecureStore from "expo-secure-store";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { getSession } from "../../lib/session";
 import { buildGroupInviteLink } from "../../lib/linkConfig";
@@ -21,6 +22,12 @@ import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { radius } from "../../theme/spacing";
 import { UserAvatar } from "../../components/UserAvatar";
+
+type LinkState = "none" | "active" | "expired" | "exhausted";
+type LinkInfo = { createdAt: string; expiresAt: string; maxAdmissions: number; admitted: number; remaining: number };
+// The server keeps only a hash of the invitation link, so the link itself can be copied or shared only from the device
+// that generated it. It is kept here, securely, until it stops being the group's current link.
+const linkStoreKey = (groupId: string) => `chiuba.groupInviteLink.${groupId}`;
 
 type GroupDetail = {
   id: string;
@@ -32,6 +39,7 @@ type GroupDetail = {
 };
 
 type GroupMember = {
+  id?: string;
   user_id: string;
   role: "leader" | "member";
   status: string;
@@ -139,13 +147,14 @@ export function GroupSettingsScreen({
   const [name, setName] = useState("");
   const [location, setLocation] = useState("");
   const [contribution, setContribution] = useState("");
-  const [phoneNumber, setPhoneNumber] = useState("");
 
   const [saving, setSaving] = useState(false);
-  const [inviting, setInviting] = useState(false);
   const [transferring, setTransferring] = useState(false);
   const [actioning, setActioning] = useState(false);
-  const [regeneratingLink, setRegeneratingLink] = useState(false);
+  const [creatingLink, setCreatingLink] = useState(false);
+  const [revokingLinks, setRevokingLinks] = useState(false);
+  const [inviteLink, setInviteLink] = useState<{ url: string; expiresAt: string } | null>(null);
+  const [linkStatus, setLinkStatus] = useState<{ state: LinkState; link: LinkInfo | null } | null>(null);
   const [linkCopied, setLinkCopied] = useState(false);
 
   const isLeader = yourRole === "leader";
@@ -178,6 +187,28 @@ export function GroupSettingsScreen({
   useEffect(() => {
     loadGroup();
   }, [loadGroup]);
+
+  const loadLinkStatus = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ state: LinkState; link: LinkInfo | null }>(`/groups/${groupId}/invitation-link`);
+      setLinkStatus({ state: res.state, link: res.link });
+      if (res.state === "active" && res.link) {
+        const raw = await SecureStore.getItemAsync(linkStoreKey(groupId)).catch(() => null);
+        const saved = raw ? (JSON.parse(raw) as { token: string; expiresAt: string }) : null;
+        // Show the saved link only if it is still the group's current one.
+        setInviteLink(saved && saved.expiresAt === res.link.expiresAt ? { url: buildGroupInviteLink(saved.token), expiresAt: saved.expiresAt } : null);
+      } else {
+        setInviteLink(null);
+        await SecureStore.deleteItemAsync(linkStoreKey(groupId)).catch(() => undefined);
+      }
+    } catch {
+      // Leave what is shown; the leader can try again.
+    }
+  }, [groupId]);
+
+  useEffect(() => {
+    if (yourRole === "leader") loadLinkStatus();
+  }, [yourRole, loadLinkStatus]);
 
   if (loading) {
     return (
@@ -217,69 +248,97 @@ export function GroupSettingsScreen({
     }
   };
 
-  const handleSendInvite = async () => {
-    if (!phoneNumber.trim()) {
-      Alert.alert("Phone number required", "Enter the phone number of the person you want to invite.");
-      return;
-    }
-    setInviting(true);
+  // The group has ONE invitation link at a time, shared with as many people as the leader likes. It works for 24 hours and
+  // for a limited number of people; generating a new one replaces it. Each person who opens it sees the group's details and
+  // accepts or declines for themselves. There is no inviting by phone number.
+  const generateLink = async () => {
+    setCreatingLink(true);
     try {
-      await apiRequest(`/groups/${groupId}/invite`, { method: "POST", body: { phoneNumber: phoneNumber.trim() } });
-      Alert.alert("Invitation sent", `An invite was sent to ${phoneNumber}.`);
-      setPhoneNumber("");
-      loadGroup();
+      const data = await apiRequest<{ token: string; expiresAt: string }>(`/groups/${groupId}/invitation-links`, { method: "POST" });
+      await SecureStore.setItemAsync(linkStoreKey(groupId), JSON.stringify({ token: data.token, expiresAt: data.expiresAt })).catch(() => undefined);
+      setInviteLink({ url: buildGroupInviteLink(data.token), expiresAt: data.expiresAt });
+      setLinkCopied(false);
+      await loadLinkStatus();
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't send this invite. Try again.";
-      Alert.alert("Couldn't send invite", message);
+      const message = err instanceof ApiError ? err.message : "Couldn't create an invitation link. Try again.";
+      Alert.alert("Couldn't create link", message);
     } finally {
-      setInviting(false);
+      setCreatingLink(false);
     }
   };
 
+  const handleGenerateLink = () => {
+    if (linkStatus?.state !== "active") { generateLink(); return; }
+    Alert.alert(
+      "Replace the current link?",
+      "The current link will stop working straight away, and people who opened it but haven't joined yet will need the new one.",
+      [{ text: "Keep it", style: "cancel" }, { text: "Replace", style: "destructive", onPress: generateLink }]
+    );
+  };
+
   const handleCopyLink = async () => {
-    if (!group.invite_code) return;
-    await Clipboard.setStringAsync(buildGroupInviteLink(group.invite_code));
+    if (!inviteLink) return;
+    await Clipboard.setStringAsync(inviteLink.url);
     setLinkCopied(true);
     setTimeout(() => setLinkCopied(false), 2000);
   };
 
   const handleShareLink = async () => {
-    if (!group.invite_code) return;
+    if (!inviteLink || !group) return;
     try {
-      await Share.share({
-        message: `Join "${group.name}" on Chiuba: ${buildGroupInviteLink(group.invite_code)}`,
-      });
+      await Share.share({ message: `Join "${group.name}" on Chiuba: ${inviteLink.url}` });
     } catch {
       // User cancelled the share sheet — nothing to do
     }
   };
 
-  const handleRegenerateLink = () => {
+  const handleRevokeLinks = () => {
     Alert.alert(
-      "Regenerate invite link?",
-      "The old link will stop working immediately. Anyone you already shared it with will need the new one.",
+      "Stop this invitation link?",
+      "It will stop working straight away. People who opened it but haven't joined yet will need a new link. You can generate a new one at any time.",
       [
-        { text: "Cancel", style: "cancel" },
+        { text: "Keep link", style: "cancel" },
         {
-          text: "Regenerate",
+          text: "Stop link",
           style: "destructive",
           onPress: async () => {
-            setRegeneratingLink(true);
+            setRevokingLinks(true);
             try {
-              const data = await apiRequest<{ inviteCode: string }>(`/groups/${groupId}/invite-link/regenerate`, {
-                method: "POST",
-              });
-              setGroup((prev) => (prev ? { ...prev, invite_code: data.inviteCode } : prev));
+              await apiRequest(`/groups/${groupId}/invitation-links/revoke`, { method: "POST" });
+              setInviteLink(null);
+              await SecureStore.deleteItemAsync(linkStoreKey(groupId)).catch(() => undefined);
+              await loadLinkStatus();
+              loadGroup();
             } catch (err) {
-              const message = err instanceof ApiError ? err.message : "Couldn't regenerate the link. Try again.";
-              Alert.alert("Couldn't regenerate link", message);
+              const message = err instanceof ApiError ? err.message : "Couldn't stop the link. Try again.";
+              Alert.alert("Couldn't stop link", message);
             } finally {
-              setRegeneratingLink(false);
+              setRevokingLinks(false);
             }
           },
         },
       ]
     );
+  };
+
+  const handleCancelInvite = (invite: GroupMember) => {
+    if (!invite.id) return;
+    Alert.alert("Cancel this invitation?", `${invite.fullName} will no longer be able to join with it.`, [
+      { text: "Keep it", style: "cancel" },
+      {
+        text: "Cancel invitation",
+        style: "destructive",
+        onPress: async () => {
+          try {
+            await apiRequest(`/groups/${groupId}/invitations/${invite.id}/cancel`, { method: "POST" });
+            loadGroup();
+          } catch (err) {
+            const message = err instanceof ApiError ? err.message : "Couldn't cancel this invitation. Try again.";
+            Alert.alert("Couldn't cancel invitation", message);
+          }
+        },
+      },
+    ]);
   };
 
   const handleTransferLeadership = (member: GroupMember) => {
@@ -410,110 +469,93 @@ export function GroupSettingsScreen({
             )}
           </SectionCard>
 
-          {isLeader && (
-            <SectionCard title="Invite via Link" tokens={tokens}>
+          {isLeader && !isActive && group?.status === "forming" && (
+            <SectionCard title="Invite Members" tokens={tokens}>
               <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 16 }]}>
-                Share this link — anyone who opens it can join {group.name} directly.
+                Share one link for {group.name} with the people you want in your group. Everyone who opens it sees the group's details and chooses for themselves whether to join. The link works for 24 hours and for a limited number of people, and you can replace or stop it at any time.
               </Text>
-              <View
-                className="rounded-xl px-4 py-3 mb-4"
-                style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
+              {linkStatus?.state === "active" && linkStatus.link ? (
+                <>
+                  {inviteLink ? (
+                    <>
+                      <View className="rounded-xl px-4 py-3 mb-3" style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}>
+                        <Text style={[typography.body, { color: tokens.textPrimary }]} numberOfLines={1}>{inviteLink.url}</Text>
+                      </View>
+                      <View className="flex-row gap-3 mb-3">
+                        <TouchableOpacity
+                          className="flex-1 rounded-full py-3.5 items-center flex-row justify-center"
+                          activeOpacity={0.7}
+                          style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
+                          onPress={handleCopyLink}
+                        >
+                          <Ionicons name={linkCopied ? "checkmark" : "copy-outline"} size={16} color={linkCopied ? tokens.primary : tokens.textPrimary} style={{ marginRight: 6 }} />
+                          <Text style={[typography.button, { fontSize: 14, color: linkCopied ? tokens.primary : tokens.textPrimary }]}>{linkCopied ? "Copied!" : "Copy"}</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          className="flex-1 rounded-full py-3.5 items-center flex-row justify-center"
+                          activeOpacity={0.8}
+                          style={{ backgroundColor: tokens.primary }}
+                          onPress={handleShareLink}
+                        >
+                          <Ionicons name="share-social-outline" size={16} color={tokens.onPrimary} style={{ marginRight: 6 }} />
+                          <Text style={[typography.button, { fontSize: 14, color: tokens.onPrimary }]}>Share</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </>
+                  ) : (
+                    <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 12 }]}>
+                      Your link is active, but it can only be copied or shared from the device that created it. Generate a new link to copy or share it from here.
+                    </Text>
+                  )}
+                  <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 12 }]}>
+                    Expires {new Date(linkStatus.link.expiresAt).toLocaleString("en-NG", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}. {linkStatus.link.admitted} of {linkStatus.link.maxAdmissions} places used.
+                  </Text>
+                </>
+              ) : linkStatus?.state === "expired" ? (
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 12 }]}>Your last link has expired. Generate a new one to invite more people.</Text>
+              ) : linkStatus?.state === "exhausted" ? (
+                <Text style={[typography.secondaryBody, { color: tokens.textSecondary, marginBottom: 12 }]}>Your last link has reached its limit. Generate a new one to invite more people.</Text>
+              ) : null}
+              <TouchableOpacity
+                activeOpacity={0.8}
+                onPress={handleGenerateLink}
+                disabled={creatingLink}
+                style={{ backgroundColor: linkStatus?.state === "active" ? tokens.background : tokens.primary, borderWidth: linkStatus?.state === "active" ? 1 : 0, borderColor: tokens.border, borderRadius: radius.full, paddingVertical: 14, alignItems: "center", opacity: creatingLink ? 0.6 : 1 }}
               >
-                <Text style={[typography.body, { color: tokens.textPrimary }]} numberOfLines={1}>
-                  {group.invite_code ? buildGroupInviteLink(group.invite_code) : "No invite link yet"}
-                </Text>
-              </View>
-              <View className="flex-row gap-3 mb-3">
-                <TouchableOpacity
-                  className="flex-1 rounded-full py-3.5 items-center flex-row justify-center"
-                  activeOpacity={0.7}
-                  style={{ backgroundColor: tokens.background, borderWidth: 1, borderColor: tokens.border }}
-                  onPress={handleCopyLink}
-                  disabled={!group.invite_code}
-                >
-                  <Ionicons
-                    name={linkCopied ? "checkmark" : "copy-outline"}
-                    size={16}
-                    color={linkCopied ? tokens.primary : tokens.textPrimary}
-                    style={{ marginRight: 6 }}
-                  />
-                  <Text style={[typography.button, { fontSize: 14, color: linkCopied ? tokens.primary : tokens.textPrimary }]}>
-                    {linkCopied ? "Copied!" : "Copy"}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  className="flex-1 rounded-full py-3.5 items-center flex-row justify-center"
-                  activeOpacity={0.8}
-                  style={{ backgroundColor: tokens.primary }}
-                  onPress={handleShareLink}
-                  disabled={!group.invite_code}
-                >
-                  <Ionicons name="share-social-outline" size={16} color={tokens.onPrimary} style={{ marginRight: 6 }} />
-                  <Text style={[typography.button, { fontSize: 14, color: tokens.onPrimary }]}>Share</Text>
-                </TouchableOpacity>
-              </View>
-              <TouchableOpacity activeOpacity={0.7} onPress={handleRegenerateLink} disabled={regeneratingLink}>
-                {regeneratingLink ? (
-                  <ActivityIndicator color={tokens.error} size="small" />
+                {creatingLink ? (
+                  <ActivityIndicator color={linkStatus?.state === "active" ? tokens.textPrimary : tokens.onPrimary} />
                 ) : (
-                  <Text style={[typography.label, { color: tokens.error, textAlign: "center" }]}>
-                    Regenerate link
-                  </Text>
+                  <Text style={[typography.button, { color: linkStatus?.state === "active" ? tokens.textPrimary : tokens.onPrimary }]}>{linkStatus?.state === "active" ? "Generate a new link" : "Generate invitation link"}</Text>
                 )}
               </TouchableOpacity>
-            </SectionCard>
-          )}
-
-          {isLeader && (
-            <SectionCard title="Invite a Member" tokens={tokens}>
-              <Text style={[typography.secondaryBody, { marginBottom: 12, color: tokens.textSecondary }]}>
-                Only you, as group leader, can invite someone into this group.
-              </Text>
-              <View className="flex-row items-center" style={{ gap: 10 }}>
-                <View
-                  className="flex-1 flex-row items-center"
-                  style={{ backgroundColor: tokens.card, borderRadius: 14, borderWidth: 1, borderColor: tokens.border, paddingHorizontal: 16, paddingVertical: 14 }}
-                >
-                  <TextInput
-                    className="flex-1"
-                    style={[typography.cardTitle, { color: tokens.textPrimary }]}
-                    placeholder="Phone number"
-                    placeholderTextColor={tokens.textSecondary}
-                    value={phoneNumber}
-                    onChangeText={setPhoneNumber}
-                    keyboardType="phone-pad"
-                  />
-                </View>
-                <TouchableOpacity
-                  activeOpacity={0.8}
-                  onPress={handleSendInvite}
-                  disabled={inviting}
-                  style={{ backgroundColor: tokens.primary, borderRadius: radius.full, paddingHorizontal: 20, paddingVertical: 14, opacity: inviting ? 0.6 : 1 }}
-                >
-                  {inviting ? <ActivityIndicator color={tokens.onPrimary} size="small" /> : <Text style={[typography.button, { color: tokens.onPrimary }]}>Invite</Text>}
+              {linkStatus?.state === "active" && (
+                <TouchableOpacity activeOpacity={0.7} onPress={handleRevokeLinks} disabled={revokingLinks} style={{ marginTop: 14 }}>
+                  {revokingLinks ? (
+                    <ActivityIndicator color={tokens.error} size="small" />
+                  ) : (
+                    <Text style={[typography.label, { color: tokens.error, textAlign: "center" }]}>Stop this link</Text>
+                  )}
                 </TouchableOpacity>
-              </View>
+              )}
 
               {outgoingInvites.length > 0 && (
-                <View className="mt-4">
-                  <Text style={[typography.label, { marginBottom: 8, color: tokens.textSecondary }]}>
-                    Pending ({outgoingInvites.length})
-                  </Text>
+                <View className="mt-5">
+                  <Text style={[typography.label, { marginBottom: 8, color: tokens.textSecondary }]}>Pending ({outgoingInvites.length})</Text>
                   {outgoingInvites.map((invite) => (
-                    <View
-                      key={invite.user_id}
-                      className="flex-row items-center justify-between py-2.5"
-                      style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}
-                    >
+                    <View key={invite.user_id} className="flex-row items-center justify-between py-2.5" style={{ borderBottomWidth: 1, borderBottomColor: tokens.border }}>
                       <View className="flex-row items-center flex-1">
                         <View className="mr-3">
                           <UserAvatar name={invite.fullName} seed={invite.user_id} photoUrl={invite.avatarUrl} size={32} />
                         </View>
                         <Text style={[typography.body, { color: tokens.textPrimary }]}>{invite.fullName}</Text>
                       </View>
-                      <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>
-                        Invite pending
-                      </Text>
+                      {invite.id ? (
+                        <TouchableOpacity activeOpacity={0.7} onPress={() => handleCancelInvite(invite)}>
+                          <Text style={[typography.label, { color: tokens.error }]}>Cancel</Text>
+                        </TouchableOpacity>
+                      ) : (
+                        <Text style={[typography.secondaryBody, { color: tokens.textSecondary }]}>Pending</Text>
+                      )}
                     </View>
                   ))}
                 </View>

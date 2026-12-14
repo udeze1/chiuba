@@ -1,0 +1,393 @@
+--- a/backend/src/lib/fraud.ts
++++ b/backend/src/lib/fraud.ts
+@@ -100,10 +100,11 @@
+ 
+   // INVESTIGATION LEADS (fraudSignalRules.ts): recorded as open fraud_flags for staff to review and NOTHING more. They do not enter risk_signals, the risk profile, AML escalation or STR drafts, so
+   // they can never change a customer's limits or hold a payment on their own: only the four original, already-approved rules feed those controls.
+-  const leads = [authFailures, failures, afterChange].filter((f): f is FraudEvidence => f !== null);
++  // FG-02: the corrected round-trip rule had never operated, so until the founder decides it may restrict, it is a LEAD: visible to staff, no hold, no score, no case.
++  const leads = [authFailures, failures, afterChange, roundTrip].filter((f): f is FraudEvidence => f !== null);
+   await Promise.all(leads.map(l => recordLead(userId, l)));
+ 
+-  const detections = [velocity, structuring, roundTrip, spike].filter(
++  const detections = [velocity, structuring, spike].filter(
+     (f): f is FraudEvidence => f !== null
+   );
+ 
+@@ -196,48 +197,54 @@
+   };
+ }
+ 
++// FG-02: a round trip means money went to a counterparty AND came back from that same counterparty's account. Transfers record accounts (sender_account_id, recipient_account_id), not user ids; the earlier
++// version read a field no transfer writes, so it never fired. Money passed on to a third party is not a return. The amount is not compared (unchanged rule): any amount back counts and is shown in evidence.
+ async function checkRoundTrip(userId: string): Promise<FraudEvidence | null> {
+   const since = new Date(Date.now() - FRAUD_CONFIG.round_trip.window_ms).toISOString();
++  const accountsOf = (t: { metadata: unknown }) => (t.metadata ?? {}) as { sender_account_id?: string; recipient_account_id?: string };
+ 
+-  const { data: sent } = await supabase
++  const { data: sent, error: sentError } = await supabase
+     .from("transactions")
+     .select("id, metadata, total_amount")
+     .eq("initiated_by", userId)
+     .eq("status", "success")
+     .eq("transaction_type", "transfer")
+     .gte("created_at", since);
+-
++  if (sentError) { console.error("[FRAUD] round-trip check could not read sent transfers:", sentError.message); return null; }
+   if (!sent || sent.length === 0) return null;
+ 
+-  const sentToIds = new Set(
+-    sent
+-      .map(t => (t.metadata as Record<string, unknown>)?.recipient_user_id as string)
+-      .filter(Boolean)
+-  );
+-  if (sentToIds.size === 0) return null;
+-
+-  const { data: received } = await supabase
+-    .from("transactions")
+-    .select("id, initiated_by, total_amount")
+-    .eq("status", "success")
+-    .eq("transaction_type", "transfer")
+-    .gte("created_at", since);
+-
+-  const roundTrips = (received ?? []).filter(r => sentToIds.has(r.initiated_by));
++  const own = new Set(sent.map(t => accountsOf(t).sender_account_id).filter((v): v is string => !!v));
++  const paid = new Set(sent.map(t => accountsOf(t).recipient_account_id).filter((v): v is string => !!v && !own.has(v)));
++  if (own.size === 0 || paid.size === 0) return null;
++
++  const roundTrips: { id: string; total_amount: number; metadata: unknown }[] = [];
++  for (const account of own) {
++    const { data: received, error } = await supabase
++      .from("transactions")
++      .select("id, total_amount, metadata")
++      .eq("status", "success")
++      .eq("transaction_type", "transfer")
++      .eq("metadata->>recipient_account_id", account)
++      .gte("created_at", since);
++    if (error) { console.error("[FRAUD] round-trip check could not read returned transfers:", error.message); return null; }
++    roundTrips.push(...((received ?? []) as typeof roundTrips).filter(r => paid.has(accountsOf(r).sender_account_id ?? "")));
++  }
+   if (roundTrips.length === 0) return null;
+ 
+   const windowHours = Math.round(FRAUD_CONFIG.round_trip.window_ms / 3_600_000);
++  const counterparties = new Set(roundTrips.map(r => accountsOf(r).sender_account_id));
++  const returnedFrom = sent.filter(t => counterparties.has(accountsOf(t).recipient_account_id));
++  const sum = (list: { total_amount: number }[]) => list.reduce((a, t) => a + Number(t.total_amount), 0);
+ 
+   return {
+     pattern:    "round_trip_detected",
+     severity:   3,
+     confidence: 75,
+     evidence: [
+-      `Money sent to ${sentToIds.size} recipient(s) and returned within ${windowHours} hours`,
+-      `${roundTrips.length} reverse transfer(s) detected in same window`,
+-      `Pattern consistent with layering or round-tripping`,
++      `Money moved both ways with ${counterparties.size} counterparty account(s) within ${windowHours} hours`,
++      `Sent to them: ₦${sum(returnedFrom).toLocaleString()}; came back from them: ₦${sum(roundTrips).toLocaleString()} (${roundTrips.length} transfer(s))`,
+     ],
+-    metadata: { round_trip_count: roundTrips.length, unique_counterparties: sentToIds.size, window_hours: windowHours, evidence_refs: { transaction_ids: [...sent.map(t => t.id), ...roundTrips.map(t => t.id)] } },
++    metadata: { round_trip_count: roundTrips.length, unique_counterparties: counterparties.size, window_hours: windowHours, sent_total: sum(returnedFrom), returned_total: sum(roundTrips), evidence_refs: { transaction_ids: [...returnedFrom.map(t => t.id), ...roundTrips.map(t => t.id)] } },
+   };
+ }
+ 
+@@ -454,15 +461,25 @@
+ // Never overwrites blindly — always recomputed from source data, called
+ // after every fraud detection AND after every sanctions screening.
+ 
++/** Has this customer EVER had a recorded sanctions match? No release process exists, so any recorded match is unresolved. null = could not be read. */
++export async function hasRecordedSanctionsMatch(userId: string): Promise<boolean | null> {
++  const [checks, flags] = await Promise.all([
++    supabase.from("sanctions_checks").select("result").eq("user_id", userId).eq("result", "match").limit(1),
++    supabase.from("fraud_flags").select("id").eq("user_id", userId).eq("flag_type", "sanctions_match").limit(1),
++  ]);
++  if (checks.data?.length || flags.data?.length) return true;
++  return checks.error || flags.error ? null : false;
++}
++
+ async function computeIdentityRisk(userId: string): Promise<number | null> {
+-  const [{ data: identity }, { data: latestSanctions, error: sanctionsError }] = await Promise.all([
++  const [{ data: identity }, matched] = await Promise.all([
+     supabase.from("identity_verification").select("verification_level").eq("user_id", userId).maybeSingle(),
+-    supabase.from("sanctions_checks").select("result").eq("user_id", userId).order("checked_at", { ascending: false }).limit(1).maybeSingle(),
++    hasRecordedSanctionsMatch(userId),
+   ]);
+ 
+   // FG-12: an unreadable screening record is never read as "no match". Keep the identity risk already on record (so a restriction is not lifted); record and report the failure.
+-  if (sanctionsError) {
+-    console.error("[SANCTIONS] screening record could not be read for a risk calculation:", sanctionsError.message);
++  if (matched === null) {
++    console.error("[SANCTIONS] screening record could not be read for a risk calculation");
+     await writeAuditLog({ action: "sanctions_record_read_failed", userId, entityId: userId, entityType: "user", metadata: { during: "risk_calculation" } }).catch(() => undefined);
+     const { data: prior } = await supabase.from("risk_profiles").select("identity_risk").eq("user_id", userId).maybeSingle();
+     const kept = (prior as { identity_risk?: number | null } | null)?.identity_risk;
+@@ -471,7 +488,8 @@
+ 
+   // A sanctions match dominates identity risk outright — no verification
+   // level should be able to dilute it.
+-  if (latestSanctions?.result === "match") return 1.0;
++  // A later "no match" never clears an earlier match: only a documented release could, and none exists yet.
++  if (matched) return 1.0;
+ 
+   const level = identity?.verification_level ?? 0;
+   if (level <= 0) return 0.6;   // unverified — highest baseline short of a sanctions hit
+--- a/backend/src/lib/rules.ts
++++ b/backend/src/lib/rules.ts
+@@ -466,7 +466,7 @@
+           user_id:        userId,
+           event_id:       eventId ?? null,
+           group_id:       groupId ?? null,
+-          decision:       "flag",
++          decision:       "block",
+           risk_severity:  "high",
+           execution_note: policyEvaluation.reason,
+           executed_at:    new Date().toISOString(),
+@@ -474,13 +474,13 @@
+           if (error) console.error("[RULES] Failed to write execution log:", error.message);
+         });
+ 
++        // FG-25 (founder, 8 December 2026): a utility hold could never be released or cancelled, so the payment is REFUSED before any debit instead of being left pending.
+         return {
+-          allowed: true,
+-          decision: "flag",
+-          reason: "Your payment is being held for a quick review before it's sent. We'll update you shortly.",
++          allowed: false,
++          decision: "block",
++          reason: "We can't complete this payment right now. Nothing has been taken from your wallet. Please contact Chiuba support.",
+           ruleId: ENFORCEMENT_RULES.UTILITY_MANUAL_REVIEW,
+           riskSeverity: "high",
+-          requiresManualReview: true,
+         };
+       }
+     }
+--- a/backend/src/lib/sanctionsScreening.ts
++++ b/backend/src/lib/sanctionsScreening.ts
+@@ -130,10 +130,17 @@
+   return { cleared: result.result === "no_match", riskLevel: result.riskLevel, outcome: result.result === "match" ? "match" : "cleared" };
+ }
+ 
++/** Tell the operators. The customer id only: no name or list entry leaves the case. Accepted by the notification system is not proof that a person read it. */
++function pageSanctionsMatch(jobName: string, userId: string): void {
++  void import("./opsAlerts").then(m => m.alertOpsAdmins("scheduled_job_failure_alert", { jobName, errors: [`customer ${userId}`] }))
++    .then(sent => { if (sent && sent.reachedAnyone === false) console.error("[SANCTIONS] match alert reached NO operator", { userId }); })
++    .catch(err => console.error("[SANCTIONS] match alert failed:", (err as Error).message));
++}
++
+ async function escalateSanctionsMatch(userId: string, result: { matches: { listName: string; matchedName: string; matchScore: number }[]; providerReference: string | null }): Promise<void> {
+   const evidence = result.matches.map(m => `Matched "${m.matchedName}" on ${m.listName} (${m.matchScore}% confidence)`);
+ 
+-  await supabase.from("fraud_flags").insert({
++  const { error: flagError } = await supabase.from("fraud_flags").insert({
+     user_id: userId,
+     flag_type: "sanctions_match",
+     severity: 4,
+@@ -155,10 +162,11 @@
+     .select("id")
+     .single();
+ 
+-  if (error || !amlCase) {
+-    console.error("[SANCTIONS] Failed to open aml_cases for match:", { userId, error: error?.message });
+-    return;
++  if (flagError || error || !amlCase) {
++    console.error("[SANCTIONS] match could not be fully recorded:", { userId, flag: flagError?.message, case: error?.message });
++    pageSanctionsMatch("sanctions:match_NOT_fully_recorded", userId);
+   }
++  if (error || !amlCase) return;
+ 
+   ingestSystemEvent({
+     event_type:   "sanctions_match_flagged",
+--- a/backend/src/routes/admin.ts
++++ b/backend/src/routes/admin.ts
+@@ -28,7 +28,7 @@
+ import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount, generateInviteCode, generateGroupAccountNumber } from "./groups";
+ import { getEmergencyFundDebtSummary } from "../lib/analytics";
+ import { MIN_GROUP_CONTRIBUTION, MIN_GROUP_MEMBERS, MAX_GROUP_MEMBERS } from "../config/groupSavingsConfig";
+-import { recomputeRiskProfile } from "../lib/fraud";
++import { recomputeRiskProfile, hasRecordedSanctionsMatch } from "../lib/fraud";
+ import { writeAuditLog } from "../lib/compliance";
+ import { reverseFee } from "../lib/feeReversal";
+ import { listFeeRules, createFeeRule, setFeeRuleActive } from "../lib/fees";
+@@ -2634,6 +2634,7 @@
+     // or sanctions screening, never from a human resolving the case that
+     // caused the restriction in the first place.
+     await recomputeRiskProfile(amlCase.user_id);
++    let sanctionsHeld = false;
+     if (resolution === "cleared") {
+       // Only "cleared" gets a signal — a real, unambiguous positive fact.
+       // "escalated"/"closed" don't establish anything proven about the user
+@@ -2659,7 +2660,12 @@
+       }).catch(err => console.error("[SIGNAL] aml_case_resolved failed:", (err as Error).message));
+ 
+       const { data: profile } = await supabase.from("risk_profiles").select("risk_state").eq("user_id", amlCase.user_id).maybeSingle();
+-      if (profile?.risk_state === "restricted") {
++      // A sanctions match is never released by clearing a case: that needs evidence and authority no process records yet.
++      const sanctionsMatch = profile?.risk_state === "restricted" ? await hasRecordedSanctionsMatch(amlCase.user_id) : false;
++      if (sanctionsMatch !== false) {
++        sanctionsHeld = true;
++        await writeAuditLog({ action: "risk_state_override_refused_sanctions", userId: amlCase.user_id, entityId: caseId, entityType: "aml_case", metadata: { reason: sanctionsMatch ? "recorded_sanctions_match" : "sanctions_record_unreadable", requestedBy: req.userId } });
++      } else if (profile?.risk_state === "restricted") {
+         // The automatic recompute is driven by risk_signals decay, which
+         // doesn't know a human just declared this specific case a false
+         // positive — it would otherwise stay "restricted" from the same
+@@ -2677,7 +2683,7 @@
+       }
+     }
+ 
+-    res.json({ success: true, message: `AML case ${resolution}.` });
++    res.json({ success: true, message: sanctionsHeld ? `AML case ${resolution}. The restriction stays: a sanctions match cannot be released here.` : `AML case ${resolution}.`, restrictionKept: sanctionsHeld });
+   } catch (err: unknown) {
+     res.status(500).json({ error: err instanceof Error ? err.message : "Resolution failed" });
+   }
+--- a/backend/tests/isolation-manifest.json
++++ b/backend/tests/isolation-manifest.json
+@@ -5,6 +5,7 @@
+     "tests/security/pin-takeover-chain.isolated.test.ts",
+     "tests/security/view-audit.isolated.test.ts",
+     "tests/security/watch-rule.isolated.test.ts",
++    "tests/security/wave7-roundtrip-and-match.isolated.test.ts",
+     "tests/security/recent-pin.isolated.test.ts",
+     "tests/security/new-phone-limit-window.isolated.test.ts",
+     "tests/security/held-withdrawal-rejection.isolated.test.ts",
+--- a/backend/tests/security/fg12-rescreening-behaviour.isolated.test.ts
++++ b/backend/tests/security/fg12-rescreening-behaviour.isolated.test.ts
+@@ -2,15 +2,16 @@
+ 
+ // FG-12 (founder decision, 8 December 2026): a failed or incomplete screening read is never a clean result. Screening reach is deliberately UNCHANGED (no more customers are screened) until matches can
+ // be reviewed and released. SIMULATED: the database and the screening provider. No provider call, no hosted database.
+-const h = vi.hoisted(() => ({ customers: [] as { user_id: string; profiles: { full_name: string | null; date_of_birth: string | null } }[], checks: [] as { user_id: string; checked_at: string }[], screened: [] as string[], readError: false, checkReadError: false, saveError: false, match: false, priorRisk: null as number | null, writes: [] as { table: string; row: any }[], audits: [] as any[], pages: [] as unknown[] }));
++const h = vi.hoisted(() => ({ customers: [] as { user_id: string; profiles: { full_name: string | null; date_of_birth: string | null } }[], checks: [] as { user_id: string; checked_at: string }[], screened: [] as string[], readError: false, checkReadError: false, saveError: false, match: false, priorRisk: null as number | null, caseError: false, writes: [] as { table: string; row: any }[], audits: [] as any[], pages: [] as unknown[] }));
+ vi.mock("../../src/lib/supabase", () => {
+   const from = (table: string) => {
+     let user = ""; let limit = Infinity; let columns = ""; let saving = false;
+     const q: any = new Proxy({}, { get: (_t, m: string) => {
+-      if (m === "then") return (res: (v: unknown) => unknown) => Promise.resolve(saving && table === "sanctions_checks" && h.saveError ? { data: null, error: { message: "write failed" } } : table === "kyc_profiles" ? (h.readError ? { data: null, error: { message: "simulated outage" } } : { data: h.customers.slice(0, limit), error: null }) : { data: [], error: null }).then(res);
++      if (m === "then") return (res: (v: unknown) => unknown) => Promise.resolve(!saving && table === "sanctions_checks" && h.checkReadError ? { data: null, error: { message: "read failed" } } : saving && table === "sanctions_checks" && h.saveError ? { data: null, error: { message: "write failed" } } : table === "kyc_profiles" ? (h.readError ? { data: null, error: { message: "simulated outage" } } : { data: h.customers.slice(0, limit), error: null }) : { data: [], error: null }).then(res);
+       if (m === "maybeSingle" || m === "single") return async () => {
+         if (table === "sanctions_checks" && h.checkReadError) return { data: null, error: { message: "read failed" } };
+         if (table === "risk_profiles" && columns === "identity_risk") return { data: h.priorRisk === null ? null : { identity_risk: h.priorRisk }, error: null };
++        if (table === "aml_cases" && h.caseError) return { data: null, error: { message: "write failed" } };
+         return { data: table === "sanctions_checks" ? (h.checks.filter(c => c.user_id === user).at(-1) ?? null) : table === "aml_cases" ? { id: "case" } : null, error: null };
+       };
+       if (m === "select") return (c?: string) => { columns = c ?? ""; return q; };
+@@ -32,7 +33,7 @@
+ import { recomputeRiskProfile } from "../../src/lib/fraud";
+ 
+ const customers = (n: number, named = true) => Array.from({ length: n }, (_, i) => ({ user_id: `u${i}`, profiles: { full_name: named ? `Customer ${i}` : null, date_of_birth: null } }));
+-beforeEach(() => { h.customers = []; h.checks = []; h.screened = []; h.readError = false; h.checkReadError = false; h.saveError = false; h.match = false; h.priorRisk = null; h.writes = []; h.audits = []; h.pages = []; resetSanctionsPagingForTests(); });
++beforeEach(() => { h.customers = []; h.checks = []; h.screened = []; h.readError = false; h.checkReadError = false; h.saveError = false; h.match = false; h.priorRisk = null; h.caseError = false; h.writes = []; h.audits = []; h.pages = []; resetSanctionsPagingForTests(); });
+ const settle = () => new Promise(r => setTimeout(r, 20));
+ const risk = () => h.writes.filter(w => w.table === "risk_profiles").at(-1)?.row;
+ const gap = () => h.audits.filter(a => a.action === "sanctions_rescreening_incomplete");
+@@ -74,3 +75,10 @@
+     h.checkReadError = true; await recomputeRiskProfile("u1"); expect(risk()).toBeUndefined();
+   });
+ });
++
++describe("a match that cannot be recorded is never only a log line", () => {
++  it("an operator is paged when the case cannot be written, and the match still counts", async () => {
++    h.match = true; h.caseError = true; const r = await runSanctionsScreening("u1", "Ada Obi"); await settle();
++    expect(r.outcome).toBe("match"); expect(JSON.stringify(h.pages)).toMatch(/match_NOT_fully_recorded/); expect(JSON.stringify(h.pages)).not.toMatch(/Ada|SANCTIONED/);
++  });
++});
+--- a/backend/tests/security/watch-rule.isolated.test.ts
++++ b/backend/tests/security/watch-rule.isolated.test.ts
+@@ -32,13 +32,15 @@
+   it.each(ACTIONS)("%s is neither blocked nor held", async (a) => { const r = await run(a); expect(r.allowed).toBe(true); expect(r.requiresManualReview).toBeFalsy(); });
+ });
+ describe("a separate reason still applies, watch or not", () => {
+-  it.each([["withdraw", 1_000_001], ["airtime", 100_001], ["data", 100_001], ["bill", 100_001]] as const)("%s above the amount limit is still held", async (a, amount) => {
+-    expect((await run(a, amount)).requiresManualReview).toBe(true);
++  it("a large withdrawal is still held", async () => { expect((await run("withdraw", 1_000_001)).requiresManualReview).toBe(true); });
++  it.each(["airtime", "data", "bill"] as const)("a large %s payment is REFUSED before any debit, never left pending (FG-25)", async (a) => {
++    const r = await run(a, 100_001); expect(r.allowed).toBe(false); expect(r.requiresManualReview).toBeFalsy(); expect(r.reason).toMatch(/Nothing has been taken/);
+   });
+   it("the reason recorded for a large payment names the amount, not watch", async () => {
+     const e = await evaluateRiskPolicy("withdrawal_manual_review", { amount: 2_000_000, riskState: "watch" }); expect(e.reason).toMatch(/exceeds policy threshold/); expect(e.reason).not.toMatch(/watch/);
+   });
+-  it.each(ACTIONS)("review still holds %s", async (a) => { h.riskState = "review"; expect((await run(a)).requiresManualReview).toBe(true); });
++  it("review still holds a withdrawal", async () => { h.riskState = "review"; expect((await run("withdraw")).requiresManualReview).toBe(true); });
++  it.each(["airtime", "data", "bill"] as const)("review refuses %s", async (a) => { h.riskState = "review"; expect((await run(a)).allowed).toBe(false); });
+   it.each(ACTIONS)("restricted still blocks %s", async (a) => { h.riskState = "restricted"; expect((await run(a)).allowed).toBe(false); });
+   it.each(ACTIONS)("the new-phone limit still blocks %s", async (a) => { h.restrictedPhone = true; expect((await run(a)).ruleId).toBe(ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP); });
+ });
+--- /dev/null
++++ b/backend/tests/security/wave7-roundtrip-and-match.isolated.test.ts
+@@ -0,0 +1,79 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++
++// FG-02 (round trip) and sticky sanctions matches. The REAL fraud library; SIMULATED: the database (filters are really applied), notifications.
++const h = vi.hoisted(() => ({ tables: {} as Record<string, any[]>, fail: "" as string }));
++vi.mock("../../src/lib/supabase", () => {
++  const val = (row: any, col: string) => (col.includes("->>") ? row[col.split("->>")[0]]?.[col.split("->>")[1]] : row[col]);
++  const from = (t: string) => {
++    const filters: ((r: any) => boolean)[] = []; let limit = Infinity; let write: { kind: string; row: any } | null = null;
++    const rows = () => (h.tables[t] ??= []);
++    const result = () => {
++      if (h.fail === t) return { data: null, error: { message: "down" } };
++      if (write) { if (write.kind === "insert") rows().push(write.row); if (write.kind === "upsert") h.tables[t] = [write.row]; return { data: null, error: null }; }
++      return { data: rows().filter(r => filters.every(f => f(r))).slice(0, limit), error: null };
++    };
++    const q: any = new Proxy({}, { get: (_x, m: string) => {
++      if (m === "then") return (res: (v: unknown) => unknown) => Promise.resolve(result()).then(res);
++      if (m === "maybeSingle" || m === "single") return async () => { const r = result(); return { data: r.data?.[0] ?? null, error: r.error }; };
++      if (m === "eq") return (c: string, v: unknown) => { filters.push(r => val(r, c) === v); return q; };
++      if (m === "gte") return (c: string, v: string) => { filters.push(r => val(r, c) === undefined || val(r, c) >= v); return q; };
++      if (m === "limit") return (n: number) => { limit = n; return q; };
++      if (m === "insert" || m === "upsert" || m === "update") return (row: any) => { write = { kind: m, row }; return q; };
++      return () => q;
++    } });
++    return q;
++  };
++  return { supabase: { from, rpc: async () => ({ data: null, error: null }) } };
++});
++vi.mock("../../src/lib/compliance", () => ({ writeAuditLog: async () => undefined, generateStr: async () => undefined }));
++vi.mock("../../src/lib/events", () => ({ emitEvent: async () => ({ id: "e" }) }));
++vi.mock("../../src/lib/systemIntelligence", () => ({ ingestSystemEvent: async () => undefined }));
++vi.mock("../../src/lib/crossAccountIntelligence", () => ({ getNetworkContextForUser: async () => null }));
++vi.mock("../../src/lib/fraudSignalRules", () => ({ checkRepeatedAuthorisationFailures: async () => null, checkRepeatedFailuresOrReversals: async () => null, checkOutflowAfterAccountChange: async () => null }));
++import { triggerFraudCheck, recomputeRiskProfile, hasRecordedSanctionsMatch } from "../../src/lib/fraud";
++
++let n = 0;
++const tx = (user: string, from: string, to: string, amount = 5_000, over: Record<string, unknown> = {}) =>
++  (h.tables.transactions ??= []).push({ id: "t" + ++n, initiated_by: user, status: "success", transaction_type: "transfer", total_amount: amount, created_at: new Date().toISOString(), metadata: { sender_account_id: from, recipient_account_id: to }, ...over });
++const check = async (user = "ada") => { await triggerFraudCheck(user); await new Promise(r => setTimeout(r, 30)); return (h.tables.fraud_flags ?? []).filter(f => f.flag_type === "round_trip_detected"); };
++beforeEach(() => { h.tables = {}; h.fail = ""; });
++
++describe("what counts as money coming back", () => {
++  it("money genuinely returned by the person paid is flagged", async () => { tx("ada", "A", "B"); tx("bola", "B", "A"); expect(await check()).toHaveLength(1); });
++  it("money passed on to a third person is NOT", async () => { tx("ada", "A", "B"); tx("bola", "B", "C"); expect(await check()).toHaveLength(0); });
++  it("money from someone Ada never paid is NOT a return", async () => { tx("ada", "A", "B"); tx("chi", "C", "A"); expect(await check()).toHaveLength(0); });
++  it("a chain back through a third person is NOT (not part of the existing rule)", async () => { tx("ada", "A", "B"); tx("bola", "B", "C"); tx("chi", "C", "A"); expect(await check()).toHaveLength(0); });
++  it("a partial return counts, and both amounts are recorded", async () => {
++    tx("ada", "A", "B", 50_000); tx("bola", "B", "A", 100);
++    expect((await check())[0].metadata).toMatchObject({ sent_total: 50_000, returned_total: 100 });
++  });
++  it("several sends and returns: one flag, all totalled", async () => {
++    tx("ada", "A", "B", 1_000); tx("ada", "A", "D", 2_000); tx("bola", "B", "A", 300); tx("bola", "B", "A", 200); tx("dayo", "D", "A", 2_000);
++    const f = await check(); expect(f).toHaveLength(1); expect(f[0].metadata).toMatchObject({ unique_counterparties: 2, returned_total: 2_500, sent_total: 3_000 });
++    expect(await check()).toHaveLength(1);                                        // checked again: still one open flag
++  });
++});
++describe("reversals and incomplete records", () => {
++  it.each([["reversed", { status: "reversed" }], ["failed", { status: "failed" }], ["still pending", { status: "pending" }], ["a reversal entry", { transaction_type: "reversal" }], ["outside the window", { created_at: "2000-01-01T00:00:00.000Z" }]])("a return that is %s does not count", async (_n, over) => {
++    tx("ada", "A", "B"); tx("bola", "B", "A", 5_000, over); expect(await check()).toHaveLength(0);
++  });
++  it("a record with no account details is ignored, not guessed", async () => { tx("ada", "A", "B"); tx("bola", "B", "A", 5_000, { metadata: {} }); expect(await check()).toHaveLength(0); });
++  it("unreadable transactions create no flag", async () => { tx("ada", "A", "B"); tx("bola", "B", "A"); h.fail = "transactions"; expect(await check()).toHaveLength(0); });
++});
++describe("it informs, it does not restrict", () => {
++  it("no risk signal, no AML case, no risk profile change", async () => {
++    tx("ada", "A", "B"); tx("bola", "B", "A"); await check();
++    expect(h.tables.risk_signals ?? []).toHaveLength(0); expect(h.tables.aml_cases ?? []).toHaveLength(0); expect(h.tables.risk_profiles ?? []).toHaveLength(0);
++  });
++});
++describe("a sanctions match does not disappear by recalculation", () => {
++  const state = () => h.tables.risk_profiles?.[0]?.risk_state;
++  it("a later 'no match' keeps the restriction", async () => {
++    h.tables.sanctions_checks = [{ user_id: "ada", result: "match" }, { user_id: "ada", result: "no_match" }]; await recomputeRiskProfile("ada"); expect(state()).toBe("restricted");
++  });
++  it("a match whose screening record was lost is still held by its flag, even one marked resolved", async () => {
++    h.tables.fraud_flags = [{ id: "f", user_id: "ada", flag_type: "sanctions_match", status: "resolved" }]; await recomputeRiskProfile("ada"); expect(state()).toBe("restricted");
++  });
++  it("no match on record: not restricted", async () => { h.tables.sanctions_checks = [{ user_id: "ada", result: "no_match" }]; await recomputeRiskProfile("ada"); expect(state()).not.toBe("restricted"); });
++  it("unreadable is unknown, never 'no'", async () => { h.fail = "sanctions_checks"; expect(await hasRecordedSanctionsMatch("ada")).toBeNull(); });
++});

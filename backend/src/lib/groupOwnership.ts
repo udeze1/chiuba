@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { getGroupPoolAccount, getGroupEmergencyFundAccount, EMERGENCY_FUND_CONTRIBUTION_RATE } from "./groupAccounts";
+import { getGroupPoolAccount, getGroupEmergencyFundAccount, effectiveEmergencyFundRate } from "./groupAccounts";
 
 // ── Production Ledger Remediation (2026-08-20), Workstreams 3 & 4 ───────────
 // First-class, read-only member-ownership attribution for a group's pool and
@@ -78,7 +78,7 @@ export async function getGroupPoolOwnership(groupId: string): Promise<GroupPoolO
   }
 
   const cycleNumber = group.current_cycle ?? 1;
-  const efAmount = Math.round(group.contribution_amount * EMERGENCY_FUND_CONTRIBUTION_RATE);
+  const efAmount = Math.round(group.contribution_amount * effectiveEmergencyFundRate());
   const poolAmountPerContribution = group.contribution_amount - efAmount;
 
   const { data: contributions, error: contribError } = await supabase

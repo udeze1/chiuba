@@ -1,0 +1,84 @@
+Output format is unaligned.
+=== I1. funding transactions created by THISpsql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:3: error: unterminated quoted string
+
+new funding transactions=7 | by mode: dual_approval=1,sole_founder=6 | each has exactly 1 ledger entry (all credits)=true | any entry on a non-operating account=0 | credited amount equals transaction amount for all=true | distinct idempotency keys=7 of 7 | keys all of form operating-funding-<request id>=true
+=== I2. every posted request (this migration) maps to exactly one transaction and one request id key
+posted requests (new, mode not legacy-dual-posted-before)=7 | each posted_transaction_id exists=true | transaction key = operating-funding-<request id> for all=true
+=== I3. operating account balance agrees with its ledger (last balance_after, and credits minus debits chain), and the ledger hash chain verifies
+operating balance=19941192 | last ledger balance_after=19941192 | agree=true | sum(credits)-sum(debits)=19941192
+verify_ledger_chain_integrity(operating) = {"entry_id":"e9eae6b0-9a37-4b07-bbcb-c73258f05ca2","entry_created_at":"2026-08-05T07:49:59.847431+01:00","chain_link_valid":true,"hash_valid":true,"issue":null}
+=== I4. customer / group / emergency-fund / suspense accounts: fingerprint (count, md5 of id:balance)
+23761 accounts | md5=5bc2a8613682d661901b017c0b1c413e
+customer-type accounts with negative balance: 0
+=== I5. audit records written by the funding functions and the governance switch (new ones only): action | actor_id | outcome | reason | mode | database_login
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal held open while the switch is attempted | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal held open while the switch is attempted | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal held open while the switch is attempted | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal held open while the switch is attempted | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal held open while the switch is attempted | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | sole founder tops up the operating account from the company bank accou | sole_founder | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | bank statement line 42 confirms the transfer in | sole_founder | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | posted after checking the bank statement | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | concurrent posting check by the sole founder | sole_founder | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approved so that four sessions can race to post it | sole_founder | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | posted to the operating account | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | audit trail check for a sole founder funding | sole_founder | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approval reason that must appear in the audit trail | sole_founder | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | posting reason that must appear in the audit trail | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | governance live test: operating funding request | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | governance live test: operating funding request | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | governance live test: operating funding request | sole_founder | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approved while the founder was still the sole founder | sole_founder | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | posted to the operating account | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | pending request used to test second-founder detection | sole_founder | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approved once the founder is the sole holder again | sole_founder | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | posted to the operating account | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal held open while the switch is attempted | sole_founder | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | governance live test: operating funding request | sole_founder | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approved but deliberately not posted yet | sole_founder | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | posted to the operating account | sole_founder | -
+operating_governance_changed | (system) | succeeded | second officer appointed as Finance and Operations Controller; dual ap | dual_approval | postgres
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | proposal racing the switch to dual approval | dual_approval | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | governance live test: operating funding request | dual_approval | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approved as founder | dual_approval | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0003 | succeeded | governance live test: operating funding request | dual_approval | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0002 | succeeded | approved as controller | dual_approval | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | approved as founder | dual_approval | -
+operating_funding_posted | 00000000-0000-4000-8000-0000000f0001 | succeeded | funding confirmed against the bank statement | dual_approval | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0002 | succeeded | governance live test: operating funding request | dual_approval | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0003 | succeeded | governance live test: operating funding request | dual_approval | -
+operating_funding_approved | f1fced3b-d9d2-4343-a1d0-b718874c0e2e | succeeded | approved as founder | dual_approval | -
+operating_funding_proposed | 00000000-0000-4000-8000-0000000f0001 | succeeded | governance live test: operating funding request | dual_approval | -
+operating_funding_approved | 00000000-0000-4000-8000-0000000f0001 | succeeded | a reason is accepted but does not change the rule | dual_approval | -
+=== I6. audit counts by action (new)
+operating_funding_approved=11
+operating_funding_posted=7
+operating_funding_proposed=20
+operating_governance_changed=1
+=== I7. ORDINARY API ROLES against the ledger and the funding evidence: each attempt is run AS the role (set local role) and thepsql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:32: error: unterminated quoted string
+
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | update public.ledger_entries set amount = amount + 1 -> refused: permission denied for table ledger_entries
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | delete from public.ledger_entries -> refused: permission denied for table ledger_entries
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | update public.operating_funding_requests set amount = 1 -> refused: permission denied for table operating_funding_requests
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | delete from public.operating_funding_requests -> refused: permission denied for table operating_funding_requests
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | update public.audit_logs set reason = 'x' -> refused: permission denied for table audit_logs
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | delete from public.audit_logs -> refused: permission denied for table audit_logs
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | update public.accounts set balance = balance + 1 where account_type = 'chiuba_operating' -> refused: permission denied for table accounts
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  authenticated | insert into public.ledger_entries (account_id) values (gen_random_uuid()) -> refused: permission denied for table ledger_entries
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | update public.ledger_entries set amount = amount + 1 -> refused: permission denied for table ledger_entries
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | delete from public.ledger_entries -> refused: permission denied for table ledger_entries
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | update public.operating_funding_requests set amount = 1 -> refused: permission denied for table operating_funding_requests
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | delete from public.operating_funding_requests -> refused: permission denied for table operating_funding_requests
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | update public.audit_logs set reason = 'x' -> refused: permission denied for table audit_logs
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | delete from public.audit_logs -> refused: permission denied for table audit_logs
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | update public.accounts set balance = balance + 1 where account_type = 'chiuba_operating' -> refused: permission denied for table accounts
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  anon | insert into public.ledger_entries (account_id) values (gen_random_uuid()) -> refused: permission denied for table ledger_entries
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | update public.ledger_entries set amount = amount + 1 -> refused: ledger_entries is immutable — UPDATE is not permitted on any row (attempted on id=b3ef5cb6
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | delete from public.ledger_entries -> refused: ledger_entries is immutable — DELETE is not permitted on any row (attempted on id=b3ef5cb6
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | update public.operating_funding_requests set amount = 1 -> refused: permission denied for table operating_funding_requests
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | delete from public.operating_funding_requests -> refused: permission denied for table operating_funding_requests
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | update public.audit_logs set reason = 'x' -> refused: audit_append_only: UPDATE of public.audit_logs is not permitted (add a new record instead)
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | delete from public.audit_logs -> refused: audit_append_only: DELETE of public.audit_logs is not permitted (add a new record instead)
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | update public.accounts set balance = balance + 1 where account_type = 'chiuba_operating' -> NOT REFUSED
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/verify_integrity.sql:51: NOTICE:  service_role | insert into public.ledger_entries (account_id) values (gen_random_uuid()) -> refused: Ledger entry amount must be positive (got <NULL>)
+DO

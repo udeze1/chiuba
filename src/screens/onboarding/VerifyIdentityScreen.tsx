@@ -14,6 +14,7 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { nextScreenAfter, openScreen } from "../../lib/nextStep";
 
 type Tab = "BVN" | "NIN";
 
@@ -63,7 +64,7 @@ export function VerifyIdentityScreen({
         },
       });
 
-      navigation.navigate("LivenessCheck", { phoneNumber });
+      openScreen(navigation, await nextScreenAfter(phoneNumber));
     } catch (err) {
       const message =
         err instanceof ApiError

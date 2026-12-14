@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { readAll, chunk } from "./pagedRead";
 
 // ── Layer 17 — Support Intelligence ────────────────────────────────────────────
 //
@@ -73,11 +74,36 @@ export type SLAStatus = {
   timeToResolutionBreach:    number | null;
 };
 
+// One query for the first agent reply of every ticket in `ticketIds` (chunked
+// so the IN list never outgrows a request URL) instead of one query per ticket.
+// Tickets with no agent reply are simply absent from the returned map.
+export async function loadFirstAgentReplies(ticketIds: string[]): Promise<Map<string, string>> {
+  const first = new Map<string, string>();
+  const CHUNK = 100;
+  for (let i = 0; i < ticketIds.length; i += CHUNK) {
+    const { data } = await supabase
+      .from("ticket_messages")
+      .select("ticket_id, created_at")
+      .in("ticket_id", ticketIds.slice(i, i + CHUNK))
+      .eq("sender_type", "agent")
+      .order("created_at", { ascending: true })
+      .limit(10000);
+    for (const row of data ?? []) {
+      if (!first.has(row.ticket_id)) first.set(row.ticket_id, row.created_at!); // ascending, so first seen = earliest
+    }
+  }
+  return first;
+}
+
 export async function computeTicketSLA(params: {
   ticketId:  string;
   priority:  string | null;
   status:    string;
   createdAt: string;
+  // Optional pre-fetched first-agent-reply time (null = known to have none).
+  // Left undefined, the function looks it up itself exactly as before — single
+  // ticket callers are unchanged; list callers pass the batched value.
+  firstAgentReplyAt?: string | null;
 }): Promise<SLAStatus> {
   const priority = (params.priority ?? "normal") as "high" | "normal" | "low";
   const targets  = SLA_HOURS[priority] ?? SLA_HOURS.normal;
@@ -88,16 +114,16 @@ export async function computeTicketSLA(params: {
   const resolutionDeadline    = new Date(created.getTime() + targets.resolution    * 3600000);
 
   // Get first agent message
-  const { data: firstAgentMsg } = await supabase
-    .from("ticket_messages")
-    .select("created_at")
-    .eq("ticket_id", params.ticketId)
-    .eq("sender_type", "agent")
-    .order("created_at", { ascending: true })
-    .limit(1)
-    .maybeSingle();
-
-  const firstResponseTime = firstAgentMsg?.created_at ?? null;
+  const firstResponseTime: string | null = params.firstAgentReplyAt !== undefined
+    ? params.firstAgentReplyAt
+    : (await supabase
+        .from("ticket_messages")
+        .select("created_at")
+        .eq("ticket_id", params.ticketId)
+        .eq("sender_type", "agent")
+        .order("created_at", { ascending: true })
+        .limit(1)
+        .maybeSingle()).data?.created_at ?? null;
   let firstResponseMinutes: number | null = null;
   let firstResponseBreached = false;
 
@@ -175,9 +201,14 @@ export async function getSLADashboard(): Promise<{
     .eq("org_id", ORG_ID)
     .in("status", ["open", "in_progress"]);
 
+  const firstReplies = await loadFirstAgentReplies((openTickets ?? []).map(t => t.id));
+
   const results = await Promise.all(
     (openTickets ?? []).map(async t => {
-      const sla = await computeTicketSLA({ ticketId: t.id, priority: t.priority, status: t.status, createdAt: t.created_at! });
+      const sla = await computeTicketSLA({
+        ticketId: t.id, priority: t.priority, status: t.status, createdAt: t.created_at!,
+        firstAgentReplyAt: firstReplies.get(t.id) ?? null,
+      });
       return { ticket: t, sla };
     })
   );
@@ -207,28 +238,41 @@ export async function runSLABreachDetection(): Promise<{
   const errors: string[] = [];
   let newlyBreached = 0;
 
-  const { data: openTickets } = await supabase
-    .from("support_tickets")
-    .select("id, user_id, priority, status, created_at")
-    .eq("org_id", ORG_ID)
-    .in("status", ["open", "in_progress"]);
+  // Every open ticket, a page at a time (a bare select stops at 1,000 rows).
+  const openTickets = await readAll<{ id: string; user_id: string; priority: string | null; status: string; created_at: string | null }>((from, to) =>
+    supabase.from("support_tickets").select("id, user_id, priority, status, created_at")
+      .eq("org_id", ORG_ID).in("status", ["open", "in_progress"]).order("id").range(from, to));
 
-  for (const ticket of openTickets ?? []) {
+  const firstReplies = await loadFirstAgentReplies(openTickets.map(t => t.id));
+
+  // Work out which tickets are breached without touching the database (the first
+  // replies are already loaded), then look up "already flagged" for all of them at once.
+  // This used to be one events query per breached ticket on every 15-minute run, which on
+  // a few hundred open tickets took minutes.
+  const breached: { ticket: (typeof openTickets)[number]; sla: SLAStatus }[] = [];
+  for (const ticket of openTickets) {
     try {
       const sla = await computeTicketSLA({
         ticketId: ticket.id, priority: ticket.priority, status: ticket.status, createdAt: ticket.created_at!,
+        firstAgentReplyAt: firstReplies.get(ticket.id) ?? null,
       });
-      if (sla.slaStatus !== "breached") continue;
+      if (sla.slaStatus === "breached") breached.push({ ticket, sla });
+    } catch (err) {
+      errors.push(`${ticket.id}: ${(err as Error).message}`);
+    }
+  }
 
-      const { data: existing } = await supabase
-        .from("events")
-        .select("id")
-        .eq("event_type", "support_ticket_sla_breached")
-        .eq("aggregate_id", ticket.user_id)
-        .contains("payload", { ticketId: ticket.id })
-        .maybeSingle();
+  const alreadyFlagged = new Set<string>();
+  for (const userIds of chunk([...new Set(breached.map((b) => b.ticket.user_id))], 100)) {
+    const flagged = await readAll<{ payload: { ticketId?: string } | null }>((from, to) =>
+      supabase.from("events").select("payload")
+        .eq("event_type", "support_ticket_sla_breached").in("aggregate_id", userIds).order("id").range(from, to));
+    for (const e of flagged) if (e.payload?.ticketId) alreadyFlagged.add(e.payload.ticketId);
+  }
 
-      if (existing) continue; // already flagged, don't re-alert every run
+  for (const { ticket, sla } of breached) {
+    try {
+      if (alreadyFlagged.has(ticket.id)) continue; // already flagged, don't re-alert every run
 
       await emitEvent({
         eventType: "support_ticket_sla_breached",
@@ -245,7 +289,7 @@ export async function runSLABreachDetection(): Promise<{
 
       // SC-09 — user-facing nudge, added alongside the existing internal
       // SC-08 signal above (Notification Roadmap Phase 1.5). Same
-      // per-ticket dedup guard as SC-08 (the `existing` check above already
+      // per-ticket dedup guard as SC-08 (the alreadyFlagged check above
       // covers this run; SC-09 piggybacks on that same "only once per
       // breach" gate rather than adding a second lookup).
       const expectedUpdateBy = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
@@ -266,7 +310,7 @@ export async function runSLABreachDetection(): Promise<{
     }
   }
 
-  return { success: errors.length === 0, checked: (openTickets ?? []).length, newlyBreached, errors };
+  return { success: errors.length === 0, checked: openTickets.length, newlyBreached, errors };
 }
 
 // ── PRIORITY SCORING ──────────────────────────────────────────────────────────

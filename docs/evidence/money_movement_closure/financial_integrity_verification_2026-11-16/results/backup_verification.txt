@@ -1,0 +1,16 @@
+PASS  accounts: file SHA-256 equals the manifest  [0eec66d2f4b9b9dd…]
+PASS  accounts: row count equals the manifest and the server  [11500]
+PASS  ledger_entries: file SHA-256 equals the manifest  [ae436c8d5dfac376…]
+PASS  ledger_entries: row count equals the manifest and the server  [19044]
+PASS  transactions: file SHA-256 equals the manifest  [a130352dec72f057…]
+PASS  transactions: row count equals the manifest and the server  [16217]
+PASS  audit_logs: file SHA-256 equals the manifest  [50dcda7d496d7cc4…]
+PASS  audit_logs: row count equals the manifest and the server  [5282]
+PASS  accounts: content hash equals the database's own  [rows 11500 vs db 11500]
+PASS  accounts: balance total equals the database's  [190237408]
+PASS  ledger_entries: content hash equals the database's own  [rows 19044 vs db 19044]
+PASS  transactions: content hash equals the database's own  [rows 16217 vs db 16217]
+PASS  audit_logs: row count equals the database's  [5282]
+
+database fingerprint taken at 2026-11-16T15:28:33.412829+00:00; backup created 2026-11-16T15:27:03.482Z
+BACKUP VERIFIED

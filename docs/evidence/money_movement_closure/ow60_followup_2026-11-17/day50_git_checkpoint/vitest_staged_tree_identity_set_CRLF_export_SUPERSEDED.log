@@ -1,0 +1,45 @@
+
+ RUN  v4.1.10 <HOME>/chiuba-tools/scratch/d50_index/backend
+
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts (13 tests) 373ms
+ ✓ tests/guard/guard.test.ts (24 tests) 535ms
+     ✓ no isolated test uses the live-fixture helpers or opens a real client  368ms
+ ✓ tests/security/admin-step1-require-admin.isolated.test.ts (14 tests) 27ms
+ ✓ tests/security/admin-step1-routes.isolated.test.ts (20 tests) 4558ms
+ ✓ tests/security/operating-funds-role-management.isolated.test.ts (23 tests) 1825ms
+ ✓ tests/security/staff-activation-jwt-redemption.isolated.test.ts (42 tests) 1659ms
+     ✓ the only remaining source callers of the legacy function are none (the database function is untouched and only reachable with the service role)  615ms
+ ✓ tests/security/wildcard-authority.isolated.test.ts (38 tests) 25ms
+ ✓ tests/security/wildcard-backend-surfaces.isolated.test.ts (29 tests) 572ms
+ ✓ tests/security/wildcard-write-validation.isolated.test.ts (29 tests) 324ms
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > publishable key missing -> 503 configuration error and NOTHING is sent (no fallback to the secret key)
+[2026-11-21T08:31:11.027Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > publishable key equal to the secret key -> refused, nothing sent
+[2026-11-21T08:31:11.032Z] [ERROR] Staff identity call refused: configuration  {"reason":"looks_like_secret"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > missing SUPABASE_URL -> 503, nothing sent
+[2026-11-21T08:31:11.033Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing_url"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a 403 without a code is NOT treated as an authentication failure
+[2026-11-21T08:31:11.054Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"unknown"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > any other database error
+[2026-11-21T08:31:11.056Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"XX000"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a 404 (function missing)
+[2026-11-21T08:31:11.058Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"PGRST202"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a transport failure fails closed (500), it does not retry as another identity
+[2026-11-21T08:31:11.069Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"unknown"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > pilot routes (real router, stubbed network) > publishable key missing -> 503 STAFF_IDENTITY_NOT_CONFIGURED and no database call (no fallback)
+[2026-11-21T08:31:11.217Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+ ✓ tests/security/forwarded-user-rpc.isolated.test.ts (55 tests) 454ms
+
+ Test Files  10 passed (10)
+      Tests  287 passed (287)
+   Start at  09:30:48
+   Duration  22.59s (transform 5.71s, setup 312ms, import 7.41s, tests 10.35s, environment 3ms)
+

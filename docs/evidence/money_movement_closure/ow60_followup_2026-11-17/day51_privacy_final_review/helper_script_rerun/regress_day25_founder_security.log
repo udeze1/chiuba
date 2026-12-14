@@ -1,0 +1,101 @@
+DO
+SET
+SET
+CREATE FUNCTION
+CREATE FUNCTION
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:51: NOTICE:  D25 | ERROR | A1 seat via invitation | seat via invitation | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:60: NOTICE:  D25 | ERROR | A2 self-revoke refused | self revoke refused | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:69: NOTICE:  D25 | ERROR | B revoke seated founder by non-owner | non-owner cannot revoke founder | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:78: NOTICE:  D25 | ERROR | C demote seated founder by non-owner (honest flag) | non-owner cannot demote founder | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:87: NOTICE:  D25 | ERROR | D strip founder role wildcard by non-owner (honest flag) | non-owner cannot strip founder role | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:96: NOTICE:  D25 | ERROR | E1 change_staff_role with p_actor_is_owner=true from a non-owner | owner flag not trusted | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:103: NOTICE:  D25 | ERROR | E2 update_role_permissions with p_actor_is_owner=true from a non-owner | owner flag not trusted | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:112: NOTICE:  D25 | ERROR | F1 revoke_staff_access by a nonexistent actor | fabricated actor rejected | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:119: NOTICE:  D25 | ERROR | F2 change_staff_role by a nonexistent actor | fabricated actor rejected | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:126: NOTICE:  D25 | ERROR | F3 update_role_permissions by a nonexistent actor | fabricated actor rejected | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:135: NOTICE:  D25 | ERROR | F4 accept_staff_invitation for a user id that does not exist in auth.users | identity must exist | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:144: NOTICE:  D25 | ERROR | G1 revoke_staff_access by an inactive administrator | inactive actor rejected | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:151: NOTICE:  D25 | ERROR | G2 change_staff_role by an inactive administrator | inactive actor rejected | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:158: NOTICE:  D25 | ERROR | G3 update_role_permissions by an inactive administrator | inactive actor rejected | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:167: NOTICE:  D25 | ERROR | H1 p_actor_permissions claims a permission the actor does not hold | claimed permissions not trusted | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:175: NOTICE:  D25 | ERROR | H0 control: honest claimed permissions | honest claim refused | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:184: NOTICE:  D25 | ERROR | I1 change_staff_role to a role holding permissions the actor lacks | least privilege on role change | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:192: NOTICE:  D25 | ERROR | I0 control: role within the actor's own authority | allowed within authority | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:202: NOTICE:  D25 | ERROR | J1 seat after the founder is demoted | seat consistency | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:210: NOTICE:  D25 | ERROR | J2 seat after the founder role loses its wildcard | seat consistency | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:219: NOTICE:  D25 | ERROR | J3 control: revoke vacates the seat | revoke vacates seat | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:228: NOTICE:  D25 | ERROR | K1 control: sole owner cannot be revoked | last owner revoke | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:235: NOTICE:  D25 | ERROR | K2 control: sole owner cannot be demoted by role change | last owner demotion | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_founder_copy.sql:242: NOTICE:  D25 | ERROR | L1 sole owner cannot lose wildcard via a permission edit | last owner via permission edit | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK

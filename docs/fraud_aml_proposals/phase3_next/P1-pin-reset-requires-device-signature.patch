@@ -1,0 +1,26 @@
+diff --git a/backend/src/routes/authPin.ts b/backend/src/routes/authPin.ts
+index e315f74..45f008d 100644
+--- a/backend/src/routes/authPin.ts
++++ b/backend/src/routes/authPin.ts
+@@ -157,7 +157,7 @@ router.post("/upgrade", authMiddleware, requireBoundDevice, requireDeviceSignatu
+ 
+ // POST /auth/pin/reset  { newPin }  — FORGOTTEN PIN. Only valid within 10 minutes of a phone code accepted on THIS session (so it cannot start from a stored session alone, nor after an
+ // app restart long afterwards), on the bound device. Replaces the PIN, ends the verification of every other session, and alerts the owner. Wrong-PIN counters start fresh.
+-router.post("/reset", authMiddleware, requireBoundDevice, async (req, res) => {
++router.post("/reset", authMiddleware, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+   try {
+     const newPin = (req.body as { newPin?: unknown })?.newPin;
+     if (!isAcceptableNewLoginPin(newPin)) { res.status(400).json(BAD_NEW_FORMAT); return; }
+diff --git a/src/lib/requestSigningPolicy.ts b/src/lib/requestSigningPolicy.ts
+index e7f5080..6a48846 100644
+--- a/src/lib/requestSigningPolicy.ts
++++ b/src/lib/requestSigningPolicy.ts
+@@ -12,7 +12,7 @@ const SIGNED_ROUTES: RegExp[] = [
+   /^\/groups\/contribute(\?|$)/,
+   /^\/groups\/[^/?]+\/emergency-fund\/repay(\?|$)/,
+   // PIN and phone-number changes are also signed by the bound device (backend: routes/authPin.ts, routes/phoneChange.ts).
+-  /^\/auth\/pin\/(enroll|change|upgrade)(\?|$)/,
++  /^\/auth\/pin\/(enroll|change|upgrade|reset)(\?|$)/,
+   /^\/auth\/tx-pin\/(create|change|reset|biometric\/enable|biometric\/disable)(\?|$)/,
+   /^\/auth\/tx-auth\/(begin|confirm)(\?|$)/,
+   /^\/auth\/phone-change\/(request|verify)(\?|$)/,

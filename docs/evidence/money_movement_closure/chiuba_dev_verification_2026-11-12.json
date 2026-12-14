@@ -1,0 +1,39 @@
+{
+  "generatedAt": "2026-11-12T04:45:14.728Z",
+  "target": "Chiuba-dev (registered developer project; read-only SELECT/RPC only; no writes; no production)",
+  "integrity": {
+    "error": null,
+    "verdict": "attention",
+    "needs_attention": [
+      "balance_differs_from_ledger",
+      "balance_differs_from_last_entry",
+      "entry_arithmetic_broken",
+      "hash_chain_broken",
+      "duplicate_ledger_postings",
+      "success_without_ledger",
+      "reversed_without_full_compensation",
+      "overdue_pending_with_ledger_entries",
+      "overdue_pending_transactions",
+      "ef_debt_without_proven_disbursement",
+      "suspense_balance_held",
+      "reconciliation_not_run_in_36h",
+      "open_reconciliation_findings"
+    ],
+    "count": 13
+  },
+  "openReconciliationFindings": {
+    "total": null,
+    "byTypeSeverity": {},
+    "error": "column reconciliation_mismatches.mismatch_type does not exist"
+  },
+  "counts": {
+    "transactions": 16217,
+    "ledger_entries": 19044,
+    "accounts": 11500,
+    "pending_transactions": 255,
+    "pending_uncertain_provider_outcome": 0,
+    "pending_dormant": 0,
+    "reconciliation_runs_running": 0
+  },
+  "newUsersMetricYear": 127
+}

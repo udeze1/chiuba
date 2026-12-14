@@ -1,0 +1,5 @@
+database=opfund_verify_d36|port=5432|read_only=on
+rows_total=0|active(is_active=true)=0|inactive(false)=0|is_active_NULL=0|user_id_NULL=0
+duplicate_active_user_ids=0
+users_with_more_than_one_row_any_status=0
+existing_unique_indexes_on_admin_users=admin_users_pkey

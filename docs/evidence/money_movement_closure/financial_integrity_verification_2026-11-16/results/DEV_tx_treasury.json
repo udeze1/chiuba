@@ -1,0 +1,197 @@
+{
+ "functions_that_write_treasury_or_transactions": [
+  {
+   "function": "reconcile_fail_transaction_if_no_ledger(uuid)",
+   "security_definer": true,
+   "writes": "transactions"
+  }
+ ],
+ "identity": {
+  "db": "postgres",
+  "session_user": "postgres"
+ },
+ "tables": [
+  {
+   "check_constraints": [],
+   "column_level_acl_rows": 0,
+   "effective_anon": "none",
+   "effective_authenticated": "none",
+   "effective_service_role": {
+    "DELETE": true,
+    "INSERT": true,
+    "REFERENCES": true,
+    "SELECT": true,
+    "TRIGGER": true,
+    "TRUNCATE": true,
+    "UPDATE": true
+   },
+   "owner": "postgres",
+   "policies": [
+    "backend_service_role [ALL {service_role}]",
+    "liquidity_events_service_only [ALL {public}]"
+   ],
+   "relacl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls": true,
+   "row_count": 1175,
+   "table": "liquidity_events",
+   "triggers": []
+  },
+  {
+   "check_constraints": [],
+   "column_level_acl_rows": 0,
+   "effective_anon": "none",
+   "effective_authenticated": "none",
+   "effective_service_role": {
+    "DELETE": true,
+    "INSERT": true,
+    "REFERENCES": true,
+    "SELECT": true,
+    "TRIGGER": true,
+    "TRUNCATE": true,
+    "UPDATE": true
+   },
+   "owner": "postgres",
+   "policies": [
+    "backend_service_role [ALL {service_role}]",
+    "liquidity_health_snapshots_service_only [ALL {public}]"
+   ],
+   "relacl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls": true,
+   "row_count": 107,
+   "table": "liquidity_health_snapshots",
+   "triggers": []
+  },
+  {
+   "check_constraints": [],
+   "column_level_acl_rows": 0,
+   "effective_anon": "none",
+   "effective_authenticated": "none",
+   "effective_service_role": {
+    "DELETE": true,
+    "INSERT": true,
+    "REFERENCES": true,
+    "SELECT": true,
+    "TRIGGER": true,
+    "TRUNCATE": true,
+    "UPDATE": true
+   },
+   "owner": "postgres",
+   "policies": [
+    "backend_service_role [ALL {service_role}]",
+    "settlement_forecasts_service_only [ALL {public}]"
+   ],
+   "relacl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls": true,
+   "row_count": 12,
+   "table": "settlement_forecasts",
+   "triggers": []
+  },
+  {
+   "check_constraints": [],
+   "column_level_acl_rows": 0,
+   "effective_anon": "none",
+   "effective_authenticated": "none",
+   "effective_service_role": {
+    "DELETE": true,
+    "INSERT": true,
+    "REFERENCES": true,
+    "SELECT": true,
+    "TRIGGER": true,
+    "TRUNCATE": true,
+    "UPDATE": true
+   },
+   "owner": "postgres",
+   "policies": [
+    "backend_service_role [ALL {service_role}]",
+    "settlement_reserves_service_only [ALL {public}]"
+   ],
+   "relacl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls": true,
+   "row_count": 100,
+   "table": "settlement_reserves",
+   "triggers": []
+  },
+  {
+   "check_constraints": [
+    "CHECK ((total_amount >= 0))",
+    "CHECK ((transaction_type = ANY (ARRAY['deposit'::text, 'withdrawal'::text, 'transfer'::text, 'contribution'::text, 'payout'::text, 'reversal'::text, 'fee'::text"
+   ],
+   "column_level_acl_rows": 0,
+   "effective_anon": "none",
+   "effective_authenticated": "none",
+   "effective_service_role": {
+    "DELETE": true,
+    "INSERT": true,
+    "REFERENCES": true,
+    "SELECT": true,
+    "TRIGGER": true,
+    "TRUNCATE": true,
+    "UPDATE": true
+   },
+   "owner": "postgres",
+   "policies": [
+    "backend_service_role [ALL {service_role}]",
+    "transactions_service_only [ALL {public}]"
+   ],
+   "relacl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls": true,
+   "row_count": 15518,
+   "table": "transactions",
+   "triggers": [
+    "transactions_new_device_outflow_cap :: BEFORE INSERT ON public.transactions FOR EACH ROW WHEN (((new.transaction_type = ANY (ARRAY['withdrawal'::text, 'airtime'::text, 'data'::text, 'bill'::text, 'transfer'::text])) AND ((new.status)::text = ANY (ARRAY['pending'::text, 'success'::text])) AND (new.initiated_by IS NOT NULL))) EXECUTE FUNCTION enforce_new_device_outflow_cap()",
+    "trg_guard_success_requires_ledger :: BEFORE UPDATE OF status ON public.transactions FOR EACH ROW EXECUTE FUNCTION guard_success_requires_ledger()",
+    "trg_transaction_test_origin :: BEFORE INSERT OR UPDATE ON public.transactions FOR EACH ROW EXECUTE FUNCTION guard_transaction_test_origin()"
+   ]
+  },
+  {
+   "check_constraints": [],
+   "column_level_acl_rows": 0,
+   "effective_anon": "none",
+   "effective_authenticated": "none",
+   "effective_service_role": {
+    "DELETE": true,
+    "INSERT": true,
+    "REFERENCES": true,
+    "SELECT": true,
+    "TRIGGER": true,
+    "TRUNCATE": true,
+    "UPDATE": true
+   },
+   "owner": "postgres",
+   "policies": [
+    "backend_service_role [ALL {service_role}]",
+    "treasury_accounts_service_only [ALL {public}]"
+   ],
+   "relacl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls": true,
+   "row_count": 3,
+   "table": "treasury_accounts",
+   "triggers": []
+  }
+ ],
+ "transactions_status_flip_guards": [
+  "transactions_new_device_outflow_cap",
+  "trg_guard_success_requires_ledger",
+  "trg_transaction_test_origin"
+ ],
+ "treasury_accounts_rows": [
+  {
+   "balance": 0,
+   "currency": "NGN",
+   "status": "active",
+   "type": "reserve"
+  },
+  {
+   "balance": 0,
+   "currency": "NGN",
+   "status": "active",
+   "type": "settlement"
+  },
+  {
+   "balance": -573079,
+   "currency": "NGN",
+   "status": "active",
+   "type": "float"
+  }
+ ]
+}

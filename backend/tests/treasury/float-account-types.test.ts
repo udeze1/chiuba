@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture, deleteAccountsFixture } from "../helpers/financialFixtures";
 import { createTestUser } from "../helpers/testUser";
 import { computePosition as computePositionRaw, CUSTOMER_FLOAT_ACCOUNT_TYPES } from "../../src/lib/treasury";
 import { getUserAccount } from "../../src/lib/groupAccounts";
@@ -63,7 +64,7 @@ describe("Treasury — customer float account-type inclusion (per-account, concu
     // exist, not the full group-creation flow (already covered elsewhere).
     const poolAccountId = uuidv4();
     const efAccountId = uuidv4();
-    const { error: acctError } = await supabase.from("accounts").insert([
+    const { error: acctError } = await insertAccountsFixture([
       { id: poolAccountId, account_number: `ZZT${Date.now()}1`, account_type: "group_pool", owner_type: "group", owner_id: groupId, balance: 0, account_status: "active" },
       { id: efAccountId, account_number: `ZZT${Date.now()}2`, account_type: "group_emergency_fund", owner_type: "group", owner_id: groupId, balance: 0, account_status: "active" },
     ]);
@@ -73,7 +74,7 @@ describe("Treasury — customer float account-type inclusion (per-account, concu
       expect(await isAccountIncludedInCustomerFloat(poolAccountId)).toBe(true);
       expect(await isAccountIncludedInCustomerFloat(efAccountId)).toBe(true);
     } finally {
-      await supabase.from("accounts").delete().in("id", [poolAccountId, efAccountId]);
+      await deleteAccountsFixture([poolAccountId, efAccountId]);
       await supabase.from("groups").delete().eq("id", groupId);
     }
   }, 30000);

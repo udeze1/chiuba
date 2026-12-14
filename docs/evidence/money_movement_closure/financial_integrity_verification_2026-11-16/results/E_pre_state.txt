@@ -1,0 +1,8 @@
+tables: none
+functions: none
+triggers: none
+transactions type check includes operating_funding: false
+process_platform_expense gated: false
+accounts rows=0 ledger rows=0 transactions=0 admin_roles=0 admin_users=0
+PostgreSQL 17.6 on x86_64-windows, compiled by msvc-19.44.35213, 64-bit
+size=19 MB

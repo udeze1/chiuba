@@ -1,0 +1,140 @@
+BEGIN
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE TABLE
+GRANT
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+DO
+CREATE FUNCTION
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+SET
+INSERT 0 1
+INSERT 0 1
+RESET
+INSERT 0 2
+SELECT 1
+GRANT
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:67: NOTICE:  RESULT|PASS|G1 the three pilot functions are SECURITY DEFINER with a pinned search_path (pg_temp last), owned by the migration owner|attributes
+
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:69: NOTICE:  RESULT|PASS|G2 EXECUTE: the helper is executable by NO API role; the pilot pair by authenticated only|grants
+
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:70: NOTICE:  RESULT|PASS|G3 signatures contain no actor, owner, founder or permission parameter|staff_actor(); staff_revoke_member(p_admin_user_id uuid, p_reason text); staff_whoami()
+
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:71: NOTICE:  RESULT|PASS|G4 unique index: one ACTIVE row per user (partial, is_active IS TRUE)|CREATE UNIQUE INDEX admin_users_one_active_per_user ON public.admin_users USING btree (user_id) WHERE (is_active IS TRUE)
+
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I1 genuine administrator, role authenticated, aal2: the database derives the identity|{"ok": true, "result": {"role_id": "0acf2b65-61b1-4078-bf73-54d562484b57", "user_id": "148ba157-003a-42f1-af6c-5f4134d77f27", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "8d3e8fd5-527e-4a48-bf17-eeacf77aeda5", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I2 no claims at all (empty request.jwt.claims) -> refused (42501, no_verified_claims)|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I3 claims that are not JSON -> refused (42501, no_verified_claims)|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I4 claims that are a JSON array, not an object -> refused (42501, no_verified_claims)|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I5 claims role "service_role" while the database role is authenticated (contradiction) -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I6 claims role "anon" -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I7 claims role missing -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I8 claims role is not a string -> refused (42501, wrong_role)|{"ok": false, "detail": "wrong_role", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I9 subject missing -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I10 subject empty string -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I11 subject not a uuid -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I12 subject is 36 dashes (the loose pattern in the funding helper would let this reach a cast error) -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I13 subject is the nil uuid -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I14 subject is a number -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I15 subject is an array -> refused (42501, bad_subject)|{"ok": false, "detail": "bad_subject", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I16 aal missing -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I17 aal is aal1 -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I18 aal is "AAL2" (wrong case) -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I19 aal is the number 2 -> refused (42501, aal2_required)|{"ok": false, "detail": "aal2_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I20 exp missing -> refused (42501, expired_or_no_exp)|{"ok": false, "detail": "expired_or_no_exp", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I21 exp in the past -> refused (42501, expired_or_no_exp)|{"ok": false, "detail": "expired_or_no_exp", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I22 exp is a string -> refused (42501, expired_or_no_exp)|{"ok": false, "detail": "expired_or_no_exp", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I23 anonymous session (is_anonymous true) -> refused (42501, anonymous_session)|{"ok": false, "detail": "anonymous_session", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I24 an upper-case UUID subject is accepted (a valid UUID is case-insensitive)|{"ok": true, "result": {"role_id": "0acf2b65-61b1-4078-bf73-54d562484b57", "user_id": "148ba157-003a-42f1-af6c-5f4134d77f27", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "8d3e8fd5-527e-4a48-bf17-eeacf77aeda5", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I25 additional ordinary claims (is_anonymous false, amr, session_id) do not disturb a valid session|{"ok": true, "result": {"role_id": "0acf2b65-61b1-4078-bf73-54d562484b57", "user_id": "148ba157-003a-42f1-af6c-5f4134d77f27", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "8d3e8fd5-527e-4a48-bf17-eeacf77aeda5", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:113: NOTICE:  RESULT|PASS|I26 forged actor / owner / founder / permission claims are ignored: the identity is the ordinary administrator named by sub, with no wildcard|{"ok": true, "result": {"role_id": "06a1117d-0925-4982-8bbe-79cbc6f14610", "user_id": "bf160acc-d0cb-4ffd-bb91-f66ecdeb112c", "role_name": "ZZ_TEST d36 ordinary", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "7251f676-53cc-4317-adce-276f4062c79b", "permission_keys": ["manage_support"]}}
+DO
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-service_role calling staff_whoami with a perfect admin claim set is DENIED by EXECUTE privilege|{"ok": false, "detail": "", "message": "permission denied for function staff_whoami", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-service_role calling staff_revoke_member with a perfect admin claim set is DENIED|{"ok": false, "detail": "", "message": "permission denied for function staff_revoke_member", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-anon calling staff_whoami with a perfect admin claim set is DENIED by EXECUTE privilege|{"ok": false, "detail": "", "message": "permission denied for function staff_whoami", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-anon calling staff_revoke_member with a perfect admin claim set is DENIED|{"ok": false, "detail": "", "message": "permission denied for function staff_revoke_member", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-service key alone (no human identity at all) cannot revoke anyone|{"ok": false, "detail": "", "message": "permission denied for function staff_revoke_member", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-authenticated cannot call the helper staff_actor() directly|{"ok": false, "detail": "", "message": "permission denied for function staff_actor", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-contrast: the same claims as authenticated succeed|{"ok": true, "result": {"role_id": "0acf2b65-61b1-4078-bf73-54d562484b57", "user_id": "148ba157-003a-42f1-af6c-5f4134d77f27", "role_name": "ZZ_TEST d36 manager", "is_wildcard": false, "derived_from": "verified_jwt_claims_and_database_rows", "admin_user_id": "8d3e8fd5-527e-4a48-bf17-eeacf77aeda5", "permission_keys": ["manage_admins", "manage_support"]}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:136: NOTICE:  RESULT|PASS|R-owner session (role postgres) with authenticated claims set by hand is refused (wrong_role)|staff identity not established
+DO
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E1 ordinary customer (valid signed-in identity, no administrator row) is refused (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E1 ordinary customer (valid signed-in identity, no administrator row) cannot revoke either|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E2 nonexistent administrator is refused (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E2 nonexistent administrator cannot revoke either|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E3 inactive administrator is refused (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E3 inactive administrator cannot revoke either|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E4 role-less administrator is refused (role_required)|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E4 role-less administrator cannot revoke either|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E5 administrator whose role permissions are not an object is refused (role_required)|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:153: NOTICE:  RESULT|PASS|E5 administrator whose role permissions are not an object cannot revoke either|{"ok": false, "detail": "role_required", "message": "staff identity not established", "sqlstate": "42501"}
+DO
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:154: NOTICE:  RESULT|PASS|E6 refused callers wrote nothing: the target is still active, no audit row exists|no partial writes
+
+SAVEPOINT
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:164: NOTICE:  RESULT|PASS|E7 a second ACTIVE row for the same user is refused by the unique index (23505)|duplicate key value violates unique constraint "admin_users_one_active_per_user"
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:164: NOTICE:  RESULT|PASS|E8 an extra INACTIVE history row for the same user is allowed|inserted
+DO
+DROP INDEX
+INSERT 0 1
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:170: NOTICE:  RESULT|PASS|E9 two active rows for one user (index removed for this test): the helper fails closed (ambiguous_administrator)|{"ok": false, "detail": "ambiguous_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+DO
+ROLLBACK
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:172: NOTICE:  RESULT|PASS|E10 after rolling that test back the index exists again and the user has one active row|restored
+
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A1 an administrator WITHOUT manage_admins is denied (42501 missing_permission)|{"ok": false, "detail": "missing_permission", "message": "staff action not permitted", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A1b ...and the target is untouched, no audit rows|unchanged
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A1c manage_admins explicitly false is denied|{"ok": false, "detail": "missing_permission", "message": "staff action not permitted", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A1d manage_admins as the STRING true is denied (only Boolean true grants)|{"ok": false, "detail": "missing_permission", "message": "staff action not permitted", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A1e manage_admins ABSENT is denied (the original fail-open case)|{"ok": false, "detail": "missing_permission", "message": "staff action not permitted", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A1f denied calls wrote nothing|no audit rows
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A2 forged actor/owner/permission CLAIMS in the token do not give an ordinary administrator authority|{"ok": false, "detail": "missing_permission", "message": "staff action not permitted", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A3 a named p_actor argument cannot be passed: the function does not exist with that signature (42883)|{"ok": false, "detail": "", "message": "function public.staff_revoke_member(p_admin_user_id => uuid, p_reason => unknown, p_actor => uuid) does not exist", "sqlstate": "42883"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A4 an owner flag cannot be passed as a third argument (42883)|{"ok": false, "detail": "", "message": "function public.staff_revoke_member(uuid, unknown, boolean) does not exist", "sqlstate": "42883"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A5 a permission JSON cannot be passed (42883)|{"ok": false, "detail": "", "message": "function public.staff_revoke_member(uuid, unknown, jsonb) does not exist", "sqlstate": "42883"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A6 an administrator holding manage_admins revokes an ordinary administrator|{"ok": true, "result": {"outcome": "revoked", "user_id": "4c1bb58e-e49f-4e14-9581-9825e2a5e735"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A6b the target is now inactive; nobody else changed|one deactivation
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A7 audit_logs.actor_id is the AUTHENTICATED subject (not a parameter), actor_type staff, action staff_access_revoked, target recorded|{"id":"c13409c0-8bef-4088-b4ac-1c55f3bec9bf","user_id":"4c1bb58e-e49f-4e14-9581-9825e2a5e735","action":"staff_access_revoked","entity_type":"admin_user","entity_id":"40c43bde-4aab-46eb-97e0-4954f8cacc7f","metadata":{"pilot": "stage3_2a", "identity": "database_derived_verified_jwt", "actor_admin_user_id": "8d3e8fd5-527e-4a48-bf17-eeacf77aeda5"},"created_at":"2026-11-21T08:45:29.495803+01:00","actor_type":"staff","actor_id":"148ba157-003a-42f1-af6c-5f4134d77f27","outcome":"succeeded","correlation_id":null,"request_id":null,"source":"api","transaction_id":null,"reason":"pilot authorised revocation","before_state":{"role_id": "06a1117d-0925-4982-8bbe-79cbc6f14610", "is_active": true},"after_state":{"is_active": false}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A8 admin_actions.actor_id is the AUTHENTICATED subject and the metadata marks the database-derived identity|{"id":"af01130d-b0e6-41de-8b36-77d9c1beb124","org_id":"18db89e3-26cb-4f5a-b6fc-19d0ab30cb46","actor_id":"148ba157-003a-42f1-af6c-5f4134d77f27","action_type":"revoke_admin","target_entity_type":"user","target_entity_id":"4c1bb58e-e49f-4e14-9581-9825e2a5e735","before_state":{"is_active": true},"after_state":{"is_active": false},"reason":"pilot authorised revocation","metadata":{"pilot": "stage3_2a", "identity": "database_derived_verified_jwt", "actor_admin_user_id": "8d3e8fd5-527e-4a48-bf17-eeacf77aeda5"},"created_at":"2026-11-21T08:45:29.495803+01:00"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A9 the audit actor is a real administrator row of the authenticated user (not a free-form id)|actor resolves
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A10 the just-revoked administrator is refused at once (not_active_administrator)|{"ok": false, "detail": "not_active_administrator", "message": "staff identity not established", "sqlstate": "42501"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A11 revoking again returns already_revoked and writes nothing more|{"ok": true, "result": {"outcome": "already_revoked"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A12 a wildcard owner revokes a role-less administrator (the Day 33 recommended disposition)|{"ok": true, "result": {"outcome": "revoked", "user_id": "535819d9-9bcb-4807-a833-ee3552876fb3"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A12b a role with a strict-false wildcard AND an explicit manage_admins true is allowed (explicit permission works, false wildcard is not wildcard)|{"ok": true, "result": {"outcome": "revoked", "user_id": "e9428712-005d-462f-bc40-954c786a08ea"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A13 a reason shorter than 10 characters is refused (reason_required) and writes nothing|{"ok": true, "result": {"outcome": "reason_required"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A14 self-revocation is refused, compared with the DERIVED actor|{"ok": true, "result": {"outcome": "self_revocation_forbidden"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A15 an unknown target is not_found|{"ok": true, "result": {"outcome": "not_found"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A16 a target in another organisation is not_found and stays active|{"ok": true, "result": {"outcome": "not_found"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A17 a NULL target is not_found|{"ok": true, "result": {"outcome": "not_found"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A18 a holder of a wildcard role is refused by the pilot (pilot_unsupported_target / wildcard_role) and stays active|{"ok": true, "result": {"outcome": "pilot_unsupported_target", "reason_code": "wildcard_role"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A19 a founder-seat holder is refused by the pilot even for a wildcard owner (founder_seat) and stays active|{"ok": true, "result": {"outcome": "pilot_unsupported_target", "reason_code": "founder_seat"}}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:236: NOTICE:  RESULT|PASS|A20 founder seats and every role are exactly as before|unchanged
+DO
+SAVEPOINT
+CREATE FUNCTION
+CREATE TRIGGER
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:247: NOTICE:  RESULT|PASS|F1 a database error while auditing fails the call (nothing is reported as revoked)|{"ok": false, "detail": "", "message": "simulated audit failure", "sqlstate": "XX000"}
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:247: NOTICE:  RESULT|PASS|F2 ...and NOTHING was written: the target is still active and no audit_logs row survived|atomic
+DO
+ROLLBACK
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:253: NOTICE:  RESULT|PASS|F3 missing identity context denies access and revokes nobody|{"ok": false, "detail": "no_verified_claims", "message": "staff identity not established", "sqlstate": "42501"}
+DO
+psql:<RIG_SCRATCH>/d36_pilot_copy.sql:254: NOTICE:  RESULT|PASS|F4 after every refused call in this file the only writes are the three legitimate revocations (audit rows = +3: A6, A12, A12b)|audit_logs +3
+
+ROLLBACK

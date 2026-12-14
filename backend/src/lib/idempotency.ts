@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "./supabase";
 import { NEW_DEVICE_CAP_DB_MESSAGE, NewDeviceCapExceededError } from "./deviceBinding";
+import { DAILY_LIMIT_DB_MESSAGE, DailyLimitExceededError } from "./dailyLimit";
 
 // transactions.idempotency_key has carried a UNIQUE constraint since it was
 // first added, but no money-movement route ever read or wrote it — nothing
@@ -64,6 +65,8 @@ export async function insertIdempotentTransaction(
   // The new-device cap trigger rejected this insert (CBN: ₦20,000 cumulative
   // external outflow in the first 24h after a device replacement).
   if (error?.message === NEW_DEVICE_CAP_DB_MESSAGE) throw new NewDeviceCapExceededError();
+  // The daily-limit reservation trigger refused this insert (a concurrent request used the remaining budget). Same typed refusal as above; the customer gets the daily-limit answer.
+  if (error?.message === DAILY_LIMIT_DB_MESSAGE) throw new DailyLimitExceededError((error as { details?: string | null }).details);
 
   const idempotencyKey = payload.idempotency_key as string | null | undefined;
   if (error?.code === UNIQUE_VIOLATION && idempotencyKey) {
@@ -97,7 +100,13 @@ export function resolveIdempotencyKey(params: {
   userId?: string;
 }): string {
   const { clientKey, route, userId } = params;
-  if (clientKey) return clientKey;
+  // transactions.idempotency_key is UNIQUE across every user and a replay is found by key alone, so a client key
+  // is namespaced by the authenticated user. Without this, user B sending a key user A already used was told A's
+  // transaction "was already processed" (and shown its id and reference), and nothing happened for B. userId
+  // comes from the verified JWT and always leads the key, so no client key can reach another user's namespace.
+  // (A key stored before this change is not matched by its raw value: only a retry that straddles a deploy is
+  // affected.)
+  if (typeof clientKey === "string" && clientKey) return userId ? `${userId}:${clientKey}` : clientKey;
 
   const generated = `srv-${uuidv4()}`;
   console.warn(`[IDEMPOTENCY] missing client idempotency key on ${route} — generated server-side`, { route, userId, generatedKey: generated });
@@ -131,10 +140,18 @@ export type IdempotentReplayResponse = {
 };
 
 export function describeIdempotentReplay(replay: IdempotentReplay, operationLabel: string): IdempotentReplayResponse {
-  if (replay.status === "success" || replay.status === "reversed") {
+  if (replay.status === "success") {
     return {
       statusCode: 200,
       body: { success: true, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} was already processed.`, idempotentReplay: true },
+    };
+  }
+  if (replay.status === "reversed") {
+    // The original attempt did not complete and its money was returned. That is not a success, and the customer may
+    // submit a NEW request (with a new key) if they still want it.
+    return {
+      statusCode: 200,
+      body: { success: false, transactionId: replay.transactionId, reference: replay.reference, status: replay.status, message: `This ${operationLabel} could not be completed and the money was returned. You can try again as a new request.`, idempotentReplay: true, requiresRetry: true },
     };
   }
   if (replay.status === "failed") {

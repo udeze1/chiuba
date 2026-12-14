@@ -1,0 +1,32 @@
+audit/admin-routes-http.live.test.ts                                 audit_logs.insert
+audit/audit-evidence.live.test.ts                                    audit_logs.update, audit_logs.delete, audit_logs.sql:update, audit_logs.sql:delete from, audit_logs.sql:truncate
+decisionSnapshots/decision-paths.live.test.ts                        accounts.insert
+evidence/ef-and-schedule-evidence.isolated.test.ts                   accounts.sql:insert into, accounts.sql:update
+evidence/harness.ts                                                  accounts.sql:insert into, ledger_entries.sql:insert into
+groupSavings/admin-dissolve-refund.live.test.ts                      accounts.insert
+groupSavings/emergency-fund-debt.test.ts                             accounts.insert
+groupSavings/full-lifecycle-simulation.test.ts                       accounts.insert
+groupSavings/money-outcome.live.test.ts                              accounts.sql:insert into, accounts.sql:update
+groupSavings/ownership-attribution.test.ts                           accounts.insert
+groupSavings/rotation-renewal.live.test.ts                           accounts.insert
+helpers/efBackedDisbursement.ts                                      accounts.insert
+reconciliation/triage-script.test.ts                                 accounts.sql:insert into, ledger_entries.sql:insert into
+reconciliation/unbalanced-transactions-check.test.ts                 ledger_entries.delete, ledger_entries.insert
+security/backend-operations-after-revoke.isolated.test.ts            accounts.sql:insert into, accounts.sql:update, ledger_entries.sql:update, ledger_entries.sql:delete from
+security/first-debit-guard.isolated.test.ts                          accounts.sql:insert into
+security/function-permission-matrix.live.test.ts                     accounts.sql:insert into
+security/ledger-movement-key.live.test.ts                            accounts.sql:insert into
+security/operating-funding-governance.live.test.ts                   ledger_entries.sql:update, ledger_entries.sql:delete from, audit_logs.sql:update
+security/transaction-status-guard.live.test.ts                       accounts.sql:insert into, accounts.sql:update
+systemIntegration/ledger-remediation-e2e.test.ts                     accounts.delete, accounts.insert, ledger_entries.update, ledger_entries.delete
+systemIntegration/nonnegative-balance-constraint.test.ts             accounts.update
+transactions/ef-debt-integrity.proposed.test.ts                      accounts.sql:insert into
+transactions/funds-segregation.isolated.test.ts                      accounts.sql:insert into
+transactions/ledger-guards.proposed.test.ts                          accounts.sql:insert into, ledger_entries.sql:insert into
+transactions/ledger-rpc.isolated.test.ts                             accounts.sql:insert into, accounts.sql:update, ledger_entries.sql:update, ledger_entries.sql:delete from, ledger_entries.
+transactions/money-flows-http.live.test.ts                           accounts.sql:update
+transactions/suspense-release.isolated.test.ts                       accounts.sql:insert into
+transactions/vfd-sandbox-e2e.sandbox.test.ts                         accounts.sql:update
+treasury/float-account-types.test.ts                                 accounts.insert, accounts.delete
+
+TOTAL files: 30

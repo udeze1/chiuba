@@ -1,0 +1,162 @@
+abort_lost_number_completion(p_case_id uuid, p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+accept_staff_invitation(p_token_hash text, p_user_id uuid, p_email text)|{postgres=X/postgres,service_role=X/postgres}
+activate_user_device(p_user_id uuid, p_fingerprint text, p_public_key text, p_device_type text, p_os_version text, p_session_id uuid, p_session_expires timestamp with time zone, p_ip text, p_location text, p_allow_replacement boolean)|{postgres=X/postgres,service_role=X/postgres}
+active_owner_count()|{postgres=X/postgres,service_role=X/postgres}
+admit_member_atomic(p_member_id uuid, p_user_id uuid, p_max_active_groups integer, p_increment_count boolean)|{postgres=X/postgres,service_role=X/postgres}
+anonymise_personal_data(p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+assert_balance_matches_ledger()|{postgres=X/postgres}
+assert_new_account_is_empty()|{postgres=X/postgres}
+assert_whole_naira(p_value numeric, p_label text, p_allow_zero boolean)|{postgres=X/postgres,service_role=X/postgres}
+attempt_guard_reserve(p_bucket1 text, p_window1_ms integer, p_max1 integer, p_bucket2 text, p_window2_ms integer, p_max2 integer)|{postgres=X/postgres,service_role=X/postgres}
+audit_attempt_has_outcome(p_attempt_action text, p_request_id text, p_attempt_ref text)|{postgres=X/postgres,service_role=X/postgres}
+audit_block_mutation()|{postgres=X/postgres,service_role=X/postgres}
+audit_health_report(p_hours integer)|{postgres=X/postgres,service_role=X/postgres}
+begin_lost_number_completion(p_case_id uuid, p_user_id uuid, p_replacement text)|{postgres=X/postgres,service_role=X/postgres}
+begin_transaction_authorisation(p_user_id uuid, p_session_id uuid, p_device_id uuid, p_purpose text, p_payload_hash text, p_idempotency_key text, p_challenge text)|{postgres=X/postgres,service_role=X/postgres}
+block_financial_truncate()|{postgres=X/postgres}
+block_group_member_history_change()|{postgres=X/postgres,service_role=X/postgres}
+canonical_transaction_outcome(p_transaction_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+capture_trust_change_snapshot()|{postgres=X/postgres,service_role=X/postgres}
+change_staff_role(p_admin_user_id uuid, p_role_id uuid, p_actor uuid, p_reason text, p_actor_is_owner boolean)|{postgres=X/postgres,service_role=X/postgres}
+claim_identity(p_user_id uuid, p_type text, p_hash text, p_source text)|{postgres=X/postgres,service_role=X/postgres}
+claim_recovery_notification(p_dedupe_key text, p_case_id uuid, p_event text, p_audience text, p_destination_masked text)|{postgres=X/postgres,service_role=X/postgres}
+complete_account_recovery_case(p_case_id uuid, p_user_id uuid, p_device_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+complete_phone_change(p_request_id uuid, p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+consume_transaction_authorisation(p_auth_id uuid, p_user_id uuid, p_session_id uuid, p_device_id uuid, p_payload_hash text, p_idempotency_key text)|{postgres=X/postgres,service_role=X/postgres}
+create_group_with_pool(p_group_id uuid, p_name text, p_created_by uuid, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_invite_code text, p_visibility text)|{postgres=X/postgres,service_role=X/postgres}
+create_group_with_pool(p_group_id uuid, p_name text, p_created_by uuid, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_invite_code text, p_visibility text, p_location text)|{postgres=X/postgres,service_role=X/postgres}
+create_migrated_group_with_pool(p_group_id uuid, p_checkpoint_id uuid, p_created_by uuid, p_name text, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_visibility text)|{postgres=X/postgres,service_role=X/postgres}
+create_user_onboarding(p_user_id uuid, p_phone text, p_email text, p_full_name text, p_account_number text, p_referral_code text, p_provider text, p_provider_reference text)|{postgres=X/postgres,service_role=X/postgres}
+decide_account_recovery_case(p_case_id uuid, p_reviewer uuid, p_decision text, p_reason text, p_checks jsonb)|{postgres=X/postgres,service_role=X/postgres}
+decision_payout_ranking_inputs(p_group_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+decision_snapshot_immutable()|{postgres=X/postgres,service_role=X/postgres}
+delete_user_account(p_user_id uuid, p_tombstone_phone text)|{postgres=X/postgres,service_role=X/postgres}
+detect_audit_discrepancies(p_grace interval, p_unknown_grace interval)|{postgres=X/postgres,service_role=X/postgres}
+detect_fan_concentration(p_window_days integer, p_min_counterparties integer)|{postgres=X/postgres,service_role=X/postgres}
+detect_reciprocal_transfer_pairs(p_window_days integer, p_min_each_direction integer)|{postgres=X/postgres,service_role=X/postgres}
+ef_disbursement_is_backed(p_transaction_id uuid, p_group_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+enforce_ef_debt_integrity()|{postgres=X/postgres,service_role=X/postgres}
+enforce_leadership_cap()|{postgres=X/postgres,service_role=X/postgres}
+enforce_leadership_cap_on_group_revival()|{postgres=X/postgres,service_role=X/postgres}
+enforce_ledger_entry_integrity()|{postgres=X/postgres,service_role=X/postgres}
+enforce_ledger_fund_segregation()|{postgres=X/postgres,service_role=X/postgres}
+enforce_membership_limit()|{postgres=X/postgres,service_role=X/postgres}
+enforce_membership_limit_on_group_revival()|{postgres=X/postgres,service_role=X/postgres}
+enforce_new_device_outflow_cap()|{postgres=X/postgres,service_role=X/postgres}
+enforce_security_alerts_not_fully_disabled()|{postgres=X/postgres,service_role=X/postgres}
+erasure_blockers(p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+events_protect()|{postgres=X/postgres,service_role=X/postgres}
+evidence_block_mutation()|{postgres=X/postgres}
+evidence_check_cycles(p_run uuid)|{postgres=X/postgres,service_role=X/postgres}
+evidence_check_debts(p_run uuid)|{postgres=X/postgres,service_role=X/postgres}
+evidence_check_members(p_run uuid)|{postgres=X/postgres,service_role=X/postgres}
+evidence_check_obligations(p_run uuid)|{postgres=X/postgres,service_role=X/postgres}
+evidence_is_abort_condition(p_sqlstate text)|{postgres=X/postgres}
+evidence_note_obligation_divergence(p_obligation uuid, p_note text)|{postgres=X/postgres,service_role=X/postgres}
+evidence_record_failure(p_table text, p_pk text, p_op text, p_sqlstate text, p_message text, p_attempted jsonb, p_fail_closed boolean)|{postgres=X/postgres}
+evidence_ts(p timestamp with time zone)|{postgres=X/postgres}
+execute_erasure(p_user_id uuid, p_requested_by uuid, p_approved_by uuid, p_reason text)|{postgres=X/postgres,service_role=X/postgres}
+failure_attribution_correction_guard()|{postgres=X/postgres,service_role=X/postgres}
+failure_attribution_guard()|{postgres=X/postgres,service_role=X/postgres}
+financial_integrity_findings(p_accepted_accounts text[], p_accepted_keys text[])|{postgres=X/postgres,service_role=X/postgres}
+financial_integrity_report(p_accepted_accounts text[], p_limit_per_check integer, p_accepted_keys text[])|{postgres=X/postgres,service_role=X/postgres}
+financial_trace(p_transaction_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+find_auth_user_by_phone(p_phone text)|{postgres=X/postgres,service_role=X/postgres}
+finish_lost_number_completion(p_case_id uuid, p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+fn_behavioral_metrics_history()|{postgres=X/postgres,service_role=X/postgres}
+fn_behavioral_signals_history()|{postgres=X/postgres,service_role=X/postgres}
+fn_capacity_metrics_history()|{postgres=X/postgres,service_role=X/postgres}
+fn_group_behavior_metrics_history()|{postgres=X/postgres,service_role=X/postgres}
+fn_rule_definitions_history()|{postgres=X/postgres,service_role=X/postgres}
+fn_trust_engine_history()|{postgres=X/postgres,service_role=X/postgres}
+goe_capture()|{postgres=X/postgres}
+goe_classify(o group_cycle_contributions, n group_cycle_contributions)|{postgres=X/postgres}
+goe_ef_capture_debt()|{postgres=X/postgres}
+goe_ef_capture_repayment()|{postgres=X/postgres}
+goe_ef_tracked(d group_emergency_fund_debts)|{postgres=X/postgres}
+goe_tracked(r group_cycle_contributions)|{postgres=X/postgres}
+gse_capture_cycle()|{postgres=X/postgres}
+gse_capture_member()|{postgres=X/postgres}
+gse_cycle_tracked(c group_cycles)|{postgres=X/postgres}
+gse_member_tracked(m group_members)|{postgres=X/postgres}
+guard_profile_test_origin()|{postgres=X/postgres,service_role=X/postgres}
+guard_success_requires_ledger()|{postgres=X/postgres,service_role=X/postgres}
+guard_test_origin_policy()|{postgres=X/postgres,service_role=X/postgres}
+guard_transaction_for_movement(p_transaction_id uuid, p_expected_type text)|{postgres=X/postgres,service_role=X/postgres}
+guard_transaction_status_transition()|{postgres=X/postgres}
+guard_transaction_test_origin()|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_emergency_fund_debt_voluntary_repayment(p_member_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_debt_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_group_contribution_split(p_sender_account_id uuid, p_pool_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_total_amount numeric, p_pool_amount numeric, p_ef_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_group_payout_with_debt_repayment(p_pool_account_id uuid, p_recipient_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_payout_amount numeric, p_debt_ids uuid[], p_description text)|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_ledger_debit_first(p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb)|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_wallet_transfer(p_sender_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+intelligence_activation_guard()|{postgres=X/postgres,service_role=X/postgres}
+invalidate_transaction_authorisations(p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+is_wildcard_permissions(p jsonb)|{postgres=X/postgres,service_role=X/postgres}
+join_group_atomic(p_group_id uuid, p_user_id uuid, p_member_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+leave_group_with_succession_atomic(p_group_id uuid, p_leaving_member_id uuid, p_successor_member_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+link_decision_snapshots(p_from uuid, p_to uuid, p_type text, p_note text, p_actor uuid)|{postgres=X/postgres,service_role=X/postgres}
+list_stale_capital_intelligence_accounts()|{postgres=X/postgres,service_role=X/postgres}
+mark_account_test_origin(p_user_id uuid, p_reason text)|{postgres=X/postgres,service_role=X/postgres}
+mark_transaction_authorised(p_auth_id uuid, p_user_id uuid, p_session_id uuid, p_device_id uuid, p_method text, p_tx_pin_version integer)|{postgres=X/postgres,service_role=X/postgres}
+money_integrity_report(p_overdue_minutes integer, p_sample integer, p_exclude_test_fixtures boolean)|{postgres=X/postgres,service_role=X/postgres}
+notify_event()|{postgres=X/postgres,service_role=X/postgres}
+open_account_recovery_case(p_user_id uuid, p_kind text, p_session_id uuid, p_device_id uuid, p_established boolean, p_admin uuid)|{postgres=X/postgres,service_role=X/postgres}
+open_lost_number_request(p_user_id uuid, p_replacement text, p_identity_match boolean)|{postgres=X/postgres,service_role=X/postgres}
+ops_balances()|{postgres=X/postgres,service_role=X/postgres}
+ops_cohort_matrix(p_months integer)|{postgres=X/postgres,service_role=X/postgres}
+ops_daily_series(p_from_date date, p_to_date date)|{postgres=X/postgres,service_role=X/postgres}
+ops_group_summary(p_from timestamp with time zone, p_to timestamp with time zone, p_prev_from timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_growth(p_from timestamp with time zone, p_to timestamp with time zone, p_prev_from timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_money_summary(p_from timestamp with time zone, p_to timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_repeat_activity(p_from timestamp with time zone, p_to timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_retention(p_days integer, p_now timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_revenue(p_from timestamp with time zone, p_to timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_tpv_types()|{postgres=X/postgres,service_role=X/postgres}
+ops_trust_summary(p_from timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+ops_user_activity(p_now timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+plan_erasure(p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+prevent_ledger_mutation()|{postgres=X/postgres,service_role=X/postgres}
+prevent_state_history_mutation()|{postgres=X/postgres,service_role=X/postgres}
+process_capital_intelligence_ingestion(p_account_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+process_chargeback_refund(p_case_id uuid, p_admin_id uuid, p_notes text)|{postgres=X/postgres,service_role=X/postgres}
+process_emergency_fund_debt_voluntary_repayment(p_member_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_debt_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+process_group_contribution_split(p_sender_account_id uuid, p_pool_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_total_amount numeric, p_pool_amount numeric, p_ef_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+process_group_payout_with_debt_repayment(p_pool_account_id uuid, p_recipient_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_payout_amount numeric, p_debt_ids uuid[], p_description text)|{postgres=X/postgres,service_role=X/postgres}
+process_ledger_credit(p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb)|{postgres=X/postgres,service_role=X/postgres}
+process_ledger_debit(p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb)|{postgres=X/postgres,service_role=X/postgres}
+process_platform_expense(p_operating_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+process_platform_fee_charge(p_payer_account_id uuid, p_operating_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+process_platform_fee_reversal(p_payer_account_id uuid, p_operating_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+process_wallet_transfer(p_sender_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_hit(p_bucket text, p_window_ms integer)|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_peek(p_bucket text)|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_release(p_bucket text)|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_reset(p_bucket text)|{postgres=X/postgres,service_role=X/postgres}
+reapply_erasures()|{postgres=X/postgres,service_role=X/postgres}
+reconcile_fail_transaction_if_no_ledger(p_transaction_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+reconcile_provider_statement(p_batch_id uuid, p_grace interval)|{postgres=X/postgres,service_role=X/postgres}
+reconcile_trust_snapshot_gap(p_user uuid, p_window text)|{postgres=X/postgres,service_role=X/postgres}
+record_decision_snapshot(p_header jsonb, p_candidates jsonb)|{postgres=X/postgres,service_role=X/postgres}
+record_group_member_status()|{postgres=X/postgres,service_role=X/postgres}
+record_recovery_notification_result(p_id uuid, p_status text, p_provider_reference text, p_mock boolean, p_error text)|{postgres=X/postgres,service_role=X/postgres}
+refuse_webhook_evidence_change()|{postgres=X/postgres,service_role=X/postgres}
+register_transaction_biometric_key(p_user_id uuid, p_device_id uuid, p_public_key text, p_platform text)|{postgres=X/postgres,service_role=X/postgres}
+remove_leader_with_succession_atomic(p_group_id uuid, p_removed_member_id uuid, p_successor_member_id uuid, p_removal_reason text)|{postgres=X/postgres,service_role=X/postgres}
+report_decision_snapshot_gaps(p_since timestamp with time zone)|{postgres=X/postgres,service_role=X/postgres}
+report_repeated_ledger_movements()|{postgres=X/postgres,service_role=X/postgres}
+resolve_identity_conflict(p_case_id uuid, p_reviewer uuid, p_outcome text, p_reason text)|{postgres=X/postgres,service_role=X/postgres}
+revoke_staff_access(p_admin_user_id uuid, p_actor uuid, p_reason text)|{postgres=X/postgres,service_role=X/postgres}
+revoke_transaction_biometric_keys(p_user_id uuid, p_device_id uuid, p_except_device_id uuid, p_reason text)|{postgres=X/postgres,service_role=X/postgres}
+revoke_user_sessions(p_user_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+rls_auto_enable()|{postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+run_evidence_divergence_check()|{postgres=X/postgres,service_role=X/postgres}
+set_updated_at()|{postgres=X/postgres,service_role=X/postgres}
+staff_actor()|{postgres=X/postgres}
+staff_revoke_member(p_admin_user_id uuid, p_reason text)|{postgres=X/postgres}
+staff_whoami()|{postgres=X/postgres,authenticated=X/postgres}
+test_origin_allowed()|{postgres=X/postgres,service_role=X/postgres}
+test_origin_summary()|{postgres=X/postgres,service_role=X/postgres}
+transfer_group_leadership_atomic(p_group_id uuid, p_from_member_id uuid, p_to_member_id uuid)|{postgres=X/postgres,service_role=X/postgres}
+update_role_permissions(p_role_id uuid, p_permissions jsonb, p_actor uuid, p_reason text, p_actor_is_owner boolean, p_actor_permissions jsonb)|{postgres=X/postgres,service_role=X/postgres}
+verify_ledger_chain_integrity(p_account_id uuid)|{postgres=X/postgres,service_role=X/postgres}

@@ -1,0 +1,135 @@
+
+ RUN  v4.1.10 <HOME>/chiuba/backend
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[test target database] opfund_verify_v (from the environment; local PostgreSQL 127.0.0.1)
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[TREASURY] No active treasury account for type: float
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=44 band=fragile | members: 0L 0M 10H | perf=60 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=44 band=fragile | members: 0L 0M 10H | perf=60 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=36 band=fragile | members: 0L 0M 10H | perf=63 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=36 band=fragile | members: 0L 0M 10H | perf=63 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=34 band=fragile | members: 0L 0M 9H | perf=63 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=36 band=fragile | members: 0L 0M 9H | perf=66 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=36 band=fragile | members: 0L 0M 9H | perf=66 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=35 band=fragile | members: 0L 0M 9H | perf=70 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=35 band=fragile | members: 0L 0M 9H | perf=70 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=35 band=fragile | members: 0L 0M 8H | perf=70 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=37 band=fragile | members: 0L 0M 8H | perf=74 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=40 band=fragile | members: 0L 0M 8H | perf=79 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=40 band=fragile | members: 0L 0M 8H | perf=79 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=43 band=fragile | members: 0L 0M 8H | perf=83 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=43 band=fragile | members: 0L 0M 8H | perf=83 comp=20
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=45 band=fragile | members: 0L 0M 8H | perf=87 comp=20
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[RULES] BLOCKED user=f6b64b39-36b6-4e93-85a3-520fc1795df7 action=early_payout severity=medium | Trust band below Trusted — early_payout=false
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] 7bc56989-9413-40ab-9ef2-cee005308390 → score=48 band=fragile | members: 0L 0M 8H | perf=92 comp=20
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[GROUP_HEALTH] No active members: 7bc56989-9413-40ab-9ef2-cee005308390
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[EVENT_PROCESSOR] Processed 100 events
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[notification] Missing template variable "new_leader_name" in "{new_leader_name} is now leading {group_name}. The group continues, steady as ever."
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[EVENT_PROCESSOR] Processed 11 events
+
+stdout | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[RECONCILIATION] Imported 0 external statement(s) for run 8c33325d-46f8-400a-a96f-c6034402c239
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[RECONCILIATION] check suspense_age failed: suspense_age could not read the Suspense account: no active suspense account
+
+stderr | tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+[RECONCILIATION] Run failed: {
+  runId: '8c33325d-46f8-400a-a96f-c6034402c239',
+  error: 'suspense_age: suspense_age could not read the Suspense account: no active suspense account'
+}
+
+ ❯ tests/groupSavings/full-lifecycle-simulation.test.ts (1 test | 1 failed) 39641ms
+     × runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end 39637ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/groupSavings/full-lifecycle-simulation.test.ts > Full Group Savings lifecycle simulation (production dress rehearsal) > runs 10 members through a complete 10-cycle rotation with defaults, Emergency Fund debt, repayment, deduction, removal, leadership transfer, analytics, and reconciliation — every account, ledger entry, debt balance, score, and eligibility decision verified at the end
+AssertionError: expected 'failed' to be 'completed' // Object.is equality
+
+Expected: "completed"
+Received: "failed"
+
+ ❯ tests/groupSavings/full-lifecycle-simulation.test.ts:354:42
+    352|
+    353|     const reconciliationSummary = await runReconciliation("full");
+    354|     expect(reconciliationSummary.status).toBe("completed");
+       |                                          ^
+    355|
+    356|     // ═══════════════════════════════════════════════════════════════…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed (1)
+   Start at  18:14:51
+   Duration  43.60s (transform 2.17s, setup 140ms, import 3.26s, tests 39.64s, environment 0ms)
+

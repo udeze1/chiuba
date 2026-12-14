@@ -107,3 +107,30 @@ export interface PaymentProvider {
   // var directly — see index.ts's /health handler.
   isMockMode(): boolean;
 }
+
+// ── How a failed provider call is classified (D2) ───────────────────────────────
+// A thrown error from an outward money movement means one of two very different things, and the code that handles
+// it must be able to tell them apart:
+//
+//   ProviderNotSentError  the request provably never left CHiUBA (not configured, rejected locally before sending).
+//                         The provider cannot have acted, so the debit may be reversed and the call may be retried.
+//   anything else         a timeout, a dropped connection, a 5xx, an unreadable answer. The provider MAY have
+//                         acted. The debit must stand, nothing may be resent, and the outcome must be verified
+//                         with the provider (status check or verified webhook) before anything is reversed.
+//
+// A live provider implementation must throw ProviderNotSentError ONLY when it is certain nothing was sent.
+export class ProviderNotSentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "ProviderNotSentError";
+  }
+}
+
+export class ProviderOutcomeUnknownError extends Error {
+  readonly cause?: unknown;
+  constructor(message: string, cause?: unknown) {
+    super(message);
+    this.name = "ProviderOutcomeUnknownError";
+    this.cause = cause;
+  }
+}

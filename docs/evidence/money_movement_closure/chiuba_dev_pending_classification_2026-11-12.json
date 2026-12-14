@@ -1,0 +1,100 @@
+{
+ "generatedAt": "2026-11-12T18:28:20.314Z",
+ "target": "Chiuba-dev, read-only SELECT",
+ "result": {
+  "by_class": [
+   {
+    "amount_requested": 12004731,
+    "class": "A. no ledger entry (nothing moved)",
+    "has_attempt": 0,
+    "has_outcome_marker": 0,
+    "n": 202,
+    "name_test": 201,
+    "oldest_days": 103,
+    "orphan_no_profile": 1,
+    "zz_reference": 1
+   },
+   {
+    "amount_requested": 37200,
+    "class": "B. balanced internal legs (debit+credit) still pending",
+    "has_attempt": 0,
+    "has_outcome_marker": 0,
+    "n": 37,
+    "name_test": 37,
+    "oldest_days": 103,
+    "orphan_no_profile": 0,
+    "zz_reference": 0
+   },
+   {
+    "amount_requested": 104000,
+    "class": "C. debit only (customer debited, no credit leg)",
+    "has_attempt": 0,
+    "has_outcome_marker": 0,
+    "n": 16,
+    "name_test": 16,
+    "oldest_days": 84,
+    "orphan_no_profile": 0,
+    "zz_reference": 0
+   }
+  ],
+  "by_type_and_class": [
+   {
+    "amount": 149000,
+    "class": "A",
+    "n": 32,
+    "type": "airtime"
+   },
+   {
+    "amount": 25000,
+    "class": "A",
+    "n": 5,
+    "type": "bill"
+   },
+   {
+    "amount": 14000,
+    "class": "A",
+    "n": 2,
+    "type": "data"
+   },
+   {
+    "amount": 172720,
+    "class": "A",
+    "n": 20,
+    "type": "payout"
+   },
+   {
+    "amount": 36000,
+    "class": "B",
+    "n": 36,
+    "type": "payout"
+   },
+   {
+    "amount": 452000,
+    "class": "A",
+    "n": 19,
+    "type": "transfer"
+   },
+   {
+    "amount": 1200,
+    "class": "B",
+    "n": 1,
+    "type": "transfer"
+   },
+   {
+    "amount": 11192011,
+    "class": "A",
+    "n": 124,
+    "type": "withdrawal"
+   },
+   {
+    "amount": 104000,
+    "class": "C",
+    "n": 16,
+    "type": "withdrawal"
+   }
+  ],
+  "non_test_name_rows": 1,
+  "sum_debited_on_class_C": 104000,
+  "total": 255
+ }
+}

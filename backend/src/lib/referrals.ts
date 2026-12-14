@@ -1,10 +1,10 @@
-import { v4 as uuidv4 } from "uuid";
+import { normalizeNigerianMobile, legacyPhoneForms } from "./phone";
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
-import { chargePlatformExpense } from "./ledger";
-import { insertIdempotentTransaction } from "./idempotency";
+import { atomicKeys, postOperatingCreditResilient } from "./atomicPosting";
 import { getUserAccount } from "./groupAccounts";
 import { getChiubaOperatingAccount } from "./platformAccounts";
+import { checkDiscretionarySpend, parseDiscretionaryBlock } from "./operatingPolicy";
 import { notificationProviders } from "./notificationProviders";
 import { getActiveReferralRewardPolicy, computeReferralRewardAmount, type ReferralRewardTriggerType } from "./referralRewardPolicy";
 
@@ -22,7 +22,7 @@ import { getActiveReferralRewardPolicy, computeReferralRewardAmount, type Referr
 // which milestone qualifies; that's referralRewardPolicy.ts, deliberately
 // kept out of code because the commercial terms aren't finalized with VFD.
 
-export async function sendReferralInvitation(referrerUserId: string, phone: string): Promise<{ success: boolean; error?: string }> {
+export async function sendReferralInvitation(referrerUserId: string, phone: string): Promise<{ success: boolean; error?: string; providerFailure?: boolean }> {
   const { data: referrer } = await supabase
     .from("profiles")
     .select("referral_code, full_name")
@@ -30,12 +30,20 @@ export async function sendReferralInvitation(referrerUserId: string, phone: stri
     .maybeSingle();
   if (!referrer?.referral_code) return { success: false, error: "Referral code not found for this account" };
 
+  // The invited number is stored in the canonical form so it can be matched when that person signs up, however it was typed.
+  const canonicalPhone = normalizeNigerianMobile(phone);
+  if (!canonicalPhone) return { success: false, error: "Enter a valid Nigerian mobile number" };
+  phone = canonicalPhone;
+
   const inviterName = referrer.full_name?.split(" ")[0] ?? "A friend";
   const message = `${inviterName} invited you to Chiuba. Use code ${referrer.referral_code} when you sign up.`;
 
-  await notificationProviders.sendSMS({ phoneNumber: phone, message }).catch(err =>
-    console.error("[REFERRALS] invitation SMS failed:", (err as Error).message)
-  );
+  // The send RESULT decides the answer: sendSMS reports a provider refusal or timeout as { success: false } (it does not throw), and the old code ignored that, so the customer
+  // was told "Invitation sent" and an invitation row was stored although nothing was sent. Now a failed send is reported, and nothing is recorded or emitted for it.
+  let sent: { success: boolean; failedReason?: string | null };
+  try { sent = await notificationProviders.sendSMS({ phoneNumber: phone, message }); }
+  catch (err) { console.error("[REFERRALS] invitation SMS failed:", (err as Error).message); sent = { success: false }; }
+  if (!sent.success) { console.error("[REFERRALS] invitation SMS not sent:", sent.failedReason ?? "provider error"); return { success: false, error: "The invitation could not be sent. Please try again in a few minutes.", providerFailure: true }; }
 
   const { error } = await supabase.from("referrals").insert({ referrer_user_id: referrerUserId, referred_phone: phone });
   if (error) return { success: false, error: error.message };
@@ -73,7 +81,7 @@ export async function linkReferralOnSignup(newUserId: string, newUserPhone: stri
     .from("referrals")
     .select("id")
     .eq("referrer_user_id", referrer.user_id)
-    .eq("referred_phone", newUserPhone)
+    .in("referred_phone", legacyPhoneForms(newUserPhone))      // invitations stored before the canonical form may be 0801.../234801...
     .eq("status", "invited")
     .maybeSingle();
 
@@ -123,59 +131,42 @@ export async function creditReferralRewardIfEligible(
   const rewardAmount = computeReferralRewardAmount(policy.config, context.baseAmount);
   if (rewardAmount <= 0) return;
 
-  const transactionId = uuidv4();
-  const reference = `RWD-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`;
-  // Deterministic key — one referral can only ever pay one reward, so the
-  // referral's own id is the natural idempotency key. Closes the real race
-  // the "status='joined'" pre-check alone can't: two concurrent triggers
-  // (e.g. first_contribution firing twice under a retry) both reading
-  // 'joined' before either's status UPDATE below commits would otherwise
-  // both reach this insert and double-credit.
-  const idempotencyKey = `referral-reward-${referral.id}`;
-  let rewardTransactionId = transactionId;
+  // OPERATING-ACCOUNT RULE 3 (D-MF-29): a referral reward is DISCRETIONARY spending. It is refused BEFORE any claim row exists unless the operating floor and monthly budget are configured and it fits inside them
+  // (an unreadable policy also blocks: fail closed). The referral stays 'joined', so it can be paid later once funding and budget allow. The database repeats the check authoritatively inside
+  // process_platform_expense after locking the accounts, so concurrent rewards cannot overspend together. Customer obligations (refunds, reversals) are never gated.
+  const gate = await checkDiscretionarySpend(rewardAmount);
+  if (!gate.allowed) {
+    console.warn(`[REFERRALS] reward of ₦${rewardAmount} for referral ${referral.id} NOT paid (${gate.reason}): ${gate.message}`);
+    return;
+  }
 
+  // W3 Family 3 (OW-92): the reward row and its posting are ONE database transaction (post_operating_credit('reward')), keyed by the referral id (one referral can only ever pay one reward), funded FROM chiuba_operating.
+  // The database function replays a completed reward (nothing is paid twice), resumes an interrupted one with the same key, validates that the referral and the recipient account belong to the referrer, and rolls the row
+  // back with the posting when the authoritative discretionary-spend gate inside process_platform_expense refuses (so no 'failed' claim row is left to reopen: the referral stays 'joined' and is simply paid later).
+  // The operating debit is deliberately allowed to go negative - see docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
+  let rewardTransactionId = "";
   try {
-    const txInsert = await insertIdempotentTransaction({
-      id: transactionId,
-      reference,
-      transaction_type: "reward",
-      status: "success",
-      total_amount: rewardAmount,
-      currency: "NGN",
-      initiated_by: referral.referrer_user_id,
-      idempotency_key: idempotencyKey,
-      metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
-    });
-    rewardTransactionId = txInsert.transaction.transactionId;
-    if (txInsert.isReplay) {
-      // Another concurrent call already created this exact reward's
-      // transaction row — but the row existing doesn't prove the credit
-      // itself posted (insertIdempotentTransaction and chargePlatformExpense
-      // are two separate calls below; a prior run could have created the
-      // row then failed the credit). Verify the real ledger entry exists
-      // before treating this as already handled.
-      const { data: existingEntry } = await supabase
-        .from("ledger_entries")
-        .select("id")
-        .eq("transaction_id", rewardTransactionId)
-        .limit(1)
-        .maybeSingle();
-      if (existingEntry) return;
-    }
-    // Funded FROM chiuba_operating, not a one-sided credit from nowhere — a
-    // reward is a real business expense. Atomic (debit operating + credit
-    // referrer, one RPC); the operating debit is deliberately allowed to go
-    // negative — see docs/archive/ACCOUNT_ARCHITECTURE_AUDIT.md.
     const operatingAccount = await getChiubaOperatingAccount();
     if (!operatingAccount) throw new Error("chiuba_operating account not found");
-    await chargePlatformExpense({
+    const reward = await postOperatingCreditResilient({
+      type: "reward",
       operatingAccountId: operatingAccount.id,
       recipientAccountId: referrerAccount.id,
-      transactionId: rewardTransactionId,
+      userId: referral.referrer_user_id,
       amount: rewardAmount,
+      key: atomicKeys.referralReward(referral.id),
       description: "Referral reward",
+      metadata: { referralId: referral.id, referredUserId, policyId: policy.id, triggerType },
     });
+    // A replay means this reward was already paid by an earlier or concurrent call, which also completed the steps below: nothing more to do here.
+    if (reward.outcome === "replay") return;
+    rewardTransactionId = reward.transactionId;
   } catch (err) {
+    const block = parseDiscretionaryBlock(err);
+    if (block.blocked) {
+      console.warn(`[REFERRALS] reward for referral ${referral.id} refused by the database gate (${block.reason}): ${block.message}`);
+      return;
+    }
     console.error("[REFERRALS] reward crediting failed:", (err as Error).message);
     return;
   }

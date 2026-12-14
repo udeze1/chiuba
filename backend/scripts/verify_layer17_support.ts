@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Layer 17 Customer Support System, live end-to-end verification.
  *

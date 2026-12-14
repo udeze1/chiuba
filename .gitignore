@@ -34,6 +34,8 @@ yarn-error.*
 .env
 .env.*
 !.env.example
+!.env.development.example
+!.env.production.example
 backend/.env
 
 # logs
@@ -48,3 +50,11 @@ supabase/.temp/
 # generated native folders
 /ios
 /android
+
+# local machine files, not project source
+desktop.ini
+.mcp.json
+
+# Never commit (reviewed 2026-11-06): the raw Stage 1 state export holds test e-mail addresses and a phone number (a sanitised copy is committed instead), and the dashboard e2e screenshots are generated artefacts.
+docs/stage1-review/pending_55_before_state.json
+ops-dashboard/e2e/shots/

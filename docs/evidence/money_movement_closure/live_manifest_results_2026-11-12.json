@@ -1,0 +1,556 @@
+{
+ "generatedAt": "2026-11-12T20:17:11.376Z",
+ "note": "Latest fresh result per live-manifest file, read from the run logs (outside the repository: ~/chiuba-tools/runs/closure8 and closure9). 'when' is the log's modification time. Counts are vitest's own summary line. Files run on a different stack than the default (S1 or the R-053 matrix) are labelled in the closure report.",
+ "totals": {
+  "files": 90,
+  "filesPassed": 86,
+  "filesFailed": 2,
+  "filesAllSkipped": 0,
+  "filesNoResult": 2,
+  "testsPassed": 876,
+  "testsFailed": 2,
+  "testsSkipped": 1
+ },
+ "rows": [
+  {
+   "file": "groupSavings/leadership-cap.live.test.ts",
+   "log": "c9_leadership-cap.live.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T09:30Z"
+  },
+  {
+   "file": "groupSavings/admin-dissolve-refund.live.test.ts",
+   "log": "c9_admin-dissolve-refund.live.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:30Z"
+  },
+  {
+   "file": "security/function-permission-matrix.live.test.ts",
+   "log": "c9m_function-permission-matrix.live.log",
+   "tests": "11 passed (11)",
+   "when": "2026-11-12T09:28Z"
+  },
+  {
+   "file": "security/transaction-status-guard.live.test.ts",
+   "log": "c9m_transaction-status-guard.live.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T09:29Z"
+  },
+  {
+   "file": "security/test-origin-marker.live.test.ts",
+   "log": "-",
+   "tests": "NO RESULT",
+   "when": "-"
+  },
+  {
+   "file": "decisionSnapshots/decision-snapshots.live.test.ts",
+   "log": "c9m_decision-snapshots.live.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T09:26Z"
+  },
+  {
+   "file": "decisionSnapshots/decision-paths.live.test.ts",
+   "log": "c9f_s1_decision-paths.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T10:41Z"
+  },
+  {
+   "file": "security/ledger-movement-key.live.test.ts",
+   "log": "c9m_ledger-movement-key.live.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:29Z"
+  },
+  {
+   "file": "groupSavings/money-outcome.live.test.ts",
+   "log": "c9f_s1_money-outcome.log",
+   "tests": "26 passed (26)",
+   "when": "2026-11-12T10:43Z"
+  },
+  {
+   "file": "reconciliation/monitoring.live.test.ts",
+   "log": "c9f_s1_monitoring.log",
+   "tests": "10 passed (10)",
+   "when": "2026-11-12T10:44Z"
+  },
+  {
+   "file": "groupSavings/rotation-renewal.live.test.ts",
+   "log": "c9_rotation-renewal.live.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T09:31Z"
+  },
+  {
+   "file": "auth/mock-otp-gating.test.ts",
+   "log": "c9r_mock-otp-gating.log",
+   "tests": "52 passed (52)",
+   "when": "2026-11-12T09:40Z"
+  },
+  {
+   "file": "auth/session-revocation.test.ts",
+   "log": "c9r_session-revocation.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:40Z"
+  },
+  {
+   "file": "capitalIntelligence/end-to-end-transaction-types.test.ts",
+   "log": "c9r_end-to-end-transaction-types.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T09:40Z"
+  },
+  {
+   "file": "capitalIntelligence/ingestion-rpc.test.ts",
+   "log": "c9_ingestion-rpc.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T09:31Z"
+  },
+  {
+   "file": "capitalIntelligence/retention-and-backstop.test.ts",
+   "log": "c9_retention-and-backstop.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T09:32Z"
+  },
+  {
+   "file": "capitalIntelligence/wrapper-and-capacity-hook.test.ts",
+   "log": "c9r_wrapper-and-capacity-hook.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T09:40Z"
+  },
+  {
+   "file": "crossAccountIntelligence/cross-account-signals.test.ts",
+   "log": "c9r_cross-account-signals.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T09:41Z"
+  },
+  {
+   "file": "dashboard/admin-approvals.test.ts",
+   "log": "c9_admin-approvals.log",
+   "tests": "12 passed (12)",
+   "when": "2026-11-12T09:32Z"
+  },
+  {
+   "file": "dashboard/admin-security.e2e.test.ts",
+   "log": "c9s_admin-security.e2e.log",
+   "tests": "1 failed | 14 passed (15)",
+   "when": "2026-11-12T09:47Z"
+  },
+  {
+   "file": "dashboard/business-intelligence.e2e.test.ts",
+   "log": "c9g_business-intelligence.e2e.log",
+   "tests": "24 passed (24)",
+   "when": "2026-11-12T10:44Z"
+  },
+  {
+   "file": "dashboard/ops-api.test.ts",
+   "log": "c9g_ops-api.log",
+   "tests": "12 passed (12)",
+   "when": "2026-11-12T10:45Z"
+  },
+  {
+   "file": "dashboard/tpv-parity.test.ts",
+   "log": "c9_tpv-parity.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T09:32Z"
+  },
+  {
+   "file": "devEdition/dev-tools.e2e.test.ts",
+   "log": "c9s_dev-tools.e2e.log",
+   "tests": "1 failed | 11 passed (12)",
+   "when": "2026-11-12T09:48Z"
+  },
+  {
+   "file": "financialIdentity/evidence-history-reconstruction.test.ts",
+   "log": "J_evidence-history-reconstruction.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T04:17Z"
+  },
+  {
+   "file": "financialIdentity/evidence-reference.test.ts",
+   "log": "evref_fix_30.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T09:21Z"
+  },
+  {
+   "file": "financialIdentity/reputation-strength-snapshot.test.ts",
+   "log": "c9_reputation-strength-snapshot.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T09:33Z"
+  },
+  {
+   "file": "groupSavings/emergency-fund-debt.test.ts",
+   "log": "efd.log",
+   "tests": "16 passed (16)",
+   "when": "2026-11-12T01:10Z"
+  },
+  {
+   "file": "groupSavings/full-lifecycle-simulation.test.ts",
+   "log": "full-lifecycle-simulation_r3.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T03:50Z"
+  },
+  {
+   "file": "groupSavings/leader-succession.test.ts",
+   "log": "leader-succession.log",
+   "tests": "10 passed (10)",
+   "when": "2026-11-12T01:46Z"
+  },
+  {
+   "file": "groupSavings/ownership-attribution.test.ts",
+   "log": "c9_ownership-attribution.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:33Z"
+  },
+  {
+   "file": "migration/checkpoint-expiry.test.ts",
+   "log": "c9r_checkpoint-expiry.log",
+   "tests": "9 passed (9)",
+   "when": "2026-11-12T09:41Z"
+  },
+  {
+   "file": "migration/checkpoint-lifecycle.test.ts",
+   "log": "c9r_checkpoint-lifecycle.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T09:41Z"
+  },
+  {
+   "file": "migration/hardening.test.ts",
+   "log": "c9i_hardening.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T11:17Z"
+  },
+  {
+   "file": "migration/notifications.test.ts",
+   "log": "D_notifications.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T02:45Z"
+  },
+  {
+   "file": "notification/analytics-recording.test.ts",
+   "log": "D_analytics-recording.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T02:46Z"
+  },
+  {
+   "file": "notification/dedup-and-replay.test.ts",
+   "log": "D_dedup-and-replay.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T02:46Z"
+  },
+  {
+   "file": "notification/email-channel.test.ts",
+   "log": "D_email-channel.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T02:47Z"
+  },
+  {
+   "file": "notification/event-mapping.test.ts",
+   "log": "D_event-mapping.log",
+   "tests": "27 passed (27)",
+   "when": "2026-11-12T02:47Z"
+  },
+  {
+   "file": "notification/expiry.test.ts",
+   "log": "D_expiry.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T02:47Z"
+  },
+  {
+   "file": "notification/lock-screen-privacy.test.ts",
+   "log": "D_lock-screen-privacy.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T02:48Z"
+  },
+  {
+   "file": "notification/phase2-needs-wiring.test.ts",
+   "log": "D_phase2-needs-wiring.log",
+   "tests": "18 passed (18)",
+   "when": "2026-11-12T02:48Z"
+  },
+  {
+   "file": "notification/preferences.test.ts",
+   "log": "D_preferences.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T02:48Z"
+  },
+  {
+   "file": "notification/push-receipts-and-money-health.test.ts",
+   "log": "D_push-receipts-and-money-health.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T02:50Z"
+  },
+  {
+   "file": "notification/push-tap-and-delivery-hardening.test.ts",
+   "log": "D_push-tap-and-delivery-hardening.log",
+   "tests": "11 passed (11)",
+   "when": "2026-11-12T02:51Z"
+  },
+  {
+   "file": "notification/push-token-release.test.ts",
+   "log": "D_push-token-release.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T02:51Z"
+  },
+  {
+   "file": "notification/quiet-hours.test.ts",
+   "log": "D_quiet-hours.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T02:51Z"
+  },
+  {
+   "file": "notification/retry-and-escalation.test.ts",
+   "log": "D_retry-and-escalation.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T02:52Z"
+  },
+  {
+   "file": "notification/roadmap-phase1.test.ts",
+   "log": "c9_roadmap-phase1.log",
+   "tests": "31 passed (31)",
+   "when": "2026-11-12T09:24Z"
+  },
+  {
+   "file": "notification/roadmap-remaining-features.test.ts",
+   "log": "D_roadmap-remaining-features.log",
+   "tests": "36 passed (36)",
+   "when": "2026-11-12T02:55Z"
+  },
+  {
+   "file": "notification/suppressions.test.ts",
+   "log": "D_suppressions.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T02:56Z"
+  },
+  {
+   "file": "notification/worker-crash-recovery.test.ts",
+   "log": "c9_worker-crash-recovery.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T09:26Z"
+  },
+  {
+   "file": "obligations/recurring-obligation-detection.test.ts",
+   "log": "c9s_recurring-obligation-detection.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:43Z"
+  },
+  {
+   "file": "reconciliation/emergency-fund-debt-check.test.ts",
+   "log": "c9g_emergency-fund-debt-check.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T10:45Z"
+  },
+  {
+   "file": "reconciliation/external-partner-balance.test.ts",
+   "log": "c9g_external-partner-balance.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T10:45Z"
+  },
+  {
+   "file": "reconciliation/unbalanced-transactions-check.test.ts",
+   "log": "c9g_unbalanced-transactions-check.log",
+   "tests": "11 passed | 1 skipped (12)",
+   "when": "2026-11-12T10:46Z"
+  },
+  {
+   "file": "rules/daily-limit-withdrawal.test.ts",
+   "log": "c9s_daily-limit-withdrawal.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:43Z"
+  },
+  {
+   "file": "security/device-binding.test.ts",
+   "log": "c9s_device-binding.log",
+   "tests": "29 passed (29)",
+   "when": "2026-11-12T09:43Z"
+  },
+  {
+   "file": "security/new-device-cap-atomic.test.ts",
+   "log": "c9s_new-device-cap-atomic.log",
+   "tests": "8 passed (8)",
+   "when": "2026-11-12T09:44Z"
+  },
+  {
+   "file": "security/otp-device-e2e.test.ts",
+   "log": "c9s_otp-device-e2e.log",
+   "tests": "9 passed (9)",
+   "when": "2026-11-12T09:44Z"
+  },
+  {
+   "file": "security/reinstall-behavior.test.ts",
+   "log": "c9s_reinstall-behavior.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:44Z"
+  },
+  {
+   "file": "security/request-signing.test.ts",
+   "log": "c9s_request-signing.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T09:45Z"
+  },
+  {
+   "file": "security/session-restore.test.ts",
+   "log": "c9s_session-restore.log",
+   "tests": "18 passed (18)",
+   "when": "2026-11-12T09:45Z"
+  },
+  {
+   "file": "support/sla-batching.test.ts",
+   "log": "c9s_sla-batching.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T09:45Z"
+  },
+  {
+   "file": "support/staff-attention.test.ts",
+   "log": "c9s_staff-attention.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:45Z"
+  },
+  {
+   "file": "support/attention-large-population.test.ts",
+   "log": "c9_attn_AFTER2.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T09:51Z"
+  },
+  {
+   "file": "support/ticket-idempotency.test.ts",
+   "log": "c9s_ticket-idempotency.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T09:46Z"
+  },
+  {
+   "file": "systemIntegration/full-chain-trace.test.ts",
+   "log": "c9s_full-chain-trace.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T09:46Z"
+  },
+  {
+   "file": "systemIntegration/ledger-remediation-e2e.test.ts",
+   "log": "c9g_ledger-remediation-e2e.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T10:46Z"
+  },
+  {
+   "file": "systemIntegration/nonnegative-balance-constraint.test.ts",
+   "log": "c9_nonnegative-balance-constraint.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T09:33Z"
+  },
+  {
+   "file": "treasury/float-account-types.test.ts",
+   "log": "c9_float-account-types.log",
+   "tests": "6 passed (6)",
+   "when": "2026-11-12T09:33Z"
+  },
+  {
+   "file": "utilities/airtime-data-journey.test.ts",
+   "log": "c9g_airtime-data-journey.log",
+   "tests": "13 passed (13)",
+   "when": "2026-11-12T10:46Z"
+  },
+  {
+   "file": "utilities/bills-live-journey.test.ts",
+   "log": "c10_bills_live.log",
+   "tests": "15 passed (15)",
+   "when": "2026-11-12T16:36Z"
+  },
+  {
+   "file": "security/transaction-auth.live.test.ts",
+   "log": "c9g_transaction-auth.live.log",
+   "tests": "46 passed (46)",
+   "when": "2026-11-12T10:48Z"
+  },
+  {
+   "file": "notification/transaction-pin-events.live.test.ts",
+   "log": "c9g_transaction-pin-events.live.log",
+   "tests": "7 passed (7)",
+   "when": "2026-11-12T10:48Z"
+  },
+  {
+   "file": "security/transaction-auth-real-handlers.live.test.ts",
+   "log": "c9g_transaction-auth-real-handlers.live.log",
+   "tests": "16 passed (16)",
+   "when": "2026-11-12T10:49Z"
+  },
+  {
+   "file": "notification/transaction-pin-delivery.live.test.ts",
+   "log": "c9h_pin-delivery.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T11:14Z"
+  },
+  {
+   "file": "audit/audit-evidence.live.test.ts",
+   "log": "c9g_audit-evidence.live.log",
+   "tests": "23 passed (23)",
+   "when": "2026-11-12T10:53Z"
+  },
+  {
+   "file": "audit/admin-routes-http.live.test.ts",
+   "log": "c9g_admin-routes-http.live.log",
+   "tests": "26 passed (26)",
+   "when": "2026-11-12T10:55Z"
+  },
+  {
+   "file": "transactions/money-flows-http.live.test.ts",
+   "log": "c9g_money-flows-http.live.log",
+   "tests": "33 passed (33)",
+   "when": "2026-11-12T11:01Z"
+  },
+  {
+   "file": "transactions/scheduled-airtime-crash.live.test.ts",
+   "log": "c9g_scheduled-airtime-crash.live.log",
+   "tests": "9 passed (9)",
+   "when": "2026-11-12T11:01Z"
+  },
+  {
+   "file": "transactions/admin-mismatch-release.live.test.ts",
+   "log": "c9g_admin-mismatch-release.live.log",
+   "tests": "5 passed (5)",
+   "when": "2026-11-12T11:02Z"
+  },
+  {
+   "file": "transactions/mirror-controls.live.test.ts",
+   "log": "c9g_mirror-controls.live.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T11:02Z"
+  },
+  {
+   "file": "transactions/pending-escalation.live.test.ts",
+   "log": "c9g_pending-escalation.live.log",
+   "tests": "1 passed (1)",
+   "when": "2026-11-12T11:02Z"
+  },
+  {
+   "file": "transactions/ops-money-checks.live.test.ts",
+   "log": "c9g_ops-money-checks.live.log",
+   "tests": "4 passed (4)",
+   "when": "2026-11-12T11:04Z"
+  },
+  {
+   "file": "notification/money-health-volume.live.test.ts",
+   "log": "c9s_money-health-volume.live.log",
+   "tests": "2 passed (2)",
+   "when": "2026-11-12T09:47Z"
+  },
+  {
+   "file": "transactions/withdrawal-crash.live.test.ts",
+   "log": "c9g_withdrawal-crash.live.log",
+   "tests": "10 passed (10)",
+   "when": "2026-11-12T11:05Z"
+  },
+  {
+   "file": "transactions/withdrawal-controls.live.test.ts",
+   "log": "c9g_withdrawal-controls.live.log",
+   "tests": "3 passed (3)",
+   "when": "2026-11-12T11:05Z"
+  },
+  {
+   "file": "transactions/old-pending-withdrawal.live.test.ts",
+   "log": "c9_oldpending_api4.log",
+   "tests": "14 passed (14)",
+   "when": "2026-11-12T10:02Z"
+  },
+  {
+   "file": "transactions/vfd-sandbox-e2e.sandbox.test.ts",
+   "log": "-",
+   "tests": "NO RESULT",
+   "when": "-"
+  }
+ ]
+}

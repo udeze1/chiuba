@@ -1,8 +1,13 @@
 import { Router } from "express";
+import { createHash, randomBytes, timingSafeEqual } from "crypto";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 import { supabase } from "../lib/supabase";
 import { EVENT_REGISTRY } from "../lib/eventRegistry";
 import { PREFERENCE_GATED_CHANNELS } from "../lib/notificationDecisionEngine";
 import type { NotificationCategory } from "../lib/notificationTypes";
+import { safeClientMessage } from "../lib/customerErrors";
+import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForStageBReads } from "../middleware/requireBoundPhoneForStageBReads";
 
 // ── Notification Inbox — user-facing read API ──────────────────────────────
 //
@@ -28,10 +33,15 @@ import type { NotificationCategory } from "../lib/notificationTypes";
 
 const router = Router();
 
+// A malformed id would make Postgres throw "invalid input syntax for type uuid"
+// (a 500). Treat it exactly like an id that isn't yours: not found.
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 const EMERGENCY_FUND_EVENT_IDS = new Set(["GS-19", "GS-20", "GS-21", "GS-22", "GS-23", "GS-24", "RL-05", "RL-06"]);
 const KYC_EVENT_IDS = new Set(["IG-01", "IG-02", "IG-03", "IG-04", "IG-06", "IG-07"]);
 
 type DeepLink =
+  | { screen: "Security" }
   | { screen: "GroupDashboard"; params: { groupId: string } }
   | { screen: "EmergencyFund"; params: { groupId: string } }
   | { screen: "TicketDetail"; params: { ticketId: string } }
@@ -39,7 +49,7 @@ type DeepLink =
   | { screen: "BvnNin" }
   | null;
 
-function resolveDeepLink(
+export function resolveDeepLink(
   canonicalEventId: string,
   aggregateType: string | null,
   aggregateId: string | null,
@@ -65,11 +75,17 @@ function resolveDeepLink(
     return { screen: "BvnNin" };
   }
 
+  // Security & Risk events (new device, PIN changed, account restricted, ...)
+  // land on the Security screen, where the user can review devices and PIN.
+  if (canonicalEventId.startsWith("SR-")) {
+    return { screen: "Security" };
+  }
+
   return null;
 }
 
 // GET /notifications — paginated list, newest first
-router.get("/", async (req, res) => {
+router.get("/", requireBoundPhoneForStageBReads, async (req, res) => {
   const { page: rawPage, limit: rawLimit, unreadOnly, category } = req.query as Record<string, string | undefined>;
   const page   = Math.max(1, parseInt(rawPage  ?? "1") || 1);
   const limit  = Math.min(50, parseInt(rawLimit ?? "20") || 20);
@@ -135,12 +151,12 @@ router.get("/", async (req, res) => {
 
     res.json({ success: true, notifications, total: count ?? 0, unreadCount: unreadCount ?? 0, page, limit });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch notifications" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch notifications") });
   }
 });
 
 // GET /notifications/unread-count — lightweight, for a badge that polls independently of the full list
-router.get("/unread-count", async (req, res) => {
+router.get("/unread-count", requireBoundPhoneForStageBReads, async (req, res) => {
   try {
     const { count, error } = await supabase
       .from("notifications")
@@ -151,13 +167,58 @@ router.get("/unread-count", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, unreadCount: count ?? 0 });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch unread count" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch unread count") });
+  }
+});
+
+// GET /notifications/:id/deep-link — where a tapped push notification should go.
+// Same resolver the inbox list uses (resolveDeepLink); scoped to the caller's
+// own notifications so a push payload id can never reveal someone else's target.
+router.get("/:id/deep-link", requireBoundPhoneForStageBReads, async (req, res) => {
+  const { id } = req.params;
+  if (!UUID_REGEX.test(id)) {
+    res.status(404).json({ error: "Notification not found" });
+    return;
+  }
+  try {
+    const { data: n, error } = await supabase
+      .from("notifications")
+      .select("id, event_id, event_type")
+      .eq("id", id)
+      .eq("user_id", req.userId)
+      .maybeSingle();
+    if (error) throw error;
+    if (!n) {
+      res.status(404).json({ error: "Notification not found" });
+      return;
+    }
+
+    let src: { aggregate_type: string; aggregate_id: string; payload: Record<string, unknown> | null } | undefined;
+    if (n.event_id) {
+      const { data: e } = await supabase
+        .from("events")
+        .select("aggregate_type, aggregate_id, payload")
+        .eq("id", n.event_id)
+        .maybeSingle();
+      if (e) src = { aggregate_type: e.aggregate_type, aggregate_id: e.aggregate_id, payload: e.payload as Record<string, unknown> | null };
+    }
+
+    res.json({
+      success: true,
+      deepLink: resolveDeepLink(n.event_type, src?.aggregate_type ?? null, src?.aggregate_id ?? null, src?.payload ?? null),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to resolve notification link") });
   }
 });
 
 // POST /notifications/:id/read — mark one notification read
 router.post("/:id/read", async (req, res) => {
   const { id } = req.params;
+  if (!UUID_REGEX.test(id)) {
+    res.status(404).json({ error: "Notification not found" });
+    return;
+  }
   try {
     const { data, error } = await supabase
       .from("notifications")
@@ -171,7 +232,7 @@ router.post("/:id/read", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, alreadyRead: !data });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark notification read" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to mark notification read") });
   }
 });
 
@@ -188,7 +249,7 @@ router.post("/read-all", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, markedCount: (data ?? []).length });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to mark all notifications read" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to mark all notifications read") });
   }
 });
 
@@ -223,6 +284,13 @@ const ALL_CATEGORIES: NotificationCategory[] = [
 // already was.
 const MARKETING_CATEGORIES: NotificationCategory[] = ["promotions"];
 
+// Security alerts (new device, PIN changed, account frozen...) are how a user
+// finds out their account is being tampered with. Switching them off would
+// silently suppress Critical-tier notifications entirely (the Decision
+// Engine's preference gate), so this category is always on and can't be
+// toggled by the user.
+const ALWAYS_ON_CATEGORIES: NotificationCategory[] = ["security_alerts"];
+
 // GET /notifications/preferences — non-marketing categories default true
 // unless every gated channel has an explicit disabling override; marketing
 // categories default false unless every gated channel has an explicit
@@ -238,6 +306,7 @@ router.get("/preferences", async (req, res) => {
 
     const preferences = Object.fromEntries(
       ALL_CATEGORIES.map(category => {
+        if (ALWAYS_ON_CATEGORIES.includes(category)) return [category, true];
         const rowsForCategory = (data ?? []).filter(r => r.category === category);
         if (MARKETING_CATEGORIES.includes(category)) {
           const allGatedChannelsEnabled =
@@ -254,7 +323,7 @@ router.get("/preferences", async (req, res) => {
 
     res.json({ success: true, preferences });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch notification preferences" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch notification preferences") });
   }
 });
 
@@ -267,6 +336,10 @@ router.patch("/preferences", async (req, res) => {
   }
   if (typeof enabled !== "boolean") {
     res.status(400).json({ error: "enabled must be a boolean" });
+    return;
+  }
+  if (ALWAYS_ON_CATEGORIES.includes(category as NotificationCategory)) {
+    res.status(400).json({ error: "Security alerts protect your account and can't be turned off." });
     return;
   }
 
@@ -299,8 +372,133 @@ router.patch("/preferences", async (req, res) => {
 
     res.json({ success: true, category, enabled });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to update notification preference" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to update notification preference") });
   }
+});
+
+// ── Push token registration (notification delivery) ───────────────────────
+// Writes the existing device_tokens table (notificationQueue.ts's
+// fetchDeliveryTarget already reads exactly this table/columns for the "push"
+// channel). token is UNIQUE, so upserting on it also handles a phone changing
+// hands: the row moves to whoever registers it last, and the previous owner
+// stops receiving that device's pushes. Lives here, not under /auth, so it is
+// not charged against authLimiter's strict 10-per-15-min-per-IP budget (shared
+// carrier-NAT IPs would otherwise lock real users out of login).
+function hashReleaseSecret(secret: string): string {
+  return createHash("sha256").update(secret).digest("hex");
+}
+
+const EXPO_PUSH_TOKEN_REGEX = /^Expo(nent)?PushToken\[[^\]\s]+\]$/;
+
+router.post("/push-token", requireBoundDevice, async (req, res) => {
+  const { token, platform } = req.body as { token?: string; platform?: string };
+  if (!token || typeof token !== "string" || !EXPO_PUSH_TOKEN_REGEX.test(token)) {
+    res.status(400).json({ error: "A valid Expo push token is required" });
+    return;
+  }
+  if (platform !== "ios" && platform !== "android") {
+    res.status(400).json({ error: "platform must be 'ios' or 'android'" });
+    return;
+  }
+
+  try {
+    // A fresh release secret is issued on every registration; only its hash is
+    // stored. The app keeps it so it can release this token later even with no
+    // valid session (offline logout) — and because every registration (by
+    // anyone) replaces it, an old pending release can never switch off a newer
+    // registration of the same token. See pushTokenReleaseRouter below.
+    const releaseSecret = randomBytes(32).toString("hex");
+    const { error } = await supabase.from("device_tokens").upsert(
+      { user_id: req.userId!, token, platform, active: true, last_seen_at: new Date().toISOString(), release_secret_hash: hashReleaseSecret(releaseSecret) },
+      { onConflict: "token" },
+    );
+    if (error) throw error;
+    res.json({ success: true, releaseSecret });
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to register push token") });
+  }
+});
+
+// Deactivates (never deletes) this user's row for the given token — used on
+// logout so a signed-out phone stops receiving the previous user's pushes.
+router.delete("/push-token", requireBoundDevice, async (req, res) => {
+  const { token } = req.body as { token?: string };
+  if (!token || typeof token !== "string") {
+    res.status(400).json({ error: "token is required" });
+    return;
+  }
+  try {
+    const { error } = await supabase
+      .from("device_tokens")
+      .update({ active: false })
+      .eq("user_id", req.userId!)
+      .eq("token", token);
+    if (error) throw error;
+    res.json({ success: true });
+  } catch (err: unknown) {
+    res.status(500).json({ error: safeClientMessage(err, "Failed to deactivate push token") });
+  }
+});
+
+// ── Offline-logout release (public, mounted BEFORE authMiddleware) ──────────
+//
+// Scenario: a user logs out with no connection. The app drops its session, so
+// the authenticated DELETE above is impossible — and until something tells the
+// server, that phone's token stays active for the old account, meaning that
+// account's notifications keep lighting up a phone that now belongs to whoever
+// holds it. This endpoint lets the app finish the job later, with no session,
+// by proving it holds the token: it must present the release secret the server
+// issued for that exact registration.
+//
+//  - Wrong / stale / missing secret, or unknown token: nothing happens, and the
+//    response is identical to success (no way to probe which tokens exist).
+//  - A stale secret is harmless: any later registration of the token (by this
+//    user or the next person to sign in on the phone) rotates the secret.
+//  - Only the one token is touched; the user's other devices keep working.
+const releaseLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => ipKeyGenerator(req.ip ?? "") ?? "anonymous",
+  message: { error: "Too many requests. Please slow down." },
+});
+
+export const pushTokenReleaseRouter = Router();
+
+export async function releasePushToken(token: unknown, releaseSecret: unknown): Promise<boolean> {
+  if (typeof token !== "string" || typeof releaseSecret !== "string" || !token || !releaseSecret) return false;
+  const { data } = await supabase
+    .from("device_tokens")
+    .select("id, release_secret_hash")
+    .eq("token", token)
+    .eq("active", true)
+    .maybeSingle();
+  const stored = data?.release_secret_hash;
+  if (!data || !stored) return false;
+
+  const a = Buffer.from(stored, "hex");
+  const b = Buffer.from(hashReleaseSecret(releaseSecret), "hex");
+  if (a.length !== b.length || !timingSafeEqual(a, b)) return false;
+
+  // Conditional on the hash we just verified: if the token was re-registered
+  // in the meantime, this matches nothing.
+  const { error } = await supabase
+    .from("device_tokens")
+    .update({ active: false })
+    .eq("id", data.id)
+    .eq("release_secret_hash", stored);
+  return !error;
+}
+
+pushTokenReleaseRouter.post("/", releaseLimiter, async (req, res) => {
+  const { token, releaseSecret } = (req.body ?? {}) as { token?: unknown; releaseSecret?: unknown };
+  try {
+    await releasePushToken(token, releaseSecret);
+  } catch (err) {
+    console.error("[PUSH_TOKEN_RELEASE] failed:", (err as Error).message);
+  }
+  res.json({ success: true });
 });
 
 export default router;

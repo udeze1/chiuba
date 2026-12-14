@@ -9,6 +9,7 @@ import {
   Keyboard,
   Platform,
   Dimensions,
+  type TextInputInstance,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useState, useEffect, useRef } from "react";
@@ -30,7 +31,7 @@ export function BankPickerModal({ visible, onClose, onSelect }: Props) {
   const { tokens } = useTheme();
   const [search, setSearch] = useState("");
   const [kbHeight, setKbHeight] = useState(0);
-  const inputRef = useRef<TextInput>(null);
+  const inputRef = useRef<TextInputInstance>(null);
 
   // Reset state every time the sheet closes
   useEffect(() => {

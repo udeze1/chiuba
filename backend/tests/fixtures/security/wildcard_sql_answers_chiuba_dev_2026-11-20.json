@@ -1,0 +1,214 @@
+{
+ "_source": "Chiuba-dev read-only post-verification, Day 32 (docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day32_stage2_chiuba_dev_rollout/post_verification_RESULT.json). What the applied SQL helper and CHECK-constraint rule answered for each value.",
+ "helper_matrix_wildcard_grants": [
+  {
+   "grants": false,
+   "key": "*",
+   "value": "array"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "empty_str"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "false"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "json_null"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "num_0"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "num_1"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "object"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "str_false"
+  },
+  {
+   "grants": false,
+   "key": "*",
+   "value": "str_true"
+  },
+  {
+   "grants": true,
+   "key": "*",
+   "value": "true"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "array"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "empty_str"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "false"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "json_null"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "num_0"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "num_1"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "object"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "str_false"
+  },
+  {
+   "grants": false,
+   "key": "all",
+   "value": "str_true"
+  },
+  {
+   "grants": true,
+   "key": "all",
+   "value": "true"
+  }
+ ],
+ "constraint_rule_matrix_accepts": [
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "array"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "empty_str"
+  },
+  {
+   "accepted": true,
+   "key": "*",
+   "value": "false"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "json_null"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "num_0"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "num_1"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "object"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "str_false"
+  },
+  {
+   "accepted": false,
+   "key": "*",
+   "value": "str_true"
+  },
+  {
+   "accepted": true,
+   "key": "*",
+   "value": "true"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "array"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "empty_str"
+  },
+  {
+   "accepted": true,
+   "key": "all",
+   "value": "false"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "json_null"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "num_0"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "num_1"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "object"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "str_false"
+  },
+  {
+   "accepted": false,
+   "key": "all",
+   "value": "str_true"
+  },
+  {
+   "accepted": true,
+   "key": "all",
+   "value": "true"
+  }
+ ],
+ "helper_missing_and_nonobject": {
+  "array": false,
+  "both_one_valid": true,
+  "empty_object": false,
+  "missing_key": false,
+  "null": false
+ }
+}

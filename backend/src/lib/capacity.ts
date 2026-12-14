@@ -15,7 +15,30 @@ type LedgerRow = {
   created_at: string | null;
   balance_after: number;
   balance_before: number;
+  transaction_id?: string | null;
+  flow?: FlowClass;
 };
+
+// ── Stage 3 / Phase 5 (matrix M-D01…D09; findings F-09, F-21, F-45): what counts as money coming IN and going OUT ──────────────────────────────────────
+// Capacity used to treat every ledger credit as income and every debit as spending. A group payout, a refund, a reversal, a reward or an Emergency Fund disbursement is
+// money RETURNED or MOVED, not earned; a contribution or an Emergency Fund repayment is the other half of that same circulation; a debit whose transaction was reversed or
+// failed never left. Those are excluded from the flows below (and counted in inputs_snapshot, never hidden). Inflow is classified CONSERVATIVELY (unknown = excluded);
+// outflow the same way round (unknown = counted), so uncertainty never raises capacity. Whose money an external deposit is cannot be proven and stays labelled "received".
+export type FlowClass = "genuine_inflow" | "genuine_outflow" | "excluded_inflow" | "excluded_outflow";
+const GENUINE_CREDIT_TYPES = new Set(["deposit", "transfer", "suspense_credit"]);
+const CIRCULATION_DEBIT_TYPES = new Set(["contribution", "emergency_fund_repayment"]);
+export function classifyFlow(entryType: "credit" | "debit", tx: { transaction_type?: string | null; status?: string | null } | undefined): { flow: FlowClass; label: string } {
+  const type = tx?.transaction_type ?? null;
+  if (entryType === "credit") {
+    if (type && GENUINE_CREDIT_TYPES.has(type)) return { flow: "genuine_inflow", label: type };
+    return { flow: "excluded_inflow", label: type ?? "unclassified" };
+  }
+  if (tx?.status === "reversed" || tx?.status === "failed") return { flow: "excluded_outflow", label: "reversed_or_failed" };
+  if (type && CIRCULATION_DEBIT_TYPES.has(type)) return { flow: "excluded_outflow", label: type };
+  return { flow: "genuine_outflow", label: type ?? "unclassified" };
+}
+/** Fewer points than this cannot establish regularity: the measures are unknown (null), never 1.0 (settled decision 1; D-S3-05). */
+const MIN_POINTS = 3;
 
 const WINDOW_DAYS: Record<WindowType, number> = {
   "7_day": 7,
@@ -131,8 +154,13 @@ async function computeWindowCapacity(
     return;
   }
 
-  const credits = inWindow.filter(e => e.entry_type === "credit");
-  const debits  = inWindow.filter(e => e.entry_type === "debit");
+  const credits = inWindow.filter(e => e.flow === "genuine_inflow");
+  const debits  = inWindow.filter(e => e.flow === "genuine_outflow");
+  const excludedSummary = (kind: "excluded_inflow" | "excluded_outflow") => {
+    const by: Record<string, { count: number; amount: number }> = {};
+    for (const e of inWindow) if (e.flow === kind) { const l = (e as LedgerRow & { flowLabel?: string }).flowLabel ?? "unclassified"; by[l] ??= { count: 0, amount: 0 }; by[l].count++; by[l].amount += e.amount; }
+    return by;
+  };
 
   const creditAmounts = credits.map(e => e.amount);
   const debitAmounts  = debits.map(e => e.amount);
@@ -165,13 +193,14 @@ async function computeWindowCapacity(
   // Stability: low variance relative to mean = high stability
   const inflowCV  = inflowMean  > 0 ? inflowStd  / inflowMean  : 1;
   const outflowCV = outflowMean > 0 ? outflowStd / outflowMean : 1;
-  const cashflowStabilityScore   = Math.max(0, Math.min(1, 1 - inflowCV));
-  const outflowConsistencyScore  = Math.max(0, Math.min(1, 1 - outflowCV));
+  // Unknown (null) below MIN_POINTS: one credit has zero variance, which is NOT stability.
+  const cashflowStabilityScore: number | null  = credits.length >= MIN_POINTS ? Math.max(0, Math.min(1, 1 - inflowCV)) : null;
+  const outflowConsistencyScore: number | null = debits.length  >= MIN_POINTS ? Math.max(0, Math.min(1, 1 - outflowCV)) : null;
   const inflowVariance = inflowStd;
 
   // Income rhythm: how regularly does money arrive?
   const creditDates = credits.map(e => new Date(e.created_at ?? 0));
-  const incomeRhythmScore = incomeRhythm(creditDates);
+  const incomeRhythmScore: number | null = credits.length >= MIN_POINTS ? incomeRhythm(creditDates) : null;
 
   // Peak and floor balance — the most and least this user has ever held at one time
   const allBalancesAfter = inWindow.map(e => e.balance_after);
@@ -209,10 +238,11 @@ async function computeWindowCapacity(
 
   // Capacity score: composite of key positive signals
   // Higher cashflow ratio + lower volatility + higher rhythm = higher capacity
-  const capacityScore = Math.max(0, Math.min(1,
-    (cashflowStabilityScore * 0.35)
-    + (incomeRhythmScore * 0.25)
-    + (outflowConsistencyScore * 0.2)
+  // Unknown only when BOTH the stability and the rhythm of inflows are unknown (fewer than 3 genuine inflows); otherwise unknown terms add nothing.
+  const capacityScore: number | null = cashflowStabilityScore === null && incomeRhythmScore === null ? null : Math.max(0, Math.min(1,
+    ((cashflowStabilityScore ?? 0) * 0.35)
+    + ((incomeRhythmScore ?? 0) * 0.25)
+    + ((outflowConsistencyScore ?? 0) * 0.2)
     + (Math.min(1, (cashflowRatio - 1) / 2) * 0.2)  // bonus for cashflow ratio > 1
   ));
 
@@ -242,7 +272,7 @@ async function computeWindowCapacity(
 
   // Total committed financial capacity available for new obligations
   const financialLoadCapacity = totalInflow > 0
-    ? Math.max(0, Math.round(netCashflow * 0.5 * capacityScore))
+    ? Math.max(0, Math.round(netCashflow * 0.5 * (capacityScore ?? 0)))
     : 0;
 
   // Confidence: improves with more transactions and lower variance
@@ -250,7 +280,7 @@ async function computeWindowCapacity(
   const variancePenalty  = Math.min(1, inflowCV);
   const capacityConfidence = Math.max(0, Math.min(1, transactionBoost * (1 - variancePenalty * 0.5)));
 
-  const isColdStart = inWindow.length < MIN_TRANSACTIONS;
+  const isColdStart = (credits.length + debits.length) < MIN_TRANSACTIONS;
 
   const idempotencyKey = `${userId}:${windowType}:${wEnd.toISOString().slice(0, 10)}`;
 
@@ -277,6 +307,17 @@ async function computeWindowCapacity(
     window_start: wStart.toISOString(),
     window_end: wEnd.toISOString(),
     computed_at: wEnd.toISOString(),
+    // Stage 3 / Phase 5: what was left out, and what is unknown, so a value can always be explained
+    classification: "capacity-source-v1",
+    genuine_credit_count: credits.length,
+    genuine_debit_count: debits.length,
+    excluded_inflow: excludedSummary("excluded_inflow"),
+    excluded_outflow: excludedSummary("excluded_outflow"),
+    unknown: [
+      ...(cashflowStabilityScore === null ? ["cashflow_stability (fewer than " + MIN_POINTS + " genuine inflows)"] : []),
+      ...(incomeRhythmScore === null ? ["income_rhythm (fewer than " + MIN_POINTS + " genuine inflows)"] : []),
+      ...(outflowConsistencyScore === null ? ["outflow_consistency (fewer than " + MIN_POINTS + " genuine outflows)"] : []),
+    ],
   };
 
   const row = {
@@ -355,21 +396,43 @@ async function computeCapacityForUser(userId: string): Promise<void> {
 
   if (accErr || !account) return;
 
-  // Fetch all ledger entries for this account (lifetime) — slice per window in memory
-  const { data: allEntries, error: ledgerErr } = await supabase
-    .from("ledger_entries")
-    .select("amount, entry_type, created_at, balance_after, balance_before")
-    .eq("account_id", account.id)
-    .order("created_at", { ascending: false });
+  // Fetch ALL ledger entries for this account (lifetime), a page at a time: one unpaged select stops at the platform's 1,000-row response cap (supabase/config.toml
+  // max_rows) and would silently drop older rows (Stage 3 / Phase 5, F-45). The secondary order key makes paging stable when timestamps tie.
+  const allEntries: LedgerRow[] = [];
+  const PAGE = 1000;
+  for (let from = 0; ; from += PAGE) {
+    const { data: page, error: ledgerErr } = await supabase
+      .from("ledger_entries")
+      .select("amount, entry_type, created_at, balance_after, balance_before, transaction_id")
+      .eq("account_id", account.id)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, from + PAGE - 1);
+    if (ledgerErr) { console.error("[CAPACITY] ledger read failed; capacity left unchanged:", { userId, error: ledgerErr.message }); return; }
+    allEntries.push(...((page ?? []) as unknown as LedgerRow[]));
+    if ((page ?? []).length < PAGE) break;
+  }
+  if (allEntries.length === 0) return;
 
-  if (ledgerErr || !allEntries || allEntries.length === 0) return;
+  // Classify every entry by what the money WAS. If the transactions cannot be read, leave the previous capacity as it is rather than guess.
+  const txIds = [...new Set(allEntries.map(e => e.transaction_id).filter((x): x is string => !!x))];
+  const txById = new Map<string, { transaction_type: string | null; status: string | null }>();
+  for (let i = 0; i < txIds.length; i += 150) {
+    const { data: txs, error: txErr } = await supabase.from("transactions").select("id, transaction_type, status").in("id", txIds.slice(i, i + 150));
+    if (txErr) { console.error("[CAPACITY] transaction read failed; capacity left unchanged:", { userId, error: txErr.message }); return; }
+    for (const t of (txs ?? []) as { id: string; transaction_type: string | null; status: string | null }[]) txById.set(t.id, t);
+  }
+  for (const e of allEntries) {
+    const c = classifyFlow(e.entry_type, e.transaction_id ? txById.get(e.transaction_id) : undefined);
+    e.flow = c.flow; (e as LedgerRow & { flowLabel?: string }).flowLabel = c.label;
+  }
 
   const now = new Date();
   const windows: WindowType[] = ["7_day", "30_day", "90_day", "lifetime"];
 
   await Promise.all(
     windows.map(wt =>
-      computeWindowCapacity(userId, account.id, wt, allEntries as LedgerRow[], windowStart(wt), now)
+      computeWindowCapacity(userId, account.id, wt, allEntries, windowStart(wt), now)
     )
   );
 }

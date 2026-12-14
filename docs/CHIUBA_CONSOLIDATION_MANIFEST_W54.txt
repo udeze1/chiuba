@@ -1,0 +1,648 @@
+# CHIUBA W54 CONSOLIDATION MANIFEST: generated read-only, 12 December 2026
+# SOURCE: C:UsersDELLchiuba-integration (integration/release-candidate-1 @ ebb2a78). NOTHING HAS BEEN STAGED OR COMMITTED. Counts are files (git status -uall).
+# Grouping is by path rules. A file that serves several purposes is listed once, in its first matching group, and flagged [MIXED]: the founder-reviewed commit split may need `git add -p` for those. "M" = modified tracked file, "??" = untracked.
+
+## G1 KYC backend, consent and identity source + KYC tests: 30 files
+?? backend/scripts/kyc_daily_exceptions.ts
+M  backend/src/lib/identityClaims.ts
+?? backend/src/lib/identityHash.ts
+?? backend/src/lib/kyc/adapter.ts
+?? backend/src/lib/kyc/contract.ts
+M  backend/src/lib/kyc/index.ts
+?? backend/src/lib/kyc/onboardingLivenessPolicy.ts
+?? backend/src/lib/kyc/providerCall.ts
+?? backend/src/lib/kyc/providerCallStoreDb.ts
+?? backend/src/lib/kycDailyExceptions.ts
+M  backend/src/lib/kycDecision.ts
+?? backend/src/lib/sensitiveDocuments.ts
+M  backend/src/routes/auth.ts   [MIXED]
+?? backend/src/routes/consentRights.ts
+?? backend/tests/auth/account-deletion-behaviour.isolated.test.ts
+?? backend/tests/auth/consent-records.isolated.test.ts
+?? backend/tests/auth/consent-withdrawal-route.isolated.test.ts
+?? backend/tests/auth/kyc-adapter-contract.isolated.test.ts
+M  backend/tests/auth/kyc-admin-decision.isolated.test.ts
+?? backend/tests/auth/kyc-live-durable-history.isolated.test.ts
+?? backend/tests/auth/kyc-provider-call-store.isolated.test.ts
+?? backend/tests/auth/kyc-provider-reliability.isolated.test.ts
+?? backend/tests/auth/kyc-stage7-8-integrated.isolated.test.ts
+M  backend/tests/auth/liveness-upload.isolated.test.ts
+M  backend/tests/auth/onboarding-routes.isolated.test.ts
+M  backend/tests/auth/onboarding-state.isolated.test.ts
+?? backend/tests/auth/stage4-liveness-and-gate.isolated.test.ts
+?? backend/tests/security/identity-hash.isolated.test.ts
+?? backend/tests/security/retention-erasure-routes.isolated.test.ts
+?? backend/tests/security/sensitive-document-access.isolated.test.ts
+
+## G2 Application and ops-dashboard changes (KYC, PIN, recovery, V1 scope): 21 files
+M  App.tsx   [MIXED]
+M  ops-dashboard/src/lib/apiClient.ts
+M  ops-dashboard/src/pages/PersonDetailPage.tsx
+M  ops-dashboard/src/pages/RecoveryReviewPage.tsx
+M  ops-dashboard/src/pages/RiskCompliancePage.tsx
+M  ops-dashboard/src/pages/TicketDetailPage.tsx
+M  src/content/faq.ts
+M  src/lib/nextStep.ts
+M  src/lib/onboardingDecision.ts
+M  src/lib/pinApi.ts
+M  src/lib/pinFlow.ts
+M  src/lib/requestSigningPolicy.ts
+?? src/lib/v1Scope.ts
+M  src/navigation/types.ts
+M  src/screens/account/DeleteAccountScreen.tsx
+M  src/screens/groupsavings/AddMoneyGroupScreen.tsx   [MIXED]
+M  src/screens/groupsavings/GroupDashboardScreen.tsx
+M  src/screens/onboarding/CreatePinScreen.tsx
+M  src/screens/onboarding/EnterPinScreen.tsx
+M  src/screens/onboarding/LoginScreen.tsx
+M  src/screens/onboarding/LostNumberScreen.tsx
+
+## G3 AML case management, STR, sanctions, detection and monitoring (Fraud & AML WS1/WS2/WS3): 42 files
+?? backend/scripts/daily_review.ts
+M  backend/src/lib/compliance.ts   [MIXED]
+?? backend/src/lib/dailyReviewReadOnly.ts
+?? backend/src/lib/detectorFailure.ts
+M  backend/src/lib/fraud.ts   [MIXED]
+M  backend/src/lib/jobAlerting.ts   [MIXED]
+M  backend/src/lib/productionReadinessGate.ts   [MIXED]
+?? backend/src/lib/rescreeningSelection.ts
+M  backend/src/lib/riskPolicy.ts
+M  backend/src/lib/sanctions/index.ts
+M  backend/src/lib/sanctions/mockProvider.ts
+M  backend/src/lib/sanctions/types.ts
+M  backend/src/lib/sanctionsScreening.ts
+M  backend/src/lib/scheduler.ts   [MIXED]
+?? backend/src/lib/strReconciliation.ts
+M  backend/src/routes/admin.ts   [MIXED]
+?? backend/tests/auth/sanctions-fail-closed.isolated.test.ts
+M  backend/tests/dashboard/job-alerting.test.ts
+M  backend/tests/reliability/boot-config.test.ts
+M  backend/tests/security/admin-freeze-account-authority.isolated.test.ts
+?? backend/tests/security/aml-case-duplicate-and-str-attribution.isolated.test.ts
+?? backend/tests/security/aml-case-routes.isolated.test.ts
+?? backend/tests/security/critical-case-closure-str-safeguard.isolated.test.ts
+?? backend/tests/security/critical-case-to-str-sequence.isolated.test.ts
+?? backend/tests/security/detection-reliability.isolated.test.ts
+?? backend/tests/security/detector-read-failures.isolated.test.ts
+?? backend/tests/security/fg12-rescreening-behaviour.isolated.test.ts
+?? backend/tests/security/fg12-rescreening-rotation.isolated.test.ts
+?? backend/tests/security/fg22-published-times-sla.isolated.test.ts
+?? backend/tests/security/fraud-flag-resolve-integrity.isolated.test.ts
+?? backend/tests/security/rescreening-selection.isolated.test.ts
+?? backend/tests/security/restricted-customer-route-refusals.isolated.test.ts
+?? backend/tests/security/sanctions-duplicate-case-prevention.isolated.test.ts
+?? backend/tests/security/sanctions-match-authority.isolated.test.ts
+?? backend/tests/security/sanctions-match-handling.isolated.test.ts
+?? backend/tests/security/sanctions-production-safety.isolated.test.ts
+?? backend/tests/security/str-generation-failure.isolated.test.ts
+?? backend/tests/security/str-reconciliation-job.isolated.test.ts
+?? backend/tests/security/str-reconciliation-through-scheduler.isolated.test.ts
+?? backend/tests/security/str-report-routes.isolated.test.ts
+?? backend/tests/security/wave7-roundtrip-and-match.isolated.test.ts
+?? backend/tests/security/wave8-freeze-routes.isolated.test.ts
+
+## G3m Customer-money integrity, limits and Emergency Fund V1 isolation (Phase 3 WS3/WS4): 64 files
+M  backend/src/index.ts   [MIXED]
+M  backend/src/lib/ai/aiFindings.ts
+M  backend/src/lib/attributionAuthority.ts
+M  backend/src/lib/attributionCorrections.ts
+?? backend/src/lib/confirmedOutflow.ts
+?? backend/src/lib/confirmedOutflowReturn.ts
+?? backend/src/lib/dailyLimit.ts
+M  backend/src/lib/devEdition/simulation.ts
+M  backend/src/lib/env.ts   [MIXED]
+M  backend/src/lib/groupAccounts.ts
+M  backend/src/lib/groupCycles.ts
+M  backend/src/lib/groupMigration.ts
+M  backend/src/lib/groupOwnership.ts
+?? backend/src/lib/heldUtilityCancellation.ts
+M  backend/src/lib/idempotency.ts
+M  backend/src/lib/notificationTemplates.ts
+M  backend/src/lib/outwardPayments.ts
+M  backend/src/lib/payoutEngine.ts   [MIXED]
+M  backend/src/lib/rules.ts   [MIXED]
+M  backend/src/lib/scheduledPayments.ts
+M  backend/src/lib/withdrawalRelease.ts
+?? backend/src/lib/withdrawalReleaseChecks.ts
+M  backend/src/routes/devEdition.ts
+M  backend/src/routes/groups.ts   [MIXED]
+M  backend/src/routes/notifications.ts
+M  backend/src/routes/referrals.ts
+M  backend/src/routes/support.ts   [MIXED]
+M  backend/src/routes/transactionAuth.ts   [MIXED]
+M  backend/src/routes/utilities.ts   [MIXED]
+M  backend/src/routes/wallet.ts   [MIXED]
+M  backend/src/routes/webhooks.ts   [MIXED]
+M  backend/tests/decisionSnapshots/payout-link.isolated.test.ts
+M  backend/tests/devEdition/boot-isolation.test.ts
+M  backend/tests/groupSavings/activation-routes.isolated.test.ts
+M  backend/tests/groupSavings/admission-limits.isolated.test.ts
+M  backend/tests/groupSavings/business-state-error-handling.isolated.test.ts
+M  backend/tests/groupSavings/contribute-route.isolated.test.ts
+M  backend/tests/groupSavings/contribution-claim-classification.isolated.test.ts
+M  backend/tests/groupSavings/invite-link-config.isolated.test.ts
+M  backend/tests/groupSavings/migrated-promotion.isolated.test.ts
+M  backend/tests/groupSavings/payout-hold-restricted-recipient.isolated.test.ts
+M  backend/tests/groupSavings/renewal.isolated.test.ts
+M  backend/tests/groupSavings/rotation-completion.isolated.test.ts
+?? backend/tests/groupSavings/v1-emergency-fund-scope.isolated.test.ts
+M  backend/tests/helpers/memDb.ts   [MIXED]
+M  backend/tests/intelligence/stage3b-corrections.isolated.test.ts
+M  backend/tests/intelligence/stage3b-resolve-cas.isolated.test.ts
+M  backend/tests/isolation-manifest.json   [MIXED]
+?? backend/tests/security/confirmed-outflow-counting.isolated.test.ts
+?? backend/tests/security/confirmed-outflow-evidence-guard.isolated.test.ts
+?? backend/tests/security/confirmed-outflow-return-operation.isolated.test.ts
+?? backend/tests/security/fg05-restriction-scope.isolated.test.ts
+?? backend/tests/security/fg07-read-failure-fail-open.isolated.test.ts
+?? backend/tests/security/fg07-scheduled-airtime-retry.isolated.test.ts
+?? backend/tests/security/fg25-held-utility-cancellation.isolated.test.ts
+?? backend/tests/security/fg30-daily-limit-enforcement-paths.isolated.test.ts
+?? backend/tests/security/fg30-outward-limit-evidence.isolated.test.ts
+?? backend/tests/security/fg41-app-database-parity.isolated.test.ts
+?? backend/tests/security/held-withdrawal-rejection.isolated.test.ts
+?? backend/tests/security/migration-confirmation-guard.isolated.test.ts
+?? backend/tests/security/release-hard-stops.isolated.test.ts
+?? backend/tests/security/scheduled-airtime-expiry-and-cancel.isolated.test.ts
+M  backend/tests/security/strict-idempotency-key.isolated.test.ts
+M  backend/tests/transactions/group-savings-core.test.ts
+
+## G4 Account security, PIN, device and recovery (Fraud & AML WS2): 63 files
+M  backend/src/lib/accountRecovery.ts
+?? backend/src/lib/claimantPhone.ts
+M  backend/src/lib/deviceBinding.ts
+?? backend/src/lib/deviceReplacement.ts
+?? backend/src/lib/deviceReplacementPolicy.ts
+?? backend/src/lib/interimReview.ts
+?? backend/src/lib/lockoutProtection.ts
+M  backend/src/lib/loginPinGuard.ts
+?? backend/src/lib/lostNumberInvalidation.ts
+?? backend/src/lib/pinResetSafeguard.ts
+M  backend/src/lib/pinService.ts
+?? backend/src/lib/recoveryEmailChannel.ts
+M  backend/src/lib/recoveryNotifications.ts
+?? backend/src/lib/recoveryPolicy.ts
+?? backend/src/lib/spendability.ts
+M  backend/src/lib/transactionPin.ts
+M  backend/src/middleware/requireBoundDevice.ts
+?? backend/src/middleware/requireBoundPhoneForReads.ts
+?? backend/src/middleware/requireBoundPhoneForStageBReads.ts
+M  backend/src/middleware/requireDeviceSignature.ts
+?? backend/src/middleware/requireRecentPin.ts
+?? backend/src/middleware/requireRecoveryContact.ts
+M  backend/src/routes/adminRecovery.ts
+M  backend/src/routes/authPin.ts
+?? backend/src/routes/deviceReplacement.ts
+M  backend/src/routes/lostNumber.ts
+M  backend/src/routes/transactionPin.ts
+?? backend/tests/auth/device-replacement-app.isolated.test.ts
+M  backend/tests/auth/lost-number.isolated.test.ts
+M  backend/tests/auth/pin-routes.isolated.test.ts
+?? backend/tests/helpers/recoveryEvidence.ts
+?? backend/tests/notification/truthful-restriction-and-recovery-copy.isolated.test.ts
+M  backend/tests/security/admin-recovery-review.isolated.test.ts
+?? backend/tests/security/b2-recovery-claimants-and-notifications.isolated.test.ts
+?? backend/tests/security/b2-unbound-recovery.isolated.test.ts
+M  backend/tests/security/change-email-verified.isolated.test.ts
+?? backend/tests/security/customer-route-guard-inventory.isolated.test.ts
+?? backend/tests/security/daily-limit-error-mapping.isolated.test.ts
+?? backend/tests/security/fg38-recovery-email-eligibility.isolated.test.ts
+?? backend/tests/security/fg39-event-insert-failure.isolated.test.ts
+?? backend/tests/security/fg39-transaction-pin-privacy.isolated.test.ts
+?? backend/tests/security/first-device-binding.isolated.test.ts
+?? backend/tests/security/g1-device-replacement-pin.isolated.test.ts
+?? backend/tests/security/g1-otp-only-device-replacement.isolated.test.ts
+?? backend/tests/security/g4-competing-recovery-requests.isolated.test.ts
+?? backend/tests/security/interim-review.isolated.test.ts
+?? backend/tests/security/lost-phone-journey.isolated.test.ts
+?? backend/tests/security/new-device-cap-bypass-closure.isolated.test.ts
+?? backend/tests/security/new-device-cap-trailing-window.isolated.test.ts
+M  backend/tests/security/new-device-transfer-restriction.isolated.test.ts
+?? backend/tests/security/new-phone-limit-window.isolated.test.ts
+?? backend/tests/security/pin-takeover-chain.isolated.test.ts
+?? backend/tests/security/pin-use-invalidation.isolated.test.ts
+?? backend/tests/security/r1-session-read-protection.isolated.test.ts
+?? backend/tests/security/r2-stage-a-session-read-protection.isolated.test.ts
+?? backend/tests/security/r2-stage-b-session-read-protection.isolated.test.ts
+?? backend/tests/security/r2-switch-readiness.isolated.test.ts
+?? backend/tests/security/recent-pin.isolated.test.ts
+?? backend/tests/security/recovery-email-journey.isolated.test.ts
+?? backend/tests/security/recovery-policy.isolated.test.ts
+M  backend/tests/security/request-signing.test.ts
+?? backend/tests/security/watch-rule.isolated.test.ts
+?? backend/tests/security/wave8-lockout-holds-contact.isolated.test.ts
+
+## G5 Roles, permissions, audit reliability and governance: 23 files
+?? backend/src/config/adminRoleCatalog.ts
+M  backend/src/lib/adminApprovals.ts
+?? backend/src/lib/auditReliable.ts
+?? backend/src/lib/responsibilityRoles.ts
+?? backend/src/lib/viewAudit.ts
+?? backend/src/middleware/auditIntent.ts
+M  backend/src/middleware/requireManageSystem.ts
+?? backend/src/middleware/sensitiveAction.ts
+M  backend/src/routes/adminAuditOps.ts
+M  backend/src/routes/adminMfa.ts
+M  backend/src/routes/adminOps.ts   [MIXED]
+M  backend/tests/audit/audit-unit.isolated.test.ts
+M  backend/tests/dashboard/require-manage-system.test.ts
+M  backend/tests/reliability/admin-guard-errors.test.ts
+?? backend/tests/security/admin-permission-coverage.isolated.test.ts
+M  backend/tests/security/admin-step1-routes.isolated.test.ts
+?? backend/tests/security/audit-failure-paging.isolated.test.ts
+?? backend/tests/security/audit-integrity-batch3.isolated.test.ts
+?? backend/tests/security/audit-intent-middleware.isolated.test.ts
+?? backend/tests/security/audit-reliable.isolated.test.ts
+?? backend/tests/security/responsibility-roles.isolated.test.ts
+?? backend/tests/security/sensitive-action-guards.isolated.test.ts
+?? backend/tests/security/view-audit.isolated.test.ts
+
+## G6 Proposed migrations (UNAPPLIED) and migration tests: 34 files
+?? backend/tests/security/aml-case-auto-unique-migration.isolated.test.ts
+?? backend/tests/security/aml-case-evidence-migration.isolated.test.ts
+?? backend/tests/security/daily-outflow-reservation-migration.isolated.test.ts
+?? backend/tests/security/fg04-record-protection-migration.isolated.test.ts
+?? backend/tests/security/g4-rejection-per-phone-migration.isolated.test.ts
+?? backend/tests/security/kyc-stage3-migrations-k1-k4-k7-k8.isolated.test.ts
+?? backend/tests/security/kyc-stage3-migrations-k2-k3-k5-k6.isolated.test.ts
+?? backend/tests/security/proposed-migrations-combined.isolated.test.ts
+M  backend/tests/security/r01-release-exclusions.isolated.test.ts
+?? backend/tests/security/responsibility-assignments-migration.isolated.test.ts
+?? backend/tests/security/sanctions-match-unique-migration.isolated.test.ts
+?? backend/tests/security/str-submission-reference-migration.isolated.test.ts
+?? supabase/proposed/20261204100000_aml_case_evidence.down.sql
+?? supabase/proposed/20261204100000_aml_case_evidence.sql
+?? supabase/proposed/20261210100000_new_device_cap_trailing_window.down.sql
+?? supabase/proposed/20261210100000_new_device_cap_trailing_window.sql
+?? supabase/proposed/20261210110000_daily_outflow_reservation.down.sql
+?? supabase/proposed/20261210110000_daily_outflow_reservation.sql
+?? supabase/proposed/20261211100000_confirmed_outflow_evidence_guard.down.sql
+?? supabase/proposed/20261211100000_confirmed_outflow_evidence_guard.sql
+?? supabase/proposed/20261212100000_sanctions_match_unique.down.sql
+?? supabase/proposed/20261212100000_sanctions_match_unique.sql
+?? supabase/proposed/20261212110000_recovery_rejection_per_phone.down.sql
+?? supabase/proposed/20261212110000_recovery_rejection_per_phone.sql
+?? supabase/proposed/20261214100000_responsibility_assignments.down.sql
+?? supabase/proposed/20261214100000_responsibility_assignments.sql
+?? supabase/proposed/20261214110000_aml_case_auto_unique.down.sql
+?? supabase/proposed/20261214110000_aml_case_auto_unique.sql
+?? supabase/proposed/20261214120000_str_submission_reference.down.sql
+?? supabase/proposed/20261214120000_str_submission_reference.sql
+?? supabase/proposed/emergency_account_freeze.down.sql
+?? supabase/proposed/emergency_account_freeze.sql
+?? supabase/proposed/fg04_record_protection.down.sql
+?? supabase/proposed/fg04_record_protection.sql
+
+## G7 Documentation (integration-tracked): 2 files
+M  docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
+?? docs/WS2_R2_HOSTED_READINESS_AND_D2_DESIGN.md
+
+
+
+# PART B: MAIN CHECKOUT (C:UsersDELLchiuba, expo-sdk-57-upgrade @ 8447394): disposition of its uncommitted files vs the integration worktree
+# Counts (git status -uall): modified 98, untracked 3,647 (the 1,232 reported in W52 and W53 counted collapsed directories: docs/evidence alone holds 3,162 files).
+
+## M1 CARRY FROM MAIN: main has a newer uncommitted edit on a base both worktrees share; integration is untouched (RL-4, RL-5/6, RL-9): 25
+  CLAUDE.md
+  backend/scripts/integration-test.ts
+  backend/scripts/verify_group1_financial_identity_chain.ts
+  backend/scripts/verify_launch_readiness_replay_fixes.ts
+  backend/scripts/verify_operational_intelligence.ts
+  backend/tests/audit/admin-authority-routes.constrained.fresh.live.test.ts
+  backend/tests/audit/admin-authority-routes.constrained.live.test.ts
+  backend/tests/audit/admin-routes-http.live.test.ts
+  docs/BACKUP_AND_RECOVERY_RUNBOOK.md
+  docs/CHiUBA_DASHBOARD_METRIC_INVENTORY.md
+  docs/CHiUBA_REAL_DEVICE_TESTING.md
+  docs/FOUNDER_DECISION_REGISTER.md
+  docs/GROUP_MANAGEMENT_MODEL.md
+  docs/INFRASTRUCTURE_ARCHITECTURE.md
+  docs/PRODUCT_DECISIONS.md
+  docs/RECOMMENDATIONS.md
+  docs/STAGE1_EVIDENCE_PROTECTION_DESIGN.md
+  docs/archive/BACKEND_REVIEW_EMERGENCY_FUND_DEBT.md
+  docs/launch/MONEY_MOVEMENT_OUTSTANDING_WORK_REGISTER.md
+  docs/stage1-review/R053_APPROVAL_PACKAGE.md
+  src/components/BalanceCard.tsx
+  src/hooks/useWalletBalance.ts
+  src/screens/account/EditProfileScreen.tsx
+  src/screens/onboarding/LivenessCheckScreen.tsx
+  supabase/proposed/20261031130000_transaction_status_guard.sql
+
+## M2 TWO-SIDED, REVIEW BY A PERSON: both worktrees changed the file: 2
+  backend/tests/audit/audit-unit.isolated.test.ts
+  backend/tests/isolation-manifest.json
+
+## M3 DO NOT CARRY (RL-3, the five stale backend files): main is on an older base than integration: 5
+  backend/src/lib/audit.ts
+  backend/src/lib/payoutEngine.ts
+  backend/src/lib/treasury.ts
+  backend/src/routes/admin.ts
+  backend/src/routes/auth.ts
+
+## M4 RETAIN THE INTEGRATION VERSION unless a file-level diff shows a genuine defect: main holds an older, uncommitted copy of a file integration already tracks: 11
+  backend/tests/audit/audit-evidence.live.test.ts
+  backend/tests/groupSavings/money-outcome.live.test.ts
+  backend/tests/groupSavings/payout-hold.live.test.ts
+  backend/tests/notification/outward-delay-escalation.live.test.ts
+  backend/tests/security/admin-freeze-account-authority.isolated.test.ts
+  backend/tests/security/d1-freeze-routes-payout-hold.live.test.ts
+  backend/tests/support/chargeback-original-lock.live.test.ts
+  backend/tests/transactions/atomic-posting-client.isolated.test.ts
+  backend/tests/transactions/outward-resolver-late-success.live.test.ts
+  backend/tests/treasury/treasury-event-durability.live.test.ts
+  backend/tests/treasury/treasury-writers-compat.live.test.ts
+
+## M5 ALREADY CARRIED: main working copy equals integration HEAD: 16
+  backend/src/lib/devEdition/simulation.ts
+  backend/src/lib/jobAlerting.ts
+  backend/src/lib/outwardPayments.ts
+  backend/src/lib/scheduledPayments.ts
+  backend/src/lib/scheduler.ts
+  backend/src/lib/withdrawalRelease.ts
+  backend/src/routes/adminOps.ts
+  backend/src/routes/groups.ts
+  backend/src/routes/support.ts
+  backend/src/routes/transactionAuth.ts
+  backend/src/routes/utilities.ts
+  backend/src/routes/wallet.ts
+  backend/src/routes/webhooks.ts
+  backend/tests/groupSavings/payout-hold-restricted-recipient.isolated.test.ts
+  backend/tests/security/change-email-verified.isolated.test.ts
+  backend/tests/security/strict-idempotency-key.isolated.test.ts
+
+## M0 TREASURY ROLLBACK, ACCEPTED (RL-5): retain integration: 1
+  supabase/proposed/20261118110000_treasury_event_model.down.sql
+
+## M1 CARRY FROM MAIN: main has a newer uncommitted edit on a base both worktrees share; integration is untouched (RL-4, RL-5/6, RL-9) [KYC document: main version is newer than the integration commit; carry, review first]: 7
+  docs/CHIUBA_KYC_FOUNDER_DECISION_RECONCILIATION.md
+  docs/CHIUBA_KYC_STAGE1_FINDINGS_REGISTER.md
+  docs/CHIUBA_KYC_STAGE1_FOUNDER_DECISIONS_REGISTER.md
+  docs/CHIUBA_KYC_STAGE2_APPROVAL_AND_DECISION_REGISTER.md
+  docs/CHIUBA_KYC_STAGE2_FINAL_CLOSURE_REPORT.md
+  docs/CHIUBA_KYC_STAGE2_FOUNDER_DECISIONS_AND_EXTERNAL_BLOCKERS.md
+  docs/CHIUBA_KYC_STAGE2_FOUNDER_DECISIONS_CONSOLIDATED.md
+
+## M6 MAIN-ONLY, NOT IN INTEGRATION AT ALL (carry to integration docs/ and supabase/proposed after review)
+### M6a top-level documents: 124 (includes the decision, closure, counsel and VFD registers, the AML/STR operating procedure, KYC Stage 1-8 documents, migration and Stage 4 records)
+  docs/BACKUP_REGISTER.md
+  docs/CHIUBA_71_MIGRATION_EFFECT_VERIFICATION.md
+  docs/CHIUBA_ADMINSTAFF_ADOPTION_APPROVAL_REQUEST.md
+  docs/CHIUBA_ADMINSTAFF_SECURITY_AND_COMPATIBILITY_REVIEW.md
+  docs/CHIUBA_AML_STR_AND_INTERVENTION_OPERATING_PROCEDURE.md
+  docs/CHIUBA_ANDROID_PLATFORM_TOOLS_INSTALL_INSTRUCTIONS.md
+  docs/CHIUBA_BACKUP_RECOVERY_COVERAGE_COMPARISON.md
+  docs/CHIUBA_CLOSURE_PROGRAMME_STATUS_REGISTER.md
+  docs/CHIUBA_COMPLETE_MIGRATION_INVENTORY.md
+  docs/CHIUBA_CONSOLIDATION_MANIFEST_W54.txt
+  docs/CHIUBA_CONSOLIDATION_PLAN_W54.md
+  docs/CHIUBA_CONTROLLED_INSTALLATION_SEQUENCE.md
+  docs/CHIUBA_COUNSEL_QUESTION_REGISTER.md
+  docs/CHIUBA_ENGINEERING_INTEGRATION_MAP_2026-11-29.md
+  docs/CHIUBA_FINAL_INSTALLATION_READINESS_REGISTER.md
+  docs/CHIUBA_FINANCIAL_INTEGRITY_AND_MONEY_MOVEMENT_ROADMAP_2026-11-29.md
+  docs/CHIUBA_FOUNDER_DECISIONS_AND_POLICY_REGISTER.md
+  docs/CHIUBA_FOUNDER_DECISION_PACKET_2026-11-29.md
+  docs/CHIUBA_FOUR_PRINCIPLES_OPERATING_FRAMEWORK.md
+  docs/CHIUBA_FRAUD_AML_ACCOUNT_SECURITY_AND_RELEASE_READINESS_REVIEW.md
+  docs/CHIUBA_FRAUD_AML_ARCHITECTURE_DISCOVERY.md
+  docs/CHIUBA_FRAUD_AML_AUTHENTICATION_AND_DEVICE_REMEDIATION_DESIGN.md
+  docs/CHIUBA_FRAUD_AML_CONSOLIDATED_REMEDIATION_AND_RELEASE_PLAN.md
+  docs/CHIUBA_FRAUD_AML_CONTROL_ARCHITECTURE.md
+  docs/CHIUBA_FRAUD_AML_COUNSEL_AND_VFD_QUESTIONS.md
+  docs/CHIUBA_FRAUD_AML_DATA_LOCALISATION_ASSESSMENT.md
+  docs/CHIUBA_FRAUD_AML_EVIDENCE_AND_CASE_PROTECTION_DESIGN.md
+  docs/CHIUBA_FRAUD_AML_FG26_32_AND_DECISIONS.md
+  docs/CHIUBA_FRAUD_AML_FOUNDER_DECISION_SCHEDULE.md
+  docs/CHIUBA_FRAUD_AML_GROUP_AUTHORIZATION_DESIGN.md
+  docs/CHIUBA_FRAUD_AML_IMPLEMENTATION_ROADMAP.md
+  docs/CHIUBA_FRAUD_AML_INSTANT_PAYMENTS_GAP.md
+  docs/CHIUBA_FRAUD_AML_OBLIGATIONS_REGISTER.md
+  docs/CHIUBA_FRAUD_AML_OPERATIONAL_ALERTING_DESIGN.md
+  docs/CHIUBA_FRAUD_AML_PHASE_2_REPORT.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_ARCHITECTURE_REVIEW.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_CONSOLIDATED_REVIEW.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_CONSOLIDATED_SECURITY_PLAN_41.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_FG37_FG40_REVIEW.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_MASTER_PLAN.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_PRIORITY_AND_READINESS_REPORT.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_PROGRESS_REPORT.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_REPORT.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_STEP_2_REPORT.md
+  docs/CHIUBA_FRAUD_AML_PHASE_3_WAVE_1_REPORT.md
+  docs/CHIUBA_FRAUD_AML_RESTRICTION_AND_RELEASE_DESIGN.md
+  docs/CHIUBA_FRAUD_AML_RISK_ASSESSMENT.md
+  docs/CHIUBA_FRAUD_AML_SANCTIONS_AND_COUNSEL_BRIEFING.md
+  docs/CHIUBA_FRAUD_AML_SECURITY_VERIFICATION_AND_INTEGRATION_REVIEW.md
+  docs/CHIUBA_KYC_DEPENDENCIES_AND_NEXT_STAGE.md
+  docs/CHIUBA_KYC_DEVICE_TEST_CHECKLIST.md
+  docs/CHIUBA_KYC_EXTERNAL_ACTION_PACKS.md
+  docs/CHIUBA_KYC_FOUNDER_DECISIONS_PROPOSAL_AND_ACTION_LIST.md
+  docs/CHIUBA_KYC_FOUNDER_DECISION_BRIEF_2026-12-02.md
+  docs/CHIUBA_KYC_POST_STAGE8_STABILISATION_REPORT.md
+  docs/CHIUBA_KYC_REHEARSAL_AND_CLOSURE_RECORD_2026-12-01.md
+  docs/CHIUBA_KYC_STAGE3_BASELINE_AND_RISK_REGISTER.md
+  docs/CHIUBA_KYC_STAGE3_BATCH0_RECOVERY_REGISTER.md
+  docs/CHIUBA_KYC_STAGE3_BATCH3_CLOSURE_PACKET.md
+  docs/CHIUBA_KYC_STAGE3_BATCH7_PROVIDER_DEPENDENT_WORK.md
+  docs/CHIUBA_KYC_STAGE3_COUNSEL_BRIEF.md
+  docs/CHIUBA_KYC_STAGE3_DECISION_PACKET.md
+  docs/CHIUBA_KYC_STAGE3_DESIGN_DECISIONS_PACK.md
+  docs/CHIUBA_KYC_STAGE3_DESIGN_REPORT.md
+  docs/CHIUBA_KYC_STAGE3_FINAL_IMPLEMENTATION_AND_VERIFICATION_REPORT.md
+  docs/CHIUBA_KYC_STAGE3_IMPLEMENTATION_EVIDENCE_LEDGER.md
+  docs/CHIUBA_KYC_STAGE3_OWNER_DECRYPT_TEST_RUNBOOK.md
+  docs/CHIUBA_KYC_STAGE3_RETENTION_ERASURE_PRIVACY.md
+  docs/CHIUBA_KYC_STAGE3_SPECIFICATION_READINESS_REPORT.md
+  docs/CHIUBA_KYC_STAGE4_VERIFICATION_QUALITY_AND_TIER_ENFORCEMENT.md
+  docs/CHIUBA_KYC_STAGE5_A2_PROVIDER_CONTRACTS_PROPOSAL.md
+  docs/CHIUBA_KYC_STAGE5_A3_STORAGE_PROPOSAL.md
+  docs/CHIUBA_KYC_STAGE5_CREDENTIAL_DESIGN.md
+  docs/CHIUBA_KYC_STAGE5_PRODUCTION_TEST_PREPARATION.md
+  docs/CHIUBA_KYC_STAGE5_STAGE6_CLOSURE_ASSESSMENT.md
+  docs/CHIUBA_KYC_STAGE5_STAGE6_READINESS_REPORT.md
+  docs/CHIUBA_KYC_STAGE6_B1_REGULATORY_RESEARCH.md
+  docs/CHIUBA_KYC_STAGE6_B2_IDENTITY_LIFECYCLE_RECORD.md
+  docs/CHIUBA_KYC_STAGE6_BREACH_RUNBOOK.md
+  docs/CHIUBA_KYC_STAGE6_CONTROL_MAPPING.md
+  docs/CHIUBA_KYC_STAGE6_DPIA_DRAFT.md
+  docs/CHIUBA_KYC_STAGE7_OPERATIONS_REVIEW_AND_SUPPORT.md
+  docs/CHIUBA_KYC_STAGE8_INTEGRATED_TESTING_AND_WORKSTREAM_CLOSURE.md
+  docs/CHIUBA_MASTER_EXECUTION_ROADMAP_2026-11-29.md
+  docs/CHIUBA_MIGRATION_HISTORY_NAME_ANOMALY.md
+  docs/CHIUBA_MIGRATION_INVESTIGATION_COMPLETION_REPORT.md
+  docs/CHIUBA_MIGRATION_MASTER_REGISTER_W55.tsv
+  docs/CHIUBA_MIGRATION_MASTER_REGISTER_W56.tsv
+  docs/CHIUBA_MIGRATION_VS_HOSTED_SCHEMA_RECONCILIATION.md
+  docs/CHIUBA_PAYMENT_REFERENCES_UNIQUE_INDEX_ASSESSMENT.md
+  docs/CHIUBA_PHASE1_CLOSEOUT_REPORT.md
+  docs/CHIUBA_PHASE1_TIER0_VERIFICATION_REPORT.md
+  docs/CHIUBA_PHASE2_CONSOLIDATED_FOUNDER_DECISION_REPORT.md
+  docs/CHIUBA_PHASE2_EXISTING_IMPLEMENTATION_REASSESSMENT.md
+  docs/CHIUBA_PHASE_3_CLOSURE_REGISTER.md
+  docs/CHIUBA_RLS_POLICY_RECONCILIATION.md
+  docs/CHIUBA_SESSION_B_EVENT_TYPE_SIGN_INVESTIGATION.md
+  docs/CHIUBA_SIX_PILLAR_CONSOLIDATED_READINESS_REPORT_2026-11-29.md
+  docs/CHIUBA_STAGE1_MIGRATION_CLASSIFICATION_REGISTER.md
+  docs/CHIUBA_STAGE2_MIGRATION_TO_IMPLEMENTATION_MAPPING_REGISTER.md
+  docs/CHIUBA_STAGE3_CONTROLLED_INSTALLATION_PLAN.md
+  docs/CHIUBA_STAGE3_FINAL_VERIFICATION_REPORT.md
+  docs/CHIUBA_STAGE4_FINAL_CLOSURE_REPORT.md
+  docs/CHIUBA_STAGE4_FINANCIAL_WRITE_APPROVAL_PACKAGE.md
+  docs/CHIUBA_STAGE4_INTEGRATION_THROUGH_SESSION_B_REPORT.md
+  docs/CHIUBA_STAGE4_INVITATION_ADMISSION_ACTIVATION_MANIFEST.md
+  docs/CHIUBA_STAGE4_MIGRATION_2_REVIEW_REPORT.md
+  docs/CHIUBA_STAGE4_SESSION_A_APPROVAL_PACKET.md
+  docs/CHIUBA_STAGE4_SESSION_A_INSTALLATION_REPORT.md
+  docs/CHIUBA_STAGE4_SESSION_A_MIGRATIONS_3_4_5_EXECUTION_REPORT.md
+  docs/CHIUBA_STAGE4_SESSION_A_MIGRATIONS_3_4_5_REVIEW_AND_APPROVAL_PACKET.md
+  docs/CHIUBA_STAGE4_SESSION_A_MIGRATION_1_REPORT.md
+  docs/CHIUBA_STAGE4_SESSION_A_MIGRATION_2_REPORT.md
+  docs/CHIUBA_STAGE4_SESSION_A_RESTORE_TEST_EVIDENCE.md
+  docs/CHIUBA_STAGE4_SESSION_B_APPROVAL_PACKET.md
+  docs/CHIUBA_STAGE4_STEP6_FINANCIAL_WRITES_FOR_REVIEW.md
+  docs/CHIUBA_STAGE4_SYNTHETIC_GROUP_FIXTURE_FOR_APPROVAL.md
+  docs/CHIUBA_STAGE4_SYNTHETIC_USERS_AND_APPLICATION_TEST_PLAN.md
+  docs/CHIUBA_STAGE4_SYNTHETIC_USERS_EIGHT_OPERATIONS.md
+  docs/CHIUBA_TASK1_DISPOSABLE_DATABASE_CLEANUP_READINESS.md
+  docs/CHIUBA_TASK2_BACKEND_INTEGRATION_AND_RUNTIME_DECISION_REPORT.md
+  docs/CHIUBA_VFD_QUESTION_REGISTER.md
+  docs/CHIUBA_VFD_RESPONSIBILITY_MATRIX.md
+  docs/CONFIRMED_OUTFLOW_RETURN_OPERATION_DESIGN.md
+
+### M6b docs/fraud_aml_proposals: 75 files (proposal artefacts; review before carrying)
+  docs/fraud_aml_proposals/CHiUBA_Phase3_review_2026-12-03.zip
+  docs/fraud_aml_proposals/CHiUBA_Phase3_review_single_file_2026-12-03.md
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/00_MANIFEST.md
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/01_report/CHIUBA_FRAUD_AML_PHASE_3_CONSOLIDATED_SECURITY_PLAN_41.md
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/01-consent-switch-register.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/02-floating-startup-promise.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/03-boot-isolation-fixture.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/04-rl10-audit-unit.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/05-r01-seed-to-fixture.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/P1-pin-reset-requires-device-signature.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/P2-new-device-cap-trailing-window-app-only.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/P3-recent-pin-gate-contributions-and-transaction-pin.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/02_diffs/P4-frozen-debit-seed-move-to-fixtures.patch
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/index.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/accountRecovery.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/deviceBinding.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/frozenDebitAuthority.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/pinService.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/productionReadinessGate.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/recoveryPolicy.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/lib/rules.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/middleware/requireBoundDevice.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/middleware/requireDeviceSignature.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/middleware/requirePinVerified.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/routes/authPin.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/routes/groups.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/src/routes/transactionPin.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/tests/audit/audit-unit.isolated.test.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/tests/devEdition/boot-isolation.test.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/tests/security/frozen-debit-authority-identity.live.test.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/tests/security/frozen-debit-authority.isolated.test.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/backend/tests/security/r01-release-exclusions.isolated.test.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/src/lib/apiClient.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/src/lib/requestSigningPolicy.ts
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/supabase/migrations/20261004120000_device_binding.sql
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/supabase/migrations/20261108120000_new_device_cap_internal_transfers.sql
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/current_source/supabase/proposed/20261126130000_frozen_debit_role_seed.sql
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/probes/probe_new_device_allowance_restart.ts.txt
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/probes/probe_pin_sequences.ts.txt
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/probes/probe_stolen_phone_chain.ts.txt
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/probes/probe_transaction_pin_oracle.js.txt
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/probes/probe_unlocked_session_and_pin_change.js.txt
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/reports/CHIUBA_FRAUD_AML_PHASE_3_FG37_FG40_REVIEW.md
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/reports/CHIUBA_FRAUD_AML_PHASE_3_STEP_2_REPORT.md
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/step2/step2-changes.diff
+  docs/fraud_aml_proposals/chatgpt_review_2026-12-03/03_supporting/superseded_do_not_apply/06-fg33-password-signin.patch
+  docs/fraud_aml_proposals/migration/20261204100000_aml_case_evidence.down.sql
+  docs/fraud_aml_proposals/migration/20261204100000_aml_case_evidence.sql
+  docs/fraud_aml_proposals/migration/20261204110000_aml_case_write_lock.down.sql
+  docs/fraud_aml_proposals/migration/20261204110000_aml_case_write_lock.sql
+  docs/fraud_aml_proposals/migration/aml_case_evidence_v2.isolated.test.ts.txt
+  docs/fraud_aml_proposals/patches/01-consent-switch-register.patch
+  docs/fraud_aml_proposals/patches/02-floating-startup-promise.patch
+  docs/fraud_aml_proposals/patches/03-boot-isolation-fixture.patch
+  docs/fraud_aml_proposals/patches/04-rl10-audit-unit.patch
+  docs/fraud_aml_proposals/patches/05-r01-seed-to-fixture.patch
+  docs/fraud_aml_proposals/patches/06-fg33-password-signin.patch
+  docs/fraud_aml_proposals/phase3_next/P1-pin-reset-requires-device-signature.patch
+  docs/fraud_aml_proposals/phase3_next/P2-new-device-cap-trailing-window-app-only.patch
+  docs/fraud_aml_proposals/phase3_next/P3-recent-pin-gate-contributions-and-transaction-pin.patch
+  docs/fraud_aml_proposals/phase3_next/P4-frozen-debit-seed-move-to-fixtures.patch
+  docs/fraud_aml_proposals/probe_new_device_allowance_restart.ts.txt
+  docs/fraud_aml_proposals/probe_pin_sequences.ts.txt
+  docs/fraud_aml_proposals/probe_stolen_phone_chain.ts.txt
+  docs/fraud_aml_proposals/probe_transaction_pin_oracle.js.txt
+  docs/fraud_aml_proposals/probe_unlocked_session_and_pin_change.js.txt
+  docs/fraud_aml_proposals/step2/step2-changes.diff
+  docs/fraud_aml_proposals/wave1/wave1-changes.diff
+  docs/fraud_aml_proposals/wave2_changes.diff
+  docs/fraud_aml_proposals/wave2_proposals/P2v2-new-phone-limit-trailing-24h.patch
+  docs/fraud_aml_proposals/wave2_proposals/P3v2-recent-pin-contributions-and-transaction-pin-setup.patch
+  docs/fraud_aml_proposals/wave5_applied.diff
+  docs/fraud_aml_proposals/wave6_applied.diff
+  docs/fraud_aml_proposals/wave7_applied.diff
+
+### M6c supabase/proposed (main-only, includes the nine KYC Stage 3-6 migrations 20261203100000 to 20261203180000 and money-integrity proposals): 46 files
+  supabase/proposed/20261117100000_transactions_privilege_boundary.down.sql
+  supabase/proposed/20261117100000_transactions_privilege_boundary.sql
+  supabase/proposed/20261117110000_balance_check_multi_posting.sql
+  supabase/proposed/20261117120000_wallet_transfer_self_guard.sql
+  supabase/proposed/20261117140000_transaction_status_transitions.sql
+  supabase/proposed/20261117150000_financial_integrity_findings.sql
+  supabase/proposed/20261117160000_frozen_account_ledger_guard.sql
+  supabase/proposed/20261118120000_chargeback_atomic_refund.sql
+  supabase/proposed/20261118130000_transaction_evidence_guard.down.sql
+  supabase/proposed/20261118130000_transaction_evidence_guard.sql
+  supabase/proposed/20261119110000_transaction_facts_and_evidence_protection.sql
+  supabase/proposed/20261119115000_transaction_reference_submitted_guard.sql
+  supabase/proposed/20261119120000_success_requires_ledger_fee_like_types.down.sql
+  supabase/proposed/20261119120000_success_requires_ledger_fee_like_types.sql
+  supabase/proposed/20261120100000_audit_failure_writer_execute.down.sql
+  supabase/proposed/20261120100000_audit_failure_writer_execute.sql
+  supabase/proposed/20261120110000_audit_failure_writer_restricted.sql
+  supabase/proposed/20261120120000_atomic_posting_functions.down.sql
+  supabase/proposed/20261120120000_atomic_posting_functions.sql
+  supabase/proposed/20261120130000_fee_like_insert_guard.sql
+  supabase/proposed/20261123100000_founder_truncate_and_seat_write_guard.sql
+  supabase/proposed/20261123110000_founder_authority_api_write_guards.sql
+  supabase/proposed/20261123120000_founder_authority_wildcard_and_audit_controls.sql
+  supabase/proposed/20261125110000_ow58_function_search_path_hardening.sql
+  supabase/proposed/20261125120000_account_status_authority.sql
+  supabase/proposed/20261127100000_outward_no_success_after_reversal.sql
+  supabase/proposed/20261128100000_outward_payment_delayed_event.sql
+  supabase/proposed/20261128110000_customer_activity_metric_functions.sql
+  supabase/proposed/20261203100000_identity_record_protection.down.sql
+  supabase/proposed/20261203100000_identity_record_protection.sql
+  supabase/proposed/20261203110000_kyc_tier23_and_assignment_guards.down.sql
+  supabase/proposed/20261203110000_kyc_tier23_and_assignment_guards.sql
+  supabase/proposed/20261203120000_sanctions_hold_guard.down.sql
+  supabase/proposed/20261203120000_sanctions_hold_guard.sql
+  supabase/proposed/20261203130000_audit_reliability.down.sql
+  supabase/proposed/20261203130000_audit_reliability.sql
+  supabase/proposed/20261203140000_identity_hash_versioning.down.sql
+  supabase/proposed/20261203140000_identity_hash_versioning.sql
+  supabase/proposed/20261203150000_kyc_verification_quality.down.sql
+  supabase/proposed/20261203150000_kyc_verification_quality.sql
+  supabase/proposed/20261203160000_liveness_rule_definition_seed.down.sql
+  supabase/proposed/20261203160000_liveness_rule_definition_seed.sql
+  supabase/proposed/20261203170000_group_rule_definitions_seed.down.sql
+  supabase/proposed/20261203170000_group_rule_definitions_seed.sql
+  supabase/proposed/20261203180000_kyc_provider_interactions.down.sql
+  supabase/proposed/20261203180000_kyc_provider_interactions.sql
+
+### M6d other: docs/launch 3, 00_POST_LAUNCH_DAILY_OS 4, backend scripts 1
+  docs/launch/CHIUBA_FINANCIAL_INTEGRITY_FINDING_REGISTER.md
+  docs/launch/CHIUBA_LAUNCH_READINESS_REGISTER.md
+  docs/launch/MIGRATION_STATUS_INVENTORY.md
+  00_POST_LAUNCH_DAILY_OS/01_Daily_Checklist_and_Alerts.md
+  00_POST_LAUNCH_DAILY_OS/02_Decision_and_Assumption_Ledger.md
+  00_POST_LAUNCH_DAILY_OS/03_Edge_Cases_to_System_Rules.md
+  00_POST_LAUNCH_DAILY_OS/04_Cohort_Behavior_and_Unit_Economics.md
+  backend/scripts/ow92_readonly_reconciliation_probe.ts
+
+## M7 docs/evidence/money_movement_closure: 3162 files, about 64 MB, main-only. DECISION NEEDED (not carried by default): evidence artefacts may contain hosted-database output; review for sensitive content and size before any commit; may be better preserved off-repo.

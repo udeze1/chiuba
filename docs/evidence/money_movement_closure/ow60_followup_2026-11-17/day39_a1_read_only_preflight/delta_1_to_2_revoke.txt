@@ -1,0 +1,4 @@
+catalog fingerprint: before=5121 after=5120 ADDED=0 REMOVED=1 CHANGED=0
+  REMOVED function_grant|staff_revoke_member(p_admin_user_id uuid, p_reason text).authenticated
+public functions (body md5 + owner + SECURITY DEFINER + config + ACL): before=162 after=162 ADDED=0 REMOVED=0 CHANGED=1
+  CHANGED staff_revoke_member(p_admin_user_id uuid, p_reason text)

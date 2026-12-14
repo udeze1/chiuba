@@ -43,6 +43,8 @@ vi.mock("expo-secure-store", () => ({
 vi.mock("expo-crypto", () => ({
   CryptoDigestAlgorithm: { SHA256: "SHA-256" },
   digestStringAsync: async (_alg: string, data: string) => crypto.createHash("sha256").update(data, "utf8").digest("hex"),
+  // session.ts and deviceKey.ts draw their random bytes from Crypto.getRandomBytes: back it with Node's real CSPRNG so the mock does not hide a missing export.
+  getRandomBytes: (n: number) => new Uint8Array(crypto.randomBytes(n)),
 }));
 
 // Imported AFTER the mocks above are registered (vi.mock is hoisted).

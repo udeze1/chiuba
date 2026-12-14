@@ -1,0 +1,27 @@
+BEGIN
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+INSERT 0 1
+FP_BEFORE|88c374e038f31e137908947fc915d581|rows=70
+SAVEPOINT
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:30: ERROR:  Refusing to create admin_users_one_active_per_user: 2 active administrator rows share a user_id. Offending admin_users ids: {aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa,bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb}. Nothing was changed.
+CONTEXT:  PL/pgSQL function inline_code_block line 8 at RAISE
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:32: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:33: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:69: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:70: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:84: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:85: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:118: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:119: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:122: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:123: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:124: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:125: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+psql:docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/_up_stripped.sql:126: ERROR:  current transaction is aborted, commands ignored until end of transaction block
+ROLLBACK
+FP_AFTER_REFUSAL|88c374e038f31e137908947fc915d581|rows=70
+INDEX_PRESENT_AFTER_REFUSAL|0
+PILOT_FUNCTIONS_AFTER_REFUSAL|0
+ROLLBACK

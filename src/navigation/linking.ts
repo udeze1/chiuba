@@ -1,4 +1,5 @@
-import type { LinkingOptions } from "@react-navigation/native";
+import { getStateFromPath, type LinkingOptions } from "@react-navigation/native";
+import { setPendingInviteToken } from "../lib/pendingInvite";
 import { APP_BASE_URL } from "../lib/linkConfig";
 import type { RootStackParamList } from "./types";
 
@@ -8,9 +9,16 @@ import type { RootStackParamList } from "./types";
 // EXPO_PUBLIC_APP_BASE_URL and the store-side config.
 export const linking: LinkingOptions<RootStackParamList> = {
   prefixes: ["chiuba://", APP_BASE_URL],
-  config: {
-    screens: {
-      GroupInvitePreview: "invite/:inviteCode",
-    },
+  config: { screens: {} },
+  // A leader's invitation link is NOT a screen to jump to. Opening it only remembers
+  // the token; it is redeemed once the person is signed in and unlocked (see
+  // lib/pendingInvite.ts), then appears as a pending invitation to accept.
+  getStateFromPath(path, options) {
+    const invite = /^\/?invite\/([^/?#]+)/.exec(path);
+    if (invite) {
+      void setPendingInviteToken(decodeURIComponent(invite[1]));
+      return undefined;
+    }
+    return getStateFromPath(path, options);
   },
 };

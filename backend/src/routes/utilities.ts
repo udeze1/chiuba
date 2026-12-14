@@ -2,23 +2,35 @@ import { Router } from "express";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { debitAccount, creditAccount } from "../lib/ledger";
+import { debitAccount } from "../lib/ledger";
+import { atomicKeys, postReversalCreditResilient } from "../lib/atomicPosting";
 import { recordOutcome, type OperationType } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
 import { enforceRules } from "../lib/rules";
 import { authMiddleware } from "../middleware/auth";
+import { requireRecoveryContact } from "../middleware/requireRecoveryContact";
 import { paymentProvider } from "../lib/payments";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
+import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
+import type { LedgerResult } from "../lib/ledger";
 import { triggerLiquidityEvent } from "../lib/treasury";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForReads } from "../middleware/requireBoundPhoneForReads";
+import { requirePinVerified } from "../middleware/requirePinVerified";
+import { auditMoneyMovement } from "../middleware/auditMoneyMovement";
+import { requireTransactionAuthorisation } from "../middleware/requireTransactionAuthorisation";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
+import { isDailyLimitExceeded } from "../lib/dailyLimit";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { createScheduledPayment, cancelScheduledPayment } from "../lib/scheduledPayments";
+import { normalizeNigerianMobile } from "../lib/phoneNumber";
 import type { Response } from "express";
+import { safeClientMessage } from "../lib/customerErrors";
 
+import { customerOrigin } from "../lib/transactionOrigin";
 const router = Router();
 router.use(authMiddleware);
 
@@ -31,6 +43,18 @@ async function getUserAccount(userId: string) {
     .eq("account_status", "active")
     .single();
   return data ?? null;
+}
+
+async function currentMetadata(transactionId: string): Promise<Record<string, unknown>> {
+  const { data } = await supabase.from("transactions").select("metadata").eq("id", transactionId).maybeSingle();
+  return (data?.metadata as Record<string, unknown> | null) ?? {};
+}
+
+async function markDebitStateUnknown(transactionId: string, userId: string, operationType: OperationType, amount: number): Promise<void> {
+  await supabase.from("transactions").update({
+    metadata: { ...(await currentMetadata(transactionId)), requiresManualReview: true, manualReviewReason: "debit_state_unknown" },
+  }).eq("id", transactionId);
+  await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "pending_review", amount, happyPath: false, frictionType: "manual_review", requiresManualReview: true, manualReviewReason: "debit_state_unknown" });
 }
 
 // Shared utility: debit wallet → call provider → reversal on failure → record outcome
@@ -49,53 +73,87 @@ export async function executeUtilityPayment(params: {
   // "Electricity") — distinct from `description`, which is a verbose,
   // phone-number-bearing string not fit for "Your {biller_name} payment...".
   billerLabel: string;
-  providerCall: () => Promise<{ success: boolean; providerReference: string; message: string }>;
-}) {
+  providerCall: () => Promise<{ success: boolean; providerReference: string; message: string; status?: string }>;
+  /** Extra facts the resolver needs if the provider's answer is unknown (e.g. scheduled_payment_id). */
+  pendingMetadata?: Record<string, unknown>;
+}): Promise<LedgerResult & { pending?: boolean }> {
   const { userId, accountId, transactionId, reference, amount, description, operationType, billerLabel, providerCall } = params;
 
   // 1. Debit wallet FIRST — prevents double spend
-  const ledgerResult = await debitAccount({
-    accountId,
-    transactionId,
-    amount,
-    description,
-    referenceType: "utility",
-  });
-
-  // 2. Call provider (attempt-tracked, retried on transient failure)
-  let providerResult;
+  let ledgerResult: LedgerResult;
   try {
-    providerResult = await callProviderWithAttempts(transactionId, providerCall);
-  } catch {
-    providerResult = { success: false, providerReference: null as unknown as string, message: "provider_error" };
+    ledgerResult = await debitAccount({
+      accountId,
+      transactionId,
+      amount,
+      description,
+      referenceType: "utility",
+      firstMovementGuard: true,   // D-S1-02: a late or replayed first debit on a closed / already-moved transaction is refused by the database
+    });
+  } catch (debitErr) {
+    // The debit call threw. That does not tell us whether money moved (the database may have committed before the
+    // answer was lost), so the ledger decides, never the error:
+    //   - no debit entry for this transaction: nothing moved. Close the transaction as 'failed' so it is not left
+    //     'pending' for ever (history would show Pending and reconciliation would flag it stuck). Nothing is sent.
+    //   - a debit entry exists: the money DID move. Carry on exactly as if the call had succeeded (send, settle).
+    //   - the ledger cannot be read: unknown. Leave it pending and flag it for manual review. Never refund or resend.
+    const { data: posted, error: lookupError } = await supabase
+      .from("ledger_entries")
+      .select("balance_before, balance_after")
+      .eq("transaction_id", transactionId)
+      .eq("account_id", accountId)
+      .eq("entry_type", "debit")
+      .limit(1)
+      .maybeSingle();
+    if (lookupError) {
+      await markDebitStateUnknown(transactionId, userId, operationType, amount);
+      throw debitErr;
+    }
+    if (!posted) {
+      await supabase.from("transactions").update({
+        status: "failed", updated_at: new Date().toISOString(),
+        metadata: { ...(await currentMetadata(transactionId)), failureReason: "debit_failed_nothing_moved" },
+      }).eq("id", transactionId).eq("status", "pending");
+      throw debitErr;
+    }
+    console.error("[utilities] debit call errored but the ledger shows it posted; continuing as debited", { transactionId });
+    ledgerResult = { balanceBefore: Number(posted.balance_before), balanceAfter: Number(posted.balance_after) } as LedgerResult;
   }
 
+  // 2. Call provider (attempt-tracked). Paid / definitely not paid / UNKNOWN (D2). An unknown outcome (timeout,
+  // dropped connection, 5xx, "pending") is NOT a failure: the provider may have delivered, so the debit stands, the
+  // payment stays pending, nothing is refunded and nothing is resent. lib/outwardPayments.ts settles it later from
+  // the provider's own status check or a verified webhook.
+  const providerOutcome = await callOutwardProvider(transactionId, providerCall);
+  if (providerOutcome.kind === "unknown") {
+    await markOutwardPaymentUnknown({
+      transactionId, userId, operationType, amount, reason: providerOutcome.reason, providerReference: providerOutcome.providerReference,
+      extraMetadata: { account_id: accountId, billerLabel, narration: description, ...(params.pendingMetadata ?? {}) },
+    });
+    return { ...ledgerResult, pending: true };
+  }
+  const providerResult = providerOutcome.kind === "success"
+    ? providerOutcome.result
+    : { success: false, providerReference: null as unknown as string, message: providerOutcome.message };
+
   if (!providerResult.success) {
-    const reversalId = uuidv4();
     try {
-      // The ledger entry's transaction_id points at reversalId, not the
-      // original transactionId — it needs its own transactions row or it's
-      // an orphaned ledger entry with no matching transaction (unreconcilable).
-      await supabase.from("transactions").insert({
-        id: reversalId,
-        reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-        transaction_type: "reversal",
-        status: "success",
-        total_amount: amount,
-        currency: "NGN",
-        initiated_by: userId,
-        metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
-      });
-      await creditAccount({
+      // W3 Family 1 (OW-92): the reversal row and the credit are ONE database transaction (post_reversal_credit), a lost answer is retried with the SAME key,
+      // and a second reversal of this original by any other path is refused (CG043). Any other database refusal goes to the catch below (original failed + manual review).
+      const reversal = await postReversalCreditResilient({
         accountId,
-        transactionId: reversalId,
+        originalId: transactionId,
+        userId,
         amount,
+        key: atomicKeys.outwardReversal(transactionId),
         description: `Reversal: ${description}`,
-        referenceId: transactionId,
-        referenceType: "reversal",
         metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
       });
       await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      if (reversal.kind === "already_reversed") {
+        // CG043: another path already credited this original; nothing was posted now, the original is marked reversed above and that path emitted its own events.
+        console.warn("[utilities] reversal skipped: the original already has its credit", { transactionId });
+      } else {
 
       // MM-12 — utility payment reversed. This is the only real failure
       // path in this shared function: provider rejects after the debit
@@ -120,6 +178,7 @@ export async function executeUtilityPayment(params: {
       }).catch(err => console.error("[EVENTS] utility_reversed failed:", (err as Error).message));
 
       await recordOutcome({ transactionId, operationType, product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
+      }
     } catch (reversalErr) {
       console.error("CRITICAL: utility debit succeeded but reversal failed", { transactionId, userId, amount, error: reversalErr });
       // Real defect found on re-audit (2026-08-05), approved fix: two issues
@@ -198,7 +257,7 @@ async function holdUtilityPaymentForReview(params: {
     await insertIdempotentTransaction({
       id: holdTransactionId,
       reference: holdReference,
-      transaction_type: operationType,
+      transaction_type: operationType, ...customerOrigin(userId),
       status: "pending",
       total_amount: amount,
       currency: "NGN",
@@ -209,6 +268,10 @@ async function holdUtilityPaymentForReview(params: {
   } catch (err) {
     if (isNewDeviceCapExceeded(err)) {
       res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+      return;
+    }
+    if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+      res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
       return;
     }
     console.error("[utilities] hold tx insert error:", (err as Error).message);
@@ -256,7 +319,7 @@ const RECENT_NUMBERS_LIMIT = 8;
 // successful transaction history (metadata.phone, already stored on every
 // airtime/data purchase) — no new table. Empty until the user has actually
 // completed a purchase — never seeded or fabricated.
-router.get("/recent-numbers", async (req, res) => {
+router.get("/recent-numbers", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: txs, error } = await supabase
       .from("transactions")
@@ -282,18 +345,23 @@ router.get("/recent-numbers", async (req, res) => {
 
     res.json({ success: true, numbers });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent numbers" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch recent numbers") });
   }
 });
 
 // ─── POST /utilities/airtime ──────────────────────────────────────────────────
 // Body: { phone, amount, network }
 // network: "MTN" | "AIRTEL" | "GLO" | "9MOBILE"
-router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
-  const { phone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
+router.post("/airtime", auditMoneyMovement("airtime"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime"), async (req, res) => {
+  const { phone: rawPhone, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
-  if (!phone || !amount || !network) {
+  if (!rawPhone || !amount || !network) {
     res.status(400).json({ error: "phone, amount, and network are required" });
+    return;
+  }
+  const phone = normalizeNigerianMobile(rawPhone);
+  if (!phone) {
+    res.status(400).json({ error: "Enter a valid Nigerian mobile number (e.g. 08012345678)" });
     return;
   }
   if (typeof amount !== "number" || amount < 50 || amount > 50_000) {
@@ -348,7 +416,7 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "airtime",
+        transaction_type: "airtime", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -359,6 +427,10 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[utilities/airtime] tx insert error:", (err as Error).message);
@@ -382,6 +454,18 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
       billerLabel: "airtime",
       providerCall: () => paymentProvider.buyAirtime(phone, amount, network.toUpperCase(), reference),
     });
+
+    if (ledgerResult.pending) {
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your airtime purchase is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
+    }
 
     const airtimeEvent = await emitEvent({
       eventType: "utility_confirmed",
@@ -407,7 +491,7 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
       message: `₦${amount} airtime sent to ${phone}`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Airtime purchase failed";
+    const message = safeClientMessage(err, "Airtime purchase failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -417,7 +501,9 @@ router.post("/airtime", blockDuringMaintenance, requireBoundDevice, requireDevic
 // 6/9) ───────────────────────────────────────────────────────────────────────
 // Real execution happens in scheduledPayments.ts's runScheduledPayments()
 // (scheduler.ts job) — these are just the create/list/cancel endpoints.
-router.post("/airtime/schedule", async (req, res) => {
+// Creating a schedule authorises a FUTURE debit that the system job later runs without the customer present, so it needs the same proof as paying now: bound device, server-verified
+// PIN for this session, device signature. (It used to need only a signed-in session: a stolen session could queue airtime, timed after the new-device window, with no PIN.)
+router.post("/airtime/schedule", auditMoneyMovement("airtime_schedule"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("airtime_schedule"), async (req, res) => {
   const { phone, amount, network, scheduledFor } = req.body as { phone?: string; amount?: number; network?: string; scheduledFor?: string };
   if (!phone || !amount || !network || !scheduledFor) {
     res.status(400).json({ error: "phone, amount, network, and scheduledFor are required" });
@@ -425,14 +511,14 @@ router.post("/airtime/schedule", async (req, res) => {
   }
 
   try {
-    const payment = await createScheduledPayment({ userId: req.userId!, phone, amount, network, scheduledFor });
+    const payment = await createScheduledPayment({ userId: req.userId!, phone, amount, network, scheduledFor, authorisation: res.locals.transactionAuthorisation });
     res.status(201).json({ success: true, scheduledPayment: payment });
   } catch (err: unknown) {
-    res.status(400).json({ error: err instanceof Error ? err.message : "Failed to schedule payment" });
+    res.status(400).json({ error: safeClientMessage(err, "Failed to schedule payment") });
   }
 });
 
-router.get("/airtime/schedule", async (req, res) => {
+router.get("/airtime/schedule", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data, error } = await supabase
       .from("scheduled_payments")
@@ -442,7 +528,7 @@ router.get("/airtime/schedule", async (req, res) => {
     if (error) throw error;
     res.json({ success: true, scheduledPayments: data ?? [] });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch scheduled payments" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch scheduled payments") });
   }
 });
 
@@ -455,17 +541,22 @@ router.delete("/airtime/schedule/:id", async (req, res) => {
     }
     res.json({ success: true });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to cancel scheduled payment" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to cancel scheduled payment") });
   }
 });
 
 // ─── POST /utilities/data ─────────────────────────────────────────────────────
 // Body: { phone, planCode, planName, amount, network }
-router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
-  const { phone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
+router.post("/data", auditMoneyMovement("data"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("data"), async (req, res) => {
+  const { phone: rawPhone, planCode, planName, amount, network, idempotencyKey: clientIdempotencyKey } = req.body;
 
-  if (!phone || !planCode || !amount || !network) {
+  if (!rawPhone || !planCode || !amount || !network) {
     res.status(400).json({ error: "phone, planCode, amount, and network are required" });
+    return;
+  }
+  const phone = normalizeNigerianMobile(rawPhone);
+  if (!phone) {
+    res.status(400).json({ error: "Enter a valid Nigerian mobile number (e.g. 08012345678)" });
     return;
   }
   if (typeof amount !== "number" || amount < 100) {
@@ -521,7 +612,7 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "data",
+        transaction_type: "data", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -532,6 +623,10 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[utilities/data] tx insert error:", (err as Error).message);
@@ -555,6 +650,18 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       billerLabel: "data bundle",
       providerCall: () => paymentProvider.buyData(phone, planCode, network.toUpperCase(), reference),
     });
+
+    if (ledgerResult.pending) {
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your data purchase is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
+    }
 
     const dataEvent = await emitEvent({
       eventType: "utility_confirmed",
@@ -581,7 +688,7 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       message: `${label} data sent to ${phone}`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Data purchase failed";
+    const message = safeClientMessage(err, "Data purchase failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -589,11 +696,11 @@ router.post("/data", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
 
 // ─── POST /utilities/bill ─────────────────────────────────────────────────────
 // Body: { billType, customerId, amount, customerName? }
-// billType: "electricity" | "cable_tv" | "water" | "internet"
-router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+// billType: "electricity" | "cable_tv" | "internet" | "betting"
+router.post("/bill", auditMoneyMovement("bill"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("bill"), async (req, res) => {
   const { billType, customerId, amount, customerName, idempotencyKey: clientIdempotencyKey } = req.body;
 
-  const validBillTypes = ["electricity", "cable_tv", "water", "internet", "betting"];
+  const validBillTypes = ["electricity", "cable_tv", "internet", "betting"];
   if (!billType || !customerId || !amount) {
     res.status(400).json({ error: "billType, customerId, and amount are required" });
     return;
@@ -652,7 +759,7 @@ router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "bill",
+        transaction_type: "bill", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -663,6 +770,10 @@ router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[utilities/bill] tx insert error:", (err as Error).message);
@@ -686,6 +797,18 @@ router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       billerLabel: billLabel,
       providerCall: () => paymentProvider.payBill(billType, customerId, amount, reference),
     });
+
+    if (ledgerResult.pending) {
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your payment is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
+    }
 
     const billEvent = await emitEvent({
       eventType: "utility_confirmed",
@@ -711,7 +834,7 @@ router.post("/bill", blockDuringMaintenance, requireBoundDevice, requireDeviceSi
       message: `${billLabel} payment of ₦${amount} successful`,
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Bill payment failed";
+    const message = safeClientMessage(err, "Bill payment failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }

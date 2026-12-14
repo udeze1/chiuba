@@ -8,7 +8,11 @@
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "infoPlist": {
+        "NSFaceIDUsageDescription": "CHiUBA uses Face ID to unlock your account quickly and securely."
+      },
+      "associatedDomains": ["applinks:chiuba.com"]
     },
     "android": {
       "adaptiveIcon": {
@@ -18,7 +22,16 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "allowBackup": false
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.WRITE_CONTACTS"],
+      "intentFilters": [
+        {
+          "action": "VIEW",
+          "autoVerify": true,
+          "data": [{ "scheme": "https", "host": "chiuba.com", "pathPrefix": "/invite" }],
+          "category": ["BROWSABLE", "DEFAULT"]
+        }
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
@@ -26,7 +39,12 @@
     "plugins": [
       "expo-font",
       "expo-secure-store",
-      "@react-native-community/datetimepicker"
+      ["expo-secure-enclave", { "faceIdUsageDescription": "CHiUBA uses Face ID to approve your payments securely." }],
+      "@react-native-community/datetimepicker",
+      "expo-sharing",
+      "expo-status-bar",
+      "expo-notifications",
+      ["expo-contacts", { "contactsPermission": "CHiUBA uses your contacts only when you tap the contacts button, so you can pick who to send airtime or data to." }]
     ],
     "extra": {
       "eas": {

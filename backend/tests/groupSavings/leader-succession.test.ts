@@ -1,7 +1,11 @@
 import { describe, it, expect } from "vitest";
+import { execFileSync } from "node:child_process";
+import os from "node:os";
+import path from "node:path";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 import { removeDefaultingMember } from "../../src/lib/groupMembership";
+import { testDb } from "../helpers/targetDb";
 
 // Final Production Closure, item 5 — Leader Succession / Leader Removal.
 // Real Supabase, no mocking. Exercises groupMembership.ts's new
@@ -175,5 +179,47 @@ describe("Leader Succession / Removal", () => {
       .limit(1)
       .maybeSingle();
     expect(notif).toBeTruthy();
+  });
+
+  // L4 additions (leadership limit of 2 live groups; needs the leadership-cap trigger applied). Each makes a person lead two OTHER
+  // live groups, which is exactly the limit, so they cannot be given a third.
+  const sqlBypassingGuards = (statement: string) => execFileSync(path.join(os.homedir(), "chiuba-tools", "pgsql", "bin", "psql.exe"), ["-h", "127.0.0.1", "-p", "5432", "-U", "postgres", "-d", testDb("twopin_rehearsal"), "-v", "ON_ERROR_STOP=1", "-c", "set session_replication_role = replica; " + statement], { stdio: ["ignore", "pipe", "pipe"] });
+  async function leadTwoOtherLiveGroups(userId: string) {
+    for (let i = 0; i < 2; i++) {
+      const { data: g, error } = await supabase.from("groups").insert({
+        name: `ZZ_TEST_LEADERSUCC_OTHER_${Date.now()}_${i}`, created_by: userId, contribution_amount: 1000, contribution_frequency: "weekly",
+        start_date: new Date().toISOString().slice(0, 10), status: "active", current_cycle: 1, current_member_count: 1,
+      }).select("id").single();
+      if (error || !g) throw new Error(`other group: ${error?.message}`);
+      // The membership-limit guard (2 live groups) now makes "leads two OTHER live groups AND belongs to this one" unreachable through normal paths, but it deliberately leaves people who are
+      // already over the limit alone (legacy data). That legacy state is what the succession code must still handle, so it is built with the guard bypassed (this disposable database only).
+      sqlBypassingGuards(`insert into group_members (group_id, user_id, role, status, joined_at) values ('${g.id}', '${userId}', 'leader', 'active', now())`);
+    }
+  }
+
+  it("the top-ranked successor is already at the leadership limit: skipped, the next-ranked eligible member takes over", async () => {
+    const { groupId, members, memberIds } = await setupGroup(3);
+    await setTrustScore(members[1].userId, 0.30);
+    await setTrustScore(members[2].userId, 0.90); // would win on trust ...
+    await leadTwoOtherLiveGroups(members[2].userId); // ... but already leads two live groups
+
+    await removeDefaultingMember({ groupId, memberId: memberIds[0], reason: "test: top-ranked successor at the cap" });
+
+    expect((await getRole(memberIds[0])).status).toBe("removed");
+    expect((await getRole(memberIds[2])).role).toBe("member");   // skipped, not promoted
+    expect((await getRole(memberIds[1])).role).toBe("leader");   // next eligible
+  });
+
+  it("the only candidate is at the leadership limit: the leader is still removed and the group is left leaderless, never half-done", async () => {
+    const { groupId, members, memberIds } = await setupGroup(2);
+    await setTrustScore(members[1].userId, 0.80);
+    await leadTwoOtherLiveGroups(members[1].userId);
+
+    await removeDefaultingMember({ groupId, memberId: memberIds[0], reason: "test: only candidate at the cap" });
+
+    expect((await getRole(memberIds[0])).status).toBe("removed");
+    expect((await getRole(memberIds[1])).role).toBe("member");
+    const { data: leaders } = await supabase.from("group_members").select("id").eq("group_id", groupId).eq("role", "leader").eq("status", "active");
+    expect(leaders ?? []).toHaveLength(0);
   });
 });

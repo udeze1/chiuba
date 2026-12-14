@@ -1,0 +1,77 @@
+diff --git a/backend/src/routes/transactionPin.ts b/backend/src/routes/transactionPin.ts
+index 854a018..a798abc 100644
+--- a/backend/src/routes/transactionPin.ts
++++ b/backend/src/routes/transactionPin.ts
+@@ -4,6 +4,7 @@ import { authMiddleware } from "../middleware/auth";
+ import { requireBoundDevice } from "../middleware/requireBoundDevice";
+ import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
+ import { requirePinVerified } from "../middleware/requirePinVerified";
++import { requireRecentPin } from "../middleware/requireRecentPin";
+ import { emitEvent } from "../lib/events";
+ import { writeAuditLog } from "../lib/compliance";
+ import { getBoundDevice } from "../lib/deviceBinding";
+@@ -87,7 +88,7 @@ router.get("/status", ...baseGuards, async (req, res) => {
+ // Login PIN again here; the signed-in session, the bound device, the device signature and the Login-PIN proof for this session (requirePinVerified) are what protect it. The rule that the new PIN may not equal
+ // or sit inside the Login PIN is enforced without the Login PIN being retyped: see lib/loginPinGuard.ts. Refuses a weak PIN; never overwrites an existing Transaction PIN (changing one is /change, which needs
+ // the Login PIN).
+-router.post("/create", ...signedGuards, async (req, res) => {
++router.post("/create", ...signedGuards, requireRecentPin, async (req, res) => {
+   try {
+     const userId = req.userId!, sid = sessionIdOf(req.headers.authorization);
+     const { pin } = (req.body ?? {}) as { pin?: unknown };
+@@ -191,7 +192,7 @@ router.post("/biometric/challenge", ...baseGuards, async (req, res) => {
+   res.json({ success: true, challenge: `${exp}.${nonce}.${mac}`, expiresAt: new Date(exp).toISOString() });
+ });
+ 
+-router.post("/biometric/enable", ...signedGuards, async (req, res) => {
++router.post("/biometric/enable", ...signedGuards, requireRecentPin, async (req, res) => {
+   try {
+     const userId = req.userId!; const deviceId = await boundDeviceId(userId);
+     const { publicKey, platform, challenge, signature, pin } = (req.body ?? {}) as { publicKey?: unknown; platform?: unknown; challenge?: unknown; signature?: unknown; pin?: unknown };
+diff --git a/backend/src/routes/groups.ts b/backend/src/routes/groups.ts
+index 57fec2c..78ea333 100644
+--- a/backend/src/routes/groups.ts
++++ b/backend/src/routes/groups.ts
+@@ -25,6 +25,7 @@ import { classifyContributionTiming } from "../lib/groupCalendar";
+ import { blockDuringMaintenance } from "../middleware/maintenanceGate";
+ import { requireBoundDevice } from "../middleware/requireBoundDevice";
+ import { requirePinVerified } from "../middleware/requirePinVerified";
++import { requireRecentPin } from "../middleware/requireRecentPin";
+ import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
+ import { blockIfInvitationsDisabled } from "../middleware/groupInvitationGate";
+ import { blockIfPublicJoiningDisabled } from "../middleware/publicJoiningGate";
+@@ -310,7 +311,7 @@ router.post("/join", blockIfPublicJoiningDisabled, async (req, res) => {
+ 
+ // ─── POST /groups/contribute ──────────────────────────────────────────────────
+ // Member contributes to their group's pool. Amount must exactly match contribution_amount.
+-router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
++router.post("/contribute", auditMoneyMovement("group_contribution"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireRecentPin, async (req, res) => {
+   const { groupId, amount, idempotencyKey: clientIdempotencyKey } = req.body;
+ 
+   if (!groupId || !amount || typeof amount !== "number" || amount <= 0) {
+diff --git a/backend/src/middleware/requireRecentPin.ts b/backend/src/middleware/requireRecentPin.ts
+new file mode 100644
+--- /dev/null
++++ b/backend/src/middleware/requireRecentPin.ts
+@@ -0,0 +1,21 @@
++import type { Request, Response, NextFunction } from "express";
++import { getProof, sessionIdOf } from "../lib/pinService";
++
++// FG-40: chain AFTER requirePinVerified (PIN version, bound phone) and requireDeviceSignature; adds only the AGE of that proof, on the server's clock.
++// THE WINDOW IS NOT APPROVED. 15 minutes here is only the value used to assess the effect.
++export const RECENT_PIN_MS = 15 * 60_000;
++const CLOCK_SKEW_MS = 60_000;      // two server clocks may differ slightly; anything further in the future is refused
++
++export async function requireRecentPin(req: Request, res: Response, next: NextFunction): Promise<void> {
++  try {
++    const sid = sessionIdOf(req.headers.authorization);
++    const proof = sid ? await getProof(sid) : null;
++    const at = proof && proof.user_id === req.userId && proof.pin_verified_at ? new Date(proof.pin_verified_at).getTime() : NaN;
++    const age = Date.now() - at;
++    if (!(age >= -CLOCK_SKEW_MS && age <= RECENT_PIN_MS)) { res.status(403).json({ error: "Please enter your PIN to continue.", code: "PIN_VERIFICATION_REQUIRED" }); return; }
++    next();
++  } catch (err) {
++    console.error("[PIN] recent-proof lookup failed (blocking):", err instanceof Error ? err.message : err);
++    res.status(503).json({ error: "We couldn't check your PIN just now. Please try again.", code: "PIN_UNAVAILABLE" });
++  }
++}

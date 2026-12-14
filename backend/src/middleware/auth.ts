@@ -1,6 +1,7 @@
 import type { Request, Response, NextFunction } from "express";
 import { supabase } from "../lib/supabase";
 import { decodeSupabaseSessionId } from "../lib/deviceTracking";
+import { adminMfaRequired, hasSecondFactor } from "../lib/adminMfa";
 
 // ── Layer 18 — Auth & RBAC Middleware ─────────────────────────────────────────
 // Zero Trust: every request is untrusted until the JWT is verified against Supabase.
@@ -65,7 +66,10 @@ export async function authMiddleware(req: Request, res: Response, next: NextFunc
   next();
 }
 
-// Requires the authenticated user to be an active admin.
+// Machine-readable code returned (HTTP 403) when an active administrator has no usable role (role_id NULL, role missing, or role unreadable).
+export const ADMIN_ROLE_REQUIRED = "ADMIN_ROLE_REQUIRED";
+
+// Requires the authenticated user to be an active admin WITH a resolvable role.
 // Must be chained AFTER authMiddleware (req.userId must be set).
 // Attaches req.adminId and req.adminRole on success.
 export async function requireAdmin(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -86,19 +90,40 @@ export async function requireAdmin(req: Request, res: Response, next: NextFuncti
     return;
   }
 
-  req.adminId = adminUser.id;
+  // Second factor: when MFA is required, a password-only session (aal1) is not
+  // enough for any admin route. See lib/adminMfa.ts and routes/adminMfa.ts.
+  if (adminMfaRequired() && !hasSecondFactor(req.headers.authorization?.replace("Bearer ", ""))) {
+    res.status(403).json({ error: "Multi-factor authentication required", mfaRequired: true });
+    return;
+  }
 
-  if (adminUser.role_id) {
-    const { data: role } = await supabase
+  // Administrator authority, Step 1 (Day 27): an active admin_users row is not enough. The role is what says what the person may do, so an
+  // administrator whose role_id is NULL, whose role cannot be found, or whose role cannot be read is refused (fail closed) instead of being
+  // let through with an empty role (which used to open every read route that has no permission check). Nothing here changes any record:
+  // such an account is simply not admitted until it is given a role through the staff workflow. Customers never pass through this function;
+  // /admin-mfa and /staff-activation do not use it, so MFA enrolment and invitation acceptance are unaffected.
+  const refuseRole = () => res.status(403).json({ error: "An administrator role is required", code: ADMIN_ROLE_REQUIRED });
+
+  if (!adminUser.role_id) { refuseRole(); return; }
+
+  let role: { name: string; permissions: unknown } | null = null;
+  let roleLookupFailed = false;
+  try {
+    const result = await supabase
       .from("admin_roles")
       .select("name, permissions")
       .eq("id", adminUser.role_id)
       .maybeSingle();
-
-    req.adminRole = role
-      ? { name: role.name, permissions: (role.permissions ?? {}) as Record<string, boolean> }
-      : null;
+    if (result.error) roleLookupFailed = true;
+    else role = result.data as { name: string; permissions: unknown } | null;
+  } catch {
+    roleLookupFailed = true;
   }
+  if (roleLookupFailed) console.error("[SECURITY] requireAdmin: the administrator role could not be read; request refused (fail closed)");
+  if (roleLookupFailed || !role) { refuseRole(); return; }
+
+  req.adminId = adminUser.id;
+  req.adminRole = { name: role.name, permissions: (role.permissions ?? {}) as Record<string, boolean> };
 
   next();
 }

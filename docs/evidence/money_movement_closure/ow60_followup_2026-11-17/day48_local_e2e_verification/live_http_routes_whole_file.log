@@ -1,0 +1,115 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+ ✓ tests/audit/admin-routes-http.live.test.ts > who can reach the staff, retention, trace and audit routes (real guard chain) > no credentials: 401 on every route 62ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > who can reach the staff, retention, trace and audit routes (real guard chain) > a customer who is not staff: 403 on every route 301ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > who can reach the staff, retention, trace and audit routes (real guard chain) > an active staff member with no relevant permission: 403 on every route 404ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > who can reach the staff, retention, trace and audit routes (real guard chain) > a revoked staff member (is_active=false) is refused 216ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > who can reach the staff, retention, trace and audit routes (real guard chain) > each narrow permission opens only its own route 1175ms
+ × tests/audit/admin-routes-http.live.test.ts > financial trace route > returns a real trace, audits the read with the staff member as actor, and leaks no secrets 179ms
+   → Cannot read properties of null (reading 'id')
+ × tests/audit/admin-routes-http.live.test.ts > financial trace route > is withheld (503) when its own audit record cannot be written 176ms
+   → Cannot read properties of null (reading 'id')
+ ✓ tests/audit/admin-routes-http.live.test.ts > financial trace route > request-id trace needs the same permission 238ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > audit operations routes > health reports the separate failure kinds; run-check works for an investigator and is audited 339ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > audit operations routes > claim and resolve a finding: audited, reason required, and refused without the investigate permission 790ms
+ × tests/audit/admin-routes-http.live.test.ts > retention, legal holds and erasure routes > policies: viewing needs view_retention, changing needs manage_retention + a reason, and the change is audited; a failed audit write changes nothing 432ms
+   → Cannot read properties of undefined (reading 'id')
+ ✓ tests/audit/admin-routes-http.live.test.ts > retention, legal holds and erasure routes > legal hold: placed by one person, not releasable by the same person, blocks erasure while active 1819ms
+stdout | tests/audit/admin-routes-http.live.test.ts > retention, legal holds and erasure routes > erasure: two different people, anonymises personal data only, keeps the ledger and the user row, records counts and never the erased value
+[2026-11-21T07:43:58.503Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"erasure_approved","requestId":"df0e03c9-42ba-4055-88ee-cc88e6da8205","transactionId":null,"error":"simulated outage","required":true}
+
+ ✓ tests/audit/admin-routes-http.live.test.ts > retention, legal holds and erasure routes > erasure: two different people, anonymises personal data only, keeps the ledger and the user row, records counts and never the erased value 1654ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > retention, legal holds and erasure routes > the plan route is read-only and reports blockers 444ms
+stdout | tests/audit/admin-routes-http.live.test.ts > staff administration and activation routes > only manage_admins may invite; the token is shown once and never stored or listed; invitations are audited
+[2026-11-21T07:43:59.964Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"staff_invitation_created","requestId":"57421966-492a-48ab-8daa-e11243fe8962","transactionId":null,"error":"simulated outage","required":true}
+
+ ✓ tests/audit/admin-routes-http.live.test.ts > staff administration and activation routes > only manage_admins may invite; the token is shown once and never stored or listed; invitations are audited 861ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > staff administration and activation routes > least privilege: a manager cannot invite into an owner role or a role holding permissions they lack, and cannot open a founder seat without the founder role 417ms
+stdout | tests/audit/admin-routes-http.live.test.ts > staff administration and activation routes > activation (Day 47 contract: signed-in bearer -> identity-bound database function with only the token hash): refused for a customer account and for the wrong user; accepted once for a staff-only account; reuse refused; access then works through the real guard
+[test target database] opfund_verify_d48e (from the environment; local PostgreSQL 127.0.0.1)
+
+ ✓ tests/audit/admin-routes-http.live.test.ts > staff administration and activation routes > activation (Day 47 contract: signed-in bearer -> identity-bound database function with only the token hash): refused for a customer account and for the wrong user; accepted once for a staff-only account; reuse refused; access then works through the real guard 1305ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > staff administration and activation routes > nobody changes or revokes their own access; permission edits cannot grant what the editor lacks; the members list holds no secrets 646ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > money-integrity routes (read-only report and one-call transaction lifecycle) > 401 without credentials, 403 for a customer and for staff without the permission 557ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > money-integrity routes (read-only report and one-call transaction lifecycle) > either view_money_integrity or the existing view_financial_trace opens it; the report names what needs a person and exposes no secrets 619ms
+ × tests/audit/admin-routes-http.live.test.ts > money-integrity routes (read-only report and one-call transaction lifecycle) > one transaction: the derived outcome and the full financial trace in one read, by id and by reference; the read is audited with the staff member as actor; an unknown id is 404 190ms
+   → Cannot read properties of null (reading 'id')
+ × tests/audit/admin-routes-http.live.test.ts > money-integrity routes (read-only report and one-call transaction lifecycle) > the lifecycle read is withheld (503) when its own audit record cannot be written 181ms
+   → Cannot read properties of null (reading 'id')
+ ✓ tests/audit/admin-routes-http.live.test.ts > provider reconciliation routes (statement ingestion, matching queue) > 401 without credentials, 403 for a customer, for read-only staff on a write, and for staff with no permission 691ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > provider reconciliation routes (statement ingestion, matching queue) > ingests a statement, reconciles it, lists the unmatched item with its age, and a second identical ingest is recognised (nothing stored twice); every write is audited 656ms
+ ✓ tests/audit/admin-routes-http.live.test.ts > provider reconciliation routes (statement ingestion, matching queue) > live evidence is refused while the provider is in mock mode; invalid input is a clear 400; unreadable VFD rows are rejected and reported, readable ones are kept 734ms
+stdout | tests/audit/admin-routes-http.live.test.ts > provider reconciliation routes (statement ingestion, matching queue) > nothing is stored and no run starts when the audit trail cannot be written (503); stored statements cannot be edited or deleted
+[2026-11-21T07:44:06.347Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"provider_statement_ingested","requestId":"f9379e2b-45f0-41ed-989f-cd3631d5aa42","transactionId":null,"error":"simulated outage","required":true}
+
+ ✓ tests/audit/admin-routes-http.live.test.ts > provider reconciliation routes (statement ingestion, matching queue) > nothing is stored and no run starts when the audit trail cannot be written (503); stored statements cannot be edited or deleted 466ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 5 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/audit/admin-routes-http.live.test.ts > financial trace route > returns a real trace, audits the read with the staff member as actor, and leaks no secrets
+TypeError: Cannot read properties of null (reading 'id')
+ ❯ tests/audit/admin-routes-http.live.test.ts:99:74
+     97|     const s = await staff("tracer", { view_financial_trace: true });
+     98|     const { data: tx } = await supabase.from("transactions").select("i…
+     99|     const r = await fetch(`${base}/admin/trace/transaction/${(tx as an…
+       |                                                                          ^
+    100|     expect(r.status).toBe(200); expect(JSON.parse(text).trace.found).t…
+    101|     expect(text).not.toMatch(/token_hash|pin_hash|"pin"\s*:|password|p…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/5]⎯
+
+ FAIL  tests/audit/admin-routes-http.live.test.ts > financial trace route > is withheld (503) when its own audit record cannot be written
+TypeError: Cannot read properties of null (reading 'id')
+ ❯ tests/audit/admin-routes-http.live.test.ts:107:79
+    105|     const s = await staff("tracer2", { view_financial_trace: true });
+    106|     const { data: tx } = await supabase.from("transactions").select("i…
+    107|     breakAudit(); const r = await get(`/admin/trace/transaction/${(tx …
+       |                                                                               ^
+    108|     expect(r.status).toBe(503); expect(r.body.code).toBe("AUDIT_UNAVAI…
+    109|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/5]⎯
+
+ FAIL  tests/audit/admin-routes-http.live.test.ts > retention, legal holds and erasure routes > policies: viewing needs view_retention, changing needs manage_retention + a reason, and the change is audited; a failed audit write changes nothing
+TypeError: Cannot read properties of undefined (reading 'id')
+ ❯ tests/audit/admin-routes-http.live.test.ts:138:64
+    136|     const list = await get("/admin/retention/policies", v.userId); exp…
+    137|     const pol = (list.body.policies as any[]).find(p => p.data_type ==…
+    138|     expect((await send("PUT", `/admin/retention/policies/${pol.id}`, v…
+       |                                                                ^
+    139|     expect((await send("PUT", `/admin/retention/policies/${pol.id}`, m…
+    140|     breakAudit(); const down = await send("PUT", `/admin/retention/pol…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/5]⎯
+
+ FAIL  tests/audit/admin-routes-http.live.test.ts > money-integrity routes (read-only report and one-call transaction lifecycle) > one transaction: the derived outcome and the full financial trace in one read, by id and by reference; the read is audited with the staff member as actor; an unknown id is 404
+TypeError: Cannot read properties of null (reading 'id')
+ ❯ tests/audit/admin-routes-http.live.test.ts:261:78
+    259|     const s = await staff("mi-life", { view_money_integrity: true });
+    260|     const { data: tx } = await supabase.from("transactions").select("i…
+    261|     const byId = await get(`/admin/money-integrity/transaction/${(tx a…
+       |                                                                              ^
+    262|     expect(byId.body.canonical.found).toBe(true); expect(["succeeded",…
+    263|     expect((await get(`/admin/money-integrity/transaction/${(tx as any…
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[4/5]⎯
+
+ FAIL  tests/audit/admin-routes-http.live.test.ts > money-integrity routes (read-only report and one-call transaction lifecycle) > the lifecycle read is withheld (503) when its own audit record cannot be written
+TypeError: Cannot read properties of null (reading 'id')
+ ❯ tests/audit/admin-routes-http.live.test.ts:270:89
+    268|     const s = await staff("mi-down", { view_money_integrity: true });
+    269|     const { data: tx } = await supabase.from("transactions").select("i…
+    270|     breakAudit(); const r = await get(`/admin/money-integrity/transact…
+       |                                                                                         ^
+    271|     expect(r.status).toBe(503); expect(r.body.code).toBe("AUDIT_UNAVAI…
+    272|   });
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[5/5]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  5 failed | 21 passed (26)
+   Start at  08:43:47
+   Duration  19.43s (transform 1.27s, setup 136ms, import 2.58s, tests 16.18s, environment 0ms)
+

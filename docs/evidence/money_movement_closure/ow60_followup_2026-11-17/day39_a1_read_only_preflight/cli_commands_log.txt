@@ -1,0 +1,10 @@
+2026-11-20T15:44:41+01:00 START
+2026-11-20T15:44:41+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/a1_supplement_identity_uniqueness.sql  -> q1_supplement
+2026-11-20T15:44:48+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/a1_M_W_checks_copy_of_day37.sql  -> q2_M_W_before
+2026-11-20T15:44:55+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/a1_addendum_copy_of_day38.sql  -> q3_addendum
+2026-11-20T15:45:57+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/a1_followup_owner_pgrst_totp_owners.sql -> q4_followup
+2026-11-20T15:49:08+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/a1_M_W_checks_copy_of_day37.sql -> q5_M_W_recheck (after all A1 queries)
+2026-11-20T15:49:36+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/a1_columns_and_checks.sql -> q6_columns
+(earlier, identity verification, in this order) supabase --version ; supabase db query --help ; read supabase/.temp/project-ref and linked-project.json ; supabase projects list (3 listings: -o json [unparseable], text [JSON on one line], name/ref/region/status only filtered) -> 1 project visible: Chiuba-dev
+all db query runs: --linked -f <script>; every script = BEGIN READ ONLY; SELECT; ROLLBACK; (see file 01). No other supabase command was run against the project (only local `--help` text for `db query` and, at the very end, `migration list --help`, which makes no network call). No supabase db push / migration repair / db dump.
+2026-11-20T15:51:01+01:00 END

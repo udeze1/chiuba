@@ -158,3 +158,8 @@ Earlier in this work it was reported that CORS was unrestricted and that session
 ## 9. The final gate
 
 Production-ready requires, and does not yet have: a live provider so the ledger can be proven against external money (R-08); a deployed, monitored environment (R-20); the business inputs entered (R-03/04/06); paging proven on a real device (R-27); and a load test at target volume (R-28). Until those are closed, the dashboard is **NOT DONE / NOT PRODUCTION-READY**, though it is fit to run against the development system and for review.
+
+---
+
+## Monitoring & Alerts page (added 15 December 2026; PARKED)
+A "Monitoring & Alerts" page (`ops-dashboard/src/pages/MonitoringPage.tsx`, route `/system/monitoring`, backend `/admin/monitoring`) exists in source. **It has not been opened in a browser, is not deployed, and no alert reaches a person.** Four decisions are open (durable storage, notification channel, browser verification, Render Free metrics and thresholds): status, dependencies, evidence and approvals are in `docs/CHIUBA_CAPACITY_AND_PERFORMANCE_MONITORING.md` section 11 and in the founder decisions register. Do not count this page toward operational readiness until D2 and D3 are closed.

@@ -11,11 +11,12 @@
 
 import { Request, Response, NextFunction } from "express";
 import { logger } from "../lib/logger";
+import { hidesErrorDetail } from "../lib/productionEnvironment";
 import { recordAudit } from "../lib/audit";
 import { redactText } from "../lib/redact";
 import { loggablePath } from "./requestLogger";
 
-const IS_PROD = process.env.NODE_ENV === "production";
+const IS_PROD = process.env.NODE_ENV === "production" || hidesErrorDetail();   // a deployed staging or sandbox also hides error text and stacks from callers
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function globalErrorHandler(

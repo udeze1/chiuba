@@ -27,3 +27,11 @@ export function normalizeProductionEnvironment(env: EnvSource = process.env): { 
 
 /** NODE_ENV values the project recognises; anything else (with no APP_ENV=production) is worth a warning, not a refusal. */
 export const KNOWN_NODE_ENVS = ["development", "test", "production"] as const;
+
+/**
+ * True when a process must NOT hand raw error text or a stack trace to a caller: production, and also a deployed staging or sandbox (a public URL in front of a real database).
+ * Stricter than isProductionEnvironment only for APP_ENV=staging|sandbox; a developer machine (APP_ENV=development or unset) is unchanged.
+ */
+export function hidesErrorDetail(env: EnvSource = process.env): boolean {
+  return isProductionEnvironment(env) || ["staging", "sandbox"].includes(norm(env.APP_ENV));
+}

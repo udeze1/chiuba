@@ -16,11 +16,14 @@
 // that channel's own *_MOCK_MODE is explicitly set to "false").
 
 import { supabase } from "./supabase";
+import { normalizeNigerianMobile, toBareInternational } from "./phone";
 
 const PUSH_MOCK_MODE = process.env.PUSH_MOCK_MODE !== "false";
 const SMS_MOCK_MODE = process.env.SMS_MOCK_MODE !== "false";
 const WHATSAPP_MOCK_MODE = process.env.WHATSAPP_MOCK_MODE !== "false";
 const EMAIL_MOCK_MODE = process.env.EMAIL_MOCK_MODE !== "false";
+// AUTHENTICATION email (Supabase Send Email hook -> Termii Email Token) has its OWN switch, so enabling it can never switch on the separate, unapproved notification-email channel above.
+const AUTH_EMAIL_MOCK_MODE = process.env.AUTH_EMAIL_MOCK_MODE !== "false";
 
 export type ChannelSendResult = {
   success:            boolean;
@@ -42,11 +45,20 @@ export type PushSendPayload = {
 export type SMSSendPayload = {
   phoneNumber:  string;
   message:      string;
+  /** Optional tighter bound for one call (never looser than 20 s). The Supabase Send-SMS hook uses it to stay inside its 5-second total budget. */
+  timeoutMs?:   number;
 };
 
 export type WhatsAppSendPayload = {
   phoneNumber:  string;
   message:      string;
+};
+
+export type AuthEmailCodePayload = {
+  emailAddress: string;
+  /** The 6-digit code SUPABASE generated. Never generated, stored, changed or verified here. */
+  code:         string;
+  timeoutMs?:   number;
 };
 
 export type EmailSendPayload = {
@@ -63,6 +75,21 @@ export function toTermiiPhoneFormat(phone: string): string {
   if (phone.startsWith("+")) return phone.slice(1);
   return phone;
 }
+
+/**
+ * The Termii account-specific base URL. Termii publishes no base URL for Nigeria ("your account has its own base URL shown on the dashboard"), so there is NO default: a guessed host would send an API key to an unconfirmed address.
+ * https only (http is accepted for loopback so local fake servers work). Throws, so a real send fails closed with the reason.
+ */
+export function termiiBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const v = (env.TERMII_BASE_URL ?? "").trim().replace(/\/+$/, "");
+  if (!v) throw new Error("TERMII_BASE_URL is not set (copy it from the Termii dashboard; there is no default)");
+  if (!/^(https:\/\/[A-Za-z0-9.-]+(:\d+)?|http:\/\/(127\.0\.0\.1|localhost)(:\d+)?)$/.test(v)) throw new Error("TERMII_BASE_URL must be an https host with no path");
+  return v;
+}
+
+/** Termii sender IDs are alphanumeric, 3 to 11 characters (developers.termii.com/messaging-api and /sender-id). Anything else is refused locally instead of costing a request that Termii will reject ("Invalid Sender Id"). */
+
+export function isValidTermiiSenderId(v: string | undefined | null): boolean { return typeof v === "string" && /^[A-Za-z0-9]{3,11}$/.test(v); }
 
 /** Every Termii call is bounded: a stalled provider must not hang an OTP hook (Supabase gives a Send-SMS hook only a few seconds) or the notification worker. Default 4000 ms; TERMII_TIMEOUT_MS may set 500-20000. */
 export function termiiTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
@@ -199,15 +226,23 @@ export const notificationProviders = {
       };
     }
 
+    if (!isValidTermiiSenderId(senderId)) {
+      return { success: false, providerReference: null, status: "failed", failedReason: "TERMII_SENDER_ID is not a valid Termii sender ID (3 to 11 letters or digits, no spaces)" };
+    }
+    // CHiUBA is Nigeria-only: the number must be a real Nigerian mobile in any of the stored forms (0..., 234..., +234...). Anything else is refused BEFORE a request is made (no cost, no message to a wrong number).
+    const e164 = normalizeNigerianMobile(payload.phoneNumber);
+    if (!e164) return { success: false, providerReference: null, status: "failed", failedReason: "The phone number is not a valid Nigerian mobile number; nothing was sent" };
+
+    const callTimeout = Number.isFinite(payload.timeoutMs) && (payload.timeoutMs as number) >= 500 ? Math.min(payload.timeoutMs as number, termiiTimeoutMs(), 20000) : termiiTimeoutMs();
     try {
-      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const baseUrl = termiiBaseUrl();
       const response = await fetch(`${baseUrl}/api/sms/send`, {
         method: "POST",
-        signal: AbortSignal.timeout(termiiTimeoutMs()),
+        signal: AbortSignal.timeout(callTimeout),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           api_key: apiKey,
-          to: toTermiiPhoneFormat(payload.phoneNumber),
+          to: toBareInternational(e164),
           from: senderId,
           sms: payload.message,
           type: "plain",
@@ -232,7 +267,7 @@ export const notificationProviders = {
       return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
     } catch (err) {
       // A timeout does NOT prove the message was not accepted: Termii may have queued it. The reason says so, so nobody reads "failed" as "certainly not sent".
-      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii SMS send timed out after ${termiiTimeoutMs()} ms (the message may still have been accepted)` };
+      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii SMS send timed out after ${callTimeout} ms (the message may still have been accepted)` };
       return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
     }
   },
@@ -242,7 +277,7 @@ export const notificationProviders = {
     const apiKey = process.env.TERMII_API_KEY;
     if (SMS_MOCK_MODE || !apiKey || !messageId) return { status: "unknown", raw: null };
     try {
-      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const baseUrl = termiiBaseUrl();
       const response = await fetch(`${baseUrl}/api/sms/inbox?api_key=${encodeURIComponent(apiKey)}&message_id=${encodeURIComponent(messageId)}`, { signal: AbortSignal.timeout(termiiTimeoutMs()) });
       const data = await response.json().catch(() => null) as unknown;
       const row = (Array.isArray(data) ? data[0] : (data as { data?: unknown[] } | null)?.data?.[0]) as { status?: string } | undefined;
@@ -250,6 +285,31 @@ export const notificationProviders = {
       const v = raw.toLowerCase();
       return { status: /deliver/.test(v) && !/undeliver|not/.test(v) ? "delivered" : /fail|reject|undeliver|expired|dnd/.test(v) ? "failed" : /pend|sent|queue|process/.test(v) ? "pending" : "unknown", raw };
     } catch { return { status: "unknown", raw: null }; }
+  },
+
+  // Authentication email code — Termii Email Token API (developers.termii.com/email-token, read 14 Dec 2026): POST /api/email/otp/send with api_key, email_address, code (the CALLER supplies it)
+  // and email_configuration_id (the OTP email configuration made on the Termii dashboard). Termii does not verify these codes; Supabase does. Success is ACCEPTANCE only. Never throws.
+  async sendAuthEmailCode(payload: AuthEmailCodePayload): Promise<ChannelSendResult> {
+    if (AUTH_EMAIL_MOCK_MODE) { await delay(50); return { success: true, providerReference: `AUTHEMAIL-MOCK-${Date.now()}`, status: "sent", failedReason: null }; }
+    const apiKey = process.env.TERMII_API_KEY, configurationId = process.env.TERMII_EMAIL_OTP_CONFIGURATION_ID;
+    if (!apiKey) return { success: false, providerReference: null, status: "failed", failedReason: "TERMII_API_KEY is not set" };
+    if (!configurationId) return { success: false, providerReference: null, status: "failed", failedReason: "TERMII_EMAIL_OTP_CONFIGURATION_ID is not set" };
+    if (!/^[0-9]{6}$/.test(payload.code)) return { success: false, providerReference: null, status: "failed", failedReason: "The code is not a 6-digit Supabase code; nothing was sent" };
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.emailAddress) || payload.emailAddress.length > 254) return { success: false, providerReference: null, status: "failed", failedReason: "The email address is not valid; nothing was sent" };
+    const callTimeout = Number.isFinite(payload.timeoutMs) && (payload.timeoutMs as number) >= 500 ? Math.min(payload.timeoutMs as number, termiiTimeoutMs(), 20000) : termiiTimeoutMs();
+    try {
+      const baseUrl = termiiBaseUrl();
+      const response = await fetch(`${baseUrl}/api/email/otp/send`, {
+        method: "POST", signal: AbortSignal.timeout(callTimeout), headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: apiKey, email_address: payload.emailAddress, code: payload.code, email_configuration_id: configurationId }),
+      });
+      const data = await response.json().catch(() => null) as { code?: string; message_id?: string; message?: string } | null;
+      if (!response.ok || !data || data.code !== "ok") return { success: false, providerReference: null, status: "failed", failedReason: data?.message ?? `Termii email code send failed (HTTP ${response.status})` };
+      return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
+    } catch (err) {
+      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii email code send timed out after ${callTimeout} ms (the message may still have been accepted)` };
+      return { success: false, providerReference: null, status: "failed", failedReason: "Termii email code request failed" };
+    }
   },
 
   // WhatsApp — no provider decision made yet (Step 2 of the notification
@@ -306,9 +366,10 @@ export const notificationProviders = {
     }
 
     try {
-      const baseUrl = process.env.TERMII_BASE_URL || "https://api.ng.termii.com";
+      const baseUrl = termiiBaseUrl();
       const response = await fetch(`${baseUrl}/api/templates/send-email`, {
         method: "POST",
+        signal: AbortSignal.timeout(termiiTimeoutMs()),
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           api_key: apiKey,
@@ -333,6 +394,7 @@ export const notificationProviders = {
 
       return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
     } catch (err) {
+      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii email send timed out after ${termiiTimeoutMs()} ms (the message may still have been accepted)` };
       return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
     }
   },

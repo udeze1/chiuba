@@ -66,6 +66,9 @@ import invitePublicRoutes from "./routes/invitePublic";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
 import adminOpsRoutes from "./routes/adminOps";
+import adminMonitoringRoutes from "./routes/adminMonitoring";
+import { requestMetricsMiddleware } from "./lib/monitoring/appMetrics";
+import { startMonitoring } from "./lib/monitoring/monitoringService";
 import adminMfaRoutes from "./routes/adminMfa";
 import supportRoutes from "./routes/support";
 import notificationRoutes, { pushTokenReleaseRouter } from "./routes/notifications";
@@ -206,6 +209,7 @@ else if (process.env.NODE_ENV === "production") {
 app.use(requestId);       // stamp every request with a traceable UUID
 app.use(requestContextMiddleware);   // carry request id + actor to the audit trail, events and provider telemetry
 app.use(requestLogger);   // log method + path + status + duration
+app.use(requestMetricsMiddleware());   // in-memory counts and latency histogram for the operations monitoring page (no request content stored; health probes excluded)
 app.use(compression());   // gzip — critical for mobile on Nigerian networks
 
 // ── Layer 18: Security ────────────────────────────────────────────────────────
@@ -1448,6 +1452,7 @@ if (developerToolsAllowed()) {
 }
 app.use("/admin-mfa", authLimiter, adminMfaRoutes);
 app.use("/admin/ops", adminOpsRoutes);
+app.use("/admin/monitoring", adminMonitoringRoutes);   // system health, severity alerts, incidents, thresholds (read: any admin; change: manage_system + audit first)
 app.use("/admin/staff", adminStaffRoutes);            // staff administration: invitations, roles, revocation (manage_admins; atomic and audited)
 app.use("/admin/staff-identity", adminStaffIdentityPilotRoutes);   // Stage 3.2a PILOT: database-derived administrator identity (forwards the signed-in admin's own token; no service-role client)
 app.use("/staff-activation", authLimiter, staffActivationRoutes);   // an invitee redeems a one-time invitation while signed in as themselves (NOT public registration)
@@ -1510,6 +1515,11 @@ const server = app.listen(PORT, () => {
   if (process.env.SCHEDULER_ENABLED === "false") logger.warn("Scheduler disabled by SCHEDULER_ENABLED=false: no cron jobs will run in this process");
   else startScheduler();
   recordStartup();
+  // Operations monitoring (read-only signals; MONITORING_DISABLED=true switches it off). A failure inside it never affects requests.
+  if (process.env.MONITORING_DISABLED !== "true") {
+    try { startMonitoring({ db: supabase as never, dbCheck: () => supabase.from("profiles").select("user_id").limit(1), collector: () => ({ schedulerEnabled: process.env.SCHEDULER_ENABLED !== "false", providerMode: paymentProvider.isMockMode() ? "mock" : "live" }) }); }
+    catch (err) { logger.error("Monitoring could not start", { message: (err as Error).message }); }
+  }
 });
 
 configureServerTimeouts(server); // keep-alive longer than a load balancer's idle timeout (avoids sporadic 502s)

@@ -11,6 +11,18 @@ import { buildOtpMessage } from "./otpMessages";
 import { notificationProviders, type ChannelSendResult } from "./notificationProviders";
 
 export const HOOK_TOLERANCE_SECONDS = 300;
+/** Supabase gives an HTTP auth hook 5 seconds IN TOTAL (docs, auth-hooks overview). The Termii call inside the hook therefore gets at most 3.5 s, leaving margin for the network and our own work. */
+export const HOOK_PROVIDER_TIMEOUT_MS = 3500;
+
+// A webhook-id that was already delivered by SMS is not sent again if the same call arrives twice (a Supabase retry after a slow answer, or a replay inside the 5-minute tolerance): the second call answers 200 without a second paid SMS.
+// In-memory and per process (an honest limit: with several backend instances a retry could reach another one). Only a SUCCESSFUL send is remembered, so a failed send can still be retried.
+const DELIVERED_IDS = new Map<string, number>();
+const DEDUPE_TTL_MS = (HOOK_TOLERANCE_SECONDS + 60) * 1000;
+function alreadyDelivered(id: string | undefined, nowMs: number): boolean {
+  for (const [k, t] of DELIVERED_IDS) if (nowMs - t > DEDUPE_TTL_MS) DELIVERED_IDS.delete(k);
+  return !!id && DELIVERED_IDS.has(id);
+}
+export function _resetHookDedupeForTests(): void { DELIVERED_IDS.clear(); }
 
 /** Standard Webhooks verification. `secret` is the hook secret as Supabase shows it ("v1,whsec_<base64>"). Pure; never throws. */
 export function verifyStandardWebhook(rawBody: Buffer | string, headers: Record<string, string | string[] | undefined>, secret: string, nowSeconds: number = Math.floor(Date.now() / 1000)): boolean {
@@ -31,10 +43,10 @@ export function verifyStandardWebhook(rawBody: Buffer | string, headers: Record<
   return false;
 }
 
-export type SendSmsHookResult = { status: 200 | 400 | 401 | 500 | 502; body: Record<string, unknown> };
+export type SendSmsHookResult = { status: 200 | 400 | 401 | 500 | 502 | 503; body: Record<string, unknown> };
 
 /** Full handler logic, separated from Express so it is testable. */
-export async function handleSendSmsHook(rawBody: Buffer | undefined, headers: Record<string, string | string[] | undefined>, deps: { send?: (p: { phoneNumber: string; message: string }) => Promise<ChannelSendResult>; env?: NodeJS.ProcessEnv; now?: number } = {}): Promise<SendSmsHookResult> {
+export async function handleSendSmsHook(rawBody: Buffer | undefined, headers: Record<string, string | string[] | undefined>, deps: { send?: (p: { phoneNumber: string; message: string; timeoutMs?: number }) => Promise<ChannelSendResult>; env?: NodeJS.ProcessEnv; now?: number } = {}): Promise<SendSmsHookResult> {
   const env = deps.env ?? process.env; const send = deps.send ?? ((p) => notificationProviders.sendSMS(p));
   const secret = env.SUPABASE_SEND_SMS_HOOK_SECRET;
   if (!secret) return { status: 500, body: { error: { http_code: 500, message: "SMS hook is not configured" } } };            // fail closed: never send without being able to verify the caller
@@ -44,14 +56,21 @@ export async function handleSendSmsHook(rawBody: Buffer | undefined, headers: Re
   // A phone-NUMBER CHANGE code must go to the NEW number (user.new_phone), never the old one. UNVERIFIED against a real Supabase project: whether the hook payload carries new_phone
   // for the phone_change flow must be confirmed on a disposable project before PHONE_CHANGE_NATIVE_VERIFIED is switched on.
   const phone = payload.user?.new_phone || payload.user?.phone, otp = payload.sms?.otp;
+  // While delivery is NOT live (mock mode) log which fields the real Supabase payload carried (names and kinds only, never the code or the number): this settles the open phone-change question (does it carry new_phone?) without a send.
+  if (env.SMS_MOCK_MODE !== "false") console.log("[SMS_HOOK] payload shape (mock mode, nothing sent):", JSON.stringify({ user: { phone: payload.user?.phone ? "present" : "absent", new_phone: payload.user?.new_phone ? "present" : "absent" }, sms: { otp: otp ? (/^d{6}$/.test(otp) ? "six digits" : "other") : "absent" } }));
   if (!phone || !/^\+?234\d{10}$/.test(phone) || !otp || !/^\d{4,8}$/.test(otp)) return { status: 400, body: { error: { http_code: 400, message: "Invalid phone or code" } } };
+  // Mock SMS in PRODUCTION would answer 200 "sent" while no message leaves, and the customer would wait for a code that never comes. Refuse instead (503), so Supabase reports a real failure. Outside production, mock mode keeps answering 200 (local development).
+  if (env.SMS_MOCK_MODE !== "false" && env.NODE_ENV === "production") return { status: 503, body: { error: { http_code: 503, message: "SMS delivery is not active" } } };
   const expiry = Number(env.SMS_OTP_EXPIRY_MINUTES);
-  if (!Number.isFinite(expiry) || expiry <= 0) return { status: 500, body: { error: { http_code: 500, message: "SMS_OTP_EXPIRY_MINUTES must match the Supabase OTP expiry" } } };   // never state an expiry we have not been told
+  if (!Number.isInteger(expiry) || expiry < 1 || expiry > 1440) return { status: 500, body: { error: { http_code: 500, message: "SMS_OTP_EXPIRY_MINUTES must match the Supabase OTP expiry" } } };   // never state an expiry we have not been told
+  const hookId = Array.isArray(headers["webhook-id"]) ? headers["webhook-id"][0] : headers["webhook-id"];
+  if (alreadyDelivered(hookId, Date.now())) return { status: 200, body: {} };
   // The provider can THROW (for example live mode without an API key). An unhandled rejection here would end the process (see lib/lifecycle.ts), so it is caught and answered as a failed send; the reason is logged without the code or the number.
   let result: ChannelSendResult;
-  try { result = await send({ phoneNumber: phone.startsWith("+") ? phone : `+${phone}`, message: buildOtpMessage({ code: otp, expiryMinutes: expiry }) }); }
+  try { result = await send({ phoneNumber: phone.startsWith("+") ? phone : `+${phone}`, message: buildOtpMessage({ code: otp, expiryMinutes: expiry }), timeoutMs: HOOK_PROVIDER_TIMEOUT_MS }); }
   catch (err) { console.error("[SMS_HOOK] provider threw:", (err as Error).message); return { status: 502, body: { error: { http_code: 502, message: "Verification code could not be sent" } } }; }
   // "success" here means Termii ACCEPTED the message. It is not a delivery confirmation.
   if (!result.success) return { status: 502, body: { error: { http_code: 502, message: "Verification code could not be sent" } } };
+  if (hookId) DELIVERED_IDS.set(hookId, Date.now());
   return { status: 200, body: {} };
 }

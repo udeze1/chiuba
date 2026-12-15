@@ -1,6 +1,7 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
 import crypto from "node:crypto";
-import { verifyStandardWebhook, handleSendSmsHook } from "../../src/lib/supabaseSmsHook";
+import { verifyStandardWebhook, handleSendSmsHook, _resetHookDedupeForTests } from "../../src/lib/supabaseSmsHook";
+beforeEach(() => _resetHookDedupeForTests());   // these tests reuse one webhook id on purpose; the hook remembers delivered ids (see termii-local-server for that behaviour)
 import { buildOtpMessage } from "../../src/lib/otpMessages";
 
 // Termii integration, no network and no real SMS: the Supabase "Send SMS" hook (signature, validation, failure handling) and the Termii provider with fetch stubbed.
@@ -27,7 +28,7 @@ describe("hook handler: sends only a verified, well-formed request", () => {
   it("sends the code to the phone through the provider and answers 200", async () => {
     const send = vi.fn(ok); const r = await handleSendSmsHook(Buffer.from(body), sign(body), { send, env });
     expect(r.status).toBe(200); expect(send).toHaveBeenCalledTimes(1);
-    expect(send.mock.calls[0][0]).toEqual({ phoneNumber: "+2348012345678", message: buildOtpMessage({ code: "123456", expiryMinutes: 10 }) });
+    expect(send.mock.calls[0][0]).toEqual({ phoneNumber: "+2348012345678", message: buildOtpMessage({ code: "123456", expiryMinutes: 10 }), timeoutMs: 3500 });
   });
   it("sends NOTHING for a bad signature, an unconfigured secret, or a missing body", async () => {
     const send = vi.fn(ok);
@@ -67,18 +68,18 @@ describe("Termii provider (fetch stubbed)", () => {
   });
   it("live mode sends one request with the international number and the configured sender, and returns the Termii message id as ACCEPTANCE", async () => {
     const f = vi.fn(async () => new Response(JSON.stringify({ code: "ok", message_id: "M-9", message: "Successfully Sent" }), { status: 200 })); vi.stubGlobal("fetch", f);
-    const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "secret-key", TERMII_SENDER_ID: "TESTSENDER" });
+    const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "secret-key", TERMII_BASE_URL: "https://api.ng.termii.example", TERMII_SENDER_ID: "TESTSENDER" });
     const r = await m.notificationProviders.sendSMS({ phoneNumber: "08012345678", message: "hello" });
     expect(r).toMatchObject({ success: true, status: "sent", providerReference: "M-9" }); expect(f).toHaveBeenCalledTimes(1);
     const sent = JSON.parse((f.mock.calls[0] as unknown as [string, { body: string }])[1].body); expect(sent).toMatchObject({ to: "2348012345678", from: "TESTSENDER", sms: "hello", channel: "dnd" });
   });
   it("a provider refusal, an HTTP error and a network error are all reported as failures", async () => {
-    const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "k", TERMII_SENDER_ID: "S" });
+    const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "k", TERMII_BASE_URL: "https://api.ng.termii.example", TERMII_SENDER_ID: "TESTSENDER" });
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "error", message: "Invalid sender" }), { status: 400 }))); expect((await m.notificationProviders.sendSMS({ phoneNumber: "08012345678", message: "x" })).failedReason).toBe("Invalid sender");
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("ECONNRESET"); })); expect((await m.notificationProviders.sendSMS({ phoneNumber: "08012345678", message: "x" })).success).toBe(false);
   });
   it("delivery status maps Termii's report and treats a missing report as unknown, never delivered", async () => {
-    const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "k", TERMII_SENDER_ID: "S" });
+    const m = await load({ SMS_MOCK_MODE: "false", TERMII_API_KEY: "k", TERMII_BASE_URL: "https://api.ng.termii.example", TERMII_SENDER_ID: "TESTSENDER" });
     const reply = (rows: unknown) => vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(rows), { status: 200 })));
     reply([{ status: "DELIVERED" }]); expect((await m.notificationProviders.getSMSDeliveryStatus("M")).status).toBe("delivered");
     reply([{ status: "Message Failed" }]); expect((await m.notificationProviders.getSMSDeliveryStatus("M")).status).toBe("failed");

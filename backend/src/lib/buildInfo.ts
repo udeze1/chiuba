@@ -9,7 +9,7 @@ let cached: { gitSha: string; dirty: boolean } | null = null;
 
 export function buildInfo(): { gitSha: string; dirty: boolean } {
   if (cached) return cached;
-  const fromEnv = process.env.GIT_SHA?.trim();
+  const fromEnv = (process.env.GIT_SHA || process.env.RENDER_GIT_COMMIT)?.trim(); // RENDER_GIT_COMMIT is set by Render itself (a commit id, not a secret)
   if (fromEnv) {
     cached = { gitSha: fromEnv, dirty: false };
     return cached;

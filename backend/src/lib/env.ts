@@ -58,10 +58,26 @@ export function missingForRealSms(env: Record<string, string | undefined>): stri
   if (env.SMS_MOCK_MODE !== "false") return [];
   const out: string[] = [];
   if (!env.TERMII_API_KEY) out.push("TERMII_API_KEY (required because SMS_MOCK_MODE=false)");
+  if (!env.TERMII_BASE_URL) out.push("TERMII_BASE_URL (required because SMS_MOCK_MODE=false: the account-specific base URL from the Termii dashboard; there is no default)");
   if (!env.TERMII_SENDER_ID) out.push("TERMII_SENDER_ID (required because SMS_MOCK_MODE=false; request and get it approved in Termii first)");
+  else if (!/^[A-Za-z0-9]{3,11}$/.test(env.TERMII_SENDER_ID)) out.push("TERMII_SENDER_ID must be 3 to 11 letters or digits with no spaces (Termii rule)");
   if (!env.SUPABASE_SEND_SMS_HOOK_SECRET) out.push("SUPABASE_SEND_SMS_HOOK_SECRET (required because SMS_MOCK_MODE=false: OTP codes are delivered through the Send SMS hook)");
   const exp = Number(env.SMS_OTP_EXPIRY_MINUTES);
-  if (!Number.isFinite(exp) || exp <= 0) out.push("SMS_OTP_EXPIRY_MINUTES (required because SMS_MOCK_MODE=false: must equal the Supabase OTP expiry, in minutes)");
+  if (!Number.isInteger(exp) || exp < 1 || exp > 1440) out.push("SMS_OTP_EXPIRY_MINUTES (required because SMS_MOCK_MODE=false: must equal the Supabase OTP expiry, in minutes)");
+  return out;
+}
+
+/**
+ * Real AUTHENTICATION email (AUTH_EMAIL_MOCK_MODE=false): Supabase's "Send Email" hook delivers Supabase's own code through Termii's Email Token API. Needs the Termii key, the OTP email
+ * configuration id (a different dashboard object from the template email's), the hook's signing secret, and the Supabase OTP expiry the email states. Pure, so it can be tested.
+ */
+export function missingForRealAuthEmail(env: Record<string, string | undefined>): string[] {
+  if (env.AUTH_EMAIL_MOCK_MODE !== "false") return [];
+  const out: string[] = [];
+  if (!env.TERMII_API_KEY) out.push("TERMII_API_KEY (required because AUTH_EMAIL_MOCK_MODE=false)");
+  if (!env.TERMII_BASE_URL) out.push("TERMII_BASE_URL (required because AUTH_EMAIL_MOCK_MODE=false: the account-specific base URL from the Termii dashboard; there is no default)");
+  if (!env.TERMII_EMAIL_OTP_CONFIGURATION_ID) out.push("TERMII_EMAIL_OTP_CONFIGURATION_ID (required because AUTH_EMAIL_MOCK_MODE=false: the OTP email configuration made on the Termii dashboard)");
+  if (!env.SUPABASE_SEND_EMAIL_HOOK_SECRET) out.push("SUPABASE_SEND_EMAIL_HOOK_SECRET (required because AUTH_EMAIL_MOCK_MODE=false: Supabase signs every Send Email hook call with it)");
   return out;
 }
 
@@ -157,6 +173,7 @@ export function validateEnv(): void {
   // channel the moment someone actually flips that channel's own
   // *_MOCK_MODE to "false" — never just because NODE_ENV=production.
   missing.push(...missingForRealSms(process.env));
+  missing.push(...missingForRealAuthEmail(process.env));
   if (process.env.EMAIL_MOCK_MODE === "false") {
     if (!process.env.TERMII_API_KEY)                  missing.push("TERMII_API_KEY (required because EMAIL_MOCK_MODE=false)");
     if (!process.env.TERMII_EMAIL_CONFIGURATION_ID)    missing.push("TERMII_EMAIL_CONFIGURATION_ID (required because EMAIL_MOCK_MODE=false)");

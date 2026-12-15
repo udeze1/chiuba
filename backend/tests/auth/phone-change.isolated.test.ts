@@ -209,9 +209,9 @@ describe("real (non-mock) path is refused until the Supabase delivery has been v
 });
 
 describe("the SMS hook sends a number-change code to the NEW number", () => {
-  const secret = "v1,whsec_" + Buffer.from("k".repeat(32)).toString("base64");
+  const secret = "v1,whsec_" + Buffer.from("k".repeat(32)).toString("base64"); let hookCalls = 0;
   const send = async (user: Record<string, string>) => {
-    const raw = Buffer.from(JSON.stringify({ user, sms: { otp: "654321" } })); const id = "msg_1", ts = String(Math.floor(Date.now() / 1000));
+    const raw = Buffer.from(JSON.stringify({ user, sms: { otp: "654321" } })); const id = `msg_${++hookCalls}`, ts = String(Math.floor(Date.now() / 1000));   // a real webhook-id is unique per delivery; the hook now ignores a repeated id
     const sig = crypto.createHmac("sha256", Buffer.from(secret.replace(/^v1,whsec_/, ""), "base64")).update(`${id}.${ts}.${raw.toString()}`).digest("base64");
     const sent: string[] = [];
     const res = await handleSendSmsHook(raw, { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` }, { env: { SUPABASE_SEND_SMS_HOOK_SECRET: secret, SMS_OTP_EXPIRY_MINUTES: "10" } as never, send: async p => { sent.push(p.phoneNumber); return { success: true } as never; } });

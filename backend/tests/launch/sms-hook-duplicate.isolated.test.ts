@@ -137,9 +137,11 @@ describe("the shared (Postgres) ledger wrapper, with a faked rpc", () => {
     try { const live = defaultHookLedger(env({ SMS_MOCK_MODE: "false", HOOK_LEDGER: "postgres" })); const explicitMem = defaultHookLedger(env({ SMS_MOCK_MODE: "false", HOOK_LEDGER: "memory" })); const unset = defaultHookLedger(env({ SMS_MOCK_MODE: "false" })); const mock = defaultHookLedger(env({ SMS_MOCK_MODE: "true", HOOK_LEDGER: "postgres" })); expect(live).not.toBe(explicitMem); expect(mock).toBe(explicitMem); expect(unset).toBe(unconfiguredHookLedger); /* live with no explicit choice no longer falls back to memory: it fails closed */ }
     finally { if (saved !== undefined) process.env.VITEST = saved; }
   });
-  it("no migration was added: the only database change is a PROPOSED file under supabase/proposed", () => {
-    const root = path.join(__dirname, "../../../supabase"); expect(fs.readdirSync(path.join(root, "migrations")).filter(f => /sms_hook/i.test(f))).toHaveLength(0);
-    const sql = fs.readFileSync(path.join(root, "proposed/20261216100000_sms_hook_deliveries_PROPOSED.sql"), "utf8"); expect(sql).toMatch(/NOT APPROVED, NOT APPLIED/); for (const s of ["CLAIMED", "SENDING", "ACCEPTED", "FAILED_DEFINITIVELY", "UNKNOWN", "RECONCILIATION_REQUIRED"]) expect(sql).toContain(s);
+  it("the ledger migration is tracked as exactly ONE migration file, byte-identical to the rehearsed SQL, with a rollback that drops only its own objects", () => {
+    const root = path.join(__dirname, "../../../supabase"); const files = fs.readdirSync(path.join(root, "migrations")).filter(f => /sms_hook/i.test(f)); expect(files).toEqual(["20261216100000_sms_hook_deliveries.sql"]);
+    const raw = fs.readFileSync(path.join(root, "migrations", files[0])); expect(crypto.createHash("sha256").update(Buffer.from(raw.toString("utf8").replace(/\r\n/g, "\n"))).digest("hex").startsWith("82d7a63633cb75b7")).toBe(true);   // the hash of the file that was rehearsed and then applied (line endings normalised: a Windows checkout may convert them)
+    const sql = raw.toString("utf8"); for (const s of ["CLAIMED", "SENDING", "ACCEPTED", "FAILED_DEFINITIVELY", "UNKNOWN", "RECONCILIATION_REQUIRED", "sms_hook_begin", "sms_hook_mark_sending", "sms_hook_finish"]) expect(sql).toContain(s);
+    const down = fs.readFileSync(path.join(root, "proposed/20261216100000_sms_hook_deliveries.down.sql"), "utf8"); expect(down).toMatch(/DROP TABLE IF EXISTS public.sms_hook_deliveries/); expect(down.match(/DROP (FUNCTION|TABLE)/g)).toHaveLength(4); expect(down).not.toMatch(/DROP (SCHEMA|DATABASE)|TRUNCATE|DELETE FROM public/i);
   });
 });
 

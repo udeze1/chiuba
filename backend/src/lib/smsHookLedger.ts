@@ -39,7 +39,7 @@ export const hashHookId = (id: string): string => crypto.createHash("sha256").up
 
 type Entry = { state: DeliveryState; owner: string; leaseUntil: number; expiresAt: number; providerRef: string | null };
 
-/** Per-process ledger. Same transition rules as the proposed database functions (supabase/proposed/20261216100000_sms_hook_deliveries_PROPOSED.sql). It does NOT survive a restart and is NOT shared between instances. */
+/** Per-process ledger. Same transition rules as the proposed database functions (supabase/migrations/20261216100000_sms_hook_deliveries.sql, applied to Chiuba-dev 16 Dec 2026). It does NOT survive a restart and is NOT shared between instances. */
 export class MemoryHookLedger implements HookLedger {
   private readonly map = new Map<string, Entry>();
   constructor(private readonly now: () => number = Date.now) {}

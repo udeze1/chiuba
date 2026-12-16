@@ -17,8 +17,8 @@ describe("finding 1: CI runs Node 22 and nothing else in the workflow changed", 
     expect(JSON.parse(fs.readFileSync(path.join(root, "backend/package.json"), "utf8")).engines.node).toBe(">=22");
     expect(fs.readFileSync(path.join(root, "backend/deploy/render.yaml.proposal"), "utf8")).toMatch(/key: NODE_VERSION\s*\n\s*value: "22"/);
   });
-  it("against the committed version, ONLY those two lines differ (when git history is available)", () => {
-    const r = spawnSync("git", ["show", "HEAD:.github/workflows/ci.yml"], { cwd: root, encoding: "utf8" }); if (r.status !== 0) return;    // no history in this checkout: the count test above still applies
+  it("against the version before the change (commit 93c1ad8), ONLY those two lines differ (skipped when that commit is not in the checkout)", () => {
+    const r = spawnSync("git", ["show", "93c1ad8:.github/workflows/ci.yml"], { cwd: root, encoding: "utf8" }); if (r.status !== 0) return;    // no history in this checkout: the count test above still applies
     const a = r.stdout.replace(/\r\n/g, "\n").split("\n"), b = ci.split("\n"); expect(b.length).toBe(a.length);
     const diff = a.map((l, i) => [l, b[i]]).filter(([x, y]) => x !== y); expect(diff).toHaveLength(2); for (const [x, y] of diff) { expect(x).toContain("node-version: 20"); expect(y).toContain("node-version: 22"); expect(x.replace("20", "22")).toBe(y); }
   });

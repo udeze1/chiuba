@@ -93,12 +93,12 @@ describe("the Supabase Send-SMS hook, end to end, to the fake Termii", () => {
     expect((await handleSendSmsHook(Buffer.from(payload), sign(payload + " "), { env })).status).toBe(401);
     expect((await handleSendSmsHook(Buffer.from(payload), sign(payload), { env, now: Math.floor(Date.now() / 1000) + 3600 })).status).toBe(401); expect(server.hits).toHaveLength(0);
   });
-  it("Termii refusing, timing out, or the provider THROWING all answer 502 to Supabase (the process is not crashed) and never print the code", async () => {
+  it("Termii REFUSING answers 502 (safe to retry); a timeout or the provider THROWING answers 504 (outcome unknown, never re-sent); the process is not crashed and the code is never printed", async () => {
     const logs: string[] = []; const spy = vi.spyOn(console, "error").mockImplementation((...a: unknown[]) => { logs.push(a.join(" ")); });
     server.mode = "refuse"; await load(hookEnv); let { handleSendSmsHook } = await import("../../src/lib/supabaseSmsHook"); const env = { ...process.env, ...hookEnv } as NodeJS.ProcessEnv;
     expect((await handleSendSmsHook(Buffer.from(payload), sign(payload), { env })).status).toBe(502);
-    server.mode = "hang"; await load({ ...hookEnv, TERMII_TIMEOUT_MS: "600" }); ({ handleSendSmsHook } = await import("../../src/lib/supabaseSmsHook")); expect((await handleSendSmsHook(Buffer.from(payload), sign(payload), { env })).status).toBe(502);
-    const out = await handleSendSmsHook(Buffer.from(payload), sign(payload), { env, send: async () => { throw new Error("TERMII_API_KEY is not set"); } }); expect(out.status).toBe(502);
+    server.mode = "hang"; await load({ ...hookEnv, TERMII_TIMEOUT_MS: "600" }); ({ handleSendSmsHook } = await import("../../src/lib/supabaseSmsHook")); expect((await handleSendSmsHook(Buffer.from(payload), sign(payload), { env })).status).toBe(504);
+    const out = await handleSendSmsHook(Buffer.from(payload), sign(payload), { env, send: async () => { throw new Error("TERMII_API_KEY is not set"); } }); expect(out.status).toBe(504);
     spy.mockRestore(); expect(logs.join("\n")).not.toContain("482916");
   });
   it("without the hook secret or the expiry setting the hook refuses to send (fail closed)", async () => {
@@ -196,12 +196,12 @@ describe("the hook never claims a send in production while SMS is in mock mode",
 });
 
 describe("the hook stays inside Supabase's 5-second total budget", () => {
-  it("even with a generous TERMII_TIMEOUT_MS, a provider that never answers is cut off by 3.5 s and the hook answers 502 in under 4.5 s", async () => {
+  it("even with a generous TERMII_TIMEOUT_MS, a provider that never answers is cut off by 3.5 s and the hook answers 504 (outcome unknown) in under 4.5 s", async () => {
     const SECRET = "v1,whsec_" + Buffer.from("local-test-secret-32-bytes-long!!").toString("base64");
     const body = JSON.stringify({ user: { phone: "2348012345678" }, sms: { otp: "660011" } });
     const ts = String(Math.floor(Date.now() / 1000)), id = "budget-1"; const sig = crypto.createHmac("sha256", Buffer.from(SECRET.replace(/^v1,whsec_/, ""), "base64")).update(`${id}.${ts}.${body}`).digest("base64");
     server.mode = "hang"; await load({ TERMII_TIMEOUT_MS: "15000" }); const { handleSendSmsHook, HOOK_PROVIDER_TIMEOUT_MS } = await import("../../src/lib/supabaseSmsHook"); expect(HOOK_PROVIDER_TIMEOUT_MS).toBeLessThan(5000);
     const t0 = Date.now(); const out = await handleSendSmsHook(Buffer.from(body), { "webhook-id": id, "webhook-timestamp": ts, "webhook-signature": `v1,${sig}` }, { env: { ...process.env, SUPABASE_SEND_SMS_HOOK_SECRET: SECRET, SMS_OTP_EXPIRY_MINUTES: "10", SMS_MOCK_MODE: "false" } as NodeJS.ProcessEnv });
-    expect(out.status).toBe(502); expect(Date.now() - t0).toBeLessThan(4500);
+    expect(out.status).toBe(504); expect(Date.now() - t0).toBeLessThan(4500);
   }, 12000);
 });

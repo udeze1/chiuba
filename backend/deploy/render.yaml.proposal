@@ -20,7 +20,7 @@ services:
     maxShutdownDelaySeconds: 30       # Render sends SIGTERM then waits this long; the backend drains in 10 s (lib/lifecycle.ts)
     envVars:
       - key: NODE_VERSION
-        value: "20"
+        value: "22"                   # MUST be 22 or newer: supabase-js realtime needs native WebSocket (Node 20 crashes at import, before the port opens)
       - key: NODE_ENV
         value: development            # first deployment is NOT production (production demands VFD credentials, the support encryption key and refuses every mock)
       - key: APP_ENV

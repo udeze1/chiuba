@@ -30,3 +30,34 @@ describe("referral invitation SMS", () => {
     expect(route).toMatch(/router\.post\("\/invite", referralInviteLimiter,/); expect(route).toMatch(/providerFailure \? 502 : 400/);
   });
 });
+
+// ── The hourly limit: 10 invitations per user, counted in the SHARED store (Postgres rate_limit_hit), not in process memory ──
+import express from "express";
+import type { AddressInfo } from "node:net";
+import { referralInviteLimiter } from "../../src/middleware/rateLimiter";
+import { PostgresRateLimitStore, sharedStore } from "../../src/lib/rateLimitStore";
+
+describe("referral invitation limit (10 per user per hour)", () => {
+  it("the limiter is wired to the shared Postgres store with the 10 / hour values", () => {
+    const src = fs.readFileSync(path.join(__dirname, "../../src/middleware/rateLimiter.ts"), "utf8");
+    const block = src.slice(src.indexOf("export const referralInviteLimiter"), src.indexOf("// ── Statement generation"));
+    expect(block).toContain('store:        sharedStore("referral-invite:")');
+    expect(block).toMatch(/windowMs:\s+60 \* 60 \* 1000/); expect(block).toMatch(/max:\s+10,/); expect(block).toContain("keyGenerator: userKey");
+  });
+  it("under a test runner the store is the in-memory default; elsewhere it is the Postgres store with the referral prefix", () => {
+    expect(sharedStore("referral-invite:")).toBeUndefined();
+    const saved = { v: process.env.VITEST, n: process.env.NODE_ENV }; delete process.env.VITEST; process.env.NODE_ENV = "staging";
+    try { const s = sharedStore("referral-invite:"); expect(s).toBeInstanceOf(PostgresRateLimitStore); expect((s as PostgresRateLimitStore).prefix).toBe("referral-invite:"); }
+    finally { if (saved.v !== undefined) process.env.VITEST = saved.v; process.env.NODE_ENV = saved.n; }
+  });
+  it("over real HTTP: invitations 1 to 10 pass, the 11th is refused with 429, and another user is unaffected", async () => {
+    const app = express(); app.use((req, _res, next) => { (req as unknown as { userId: string }).userId = String(req.headers["x-user"]); next(); });
+    app.post("/invite", referralInviteLimiter, (_req, res) => { res.status(201).json({ ok: true }); });
+    const srv = app.listen(0); const base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}/invite`;
+    try {
+      const codes: number[] = []; for (let i = 0; i < 11; i++) codes.push((await fetch(base, { method: "POST", headers: { "x-user": "limit-user-A" } })).status);
+      expect(codes.slice(0, 10).every(c => c === 201)).toBe(true); expect(codes[10]).toBe(429);
+      expect((await fetch(base, { method: "POST", headers: { "x-user": "limit-user-B" } })).status).toBe(201);
+    } finally { await new Promise(r => srv.close(r)); }
+  });
+});

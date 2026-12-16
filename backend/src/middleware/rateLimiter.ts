@@ -124,6 +124,7 @@ export const referralInviteLimiter = rateLimit({
   max:          10,
   keyGenerator: userKey,
   skip:         isDevBypassActive,
+  store:        sharedStore("referral-invite:"),   // shared + persistent (rate_limit_hit): a restart, a Free-plan spin-down or a second instance does not reset the hourly count of paid SMS
   standardHeaders: true,
   legacyHeaders:   false,
   message: { error: "Too many invitations. Please try again later." },

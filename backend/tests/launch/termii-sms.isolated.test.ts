@@ -50,7 +50,7 @@ describe("hook handler: sends only a verified, well-formed request", () => {
     expect(send).not.toHaveBeenCalled();
   });
   it("reports a provider failure as an error (never a silent success), without leaking the code", async () => {
-    const r = await handleSendSmsHook(Buffer.from(body), sign(body), { send: async () => ({ success: false, providerReference: null, status: "failed", failedReason: "insufficient balance 123456" }), env });
+    const r = await handleSendSmsHook(Buffer.from(body), sign(body), { send: async () => ({ success: false, providerReference: null, status: "failed", failedReason: "insufficient balance 123456", outcome: "rejected" as const }), env });
     expect(r.status).toBe(502); expect(JSON.stringify(r.body)).not.toContain("123456"); expect(JSON.stringify(r.body)).not.toMatch(/balance/);
   });
 });

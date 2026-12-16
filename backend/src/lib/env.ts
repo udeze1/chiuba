@@ -81,6 +81,31 @@ export function missingForRealAuthEmail(env: Record<string, string | undefined>)
   return out;
 }
 
+/**
+ * SMS hook duplicate-protection configuration (review finding 2, 16 Dec 2026). Pure, so it can be tested. The hook's ledger used to fall back to the per-process ledger silently whenever HOOK_LEDGER was anything but
+ * "postgres", so a forgotten or mistyped variable weakened duplicate protection without a trace. Rules (exact values only; nothing is guessed):
+ *  * live delivery (SMS_MOCK_MODE exactly "false"): HOOK_LEDGER must be "postgres" (shared ledger; needs the PROPOSED migration) or "memory" (per-process: one instance only, lost on restart); unset or any other value is FATAL;
+ *    in PRODUCTION (NODE_ENV or APP_ENV says production) only "postgres" is allowed: "memory" is FATAL there and NOTHING overrides that (HOOK_LEDGER_SINGLE_INSTANCE, used in an earlier draft, is gone and authorises nothing);
+ *    outside production "memory" is a warning (safe local development).
+ *  * mock mode (the default, nothing is sent): never fatal, so local development and every existing test are unaffected; a typo or "postgres" is only WARNED about because the variable is ignored in mock mode.
+ * Messages hold variable names, the migration name and a character count: never a value.
+ */
+export function hookLedgerIssues(env: Record<string, string | undefined>, production: boolean): { fatal: string[]; warnings: string[] } {
+  const fatal: string[] = [], warnings: string[] = []; const v = env.HOOK_LEDGER; const known = v === "postgres" || v === "memory"; const live = env.SMS_MOCK_MODE === "false";
+  if (!live) {
+    if (v !== undefined && v !== "" && !known) warnings.push(`HOOK_LEDGER has an unrecognised value (${v.length} characters). It is ignored while SMS_MOCK_MODE is not "false", but live delivery will refuse to start until it is "postgres" or "memory".`);
+    if (v === "postgres") warnings.push('HOOK_LEDGER=postgres is ignored while SMS_MOCK_MODE is not "false": the hook uses the per-process ledger and writes nothing to the database.');
+    return { fatal, warnings };
+  }
+  if (!known) fatal.push('HOOK_LEDGER must be set explicitly because SMS_MOCK_MODE=false: "postgres" (shared ledger; needs migration 20261216100000 sms_hook_deliveries, currently PROPOSED and not applied)' + (production ? "; in production it must be postgres. " : ' or "memory" (per-process, outside production only: protects ONE instance and is lost on restart). ') + (v ? `It is set to an unrecognised value (${v.length} characters).` : "It is not set."));
+  else if (v === "memory") {
+    if (production) fatal.push("HOOK_LEDGER=memory is not allowed for live SMS in production: the shared PostgreSQL ledger is mandatory, and no other setting (including HOOK_LEDGER_SINGLE_INSTANCE) changes that. Use HOOK_LEDGER=postgres once the migration is approved and applied.");
+    else warnings.push("HOOK_LEDGER=memory: duplicate protection covers this one process only (local development); a restart or a second instance can send the same webhook id twice.");
+  }
+  if (production && live && env.HOOK_LEDGER_SINGLE_INSTANCE !== undefined && env.HOOK_LEDGER_SINGLE_INSTANCE !== "") warnings.push("HOOK_LEDGER_SINGLE_INSTANCE is no longer used and authorises nothing.");
+  return { fatal, warnings };
+}
+
 const ORG_UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /**
@@ -209,6 +234,10 @@ export function validateEnv(): void {
     sanctions.problems.forEach(p => console.error(`       ${p}`));
     console.error("       Sanctions screening is unavailable; no customer will be cleared until a live provider is registered and configured.\n");
   }
+
+  const ledgerIssues = hookLedgerIssues(process.env, isProductionEnvironment());
+  if (ledgerIssues.fatal.length > 0) { console.error("\n[ENV] ❌ SMS hook duplicate protection is not configured safely:"); ledgerIssues.fatal.forEach(m => console.error("       " + m)); console.error(""); process.exit(1); }
+  ledgerIssues.warnings.forEach(m => console.warn("[ENV] ⚠️  " + m));
 
   const orgIssue = orgIdConfigIssue(process.env, isProductionEnvironment());
   if (orgIssue?.fatal) { console.error(`\n[ENV] ❌ ${orgIssue.message}\n`); process.exit(1); }

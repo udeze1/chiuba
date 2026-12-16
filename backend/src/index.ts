@@ -1528,4 +1528,15 @@ configureServerTimeouts(server); // keep-alive longer than a load balancer's idl
 // Registered once, here; every path (SIGTERM, SIGINT, unhandled rejection, uncaught exception) is handled by lib/lifecycle.ts.
 lifecycle.install(process);
 
+// Live SMS with the SHARED ledger: before serving, prove the ledger functions exist and may be executed (one no-effect call, see probeSharedLedger). A missing function or refused permission is a configuration error and the service refuses
+// to run live SMS; a database that merely does not answer in time is only logged (the hook fails closed per request). Never runs in mock mode, so staging with mocks ON touches no ledger.
+if (process.env.SMS_MOCK_MODE === "false" && process.env.HOOK_LEDGER === "postgres") {
+  void import("./lib/smsHookLedger").then(async ({ probeSharedLedger }) => {
+    const p = await probeSharedLedger();
+    if (p.ok) { console.log("[SMS_HOOK] shared ledger functions are present"); return; }
+    console.error("[SMS_HOOK] ❌ shared ledger check failed (" + p.reason + "): " + p.hint + ". Live SMS " + (p.fatal ? "will not run: stopping." : "stays fail-closed until the database answers."));
+    if (p.fatal) process.exit(1);
+  }).catch((err: unknown) => { console.error("[SMS_HOOK] shared ledger check could not run: " + (err instanceof Error ? err.message : String(err))); });
+}
+
 export default app;

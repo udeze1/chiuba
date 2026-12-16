@@ -30,6 +30,8 @@ export type ChannelSendResult = {
   providerReference:  string | null;
   status:             "sent" | "failed";
   failedReason:       string | null;
+  /** SMS only. What the failure PROVES about the provider: "accepted" (Termii confirmed), "rejected" (the request was refused or never left this machine: SAFE to try again) or "unknown" (it may have reached Termii and been queued: NOT safe to send again automatically). Absent = not classified. */
+  outcome?:           "accepted" | "rejected" | "unknown";
 };
 
 export type PushSendPayload = {
@@ -97,6 +99,11 @@ export function termiiTimeoutMs(env: NodeJS.ProcessEnv = process.env): number {
   return Number.isFinite(n) && n >= 500 && n <= 20000 ? n : 4000;
 }
 const isTimeout = (err: unknown) => err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
+/** Network errors that prove NO bytes of the request reached Termii (name resolution, refused connection, unreachable network, TLS handshake refusal, connect timeout). Anything else (reset, closed socket, abort, timeout) is ambiguous. */
+const NEVER_TRANSMITTED = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT", "ERR_TLS_CERT_ALTNAME_INVALID", "CERT_HAS_EXPIRED", "DEPTH_ZERO_SELF_SIGNED_CERT", "UNABLE_TO_VERIFY_LEAF_SIGNATURE", "SELF_SIGNED_CERT_IN_CHAIN"]);
+export function requestNeverTransmitted(err: unknown): boolean { const c = (err as { cause?: { code?: unknown }; code?: unknown } | null)?.cause?.code ?? (err as { code?: unknown } | null)?.code; return typeof c === "string" && NEVER_TRANSMITTED.has(c); }
+/** An HTTP answer that definitively means "refused, nothing queued": a client error from Termii's documented list (400, 401, 403, 404, 405, 422). 408, 429, 5xx and a 2xx without {code:"ok"} stay AMBIGUOUS. */
+export function httpStatusIsDefinitiveRefusal(status: number): boolean { return status >= 400 && status < 500 && status !== 408 && status !== 429; }
 
 /** Termii's own account of a message, by the message_id sendSMS returned. "accepted" is ALL a send result proves; only a delivery report proves "delivered". */
 export type SMSDeliveryStatus = "delivered" | "failed" | "pending" | "unknown";
@@ -223,19 +230,22 @@ export const notificationProviders = {
         providerReference: null,
         status: "failed",
         failedReason: "TERMII_SENDER_ID not configured — Sender ID approval pending",
+        outcome: "rejected",
       };
     }
 
     if (!isValidTermiiSenderId(senderId)) {
-      return { success: false, providerReference: null, status: "failed", failedReason: "TERMII_SENDER_ID is not a valid Termii sender ID (3 to 11 letters or digits, no spaces)" };
+      return { success: false, providerReference: null, status: "failed", failedReason: "TERMII_SENDER_ID is not a valid Termii sender ID (3 to 11 letters or digits, no spaces)", outcome: "rejected" };
     }
     // CHiUBA is Nigeria-only: the number must be a real Nigerian mobile in any of the stored forms (0..., 234..., +234...). Anything else is refused BEFORE a request is made (no cost, no message to a wrong number).
     const e164 = normalizeNigerianMobile(payload.phoneNumber);
-    if (!e164) return { success: false, providerReference: null, status: "failed", failedReason: "The phone number is not a valid Nigerian mobile number; nothing was sent" };
+    if (!e164) return { success: false, providerReference: null, status: "failed", failedReason: "The phone number is not a valid Nigerian mobile number; nothing was sent", outcome: "rejected" };
 
     const callTimeout = Number.isFinite(payload.timeoutMs) && (payload.timeoutMs as number) >= 500 ? Math.min(payload.timeoutMs as number, termiiTimeoutMs(), 20000) : termiiTimeoutMs();
+    let submitted = false;   // true from the moment fetch() is called: before it, nothing can have reached Termii
     try {
       const baseUrl = termiiBaseUrl();
+      submitted = true;
       const response = await fetch(`${baseUrl}/api/sms/send`, {
         method: "POST",
         signal: AbortSignal.timeout(callTimeout),
@@ -261,14 +271,15 @@ export const notificationProviders = {
           providerReference: null,
           status: "failed",
           failedReason: data?.message ?? `Termii SMS send failed (HTTP ${response.status})`,
+          outcome: httpStatusIsDefinitiveRefusal(response.status) ? "rejected" : "unknown",
         };
       }
 
-      return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null };
+      return { success: true, providerReference: data.message_id ?? null, status: "sent", failedReason: null, outcome: "accepted" };
     } catch (err) {
       // A timeout does NOT prove the message was not accepted: Termii may have queued it. The reason says so, so nobody reads "failed" as "certainly not sent".
-      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii SMS send timed out after ${callTimeout} ms (the message may still have been accepted)` };
-      return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message };
+      if (isTimeout(err)) return { success: false, providerReference: null, status: "failed", failedReason: `Termii SMS send timed out after ${callTimeout} ms (the message may still have been accepted)`, outcome: "unknown" };
+      return { success: false, providerReference: null, status: "failed", failedReason: (err as Error).message, outcome: !submitted || requestNeverTransmitted(err) ? "rejected" : "unknown" };
     }
   },
 

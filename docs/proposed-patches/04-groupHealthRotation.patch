@@ -1,0 +1,31 @@
+--- a/backend/src/lib/groupHealth.ts
++++ b/backend/src/lib/groupHealth.ts
+@@ -2,6 +2,7 @@
+ import { emitEvent } from "./events";
+ import { getGroupEmergencyFundAccount } from "./groupAccounts";
+ import { computeGroupEfUsagePenalty } from "./emergencyFundDebt";
++import { getRotationInfo } from "./groupRotation";
+ 
+ // chiuba_trust_score is 0-1. Map to risk category for group composition —
+ // the one shared bucketing function (Contribution & Group Rules item 8):
+@@ -108,8 +109,19 @@
+     : 0.5;
+ 
+   const totalCycles = group.total_cycles_planned ?? 0;
++  // total_payouts_completed is a lifetime counter but total_cycles_planned is ONE rotation long, so after a renewal the old
++  // rotation's payouts would count toward the new one (5/5 = 100% before its first cycle, up to 10/5 = 200%). For a renewed group
++  // count only the current rotation's completed cycles. A group in its first rotation takes the unchanged path.
++  let payoutsDone = group.total_payouts_completed ?? 0;
++  let rotationInfo;
++  try { rotationInfo = await getRotationInfo(groupId); } catch { rotationInfo = undefined; }   // unreadable: behave as before
++  if (rotationInfo && rotationInfo.rotationNumber > 1) {
++    const { count, error: countError } = await supabase.from("group_cycles").select("id", { count: "exact", head: true })
++      .eq("group_id", groupId).eq("status", "completed").gte("cycle_number", rotationInfo.startCycle);
++    if (!countError && count !== null) payoutsDone = count;   // count unreadable: keep the lifetime figure, don't score 0 on a read failure
++  }
+   const cycleCompletionRate = totalCycles > 0
+-    ? (group.total_payouts_completed ?? 0) / totalCycles
++    ? payoutsDone / totalCycles
+     : 0.5;
+ 
+   const defaultRate = (group.total_contributions_made ?? 0) > 0

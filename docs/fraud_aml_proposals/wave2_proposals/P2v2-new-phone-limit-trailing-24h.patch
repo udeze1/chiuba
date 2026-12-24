@@ -1,0 +1,25 @@
+diff --git a/backend/src/lib/rules.ts b/backend/src/lib/rules.ts
+index ab90679..f4b135a 100644
+--- a/backend/src/lib/rules.ts
++++ b/backend/src/lib/rules.ts
+@@ -393,15 +393,17 @@ export async function enforceRules(
+     if (["withdraw", "airtime", "data", "bill", "transfer"].includes(action) && amount > 0) {
+       const restriction = await getNewDeviceRestriction(userId);
+       if (restriction) {
+-        const used = await getRestrictedOutflowSince(userId, restriction.windowStartedAt);
++        // FG-41: counting "since activation" gave a fresh allowance at every re-binding. While a restriction is active, count everything sent in the trailing window. Same amount, same transaction types.
++        // The database trigger still counts since activation until a migration is approved.
++        const used = await getRestrictedOutflowSince(userId, new Date(Date.now() - NEW_DEVICE_WINDOW_HOURS * 3_600_000).toISOString());
+         if (used + amount > NEW_DEVICE_OUTFLOW_CAP) {
+           const remaining = Math.max(0, NEW_DEVICE_OUTFLOW_CAP - used);
+           logBlock(userId, action, ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP, "high", eventId, groupId,
+-            `New-device cap. Restricted outflow since activation: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
++            `New-device cap. Restricted outflow in the last ${NEW_DEVICE_WINDOW_HOURS} hours: ₦${used.toLocaleString()} + ₦${amount.toLocaleString()} > ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()}`);
+           return {
+             allowed: false,
+             decision: "block",
+-            reason: `For your security, this new device can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total out of your wallet (to bank accounts, other Chiuba accounts, airtime, data and bills) during its first ${NEW_DEVICE_WINDOW_HOURS} hours. You have ₦${remaining.toLocaleString()} left until ${new Date(restriction.windowEndsAt).toUTCString()}. Group savings contributions aren't affected.`,
++            reason: `For your security after a phone change, you can send up to ₦${NEW_DEVICE_OUTFLOW_CAP.toLocaleString()} in total out of your wallet in any ${NEW_DEVICE_WINDOW_HOURS} hours (to bank accounts, other Chiuba accounts, airtime, data and bills). You have ₦${remaining.toLocaleString()} left. This limit ends ${new Date(restriction.windowEndsAt).toUTCString()}. Group savings contributions aren't affected.`,
+             ruleId: ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP,
+             riskSeverity: "high",
+           };

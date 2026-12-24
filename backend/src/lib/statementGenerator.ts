@@ -1,6 +1,6 @@
 import PDFDocument from "pdfkit";
 import { supabase } from "./supabase";
-import { fetchStatementEntries, type StatementCategory } from "./statementData";
+import { fetchStatementEntries, fetchPeriodBalances, watDayStart, watDayEndExclusive, type StatementCategory } from "./statementData";
 import { encryptBuffer } from "./statementEncryption";
 
 export type StatementRequestRow = {
@@ -19,11 +19,16 @@ function formatNaira(value: number): string {
   return `NGN ${value.toLocaleString("en-NG", { minimumFractionDigits: 2 })}`;
 }
 
-async function buildPdf(params: {
+const STATUS_LABEL: Record<string, string> = { successful: "Completed", pending: "Processing", failed: "Failed", reversed: "Refunded" };
+
+export async function buildPdf(params: {
   accountNumber: string;
   fullName: string;
   address: string | null;
-  balance: number | null;
+  /** The wallet's balance now (only when the customer asked for it), always shown apart from the period balances. */
+  currentBalance: { amount: number; asOf: string } | null;
+  openingBalance: number;
+  closingBalance: number;
   periodLabel: string;
   entries: Awaited<ReturnType<typeof fetchStatementEntries>>;
   summary: { totalIn: number; totalOut: number; count: number };
@@ -41,7 +46,9 @@ async function buildPdf(params: {
     doc.text(`Account Holder: ${params.fullName}`);
     doc.text(`Account Number: ${params.accountNumber}`);
     doc.text(`Statement Period: ${params.periodLabel}`);
-    if (params.balance !== null) doc.text(`Current Balance: ${formatNaira(params.balance)}`);
+    doc.text(`Opening Balance: ${formatNaira(params.openingBalance)}`);
+    doc.text(`Closing Balance: ${formatNaira(params.closingBalance)}`);
+    if (params.currentBalance) doc.text(`Current Balance (as of ${new Date(params.currentBalance.asOf).toLocaleString("en-NG", { timeZone: "Africa/Lagos", dateStyle: "medium", timeStyle: "short" })} WAT): ${formatNaira(params.currentBalance.amount)}`);
     if (params.address) doc.text(`Address: ${params.address}`);
     doc.moveDown(1);
 
@@ -62,25 +69,42 @@ async function buildPdf(params: {
 
     doc.font("Helvetica").fontSize(8.5);
     for (const entry of params.entries) {
-      if (doc.y > 780) doc.addPage();
-      const y = doc.y;
       const isCredit = entry.entryType === "credit";
       const sign = entry.entryType === null ? "" : isCredit ? "+" : "-";
-      doc.fillColor("#1F2937").text(new Date(entry.createdAt).toLocaleDateString("en-NG"), colX.date, y, { width: 75 });
+      // Second line under the description: the status (when it is not a plain
+      // success) and the reference — so a failed, pending or reversed row can
+      // never be mistaken for a completed one, and every row is traceable.
+      const meta = [entry.status !== "successful" ? STATUS_LABEL[entry.status] : null, entry.reference ? `Ref ${entry.reference}` : null]
+        .filter(Boolean).join(" · ");
+      const descHeight = doc.heightOfString(entry.description, { width: 175 });
+      const metaHeight = meta ? doc.heightOfString(meta, { width: 175 }) : 0;
+      const rowHeight = Math.max(descHeight + metaHeight, doc.currentLineHeight()) + 8;
+      if (doc.y + rowHeight > 790) doc.addPage();
+      const y = doc.y;
+      doc.fillColor("#1F2937").text(new Date(entry.createdAt).toLocaleDateString("en-NG", { timeZone: "Africa/Lagos" }), colX.date, y, { width: 75 });
       doc.text(entry.description, colX.desc, y, { width: 175 });
-      doc.text(entry.category.replace("_", " "), colX.category, y, { width: 95 });
+      if (meta) doc.fillColor(entry.status === "successful" ? "#6B7280" : "#B45309").fontSize(7.5).text(meta, colX.desc, y + descHeight, { width: 175 }).fontSize(8.5);
+      doc.fillColor("#1F2937").text(entry.category.replace("_", " "), colX.category, y, { width: 95 });
       doc.fillColor(isCredit ? "#07B33B" : "#1F2937").text(`${sign}${formatNaira(entry.amount)}`, colX.amount, y, { width: 75 });
       doc.fillColor("#6B7280").text(entry.balanceAfter !== null ? formatNaira(entry.balanceAfter) : "-", colX.balance, y, { width: 75 });
-      doc.moveDown(0.6);
+      doc.x = 40;
+      doc.y = y + rowHeight;
     }
 
     doc.end();
   });
 }
 
-function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntries>>): Buffer {
-  const escape = (v: string) => `"${v.replace(/"/g, '""')}"`;
-  const header = ["Date", "Description", "Category", "Status", "Reference", "Debit", "Credit", "Fee", "Balance After"].join(",");
+export function buildCsv(
+  entries: Awaited<ReturnType<typeof fetchStatementEntries>>,
+  balances?: { openingBalance: number; closingBalance: number; start: string; end: string },
+): Buffer {
+  // A cell that starts with = + - or @ is run as a formula by spreadsheet programs, even inside quotes. Descriptions can
+  // contain text written by other users (a transfer note, a name), so such a cell is prefixed with an apostrophe.
+  const escape = (v: string) => `"${(/^[=+\-@\t\r]/.test(v) ? "'" + v : v).replace(/"/g, '""')}"`;
+  // "Fee Charged" is the fee that was charged on that payment; the fee is ALSO its own line (category charges_fees), so
+  // it is already inside the Debit total and must not be added again.
+  const header = ["Date", "Description", "Category", "Status", "Reference", "Debit", "Credit", "Fee Charged", "Balance After"].join(",");
   const rows = entries.map((e) => {
     const debit = e.entryType === "debit" ? e.amount.toFixed(2) : "";
     const credit = e.entryType === "credit" ? e.amount.toFixed(2) : "";
@@ -89,14 +113,19 @@ function buildCsv(entries: Awaited<ReturnType<typeof fetchStatementEntries>>): B
       escape(e.description),
       e.category,
       e.status,
-      e.reference ?? "",
+      e.reference ? (/^[=+\-@\t\r]/.test(e.reference) ? "'" : "") + e.reference.replace(/[",\r\n]/g, " ") : "",
       debit,
       credit,
       e.feeAmount.toFixed(2),
       e.balanceAfter !== null ? e.balanceAfter.toFixed(2) : "",
     ].join(",");
   });
-  return Buffer.from([header, ...rows].join("\n"), "utf-8");
+  // Opening and closing balance rows bracket the period (newest first: closing on top, opening at the bottom).
+  const balanceRow = (label: string, at: string, amount: number) => [at, escape(label), "balance", "", "", "", "", "", amount.toFixed(2)].join(",");
+  const lines = balances
+    ? [header, balanceRow("Closing balance", balances.end, balances.closingBalance), ...rows, balanceRow("Opening balance", balances.start, balances.openingBalance)]
+    : [header, ...rows];
+  return Buffer.from(lines.join("\n"), "utf-8");
 }
 
 // Full pipeline: fetch -> render -> encrypt -> upload -> mark row completed.
@@ -109,8 +138,9 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
   ]);
   if (!account) throw new Error("Account not found for statement request");
 
-  const startDate = new Date(`${request.start_date}T00:00:00Z`).toISOString();
-  const endDateExclusive = new Date(new Date(`${request.end_date}T00:00:00Z`).getTime() + 24 * 60 * 60 * 1000).toISOString();
+  // The requested dates are Nigerian calendar days (WAT), from the start of the first day to the end of the last.
+  const startDate = watDayStart(request.start_date);
+  const endDateExclusive = watDayEndExclusive(request.end_date);
 
   const entries = await fetchStatementEntries({
     accountId: request.account_id,
@@ -121,6 +151,7 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
     status: "all",
   });
 
+  const balances = await fetchPeriodBalances({ accountId: request.account_id, startDate, endDate: endDateExclusive });
   const summary = entries.reduce(
     (acc, e) => {
       if (e.entryType === "credit") acc.totalIn += e.amount;
@@ -131,19 +162,21 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
     { totalIn: 0, totalOut: 0, count: 0 }
   );
 
-  const periodLabel = `${new Date(request.start_date).toLocaleDateString("en-NG", { dateStyle: "medium" })} - ${new Date(request.end_date).toLocaleDateString("en-NG", { dateStyle: "medium" })}`;
+  const periodLabel = `${new Date(request.start_date).toLocaleDateString("en-NG", { dateStyle: "medium", timeZone: "Africa/Lagos" })} - ${new Date(request.end_date).toLocaleDateString("en-NG", { dateStyle: "medium", timeZone: "Africa/Lagos" })}`;
 
   const fileBuffer = request.format === "pdf"
     ? await buildPdf({
         accountNumber: account.account_number,
         fullName: profile?.full_name ?? "CHiUBA User",
         address: request.include_address ? (profile?.address ?? null) : null,
-        balance: request.include_balance ? account.balance : null,
+        currentBalance: request.include_balance ? { amount: account.balance, asOf: new Date().toISOString() } : null,
+        openingBalance: balances.openingBalance,
+        closingBalance: balances.closingBalance,
         periodLabel,
         entries,
         summary,
       })
-    : buildCsv(entries);
+    : buildCsv(entries, { ...balances, start: startDate, end: new Date(new Date(endDateExclusive).getTime() - 1).toISOString() });
 
   const { ciphertext, iv } = encryptBuffer(fileBuffer);
   const filePath = `${request.user_id}/${request.id}.${request.format}.enc`;
@@ -163,7 +196,17 @@ export async function generateAndStoreStatement(request: StatementRequestRow): P
 // enforces (only one instance runs "statement_generation" at a time) — the
 // eq("status", "pending") compare-and-swap on the UPDATE is a belt-and-braces
 // guard, not the primary safety mechanism.
+// A request still 'processing' this long after it was requested was abandoned (the server stopped mid-generation). Without recovery it
+// would block that customer from ever requesting another statement. Generation is safe to repeat: the file is replaced
+// (upsert) and the row is only marked completed at the very end.
+export const STATEMENT_PROCESSING_STALE_MS = 30 * 60 * 1000;
+
 export async function runStatementGeneration(): Promise<{ processed: number; failed: number }> {
+  await supabase.from("statement_requests")
+    .update({ status: "pending" })
+    .eq("status", "processing")
+    .lt("requested_at", new Date(Date.now() - STATEMENT_PROCESSING_STALE_MS).toISOString());
+
   const { data: pending } = await supabase
     .from("statement_requests")
     .select("id, user_id, account_id, start_date, end_date, category, format, include_balance, include_address")

@@ -1,0 +1,27 @@
+{
+  "generatedAt": "2026-11-11T20:07:49.635Z",
+  "target": "Chiuba-dev (hosted dev project pjvspgmciblnmmulkena; read-only SELECTs and `supabase migration list`; no production)",
+  "migrationHistoryEndsAt": "20261111170000 (migration list: local and remote columns match for the last entries)",
+  "supabaseConnectivity": "available at this time",
+  "results": {
+    "trigger:guard_success_requires_ledger": "trg_guard_success_requires_ledger",
+    "triggers:ledger_entries": "trg_enforce_ledger_entry_integrity,trg_enforce_ledger_fund_segregation,trg_prevent_ledger_mutation",
+    "fn:guarded_process_ledger_debit_first": "1",
+    "fn:money_integrity_report": "1",
+    "idx:notifications_high_created_id": "1",
+    "idx:ledger_movement_key_uniq": "1",
+    "table:provider_webhook_events": "1",
+    "table:provider_webhook_event_outcomes": "1",
+    "rls:ledger_entries": "true",
+    "rls:accounts": "true",
+    "anon_can_execute:process_ledger_debit": "false",
+    "count:transactions": "16217",
+    "count:ledger_entries": "19044",
+    "count:accounts": "11500",
+    "sum:accounts_balance": "190237408",
+    "integrity:needs_attention": "[\"balance_differs_from_ledger\", \"balance_differs_from_last_entry\", \"entry_arithmetic_broken\", \"hash_chain_broken\", \"duplicate_ledger_postings\", \"success_without_ledger\", \"reversed_without_full_compensation\", \"overdue_pending_with_ledger_entries\", \"overdue_pending_transactions\", \"ef_debt_without_proven_disbursement\", \"suspense_balance_held\", \"reconciliation_not_run_in_36h\", \"open_reconciliation_findings\"]",
+    "integrity:verdict": "attention",
+    "findings:open": "34",
+    "findings:open_by_severity": "high=12 low=22"
+  }
+}

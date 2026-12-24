@@ -1,0 +1,43 @@
+{
+ "created": "2026-11-16T15:27:03.482Z",
+ "source": "Chiuba-dev pjvspgmciblnmmulkena (read-only GET)",
+ "purpose": "pre-change backup for migration 20261116120000 (privileges and triggers only; no data is changed by it)",
+ "tables": {
+  "accounts": {
+   "rows": 11500,
+   "serverCountBefore": 11500,
+   "serverCountAfter": 11500,
+   "sha256": "0eec66d2f4b9b9dd898ce8937d9d9e176a573da5946a7ea9b730d349c8db69d3",
+   "bytes": 4494119,
+   "balanceTotal": 190237408,
+   "CONSISTENT": true
+  },
+  "ledger_entries": {
+   "rows": 19044,
+   "serverCountBefore": 19044,
+   "serverCountAfter": 19044,
+   "sha256": "ae436c8d5dfac376d0e14918ab240a42004622be78b55f4f9c7f0a82c5829523",
+   "bytes": 10786374,
+   "creditTotal": 207581189,
+   "debitTotal": 17855436,
+   "net": 189725753,
+   "CONSISTENT": true
+  },
+  "transactions": {
+   "rows": 16217,
+   "serverCountBefore": 16217,
+   "serverCountAfter": 16217,
+   "sha256": "a130352dec72f057830f81dcffdf704a2034982a91f4aeb1d35e043b94393332",
+   "bytes": 7415631,
+   "CONSISTENT": true
+  },
+  "audit_logs": {
+   "rows": 5282,
+   "serverCountBefore": 5282,
+   "serverCountAfter": 5282,
+   "sha256": "50dcda7d496d7cc4dd8d5a36f2543d40b0356e326e1885924bc649feb0afab17",
+   "bytes": 4267103,
+   "CONSISTENT": true
+  }
+ }
+}

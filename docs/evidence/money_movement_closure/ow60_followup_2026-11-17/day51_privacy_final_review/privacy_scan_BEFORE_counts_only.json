@@ -1,0 +1,235 @@
+{
+ "totals": {
+  "msys_profile": 27,
+  "username_other": 301,
+  "home_tilde_tools": 12,
+  "win_profile_slash": 271,
+  "win_profile_backslash": 3,
+  "founder_email": 18,
+  "any_gmail": 18
+ },
+ "files": {
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/day36_mutation_control.sh": {
+   "msys_profile": 2,
+   "username_other": 2,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/day36_rollback_and_precondition.sh": {
+   "msys_profile": 1,
+   "username_other": 1,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/day36_run.sh": {
+   "msys_profile": 2,
+   "username_other": 2,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/live_pilot_MUTANT_output.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/live_pilot_output.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/live_regression_output.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/run_live_d36.sh": {
+   "msys_profile": 4,
+   "username_other": 4
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/ts_forwarding_isolated_attempt1_helper_bug.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/ts_forwarding_isolated_run2.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/ts_regression_run.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/day39_grant_rehearsal_run.sh": {
+   "win_profile_slash": 2,
+   "msys_profile": 1,
+   "username_other": 3,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day40_founder_totp_readiness/03_FOUNDER_ENROLMENT_INSTRUCTIONS.md": {
+   "win_profile_backslash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day43_founder_dashboard_access/02_ENVIRONMENT_IDENTIFICATION.md": {
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day43_founder_dashboard_access/03_DASHBOARD_URL_AND_STARTUP_INSTRUCTIONS.md": {
+   "win_profile_backslash": 2,
+   "username_other": 2
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/concurrency_run_2.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_concurrency.sh": {
+   "msys_profile": 1,
+   "username_other": 1,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_live_route_regression.sh": {
+   "msys_profile": 2,
+   "username_other": 2,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_migrate_and_test.sh": {
+   "win_profile_slash": 1,
+   "msys_profile": 1,
+   "username_other": 2,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/day45_regression_sql.sh": {
+   "msys_profile": 2,
+   "username_other": 2,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/live_pilot_output.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/live_route_regression_output.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/regress_day25_audit_atomicity.log": {
+   "win_profile_slash": 13,
+   "username_other": 13
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/regress_day25_founder_security.log": {
+   "win_profile_slash": 24,
+   "username_other": 24
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/regress_day36_pilot.log": {
+   "win_profile_slash": 84,
+   "username_other": 84
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/ts_founder_routes_run1.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/ts_regression_isolated_staff.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/guard_and_run.sh": {
+   "msys_profile": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/q2_preconditions.sql": {
+   "founder_email": 5,
+   "any_gmail": 5
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day47_jwt_bound_redemption/ts_isolated_staff_suites.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/baseline_head_audit_vitest_config.mjs": {
+   "win_profile_slash": 2,
+   "username_other": 2
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/concurrency_run.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_concurrency.sh": {
+   "msys_profile": 1,
+   "username_other": 1,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_live_e2e.sh": {
+   "msys_profile": 6,
+   "username_other": 6,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/day48_regression_sql.sh": {
+   "msys_profile": 2,
+   "username_other": 2,
+   "home_tilde_tools": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/isolated_suites.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/isolated_suites_staff_audit.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/live_day34_constrained_routes.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/live_day36_pilot.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/live_e2e_jwt_redemption.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/live_http_routes_activation.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/live_http_routes_whole_file.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/regress_day25_audit_atomicity.log": {
+   "win_profile_slash": 13,
+   "username_other": 13
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/regress_day25_founder_security.log": {
+   "win_profile_slash": 24,
+   "username_other": 24
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/regress_day36_pilot.log": {
+   "win_profile_slash": 84,
+   "username_other": 84
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/runner_output.txt": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/DAY49_EXECUTION_PLAN.md": {
+   "founder_email": 1,
+   "any_gmail": 1,
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/guard_and_run.sh": {
+   "msys_profile": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q2_preconditions.sql": {
+   "founder_email": 5,
+   "any_gmail": 5
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/q5_drift_and_auth_state.sql": {
+   "founder_email": 3,
+   "any_gmail": 3
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/v3_after_probe_no_change_READONLY.sql": {
+   "founder_email": 4,
+   "any_gmail": 4
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day50_git_checkpoint/DAY50_REPORT.md": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  },
+  "docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day50_git_checkpoint/vitest_staged_tree_identity_set_CRLF_export_SUPERSEDED.log": {
+   "win_profile_slash": 1,
+   "username_other": 1
+  }
+ }
+}

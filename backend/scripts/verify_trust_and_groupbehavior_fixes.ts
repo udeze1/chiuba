@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * Verifies both fixes against the real dev DB:
  *   1. Trust's residual Part A gap (trust_engine_idempotency_key_key dropped)

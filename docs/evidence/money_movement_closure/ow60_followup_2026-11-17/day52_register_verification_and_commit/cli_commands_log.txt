@@ -1,0 +1,1 @@
+2026-11-21T11:42:16+01:00 supabase db query --linked -f docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day52_register_verification_and_commit/q1_migration_history_READONLY.sql

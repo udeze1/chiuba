@@ -1,0 +1,26 @@
+{
+ "any_created_after_2026_08_01": 37,
+ "any_with_data_integrity_note": 1,
+ "by_initiator_class": {
+  "ZZ_TEST-named user": 16,
+  "initiator user missing": 1,
+  "no initiator": 21
+ },
+ "created_range": {
+  "max": "2026-10-09T17:46:01.816807+00:00",
+  "min": "2026-07-12T19:50:00.253911+00:00"
+ },
+ "metadata_source_values": {
+  "(none)": 37,
+  "api": 1
+ },
+ "owning_account_exists_distribution": {
+  "0": 1,
+  "no account_id in metadata": 37
+ },
+ "sum_amount_naira": 1146030,
+ "total": 38,
+ "with_any_payment_reference": 1,
+ "with_attempts": 0,
+ "with_mock_provider_reference": 1
+}

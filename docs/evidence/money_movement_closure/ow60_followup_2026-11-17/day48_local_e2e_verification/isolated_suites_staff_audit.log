@@ -1,0 +1,92 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+ ✓ tests/groupSavings/invitation-link-one-open.isolated.test.ts (11 tests) 45610ms
+     ✓ two open links for one group can exist  5738ms
+     ✓ creates exactly the one index, and it is a partial unique index on (group_id) where revoked_at IS NULL  4183ms
+     ✓ a second open link for the same group is refused by the database (SQLSTATE 23505), and the first is untouched  4069ms
+     ✓ regeneration works: once the old link is revoked a new open link can be created, and the revoked history is kept  4030ms
+     ✓ an EXPIRED link that was never revoked still counts as open, so the application must retire it first (it does)  4044ms
+     ✓ other groups are unaffected: every group can have its own open link  3957ms
+     ✓ the existing protections remain: hashes are unique, no raw token column exists, and the cap check holds  3918ms
+     ✓ running the migration again does nothing and does not fail  4004ms
+     ✓ the rollback removes only the index and every row survives  3896ms
+     ✓ STOPS, creates no index and changes no rows if a group already has more than one open link  3841ms
+     ✓ applies cleanly over a table that already has one open link per group plus revoked history  3922ms
+ ✓ tests/intelligence/stage3b-activation-evaluations.isolated.test.ts (14 tests) 29085ms
+     ✓ accepts an evaluation with no transition, refuses a duplicate key (idempotency), and rejects an unknown consumer or outcome  6258ms
+     ✓ REFUSES any identifier: a UUID in the conditions or in the counts is a check violation, so no person or group can be named  5042ms
+     ✓ is append-only for EVERY role: update, delete and truncate are refused  4433ms
+     ✓ is readable and writable only by the backend role: anon and authenticated get nothing  4401ms
+     ✓ links to the transition log only through a real row (foreign key), and a transition-free evaluation needs none  4372ms
+     ✓ the rollback drops only this table and leaves the activation log intact  4531ms
+ ✓ tests/groupSavings/activation-routes.isolated.test.ts (45 tests) 8503ms
+     ✓ activates a full group: one cycle per member, every recipient distinct and real, first cycle open for everyone, ranked by trust  301ms
+     ✓ a failed schedule write rolls the whole activation back: the group is forming again, with nothing left over  589ms
+     ✓ a failure opening the first cycle also rolls back the schedule that was already written  338ms
+     ✓ a group created for 8 with 6 members: reducing the target to 6 updates max_members AND planned cycles together, and it then activates with 6 complete cycles  429ms
+     ✓ once the group is active the size is locked and the committed schedule is not rewritten  339ms
+     ✓ is refused when the group is full or already running, with the pending invitation left as it was  382ms
+     ✓ generating again replaces the link: the old one is refused by every route, the new one works  379ms
+     ✓ two people use the same link and accept for themselves; the third is stopped by the cap; nobody is admitted by opening it  894ms
+     ✓ a recipient's list names the group's CURRENT leader and real terms, and says when an invitation can no longer be accepted  430ms
+ ✓ tests/security/admin-step1-routes.isolated.test.ts (20 tests) 3506ms
+ ✓ tests/intelligence/financial-identity-record.isolated.test.ts (8 tests) 2500ms
+     ✓ verified facts, user-provided data, observed history, calculated assessments and unknowns are separate; the legacy composite is labelled  352ms
+     ✓ every assessment carries its window, date, model version, confidence basis and evidence reference  322ms
+     ✓ NO identity number, hash or provider reference appears anywhere in the record  334ms
+     ✓ many recent signals across all layers is high; the same signals gone stale are not  542ms
+ ✓ tests/security/staff-activation-jwt-redemption.isolated.test.ts (42 tests) 1285ms
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > REQUIRED: a failed write throws AuditUnavailableError (the caller must stop)
+[2026-11-21T07:49:57.275Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"must_have","requestId":null,"transactionId":null,"error":"simulated outage","required":true}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BEST EFFORT: a failed write returns false, does not throw, and keeps a failure record naming the lost action
+[2026-11-21T07:49:57.279Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"nice_to_have","requestId":null,"transactionId":null,"error":"simulated outage","required":false}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BOTH failing: still never throws for best-effort (and the loss is logged)
+[2026-11-21T07:49:57.281Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"doubly_lost","requestId":null,"transactionId":null,"error":"simulated outage","required":false}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > recordAudit: required vs best-effort, and honest failure > BOTH failing: still never throws for best-effort (and the loss is logged)
+[2026-11-21T07:49:57.282Z] [ERROR] [AUDIT FAILURE] failure record could not be kept either  {"action":"doubly_lost","error":"simulated outage"}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > money-route audit middleware (fake data layer) > FAIL CLOSED: if the attempt cannot be recorded the handler never runs and the customer gets 503 AUDIT_UNAVAILABLE
+[2026-11-21T07:49:57.459Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"payment_attempted","requestId":"req-mw-0.4516044128731109","transactionId":null,"error":"simulated outage","required":true}
+
+stdout | tests/audit/audit-unit.isolated.test.ts > money-route audit middleware (fake data layer) > an outcome that cannot be recorded does not change or delay the customer's answer; the attempt record still stands
+[2026-11-21T07:49:57.561Z] [ERROR] [AUDIT FAILURE] audit record could not be written  {"action":"payment_outcome","requestId":"req-mw-0.5423291390731646","transactionId":"tx-2","error":"simulated outage","required":false}
+
+ ✓ tests/audit/audit-unit.isolated.test.ts (29 tests) 833ms
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > publishable key missing -> 503 configuration error and NOTHING is sent (no fallback to the secret key)
+[2026-11-21T07:49:59.263Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > publishable key equal to the secret key -> refused, nothing sent
+[2026-11-21T07:49:59.268Z] [ERROR] Staff identity call refused: configuration  {"reason":"looks_like_secret"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > missing SUPABASE_URL -> 503, nothing sent
+[2026-11-21T07:49:59.269Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing_url"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a 403 without a code is NOT treated as an authentication failure
+[2026-11-21T07:49:59.292Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"unknown"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > any other database error
+[2026-11-21T07:49:59.295Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"XX000"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a 404 (function missing)
+[2026-11-21T07:49:59.297Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"PGRST202"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > callAsSignedInUser: fail closed, no fallback, nothing sent > a transport failure fails closed (500), it does not retry as another identity
+[2026-11-21T07:49:59.309Z] [ERROR] Staff identity call failed  {"fn":"staff_whoami","code":"unknown"}
+
+stdout | tests/security/forwarded-user-rpc.isolated.test.ts > pilot routes (real router, stubbed network) > publishable key missing -> 503 STAFF_IDENTITY_NOT_CONFIGURED and no database call (no fallback)
+[2026-11-21T07:49:59.461Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+ ✓ tests/security/forwarded-user-rpc.isolated.test.ts (55 tests) 411ms
+ ✓ tests/audit/founder-authority-routes.isolated.test.ts (13 tests) 409ms
+ ✓ tests/intelligence/stage3b-activation.isolated.test.ts (34 tests) 151ms
+ ✓ tests/security/admin-step1-require-admin.isolated.test.ts (14 tests) 28ms
+
+ Test Files  11 passed (11)
+      Tests  285 passed (285)
+   Start at  08:48:16
+   Duration  106.32s (transform 4.35s, setup 345ms, import 7.79s, tests 92.32s, environment 3ms)
+

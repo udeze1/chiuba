@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Intelligence History / Audit-Trail Integrity Repair: live verification.
  *

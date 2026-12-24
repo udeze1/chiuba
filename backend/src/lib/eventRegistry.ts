@@ -176,7 +176,17 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   "SR-20": { id: "SR-20", name: "Failed login attempt", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
   "SR-21": { id: "SR-21", name: "OTP verification failed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
   "SR-22": { id: "SR-22", name: "Email address changed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
-  "SR-23": { id: "SR-23", name: "Phone number changed", pillar: "cross", classification: "Internal", isInternal: true, priority: null, ritual: null, recipient: "None — stays internal", preferenceCategory: null, categoryConfidence: null },
+  // SR-23 became customer-facing and SR-24 was added on 2026-11-08 by explicit founder decision (account-level PIN and verified phone change: "notify customers of PIN lockouts and
+  // phone-number changes"). Both are security alerts to the account holder, like SR-13.
+  "SR-23": { id: "SR-23", name: "Phone number changed", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
+  "SR-24": { id: "SR-24", name: "PIN locked after wrong attempts", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
+
+  // SR-25..28 — Transaction PIN (the 4-digit payment PIN, separate from the Login PIN): created / changed / reset / locked. Customer-facing security alerts to the account holder, added by explicit
+  // founder decision on 2026-11-09 (Two-PIN Security phase, decision 5). Payloads never contain any PIN or authentication material.
+  "SR-25": { id: "SR-25", name: "Transaction PIN created", pillar: "cross", classification: "Confirmation", isInternal: false, priority: "high", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
+  "SR-26": { id: "SR-26", name: "Transaction PIN changed", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
+  "SR-27": { id: "SR-27", name: "Transaction PIN reset", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
+  "SR-28": { id: "SR-28", name: "Transaction PIN locked after wrong attempts", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Steady Hand", recipient: "Account holder", preferenceCategory: "security_alerts", categoryConfidence: "clean" },
 
   // ── E · Support & Care (SC) — no "support" toggle exists among the 9; forced fit ──
   "SC-01": { id: "SC-01", name: "Support ticket created", pillar: "cross", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Instant Receipt", recipient: "Ticket owner", preferenceCategory: "support_updates", categoryConfidence: "clean" },
@@ -218,6 +228,13 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
   // manual-review holds) already use for urgent, actionable items.
   "RT-07": { id: "RT-07", name: "Reconciliation critical finding", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
   "RT-08": { id: "RT-08", name: "Treasury liquidity critical", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
+
+  // RT-09 — an essential scheduled job (ledger invariants, reconciliation,
+  // treasury snapshot, payouts, stranded-transaction recovery, ...) failed.
+  // RT-06 above is the Internal record of any job failure; this is the
+  // human-facing alert for the money-critical subset, throttled by
+  // jobAlerting.ts. Same Ops/Admin fan-out as RT-07/RT-08.
+  "RT-09": { id: "RT-09", name: "Essential scheduled job failed", pillar: "cross", classification: "Alert", isInternal: false, priority: "critical", ritual: "Open Hand", recipient: "Ops/Admin (all active admin_users)", preferenceCategory: "system_alerts", categoryConfidence: "clean" },
 
   // AI-01/02/03 — AI Operational Layer V1, Phase 2 (architecture doc Section
   // 7). The AI layer's own lifecycle events, fired by aiEscalation.ts —
@@ -288,9 +305,9 @@ export function isInternalEvent(eventId: string): boolean {
 // existing "group_activated" (GS-03) event rather than adding a third —
 // see docs/MIGRATION_IMPLEMENTATION_PLAN.md Phase 6.
 const REGISTERED_COUNT = Object.keys(EVENT_REGISTRY).length;
-if (REGISTERED_COUNT !== 148) {
+if (REGISTERED_COUNT !== 154) {
   throw new Error(
-    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 148 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + RT-07/RT-08 + SR-20..23 + AI-01..03). ` +
+    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 154 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + RT-07/RT-08/RT-09 + SR-20..24 + SR-25..28 + AI-01..03). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

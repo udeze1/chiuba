@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { eachPage, chunk } from "./pagedRead";
 
 // ── Notification Roadmap Phase 1.4 — SR-10 (security setup incomplete) ──────
 //
@@ -22,42 +23,56 @@ import { emitEvent } from "./events";
 const REMINDER_COOLDOWN_DAYS = 30;
 const GRACE_PERIOD_DAYS = 7; // give a brand-new user a week before nagging
 
-export async function runSecuritySetupReminders(): Promise<{ success: boolean; errors: string[] }> {
+// Scans every user who finished onboarding more than a week ago without a PIN, a page at a
+// time (a bare select stopped at 1,000 rows), checking the cooldown for a whole page in one
+// query. `opts.userIds` limits the scan to those users.
+export async function runSecuritySetupReminders(opts: { userIds?: string[] } = {}): Promise<{ success: boolean; errors: string[] }> {
   const errors: string[] = [];
   const cooldownCutoff = new Date(Date.now() - REMINDER_COOLDOWN_DAYS * 24 * 3600 * 1000).toISOString();
   const graceCutoff = new Date(Date.now() - GRACE_PERIOD_DAYS * 24 * 3600 * 1000).toISOString();
 
-  const { data: incompleteUsers } = await supabase
-    .from("profiles")
-    .select("user_id, created_at")
-    .eq("onboarding_completed", true)
-    .eq("pin_set", false)
-    .lt("created_at", graceCutoff);
+  await eachPage<{ user_id: string }>(
+    (from, to) => {
+      let q = supabase
+        .from("profiles")
+        .select("user_id")
+        .eq("onboarding_completed", true)
+        .eq("pin_set", false)
+        .lt("created_at", graceCutoff)
+        .order("user_id")
+        .range(from, to);
+      if (opts.userIds) q = q.in("user_id", opts.userIds);
+      return q;
+    },
+    async (incompleteUsers) => {
+      const alreadyReminded = new Set<string>();
+      for (const ids of chunk(incompleteUsers.map((u) => u.user_id), 100)) {
+        const { data, error } = await supabase
+          .from("notifications")
+          .select("user_id")
+          .eq("event_type", "SR-10")
+          .gte("created_at", cooldownCutoff)
+          .in("user_id", ids);
+        if (error) throw new Error("Could not check security-setup cooldowns: " + error.message);
+        for (const r of data ?? []) alreadyReminded.add(r.user_id as string);
+      }
 
-  for (const user of incompleteUsers ?? []) {
-    try {
-      const { data: recentReminder } = await supabase
-        .from("notifications")
-        .select("id")
-        .eq("user_id", user.user_id)
-        .eq("event_type", "SR-10")
-        .gte("created_at", cooldownCutoff)
-        .limit(1)
-        .maybeSingle();
-
-      if (recentReminder) continue;
-
-      await emitEvent({
-        eventType: "security_setup_incomplete",
-        aggregateId: user.user_id,
-        aggregateType: "user",
-        payload: {},
-        source: "securitySetup",
-      });
-    } catch (err) {
-      errors.push(`${user.user_id}: ${(err as Error).message}`);
-    }
-  }
+      for (const user of incompleteUsers) {
+        try {
+          if (alreadyReminded.has(user.user_id)) continue;
+          await emitEvent({
+            eventType: "security_setup_incomplete",
+            aggregateId: user.user_id,
+            aggregateType: "user",
+            payload: {},
+            source: "securitySetup",
+          });
+        } catch (err) {
+          errors.push(`${user.user_id}: ${(err as Error).message}`);
+        }
+      }
+    },
+  );
 
   return { success: errors.length === 0, errors };
 }

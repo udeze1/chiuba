@@ -1,5 +1,5 @@
 import type { Request, Response, NextFunction } from "express";
-import { getBoundDevice, hasEverBoundDevice, isChallengeValid, consumeChallengeNonce } from "../lib/deviceBinding";
+import { getBoundDevice, isChallengeValid, consumeChallengeNonce } from "../lib/deviceBinding";
 import {
   DEVICE_CHALLENGE_HEADER, DEVICE_SIGNATURE_HEADER, verifyRequestSignature,
 } from "../lib/deviceRequestSigning";
@@ -13,8 +13,7 @@ import {
 // request that fails verification never burns a challenge, and a valid request
 // can be used exactly once (the nonce's primary key is the atomic referee for
 // concurrent duplicates). Every failure and every lookup error blocks (fails
-// closed). Users who have never been bound have no key to prove and pass
-// through unchanged, exactly like requireBoundDevice (a previously-bound account with no bound device does not).
+// closed), including an account with no bound device.
 //
 // Needs req.rawBody (stashed by index.ts's express.json `verify` hook) so the
 // signature covers the exact bytes the client sent.
@@ -22,17 +21,11 @@ export async function requireDeviceSignature(req: Request, res: Response, next: 
   try {
     const bound = await getBoundDevice(req.userId);
     if (!bound) {
-      // Same rule as requireBoundDevice: only a never-bound account passes. A
-      // previously-bound account with no bound device has no key to prove, and
-      // must not be waved through (defence in depth; requireBoundDevice runs first).
-      if (await hasEverBoundDevice(req.userId)) {
-        res.status(403).json({
-          error: "This device isn't verified for your account. Please sign in again on this device to continue.",
-          code: "DEVICE_NOT_VERIFIED",
-        });
-        return;
-      }
-      next();
+      // No bound device means no key to prove possession with: refuse (FG-33). requireBoundDevice runs first; this is defence in depth.
+      res.status(403).json({
+        error: "This device isn't verified for your account. Please sign in again on this device to continue.",
+        code: "DEVICE_NOT_VERIFIED",
+      });
       return;
     }
 

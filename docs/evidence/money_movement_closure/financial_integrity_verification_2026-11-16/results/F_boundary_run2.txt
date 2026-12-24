@@ -1,0 +1,60 @@
+Output format is unaligned.
+##### PART 4: GROUP CONTRIBUTION AND PAYOUT, as service_role, through the real group function and posting functions
+T09a create a group (the real SECURITY DEFINER function creates the pool and Emergency Fund accounts) -> expect success
+BEGIN
+SET
+
+COMMIT
+pool and EF accounts exist: 2
+T09b contribution 1000 = 970 pool + 30 Emergency Fund (the 97/3 split) from a1 -> expect success
+BEGIN
+SET
+INSERT 0 1
+55500|54500|0|970|0|30
+UPDATE 1
+COMMIT
+T12b the SAME contribution posted again -> expect refusal, balances unchanged
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test2.sql:16: ERROR:  duplicate key value violates unique constraint "ledger_entries_no_duplicate_posting"
+ROLLBACK
+T09c payout 500 from the pool to a2 -> expect success
+BEGIN
+SET
+INSERT 0 1
+970|470|120500|121000|30|30|500|0
+UPDATE 1
+COMMIT
+pool=470 ef=30 a1=54500 a2=121000
+##### PART 5: AUDIT RECORDS stay append-only
+T11c service_role INSERT into audit_logs (the legitimate use) -> expect success
+BEGIN
+SET
+INSERT 0 1
+COMMIT
+audit rows: 3
+T11d owner UPDATE and DELETE of that audit row -> expect append-only refusal (rows now exist)
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test2.sql:25: ERROR:  audit_append_only: UPDATE of public.audit_logs is not permitted (add a new record instead)
+ROLLBACK
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test2.sql:26: ERROR:  audit_append_only: DELETE of public.audit_logs is not permitted (add a new record instead)
+ROLLBACK
+##### PART 6: THE LEDGER AGREES WITH THE BALANCES, every posting produced the expected entries
+T14a every account with ledger entries: balance equals the latest ledger balance_after AND equals credits minus debits (mismatches expected 0)
+accounts with entries=5 | mismatches vs latest balance_after=0 | mismatches vs sum(credits)-sum(debits)=0
+T14b ledger entries per transaction (expected: deposit 1, transfer 2, debit 1, refund 2, fee 2, fee reversal 2, contribution 3, payout 2 or 3)
+contribution | entries=3 | debits=1 credits=2 | sum(debit)=1000 sum(credit)=1000
+deposit | entries=1 | debits=0 credits=1 | sum(debit)=0 sum(credit)=7000
+fee | entries=2 | debits=1 credits=1 | sum(debit)=100 sum(credit)=100
+fee_reversal | entries=2 | debits=1 credits=1 | sum(debit)=100 sum(credit)=100
+payout | entries=2 | debits=1 credits=1 | sum(debit)=500 sum(credit)=500
+refund | entries=2 | debits=1 credits=1 | sum(debit)=500 sum(credit)=500
+transfer | entries=2 | debits=1 credits=1 | sum(debit)=2000 sum(credit)=2000
+withdrawal | entries=1 | debits=1 credits=0 | sum(debit)=1500 sum(credit)=0
+T14c double-entry balance of every INTERNAL movement (transfer, fee, fee reversal, refund, contribution, payout: sum debits = sum credits; unbalanced expected 0). Deposits and withdrawals are one-sided by design (the external counterparty is mirrored in mfb_mirror by the treasury layer, not by the posting function).
+unbalanced test transactions: 0
+T14d ledger hash chain intact for every account touched (invalid expected 0)
+chain rows checked=17 | invalid=0
+T15 total money conservation: sum of all customer, group and operating balances equals the sum of ledger credits minus debits
+sum(balances)=175500 | net of ledger=175500

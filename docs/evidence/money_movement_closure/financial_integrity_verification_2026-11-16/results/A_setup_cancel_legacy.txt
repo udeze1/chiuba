@@ -1,0 +1,10 @@
+BEFORE:
+ACTION: cancel the legacy pending first-design requests (DBA setup, row guard permits pending->cancelled)
+UPDATE 23
+AFTER:
+open (pending/approved): 0
+founder holders: 1
+mode: sole_founder
+cancelled|dual_approval|33
+posted|dual_approval|36
+rejected|dual_approval|10

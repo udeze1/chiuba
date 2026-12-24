@@ -19,10 +19,11 @@ async function fundedUser(label: string): Promise<{ user: TestUser; accountId: s
 
 async function realTransfer(senderAccountId: string, recipientAccountId: string, amount: number) {
   const tx = await insertIdempotentTransaction({
-    transaction_type: "transfer", total_amount: amount, status: "success",
+    transaction_type: "transfer", total_amount: amount, status: "pending",   // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
     metadata: { sender_account_id: senderAccountId, recipient_account_id: recipientAccountId },
   });
   await transferBetweenAccounts({ senderAccountId, recipientAccountId, transactionId: tx.transaction.transactionId, amount });
+  await supabase.from("transactions").update({ status: "success" }).eq("id", tx.transaction.transactionId).eq("status", "pending");
 }
 
 describe("Cross-Account / Collusion Intelligence", () => {

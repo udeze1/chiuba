@@ -1,0 +1,6 @@
+database=evid_matrix
+functions(public)=76 acl_md5=bf36c58f9f5cedb71d5286e7c3d6aedd
+default_acl=postgres:-:f:{=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} ; postgres:public:f:{=X/postgres,anon=X/postgres,authenticated=X/postgres}
+tables_acl_md5=cb35b927db2fc9bd0ae0eddf4dc299ce tables=163
+ops_function_acl_snapshot exists=true
+triggers_md5=afedd3a1dd785580f4474d3ee390c2b3

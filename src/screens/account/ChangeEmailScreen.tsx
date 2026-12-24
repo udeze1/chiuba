@@ -29,14 +29,28 @@ export function ChangeEmailScreen({
   const { profile, loading: profileLoading } = useProfile();
   const [newEmail, setNewEmail] = useState("");
   const [saving, setSaving] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);   // step 2: the customer must enter the code sent to the NEW address
+  const [code, setCode] = useState("");
 
   const currentEmail = profile?.email ?? null;
-  const isValid = isValidEmail(newEmail) && newEmail.trim() !== currentEmail;
+  const isValid = isValidEmail(newEmail) && newEmail.trim() !== currentEmail && (!codeSent || /^[0-9]{6}$/.test(code.trim()));
 
   async function handleSave() {
     setSaving(true);
     try {
-      await apiRequest("/auth/change-email", { method: "POST", body: { newEmail: newEmail.trim() } });
+      if (!codeSent) {
+        // Step 1: ask for a code to be sent to the new address. Nothing changes yet.
+        await apiRequest("/auth/change-email", { method: "POST", body: { newEmail: newEmail.trim() } });
+        setCodeSent(true);
+        Alert.alert("Check your email", "If that address can be used, we have sent a code to it. Enter the code below to finish.");
+        return;
+      }
+      // Step 2: the address changes only once the code is verified.
+      const res = await apiRequest<{ success?: boolean; pending?: boolean; message?: string }>("/auth/change-email/confirm", { method: "POST", body: { newEmail: newEmail.trim(), otp: code.trim() } });
+      if (res && res.success === false && res.pending) {
+        Alert.alert("One more step", res.message ?? "Please confirm from your current email address too.");
+        return;
+      }
       Alert.alert("Email Updated", "Your email address has been changed successfully.", [
         { text: "OK", onPress: () => navigation.goBack() },
       ]);
@@ -181,8 +195,23 @@ export function ChangeEmailScreen({
               autoCorrect={false}
               value={newEmail}
               onChangeText={setNewEmail}
-              editable={!saving}
+              editable={!saving && !codeSent}
             />
+            {codeSent && (
+              <TextInput
+                style={[
+                  typography.cardTitle,
+                  { marginTop: 12, backgroundColor: tokens.card, borderWidth: 1.5, borderColor: code.length > 0 ? tokens.primary : tokens.border, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 14, color: tokens.textPrimary },
+                ]}
+                placeholder="6-digit code"
+                placeholderTextColor={tokens.textSecondary}
+                keyboardType="number-pad"
+                maxLength={6}
+                value={code}
+                onChangeText={setCode}
+                editable={!saving}
+              />
+            )}
             {newEmail.length > 0 && !isValidEmail(newEmail) && (
               <Text
                 style={[typography.caption, { color: tokens.error, marginTop: 6 }]}
@@ -219,7 +248,7 @@ export function ChangeEmailScreen({
                 { flex: 1, color: tokens.primaryDark, marginLeft: 10 },
               ]}
             >
-              Your email address will be updated immediately. Make sure it's correct — this address is used for account communication.
+              We will send a code to your new address. Your email changes only after you enter that code, so make sure you can open it.
             </Text>
           </View>
 
@@ -247,7 +276,7 @@ export function ChangeEmailScreen({
               <Text
                 style={[typography.button, { color: isValid ? tokens.onPrimary : tokens.textSecondary }]}
               >
-                Update Email Address
+                {codeSent ? "Confirm Email Address" : "Send Code"}
               </Text>
             )}
           </TouchableOpacity>

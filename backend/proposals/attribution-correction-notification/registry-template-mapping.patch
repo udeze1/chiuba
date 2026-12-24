@@ -1,0 +1,65 @@
+diff --git a/backend/src/lib/eventRegistry.ts b/backend/src/lib/eventRegistry.ts
+index 0b036a5..d5bd6d8 100644
+--- a/backend/src/lib/eventRegistry.ts
++++ b/backend/src/lib/eventRegistry.ts
+@@ -129,6 +129,8 @@ export const EVENT_REGISTRY: Record<string, CanonicalEventDefinition> = {
+   "GS-48": { id: "GS-48", name: "Emergency Fund reserve running low", pillar: "group", classification: "Alert", isInternal: false, priority: "high", ritual: "Quiet Word", recipient: "Group leader", preferenceCategory: "group_activity", categoryConfidence: "clean" },
+   "GS-49": { id: "GS-49", name: "Existing-group migration confirmation requested", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Newly-linked migrated member", preferenceCategory: "group_activity", categoryConfidence: "clean" },
+   "GS-50": { id: "GS-50", name: "Existing-group migration dispute resolved", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Disputing member", preferenceCategory: "group_activity", categoryConfidence: "clean" },
++  // PROPOSED (Stage 3B, not compliance-reviewed): a member is told that a finding about one of their payments was withdrawn or corrected.
++  "GS-51": { id: "GS-51", name: "Finding about your payment withdrawn or corrected", pillar: "group", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Quiet Word", recipient: "Member the finding was about", preferenceCategory: "group_contributions", categoryConfidence: "needs-review" },
+ 
+   // ── C · Identity, Trust & Growth (IG) — no category among the 9 fits KYC/trust cleanly; security_alerts used as closest fit ──
+   "IG-01": { id: "IG-01", name: "KYC submitted", pillar: "cross", classification: "Confirmation", isInternal: false, priority: "normal", ritual: "Instant Receipt", recipient: "Account holder", preferenceCategory: "account_verification", categoryConfidence: "clean" },
+@@ -295,9 +297,9 @@ export function isInternalEvent(eventId: string): boolean {
+ // existing "group_activated" (GS-03) event rather than adding a third —
+ // see docs/MIGRATION_IMPLEMENTATION_PLAN.md Phase 6.
+ const REGISTERED_COUNT = Object.keys(EVENT_REGISTRY).length;
+-if (REGISTERED_COUNT !== 154) {
++if (REGISTERED_COUNT !== 155) {
+   throw new Error(
+-    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 154 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + RT-07/RT-08/RT-09 + SR-20..24 + SR-25..28 + AI-01..03). ` +
++    `EVENT_REGISTRY has ${REGISTERED_COUNT} events, expected 155 (131 frozen + GS-43 + GS-44..48 + GS-49/50 + GS-51 + RT-07/RT-08/RT-09 + SR-20..24 + SR-25..28 + AI-01..03). ` +
+     `Check for a typo'd key or a missing/duplicate entry.`
+   );
+ }
+diff --git a/backend/src/lib/events.ts b/backend/src/lib/events.ts
+index cc3a6ee..bf8a09d 100644
+--- a/backend/src/lib/events.ts
++++ b/backend/src/lib/events.ts
+@@ -103,7 +103,7 @@ type EventType =
+   | "emergency_fund_reserve_low"
+   // Existing-Group Migration (GS-49/50). Activation itself reuses the
+   // existing "group_activated" value — no new event needed for it.
+-  | "migration_confirmation_requested" | "migration_dispute_resolved"
++  | "migration_confirmation_requested" | "migration_dispute_resolved" | "attribution_finding_overturned"
+   // Ops/Admin alerts (RT-03/RT-04) — pre-AI critical-gap Task 1. Fanned out
+   // once per active admin_users row by opsAlerts.ts's alertOpsAdmins(),
+   // mirroring broadcasts.ts's own per-recipient emitEvent() pattern exactly.
+diff --git a/backend/src/lib/notificationEventMapping.ts b/backend/src/lib/notificationEventMapping.ts
+index 05e4953..a134d68 100644
+--- a/backend/src/lib/notificationEventMapping.ts
++++ b/backend/src/lib/notificationEventMapping.ts
+@@ -551,6 +551,9 @@ export async function mapEventToNotification(event: EventRow): Promise<MappedNot
+       return { userId: event.aggregate_id, canonicalEventId: "GS-49", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
+     case "migration_dispute_resolved":
+       return { userId: event.aggregate_id, canonicalEventId: "GS-50", templateVariables: { group_name: String(payload.groupName ?? "your group") } };
++    // GS-51 (PROPOSED): aggregate_id is the member the finding was about. The variables are display-safe by construction (see the proposed lib/attributionCorrectionNotice).
++    case "attribution_finding_overturned":
++      return { userId: event.aggregate_id, canonicalEventId: "GS-51", templateVariables: { group_name: String(payload.groupName ?? "your group"), cycle_number: String(payload.cycleNumber ?? ""), outcome_line: String(payload.outcomeLine ?? "") } };
+ 
+     // RL-01 — welcome message. account_created already fires reliably on
+     // every real registration (auth.ts's /register and /verify-identity) —
+diff --git a/backend/src/lib/notificationTemplates.ts b/backend/src/lib/notificationTemplates.ts
+index f72f4b1..260a18b 100644
+--- a/backend/src/lib/notificationTemplates.ts
++++ b/backend/src/lib/notificationTemplates.ts
+@@ -98,6 +98,8 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
+   "GS-48": { copy: "{group_name}'s Emergency Fund reserve is running low relative to what members currently owe it. Keep an eye on upcoming cycles.", variables: ["group_name"] },
+   "GS-49": { copy: "{group_name} is moving to CHiUBA. Open the app to review your details and confirm they're correct.", variables: ["group_name"] },
+   "GS-50": { copy: "Your question about {group_name}'s move to CHiUBA has been reviewed — open the app to see what's next.", variables: ["group_name"] },
++  // PROPOSED DRAFT WORDING - NOT compliance-reviewed, not approved. {outcome_line} is chosen from a fixed list in the emitter (no free text, no staff names, no internal security detail).
++  "GS-51": { copy: "We took another look at the missed payment recorded for {group_name} (cycle {cycle_number}). {outcome_line} Your original record is kept, with today's date beside this update.", variables: ["group_name", "cycle_number", "outcome_line"] },
+ 
+   // ── C · Identity, Trust & Growth (IG) ────────────────────────────────────
+   "IG-01": { copy: "Your verification details are in — we’re reviewing them now.", variables: [] },

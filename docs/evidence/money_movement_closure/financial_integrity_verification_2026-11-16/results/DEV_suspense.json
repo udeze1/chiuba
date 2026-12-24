@@ -1,0 +1,78 @@
+{
+ "account_type_enum": [
+  "user_main",
+  "group_pool",
+  "group_emergency_fund",
+  "chiuba_operating",
+  "mfb_mirror",
+  "suspense"
+ ],
+ "check_constraints_on_accounts": [
+  "CHECK (((account_type = 'chiuba_operating'::account_type) OR (balance >= 0)))"
+ ],
+ "identity": {
+  "db": "postgres",
+  "session_user": "postgres"
+ },
+ "ledger_segregation_rules_mentioning_suspense": 1,
+ "other_accounts_with_number_0000000001": 0,
+ "owner_type_enum": null,
+ "platform_accounts": [
+  {
+   "account_number": "0000000001",
+   "balance": 320002,
+   "created_at": "2026-07-16T20:12:33.616223+00:00",
+   "currency": "NGN",
+   "label": "Ledger Integrity Test Suspense Account",
+   "ledger_entries": 26,
+   "owner_id_is_null": true,
+   "owner_type": "system",
+   "status": "active",
+   "type": "suspense"
+  },
+  {
+   "account_number": "0000000002",
+   "balance": -86076,
+   "created_at": "2026-08-05T06:16:33.416219+00:00",
+   "currency": "NGN",
+   "label": "CHiUBA Operating & Revenue Account",
+   "ledger_entries": 180,
+   "owner_id_is_null": true,
+   "owner_type": "system",
+   "status": "active",
+   "type": "chiuba_operating"
+  },
+  {
+   "account_number": "0000000003",
+   "balance": 19,
+   "created_at": "2026-08-05T06:16:33.416219+00:00",
+   "currency": "NGN",
+   "label": "VFD MFB Settlement Balance — Internal Mirror",
+   "ledger_entries": 70,
+   "owner_id_is_null": true,
+   "owner_type": "system",
+   "status": "active",
+   "type": "mfb_mirror"
+  }
+ ],
+ "suspense_all_statuses": [
+  {
+   "balance": 320002,
+   "id": "0edebcb8-6453-4327-a494-960851aba6b6",
+   "status": "active"
+  }
+ ],
+ "suspense_credit_transactions": {
+  "(none)/success": 2,
+  "refunded/success": 1,
+  "resolved/success": 1
+ },
+ "unique_constraints_and_indexes_on_accounts": [
+  "CREATE UNIQUE INDEX accounts_pkey ON public.accounts USING btree (id)",
+  "CREATE UNIQUE INDEX accounts_account_number_key ON public.accounts USING btree (account_number)",
+  "CREATE INDEX idx_accounts_owner_id ON public.accounts USING btree (owner_id)",
+  "CREATE INDEX idx_accounts_type ON public.accounts USING btree (account_type)",
+  "CREATE INDEX idx_accounts_owner_type ON public.accounts USING btree (owner_type)",
+  "CREATE INDEX idx_accounts_status ON public.accounts USING btree (account_status)"
+ ]
+}

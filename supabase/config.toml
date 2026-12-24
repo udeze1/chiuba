@@ -221,7 +221,8 @@ web3 = 30
 enable_signup = true
 # If enabled, a user will be required to confirm any email change on both the old, and new email
 # addresses. If disabled, only the new email is required to confirm.
-double_confirm_changes = true
+# CHiUBA decision (15 Dec 2026): FALSE. The app has ONE code screen (the code sent to the NEW address); phone-only accounts hold an unreachable @chiuba.local address. Pinned by backend/tests/launch/supabase-config.isolated.test.ts.
+double_confirm_changes = false
 # If enabled, users need to confirm their email address before signing in.
 enable_confirmations = false
 # If enabled, users will need to reauthenticate or have logged in recently to change their password.
@@ -231,7 +232,8 @@ max_frequency = "1s"
 # Number of characters used in the email OTP.
 otp_length = 6
 # Number of seconds before the email OTP expires (defaults to 1 hour).
-otp_expiry = 3600
+# CHiUBA decision (15 Dec 2026): 600 seconds, equal to SMS_OTP_EXPIRY_MINUTES=10. This file has NO key for the PHONE OTP expiry: that is set in the hosted dashboard (or the management API) only.
+otp_expiry = 600
 
 # Use a production-ready SMTP server
 # [auth.email.smtp]

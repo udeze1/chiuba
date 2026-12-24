@@ -1,0 +1,162 @@
+abort_lost_number_completion(p_case_id uuid, p_user_id uuid)|859d8d52ccfc2286636937590b0f0055|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+accept_staff_invitation(p_token_hash text, p_user_id uuid, p_email text)|c51cfb3957c5ee7f3f5a2c54e84ae926|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+activate_user_device(p_user_id uuid, p_fingerprint text, p_public_key text, p_device_type text, p_os_version text, p_session_id uuid, p_session_expires timestamp with time zone, p_ip text, p_location text, p_allow_replacement boolean)|c614ec44a8e25609791f36c6cde6fae1|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+active_owner_count()|0c0c07315c416208d1b0684bb31e143b|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+admit_member_atomic(p_member_id uuid, p_user_id uuid, p_max_active_groups integer, p_increment_count boolean)|ce8ebd2dcd210dc83954766fe415cc3a|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+anonymise_personal_data(p_user_id uuid)|d73a423c0f875b3431919ea1c0df1b1e|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+assert_balance_matches_ledger()|5e04582e3a9d9956fe0f05b9e4420b62|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres}
+assert_new_account_is_empty()|7a9d6e81c5ac4b1b5064dfdb4bd092f2|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres}
+assert_whole_naira(p_value numeric, p_label text, p_allow_zero boolean)|b8eccd004f0e634d0caf827879054da3|postgres|false|{search_path=pg_catalog}|{postgres=X/postgres,service_role=X/postgres}
+attempt_guard_reserve(p_bucket1 text, p_window1_ms integer, p_max1 integer, p_bucket2 text, p_window2_ms integer, p_max2 integer)|9ee04bf593cb0be3a93043227065c662|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+audit_attempt_has_outcome(p_attempt_action text, p_request_id text, p_attempt_ref text)|4b21891dd028c094b5086288297172f2|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+audit_block_mutation()|1988eace632259b02a0e98a77155b9fb|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+audit_health_report(p_hours integer)|d20adf2a2ff56e39424e977571b93894|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+begin_lost_number_completion(p_case_id uuid, p_user_id uuid, p_replacement text)|8c86705c0871a171fc0ca3b5f28537bd|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+begin_transaction_authorisation(p_user_id uuid, p_session_id uuid, p_device_id uuid, p_purpose text, p_payload_hash text, p_idempotency_key text, p_challenge text)|75fd3642e64d2c87e3020ec357095378|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+block_financial_truncate()|9365c0cc60b4723ca2526114c8cd3cae|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres}
+block_group_member_history_change()|4a96da2b33f60d667b142fdbd6e2edea|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+canonical_transaction_outcome(p_transaction_id uuid)|ddfb9c1236ab6df6537cd591a6e09dd7|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+capture_trust_change_snapshot()|3e5e5e7eed293270a4fa7ca7e32420f9|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+change_staff_role(p_admin_user_id uuid, p_role_id uuid, p_actor uuid, p_reason text, p_actor_is_owner boolean)|b928bfd5b0428d31abdf8894022c59e6|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+claim_identity(p_user_id uuid, p_type text, p_hash text, p_source text)|eea883fe151830214f8d614302ff5a7a|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+claim_recovery_notification(p_dedupe_key text, p_case_id uuid, p_event text, p_audience text, p_destination_masked text)|aa4fe6f0942c660fb41ed179384f4fc1|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+complete_account_recovery_case(p_case_id uuid, p_user_id uuid, p_device_id uuid)|71f0ff25e79bad6420b13feec628dded|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+complete_phone_change(p_request_id uuid, p_user_id uuid)|d6bae4bf3e480d9a6dd1d6b0e141f2cf|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+consume_transaction_authorisation(p_auth_id uuid, p_user_id uuid, p_session_id uuid, p_device_id uuid, p_payload_hash text, p_idempotency_key text)|3b1e91e73250db72cfd07fba69ba2747|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+create_group_with_pool(p_group_id uuid, p_name text, p_created_by uuid, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_invite_code text, p_visibility text)|0898aa29db31af084573c2f1baf4aac0|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+create_group_with_pool(p_group_id uuid, p_name text, p_created_by uuid, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_invite_code text, p_visibility text, p_location text)|e6b314a9c871b721ac7765d95e0e58dd|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+create_migrated_group_with_pool(p_group_id uuid, p_checkpoint_id uuid, p_created_by uuid, p_name text, p_contribution_amount numeric, p_frequency text, p_max_members integer, p_start_date text, p_pool_account_number text, p_visibility text)|4bc4f7ca533467a31fb3bf59f4ce38db|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+create_user_onboarding(p_user_id uuid, p_phone text, p_email text, p_full_name text, p_account_number text, p_referral_code text, p_provider text, p_provider_reference text)|4a29a50e4b59112be4b7283ea4c5ae13|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+decide_account_recovery_case(p_case_id uuid, p_reviewer uuid, p_decision text, p_reason text, p_checks jsonb)|8cbc63cd03b433e5143101f8e8f29600|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+decision_payout_ranking_inputs(p_group_id uuid)|6fcf99436b7a01c5501ab99148135fc7|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+decision_snapshot_immutable()|ddf3b1f0d942ad913b46bde2c5e3c20f|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+delete_user_account(p_user_id uuid, p_tombstone_phone text)|4f6c76fe07af406fccac1511478413db|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+detect_audit_discrepancies(p_grace interval, p_unknown_grace interval)|2ab92edf46a48d363c1be1a60062eba9|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+detect_fan_concentration(p_window_days integer, p_min_counterparties integer)|5b19693c6ea56451273993350ef69fad|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+detect_reciprocal_transfer_pairs(p_window_days integer, p_min_each_direction integer)|79590cc519db81e3f60679d8bdf60bf2|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ef_disbursement_is_backed(p_transaction_id uuid, p_group_id uuid)|fdfc12b4b8863c6ee37f443cc89d9ca5|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+enforce_ef_debt_integrity()|475907a4b5d5e04ca04fe408148b128f|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+enforce_leadership_cap()|2549f31a08b2a6898a2fb05da768b0b1|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+enforce_leadership_cap_on_group_revival()|d9b1e460853be767b2996f284d14358c|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+enforce_ledger_entry_integrity()|e64c155fa37f291155ec75a6907a818a|postgres|false|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+enforce_ledger_fund_segregation()|131e162f62a114db87033f42dd2744b7|postgres|false|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+enforce_membership_limit()|9876b4dcaeed90836b24c7b01553abf5|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+enforce_membership_limit_on_group_revival()|3cc661d04fec2e66844fff6326520107|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+enforce_new_device_outflow_cap()|cd43c5412bbefee6e7863d6350b93dbd|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+enforce_security_alerts_not_fully_disabled()|0f8b4c5336a4fca39952b7308c52bd68|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+erasure_blockers(p_user_id uuid)|311e353c4d28e6b8a87540136df67840|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+events_protect()|660656755a8c7a3a84a18b1dcc67c2c9|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+evidence_block_mutation()|970d91bc1c22a87db217dd74a658cb0c|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+evidence_check_cycles(p_run uuid)|e885a6799f43bfe557abdcaf09d549e9|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+evidence_check_debts(p_run uuid)|a8492dbbc063e51dab58f0c15044aff6|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+evidence_check_members(p_run uuid)|687e73fe06e0fe9979a465d936b124f7|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+evidence_check_obligations(p_run uuid)|88ac82defebe5f7cd7fe6535c02a1f6e|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+evidence_is_abort_condition(p_sqlstate text)|6754a1461e1a4c25afb1ee23c78f3bd6|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+evidence_note_obligation_divergence(p_obligation uuid, p_note text)|2bd6283a1fbcdf78648f658b19ec51e4|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+evidence_record_failure(p_table text, p_pk text, p_op text, p_sqlstate text, p_message text, p_attempted jsonb, p_fail_closed boolean)|4fea68425d7e4b8cc4fe139d4846ebec|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+evidence_ts(p timestamp with time zone)|6a6678865f0676eb23b6d1774a36b1d3|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+execute_erasure(p_user_id uuid, p_requested_by uuid, p_approved_by uuid, p_reason text)|4de2b8377f90cde947c65beefac6ced3|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+failure_attribution_correction_guard()|b6a2c7e24a731bed3c59b82fd797cb9e|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+failure_attribution_guard()|fb129b1c6cf935ead65cfae124b4e945|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+financial_integrity_findings(p_accepted_accounts text[], p_accepted_keys text[])|749fbbf7e016563ba4d1c33b42073253|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+financial_integrity_report(p_accepted_accounts text[], p_limit_per_check integer, p_accepted_keys text[])|c29a0fed108f51024acb29788d9b425f|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+financial_trace(p_transaction_id uuid)|f2ed7d9446f04fd6f346ec251e0247a3|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+find_auth_user_by_phone(p_phone text)|81029baadea87588097d34243e7dcf53|postgres|true|{"search_path=pg_catalog, public, auth"}|{postgres=X/postgres,service_role=X/postgres}
+finish_lost_number_completion(p_case_id uuid, p_user_id uuid)|e3aebced7d9c5809bd1e6b10b7f9cf85|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+fn_behavioral_metrics_history()|e149d0809cbc74305e612ed27e16c0e1|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+fn_behavioral_signals_history()|85f24f42cb3d5b555e0157ffd4923e64|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+fn_capacity_metrics_history()|0341fa1475181f5f3ad1fa222b2bceb5|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+fn_group_behavior_metrics_history()|fa9d1a945ea1582b135665b5911bdb0a|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+fn_rule_definitions_history()|297498d9c091e45a540abc9e0f3081f7|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+fn_trust_engine_history()|5a4c301b5f4a3457b8086cd7adb87fb0|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+goe_capture()|c084dee955a54d8f9137baa629a40729|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+goe_classify(o group_cycle_contributions, n group_cycle_contributions)|f8ca5918e5f5845c7e36d7c6553a98a8|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+goe_ef_capture_debt()|3eb738304c95fd7e86da66a6a83d8173|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+goe_ef_capture_repayment()|c8918798b6370bb3fa14c93ee55cd41f|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+goe_ef_tracked(d group_emergency_fund_debts)|b8cfa2085d9dc733f400091eeece9d71|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+goe_tracked(r group_cycle_contributions)|bdb7e437db10afe83a22852b9c4ab90f|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+gse_capture_cycle()|56673a9ce030240095f3245708c41bfc|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+gse_capture_member()|0c886e269053874b73c686e458addaa2|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+gse_cycle_tracked(c group_cycles)|018859471ca8d89aeca4ae3f29419eab|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+gse_member_tracked(m group_members)|6a2fef001e2f17e5228702001e3dd4c0|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+guard_profile_test_origin()|0aab6eec48cf10e66ced65cd570a22b6|postgres|false|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guard_success_requires_ledger()|92b201fa99aaf6a23454365da33fc3b0|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guard_test_origin_policy()|4a2f8d4d8042b746c2d95b40184b92af|postgres|false|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guard_transaction_for_movement(p_transaction_id uuid, p_expected_type text)|999c097834e9bef958a5d9c51b0aede4|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guard_transaction_status_transition()|253dc03aec8909388850c37a35f0f7d4|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres}
+guard_transaction_test_origin()|db3791b6a36183b1db2c66d364c64709|postgres|false|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_emergency_fund_debt_voluntary_repayment(p_member_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_debt_id uuid, p_amount numeric, p_description text)|e2d50f24a6589461b223ca243d5b5b28|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_group_contribution_split(p_sender_account_id uuid, p_pool_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_total_amount numeric, p_pool_amount numeric, p_ef_amount numeric, p_description text)|dc5847a2f8eaed1c4d0f56002e72ccb4|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_group_payout_with_debt_repayment(p_pool_account_id uuid, p_recipient_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_payout_amount numeric, p_debt_ids uuid[], p_description text)|0672b7f0c29f788c4d63376560e13725|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_ledger_debit_first(p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb)|15de21571a1abe9de4164c97edf35bc0|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+guarded_process_wallet_transfer(p_sender_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|368b5ea94c8891e2ec1bdc71e384ac17|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+intelligence_activation_guard()|6706ff629d826efed9f9614f98baa248|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+invalidate_transaction_authorisations(p_user_id uuid)|99498aaac4dc527a72f8396a3266b6b1|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+is_wildcard_permissions(p jsonb)|476ab07c325bd2bf98e113cbe1e264d5|postgres|false|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+join_group_atomic(p_group_id uuid, p_user_id uuid, p_member_id uuid)|0ed7457acfb04be693d6a40fc6200331|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+leave_group_with_succession_atomic(p_group_id uuid, p_leaving_member_id uuid, p_successor_member_id uuid)|882ece29f597d8fddbffb3d3ca895206|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+link_decision_snapshots(p_from uuid, p_to uuid, p_type text, p_note text, p_actor uuid)|9b1ddf4bb13a146020ae89988c8077d0|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+list_stale_capital_intelligence_accounts()|2d59f108bbe1ee00a5809acdba5b7731|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+mark_account_test_origin(p_user_id uuid, p_reason text)|698fdc30ccfc83ed5140c4dc00be9540|postgres|true|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+mark_transaction_authorised(p_auth_id uuid, p_user_id uuid, p_session_id uuid, p_device_id uuid, p_method text, p_tx_pin_version integer)|44bf1cc315d469baec47c500436d47f7|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+money_integrity_report(p_overdue_minutes integer, p_sample integer, p_exclude_test_fixtures boolean)|b90a9739fb4ad331ae941f253925fff8|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+notify_event()|1ffe0408b1aa4deacc5d09ed743700f4|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+open_account_recovery_case(p_user_id uuid, p_kind text, p_session_id uuid, p_device_id uuid, p_established boolean, p_admin uuid)|f413511e486f2eb132d68f1a44a49b98|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+open_lost_number_request(p_user_id uuid, p_replacement text, p_identity_match boolean)|7ee4986fe1258e06bdea0e8ec5566ae3|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+ops_balances()|78028360456392431d2fe2eca62e416b|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_cohort_matrix(p_months integer)|c0d716c5bedde3ee2f2f5b5c692b1e63|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_daily_series(p_from_date date, p_to_date date)|66fac973cfb0bdeb5aeba54ed8acfeda|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_group_summary(p_from timestamp with time zone, p_to timestamp with time zone, p_prev_from timestamp with time zone)|14e02ba5bccb5f45e8bcc9dba3e472ab|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_growth(p_from timestamp with time zone, p_to timestamp with time zone, p_prev_from timestamp with time zone)|7844c4aca3d23e82c52e0f18af2f5097|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_money_summary(p_from timestamp with time zone, p_to timestamp with time zone)|9cbd5046ed607adb6ee92199fd771859|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_repeat_activity(p_from timestamp with time zone, p_to timestamp with time zone)|f9948d5a649a66c96aa531bc3c9efffa|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_retention(p_days integer, p_now timestamp with time zone)|954e94e75a4e08be57c05584a87adfe2|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_revenue(p_from timestamp with time zone, p_to timestamp with time zone)|69b0bec7b6e8d6a8e6d78a2fc4dae5c4|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_tpv_types()|b695ae5173605f0ea6169ec2652e9c50|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_trust_summary(p_from timestamp with time zone)|a64a0cc62df85d9086ed2cfe023eebf0|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+ops_user_activity(p_now timestamp with time zone)|5335307c9adb4030fde67f2e57075c66|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+plan_erasure(p_user_id uuid)|dbd2321d95e74333f42ac39587fb8863|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+prevent_ledger_mutation()|3e0b68cd46eeec48a9c79ec6abc6dd78|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+prevent_state_history_mutation()|117b33b65ff62bf5bf80223b7bdcdd33|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+process_capital_intelligence_ingestion(p_account_id uuid)|e5772d07cb7afd6d94533f4cbed1d602|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+process_chargeback_refund(p_case_id uuid, p_admin_id uuid, p_notes text)|7bb4c2c952c70d4e82bc760469498805|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_emergency_fund_debt_voluntary_repayment(p_member_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_debt_id uuid, p_amount numeric, p_description text)|d39065d9d52f047d01ebfb51fefda6c1|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_group_contribution_split(p_sender_account_id uuid, p_pool_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_total_amount numeric, p_pool_amount numeric, p_ef_amount numeric, p_description text)|719c48c2857106e4ae58c45bfd89327f|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_group_payout_with_debt_repayment(p_pool_account_id uuid, p_recipient_account_id uuid, p_ef_account_id uuid, p_transaction_id uuid, p_payout_amount numeric, p_debt_ids uuid[], p_description text)|453dedbeae953e44f0671012f3345f33|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_ledger_credit(p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb)|cae611f2dfa7ca5b9df8eaad426b4332|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_ledger_debit(p_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text, p_reference_id uuid, p_reference_type text, p_metadata jsonb)|d9a6447e41dd5a6a6e42bb71fb8c8efb|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_platform_expense(p_operating_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|7e9bf139bd0bc7acbbc1d352197052fc|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_platform_fee_charge(p_payer_account_id uuid, p_operating_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|906f1b68434d9a20c557f07db78b695f|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_platform_fee_reversal(p_payer_account_id uuid, p_operating_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|de0b98a1eb24517939aa5392c1568b6d|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+process_wallet_transfer(p_sender_account_id uuid, p_recipient_account_id uuid, p_transaction_id uuid, p_amount numeric, p_description text)|ec961fd5c65fbe1def45f8d06f68b263|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_hit(p_bucket text, p_window_ms integer)|05958f6be33520cd2636244b8847e6f4|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_peek(p_bucket text)|1e7208dd28adfaadae941aa43baada0b|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_release(p_bucket text)|427b8c4a24f07e500f8040be3378663c|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+rate_limit_reset(p_bucket text)|691a14381356264da3ef21c0eaa3db46|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+reapply_erasures()|17b0330b382eb6486a803c51598461b8|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+reconcile_fail_transaction_if_no_ledger(p_transaction_id uuid)|4ffe813782c69cbbf6d3aa1d8b9b50bb|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+reconcile_provider_statement(p_batch_id uuid, p_grace interval)|3d0c159a3e24e8bd26ecc675fb7d14d3|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+reconcile_trust_snapshot_gap(p_user uuid, p_window text)|24bcf07da150898f22008129d1e4e632|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+record_decision_snapshot(p_header jsonb, p_candidates jsonb)|a8dc4e5dfdaf8c7f5fb6f41884022a08|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+record_group_member_status()|b18b34f38d5dc2662a6c548b6d4688d5|postgres|true|{search_path=public}|{postgres=X/postgres,service_role=X/postgres}
+record_recovery_notification_result(p_id uuid, p_status text, p_provider_reference text, p_mock boolean, p_error text)|6986df33fd2c1a92f76fe7ceb2647403|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+refuse_webhook_evidence_change()|fcb0f5d1c1aacd429d23fd13414e4daf|postgres|false|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+register_transaction_biometric_key(p_user_id uuid, p_device_id uuid, p_public_key text, p_platform text)|269ec4b030f32d2649d1f770d2c2810f|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+remove_leader_with_succession_atomic(p_group_id uuid, p_removed_member_id uuid, p_successor_member_id uuid, p_removal_reason text)|e9d4f0f688a01c922dd2992e09688daf|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+report_decision_snapshot_gaps(p_since timestamp with time zone)|4ec631d2b3b2289fe8b759474eff1f46|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+report_repeated_ledger_movements()|6aea37eb252efa5c8b731e7f66d0e6bf|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+resolve_identity_conflict(p_case_id uuid, p_reviewer uuid, p_outcome text, p_reason text)|84cee5e458832999193f0156e1c84e50|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+revoke_staff_access(p_admin_user_id uuid, p_actor uuid, p_reason text)|d01e53c677b6a58073630d6985275400|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+revoke_transaction_biometric_keys(p_user_id uuid, p_device_id uuid, p_except_device_id uuid, p_reason text)|ab48381ac1edd685c3f28cdc40a36fa2|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+revoke_user_sessions(p_user_id uuid)|d9fff65a1270bb96810b08988a5f7822|postgres|true|{"search_path=pg_catalog, public, auth"}|{postgres=X/postgres,service_role=X/postgres}
+rls_auto_enable()|99be20677b456ea8d3be47bdd44fb369|postgres|true|{search_path=pg_catalog}|{postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres}
+run_evidence_divergence_check()|a6b95d5a0368f2f9662067bc055f546d|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+set_updated_at()|da5ac28a58c8b4bb30209bf0d3d7082c|postgres|false||{postgres=X/postgres,service_role=X/postgres}
+staff_actor()|de94d9aa03d614dea76a5621b8243343|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+staff_revoke_member(p_admin_user_id uuid, p_reason text)|173a2b848545e184867721c1db7a2950|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres}
+staff_whoami()|6a548415c8a91b34192a5b0cb5522d44|postgres|true|{"search_path=pg_catalog, public, pg_temp"}|{postgres=X/postgres,authenticated=X/postgres}
+test_origin_allowed()|b54a85256d43c50079c6465b9abdec02|postgres|true|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+test_origin_summary()|5f49865a8662a33dc19e2eb339e2c678|postgres|true|{"search_path=public, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+transfer_group_leadership_atomic(p_group_id uuid, p_from_member_id uuid, p_to_member_id uuid)|0e69400490d58646bbe81095882a8845|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}
+update_role_permissions(p_role_id uuid, p_permissions jsonb, p_actor uuid, p_reason text, p_actor_is_owner boolean, p_actor_permissions jsonb)|9447dcd1158bebc5ec2f376a87fd261c|postgres|true|{"search_path=pg_catalog, public"}|{postgres=X/postgres,service_role=X/postgres}
+verify_ledger_chain_integrity(p_account_id uuid)|4a43bc2c8ed55e48fda9ea2861f0a0b1|postgres|true|{"search_path=pg_catalog, public, extensions, pg_temp"}|{postgres=X/postgres,service_role=X/postgres}

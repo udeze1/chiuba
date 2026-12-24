@@ -60,7 +60,7 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "GS-10": { copy: "Your payout request for {group_name} is in — ₦{amount}, on its way to being processed.", variables: ["group_name", "amount"] },
   "GS-11": { copy: "Your payout from {group_name} just landed — ₦{amount}. Thank you for seeing the cycle through.", variables: ["group_name", "amount"] },
   "GS-12": { copy: "Your {group_name} payout of ₦{amount} didn’t quite go through — we’re already retrying, and you’ll hear from us shortly.", variables: ["group_name", "amount"] },
-  "GS-13": { copy: "{group_name}’s payout is on hold until the pool is fully funded — we’ll let you know the moment it’s ready. The rest of the group’s been notified too.", variables: ["group_name"] },
+  "GS-13": { copy: "{group_name}’s payout is on hold: {shortfall_note}. It goes out automatically once the pool is fully funded — we’ll let you know the moment it’s ready.", variables: ["group_name", "shortfall_note"] },
   "GS-14": { copy: "{group_name} could use your attention — a few contributions have slipped. A quick check-in with the group could help.", variables: ["group_name"] },
   "GS-15": { copy: "{member_name} has left {group_name}. The group continues as planned.", variables: ["member_name", "group_name"] },
   "GS-16": { copy: "{group_name} has officially closed. Here’s a summary of everything the group achieved together.", variables: ["group_name"] },
@@ -125,8 +125,14 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   "SR-15": { copy: "Fingerprint login is now {status} on your account.", variables: ["status"] },
   "SR-16": { copy: "There’s a new sign-in to your account from {location} — all good if that was you, reach us anytime if it wasn’t.", variables: ["location"] },
   "SR-17": { copy: "For your safety, please sign in again to continue.", variables: [] },
-  "SR-18": { copy: "We’ve put a pause on your account while we double-check something. This isn’t permanent — reach us and we’ll walk you through it.", variables: [] },
-  "SR-19": { copy: "We need one more quick check to keep your account secure. It only takes a minute, and nothing is wrong.", variables: [] },
+  "SR-18": { copy: "We’ve paused some actions on your account while we complete a check. If you need help, please contact Chiuba support.", variables: [] },
+  "SR-23": { copy: "Your phone number on Chiuba was just changed. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-25": { copy: "Your Transaction PIN is set. You’ll use it to approve payments. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-26": { copy: "Your Transaction PIN was just changed. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-27": { copy: "Your Transaction PIN was just reset. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-28": { copy: "The wrong Transaction PIN was entered several times, so we’ve paused payment approvals for a little while. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-24": { copy: "The wrong PIN was entered several times, so we’ve paused PIN attempts for a little while. If this wasn’t you, reach us immediately.", variables: [] },
+  "SR-19": { copy: "We’re completing a security check on your account. If you need help, please contact Chiuba support.", variables: [] },
 
   // ── E · Support & Care (SC) ───────────────────────────────────────────────
   "SC-01": { copy: "Your support request is logged — reference #{ticket_id}. We typically respond within a few hours.", variables: ["ticket_id"] },
@@ -146,6 +152,9 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
   // named Internal entries were deliberately left untouched.)
   "RT-07": { copy: "Reconciliation run {run_id} found {critical_count} critical mismatch(es) — immediate investigation required.", variables: ["run_id", "critical_count"] },
   "RT-08": { copy: "Treasury liquidity is {health_status} (ratio {liquidity_ratio}) — immediate investigation required.", variables: ["health_status", "liquidity_ratio"] },
+
+  // RT-09 — essential scheduled job failed (Ops/Admin, plain and factual).
+  "RT-09": { copy: "Scheduled job {job_name} failed. Open Scheduled Jobs in the Operational Dashboard to investigate.", variables: ["job_name"] },
 
   // AI-02 — AI Operational Layer V1, Phase 2. Same Ops/Admin plain-copy
   // convention as RT-07/RT-08 above — the AI layer's own critical-severity
@@ -186,9 +195,9 @@ export const NOTIFICATION_TEMPLATES: Record<string, NotificationTemplate> = {
 // all 4 Internal, added no template here; AI-01/AI-03, Internal, added no
 // template here; AI-02, non-Internal, added one template here).
 const TEMPLATE_COUNT = Object.keys(NOTIFICATION_TEMPLATES).length;
-if (TEMPLATE_COUNT !== 128) {
+if (TEMPLATE_COUNT !== 135) {
   throw new Error(
-    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 128 (148 events − 20 Internal). ` +
+    `NOTIFICATION_TEMPLATES has ${TEMPLATE_COUNT} templates, expected 135 (154 events − 19 Internal; SR-23 became customer-facing, SR-24 and SR-25..28 were added, each with a template). ` +
     `Check for a typo'd key or a missing/duplicate entry.`
   );
 }

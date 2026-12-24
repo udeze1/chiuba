@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — GROUP 2 RELIABILITY & FAILURE-HANDLING TEST, real execution.
  *

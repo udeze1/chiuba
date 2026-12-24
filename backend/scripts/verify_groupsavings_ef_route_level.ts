@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * Group Savings -> Emergency Fund, REAL ROUTE-LEVEL testing.
  *

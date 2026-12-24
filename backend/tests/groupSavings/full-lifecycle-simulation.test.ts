@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
+import { insertAccountsFixture } from "../helpers/financialFixtures";
 import { emitEvent } from "../../src/lib/events";
 import { createTestUser, type TestUser } from "../helpers/testUser";
 import { getUserAccount, getGroupPoolAccount, getGroupEmergencyFundAccount } from "../../src/lib/groupAccounts";
@@ -66,7 +67,7 @@ async function setupSimGroup(members: TestUser[]): Promise<{ groupId: string; gr
     .single();
   if (error || !group) throw new Error(`Failed to create sim group: ${error?.message}`);
 
-  const { error: accountsError } = await supabase.from("accounts").insert([
+  const { error: accountsError } = await insertAccountsFixture([
     { owner_id: group.id, owner_type: "group", account_type: "group_pool", account_number: `8${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`, balance: 0, account_status: "active" },
     { owner_id: group.id, owner_type: "group", account_type: "group_emergency_fund", account_number: `9${Math.floor(Math.random() * 9_000_000_000 + 1_000_000_000)}`, balance: 0, account_status: "active" },
   ]);
@@ -126,7 +127,8 @@ async function postContribution(params: { userId: string; memberId: string; grou
   const contribTxId = uuidv4();
   await insertIdempotentTransaction({
     id: contribTxId, reference: `REF-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, transaction_type: "contribution",
-    status: "success", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: userId,
+    // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
+    status: "pending", total_amount: CONTRIBUTION_AMOUNT, currency: "NGN", initiated_by: userId,
     metadata: { group_id: groupId, emergency_fund_amount: efAmount, cycle: cycleNumber },
   });
   await creditAccountsSplit({
@@ -134,6 +136,7 @@ async function postContribution(params: { userId: string; memberId: string; grou
     transactionId: contribTxId, totalAmount: CONTRIBUTION_AMOUNT, poolAmount, emergencyFundAmount: efAmount,
     description: "ZZ sim contribution",
   });
+  await supabase.from("transactions").update({ status: "success" }).eq("id", contribTxId).eq("status", "pending");
 
   const { data: member } = await supabase.from("group_members").select("total_contributions_made, total_amount_contributed, consecutive_on_time, emergency_fund_contributed").eq("id", memberId).single();
   const { data: cycleContribution } = await supabase.from("group_cycle_contributions").select("id").eq("group_id", groupId).eq("cycle_number", cycleNumber).eq("member_id", memberId).maybeSingle();

@@ -1,0 +1,4 @@
+# statistical race test on the local disposable restore
+ORIGINAL function: 40 rounds x 10 simultaneous calls by one account for one identifier -> rounds with a FALSE conflict: 0
+FIXED function (draft migration installed): 40 rounds x 10 simultaneous calls by one account for one identifier -> rounds with a FALSE conflict: 0
+final state: original function restored on the disposable database; false conflict cases created by this test: 0

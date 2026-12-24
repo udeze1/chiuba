@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Layer 20 (System Intelligence & Control), live verification.
  *

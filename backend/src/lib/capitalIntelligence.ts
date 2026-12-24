@@ -171,22 +171,27 @@ export async function runCapitalRetentionPipeline(): Promise<{ success: boolean;
 // build that a blind sweep over every active account timed out once the
 // account base grew past a few hundred rows, most of which have nothing new
 // to process on any given night.
-export async function reconcileCapitalIntelligence(): Promise<{ success: boolean; errors: string[]; accountsCaughtUp: number }> {
+export async function reconcileCapitalIntelligence(): Promise<{ success: boolean; errors: string[]; accountsCaughtUp: number; skippedNoOwner: number }> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const { data: staleAccounts, error } = await (supabase as any).rpc("list_stale_capital_intelligence_accounts");
   if (error) throw new Error(`Failed to list stale accounts: ${error.message}`);
 
   const errors: string[] = [];
   let accountsCaughtUp = 0;
+  let skippedNoOwner = 0;
 
   for (const row of staleAccounts ?? []) {
     try {
       const result = await ingestAccountCapitalIntelligence(row.account_id);
       if (result.entriesProcessed > 0) accountsCaughtUp++;
     } catch (err) {
-      errors.push(`${row.account_id}: ${(err as Error).message}`);
+      const message = (err as Error).message;
+      // An account's ledger history outlives its owner (accounts and ledger entries are never deleted). Capital intelligence is about a PERSON, so an account whose owner no longer exists has nothing
+      // to derive: it is counted and skipped, not reported as a failure, or this nightly job would fail (and page) every night for ever for each such account.
+      if (/capital_lots_user_id_fkey|capital_.*_user_id_fkey/.test(message)) { skippedNoOwner++; continue; }
+      errors.push(`${row.account_id}: ${message}`);
     }
   }
 
-  return { success: errors.length === 0, errors, accountsCaughtUp };
+  return { success: errors.length === 0, errors, accountsCaughtUp, skippedNoOwner };
 }

@@ -1,0 +1,28 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+ ❯ tests/security/forwarded-user-rpc.isolated.test.ts (49 tests | 1 failed) 420ms
+     × no Authorization header -> 401 STAFF_IDENTITY_TOKEN_REQUIRED and no database call 108ms
+
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯
+
+ FAIL  tests/security/forwarded-user-rpc.isolated.test.ts > pilot routes (real router, stubbed network) > no Authorization header -> 401 STAFF_IDENTITY_TOKEN_REQUIRED and no database call
+AssertionError: expected 400 to be 401 // Object.is equality
+
+- Expected
++ Received
+
+- 401
++ 400
+
+ ❯ tests/security/forwarded-user-rpc.isolated.test.ts:103:327
+
+
+⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯
+
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 48 passed (49)
+   Start at  14:08:45
+   Duration  1.81s (transform 245ms, setup 151ms, import 734ms, tests 420ms, environment 0ms)
+

@@ -1,0 +1,86 @@
+9d8
+< approve_operating_funding(uuid,uuid,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+12d10
+< assert_discretionary_spend_allowed(uuid,uuid,numeric) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+21d18
+< cancel_operating_funding(uuid,uuid) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+95,96d91
+< guard_operating_funding_request() | postgres | def=false | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} | md5
+< guard_operating_policy() | postgres | def=false | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={=X/postgres,postgres=X/postgres,anon=X/postgres,authenticated=X/postgres,service_role=X/postgres} | md5
+111d105
+< is_discretionary_expense_type(text) | postgres | def=false | vol=i | sql | cfg=search_path=pg_catalog | acl={postgres=X/postgres,service_role=X/postgres} | md5
+115d108
+< list_operating_funding_requests(integer) | postgres | def=true | vol=s | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+123,125d115
+< operating_funding_audit(text,uuid,uuid,text,text,jsonb) | postgres | def=true | vol=v | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+< operating_funds_holds_key(uuid,text) | postgres | def=true | vol=s | sql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+< operating_spend_context(uuid,uuid) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+159d148
+< post_operating_funding(uuid) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+168c157
+< process_platform_expense(uuid,uuid,uuid,numeric,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=pg_catalog, public, extensions, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+---
+> process_platform_expense(uuid,uuid,uuid,numeric,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=pg_catalog, public, extensions, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+172d160
+< propose_operating_funding(uuid,bigint,text,text,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+187d174
+< reject_operating_funding(uuid,uuid,text) | postgres | def=true | vol=v | plpgsql | cfg=search_path=public, pg_temp | acl={postgres=X/postgres,service_role=X/postgres} | md5
+337,338d323
+< operating_funding_requests | postgres | rls=true | force=false | acl=NULL
+< operating_policy | postgres | rls=true | force=false | acl=NULL
+2117,2142d2101
+< operating_funding_requests.id uuid null=NO def=gen_random_uuid()
+< operating_funding_requests.amount bigint null=NO def=-
+< operating_funding_requests.bank_reference text null=NO def=-
+< operating_funding_requests.reason text null=NO def=-
+< operating_funding_requests.initiated_by uuid null=NO def=-
+< operating_funding_requests.idempotency_key text null=NO def=-
+< operating_funding_requests.status text null=NO def='pending'::text
+< operating_funding_requests.founder_approved_by uuid null=YES def=-
+< operating_funding_requests.founder_approved_at timestamp with time zone null=YES def=-
+< operating_funding_requests.controller_approved_by uuid null=YES def=-
+< operating_funding_requests.controller_approved_at timestamp with time zone null=YES def=-
+< operating_funding_requests.rejected_by uuid null=YES def=-
+< operating_funding_requests.rejected_at timestamp with time zone null=YES def=-
+< operating_funding_requests.rejection_reason text null=YES def=-
+< operating_funding_requests.cancelled_by uuid null=YES def=-
+< operating_funding_requests.cancelled_at timestamp with time zone null=YES def=-
+< operating_funding_requests.posted_transaction_id uuid null=YES def=-
+< operating_funding_requests.posted_at timestamp with time zone null=YES def=-
+< operating_funding_requests.created_at timestamp with time zone null=NO def=now()
+< operating_funding_requests.updated_at timestamp with time zone null=NO def=now()
+< operating_policy.id boolean null=NO def=true
+< operating_policy.operating_floor_naira bigint null=YES def=-
+< operating_policy.monthly_discretionary_budget_naira bigint null=NO def=0
+< operating_policy.budget_timezone text null=NO def='Africa/Lagos'::text
+< operating_policy.note text null=YES def=-
+< operating_policy.changed_at timestamp with time zone null=NO def=now()
+3520,3531d3478
+< operating_funding_requests | operating_funding_controller_not_initiator | CHECK (((controller_approved_by IS NULL) OR (controller_approved_by <> initiated_by)))
+< operating_funding_requests | operating_funding_requests_amount_check | CHECK ((amount > 0))
+< operating_funding_requests | operating_funding_requests_bank_reference_check | CHECK ((length(btrim(bank_reference)) >= 6))
+< operating_funding_requests | operating_funding_requests_idempotency_key_key | UNIQUE (idempotency_key)
+< operating_funding_requests | operating_funding_requests_pkey | PRIMARY KEY (id)
+< operating_funding_requests | operating_funding_requests_reason_check | CHECK ((length(btrim(reason)) >= 10))
+< operating_funding_requests | operating_funding_requests_status_check | CHECK ((status = ANY (ARRAY['pending'::text, 'approved'::text, 'rejected'::text, 'cancelled'::text, 'posted'::text])))
+< operating_funding_requests | operating_funding_two_different_approvers | CHECK (((founder_approved_by IS NULL) OR (controller_approved_by IS NULL) OR (founder_approved_by <> controller_approved_by)))
+< operating_policy | operating_policy_id_check | CHECK (id)
+< operating_policy | operating_policy_monthly_discretionary_budget_naira_check | CHECK ((monthly_discretionary_budget_naira >= 0))
+< operating_policy | operating_policy_operating_floor_naira_check | CHECK (((operating_floor_naira IS NULL) OR (operating_floor_naira >= 0)))
+< operating_policy | operating_policy_pkey | PRIMARY KEY (id)
+3709c3656
+< transactions | transactions_transaction_type_check | CHECK ((transaction_type = ANY (ARRAY['deposit'::text, 'withdrawal'::text, 'transfer'::text, 'contribution'::text, 'payout'::text, 'reversal'::text, 'fee'::text, 'airtime'::text, 'bill'::text, 'data'::text
+---
+> transactions | transactions_transaction_type_check | CHECK ((transaction_type = ANY (ARRAY['deposit'::text, 'withdrawal'::text, 'transfer'::text, 'contribution'::text, 'payout'::text, 'reversal'::text, 'fee'::text, 'airtime'::text, 'bill'::text, 'data'::text
+4224,4227d4170
+< CREATE UNIQUE INDEX operating_funding_bank_reference_once ON public.operating_funding_requests USING btree (lower(btrim(bank_reference))) WHERE (status <> ALL (ARRAY['rejected'::text, 'cancelled'::text]))
+< CREATE UNIQUE INDEX operating_funding_requests_idempotency_key_key ON public.operating_funding_requests USING btree (idempotency_key)
+< CREATE UNIQUE INDEX operating_funding_requests_pkey ON public.operating_funding_requests USING btree (id)
+< CREATE UNIQUE INDEX operating_policy_pkey ON public.operating_policy USING btree (id)
+4428,4433d4370
+< CREATE TRIGGER trg_operating_funding_no_delete BEFORE DELETE ON public.operating_funding_requests FOR EACH ROW EXECUTE FUNCTION guard_operating_funding_request() | enabled=O
+< CREATE TRIGGER trg_operating_funding_no_truncate BEFORE TRUNCATE ON public.operating_funding_requests FOR EACH STATEMENT EXECUTE FUNCTION guard_operating_funding_request() | enabled=O
+< CREATE TRIGGER trg_operating_funding_update BEFORE UPDATE ON public.operating_funding_requests FOR EACH ROW EXECUTE FUNCTION guard_operating_funding_request() | enabled=O
+< CREATE TRIGGER trg_operating_policy_no_delete BEFORE DELETE ON public.operating_policy FOR EACH ROW EXECUTE FUNCTION guard_operating_policy() | enabled=O
+< CREATE TRIGGER trg_operating_policy_no_truncate BEFORE TRUNCATE ON public.operating_policy FOR EACH STATEMENT EXECUTE FUNCTION guard_operating_policy() | enabled=O
+< CREATE TRIGGER trg_operating_policy_update BEFORE UPDATE ON public.operating_policy FOR EACH ROW EXECUTE FUNCTION guard_operating_policy() | enabled=O

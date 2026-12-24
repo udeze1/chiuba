@@ -1,0 +1,165 @@
+--- a/backend/src/lib/auditReliable.ts
++++ b/backend/src/lib/auditReliable.ts
+@@ -37,15 +37,23 @@
+ // A page that reached nobody is forgotten so the next failure tries again. Never throws and never blocks the caller. This is NOT proof that anyone was reached: delivery must be tested in the real environment.
+ export const AUDIT_PAGE_WINDOW_MS = 15 * 60_000;
+ const lastAuditPage = new Map<string, number>();
++const lastAuditPageAccepted = new Map<string, Promise<boolean>>();
+ export function pageAuditFailure(kind: string, detail: { actionType?: string; key?: string }, now: number = Date.now()): boolean {
+   const last = lastAuditPage.get(kind); if (last !== undefined && now - last < AUDIT_PAGE_WINDOW_MS) return false;
+   lastAuditPage.set(kind, now);
+-  void import("./opsAlerts").then(m => m.alertOpsAdmins("scheduled_job_failure_alert", { jobName: `audit:${kind}`, errors: [`${detail.actionType ?? "unknown action"} ${detail.key ?? ""}`.trim()] }))
+-    .then(sent => { if (sent && sent.reachedAnyone === false) lastAuditPage.delete(kind); })
+-    .catch(() => { lastAuditPage.delete(kind); });
++  lastAuditPageAccepted.set(kind, import("./opsAlerts").then(m => m.alertOpsAdmins("scheduled_job_failure_alert", { jobName: `audit:${kind}`, errors: [`${detail.actionType ?? "unknown action"} ${detail.key ?? ""}`.trim()] }))
++    .then(sent => { if (sent && sent.reachedAnyone === false) lastAuditPage.delete(kind); return sent?.reachedAnyone === true; })
++    .catch(() => { lastAuditPage.delete(kind); return false; }));
+   return true;
+ }
+-export function resetAuditPagingForTests(): void { lastAuditPage.clear(); }
++
++/** Was the latest page of this kind handed to at least one operator? Waits a bounded time. Accepted is NOT proof that a person received or read it. */
++export async function auditPageAccepted(kind: string, timeoutMs = 5_000): Promise<boolean> {
++  let timer: ReturnType<typeof setTimeout> | undefined;
++  const late = new Promise<boolean>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); });
++  try { return await Promise.race([lastAuditPageAccepted.get(kind) ?? Promise.resolve(false), late]); } finally { clearTimeout(timer); }
++}
++export function resetAuditPagingForTests(): void { lastAuditPage.clear(); lastAuditPageAccepted.clear(); }
+ 
+ export function auditAlert(what: string, detail: Record<string, unknown>): void {
+   // The searchable line operators alert on. Never includes document content or identifiers beyond ids.
+--- a/backend/src/lib/riskPolicy.ts
++++ b/backend/src/lib/riskPolicy.ts
+@@ -79,7 +79,8 @@
+   if (config.minAccountAgeDays !== undefined && context.accountAgeDays !== undefined && context.accountAgeDays < config.minAccountAgeDays) {
+     reasons.push(`account age ${context.accountAgeDays}d below policy minimum ${config.minAccountAgeDays}d`);
+   }
+-  if (config.requireOnRiskStates !== undefined && context.riskState !== undefined && config.requireOnRiskStates.includes(context.riskState)) {
++  // FAD-01 (founder): "watch" alone never restricts a customer, whatever a stored or newly created policy lists. Amount, "review", "restricted" and every other reason are unaffected.
++  if (config.requireOnRiskStates !== undefined && context.riskState !== undefined && context.riskState !== "watch" && config.requireOnRiskStates.includes(context.riskState)) {
+     reasons.push(`risk_state=${context.riskState} is on this policy's review list`);
+   }
+   if (config.deviceRiskThreshold !== undefined && context.deviceRiskScore !== undefined && context.deviceRiskScore > config.deviceRiskThreshold) {
+--- a/backend/src/lib/viewAudit.ts
++++ b/backend/src/lib/viewAudit.ts
+@@ -1,15 +1,17 @@
+-import { newAuditKey, auditViewRecord, pageAuditFailure } from "./auditReliable";
++import { newAuditKey, auditViewRecord, pageAuditFailure, auditPageAccepted } from "./auditReliable";
+ 
+ // FG-15 (founder decision, 8 December 2026): reports and AML cases are shown ONLY when the view is in the audit table. Flag views may still be given when the record could be kept in the fallback,
+-// with an alert and a plain warning to the operator; if it can be kept nowhere, they are refused too. An unrecorded view is never reported as audited.
++// with an alert and a plain warning to the operator; if it can be kept nowhere, OR the alert reaches no operator, they are refused too (outcome "lost"). An unrecorded view is never reported as audited.
+ export type ViewRecord = "recorded" | "fallback" | "lost";
+ export const NOT_AUDITED_WARNING = "This view was NOT recorded in the audit log. The failure has been kept and the team alerted.";
+-export const VIEW_REFUSED = { error: "This record can't be shown because the view can't be logged right now. Please try again shortly.", code: "AUDIT_UNAVAILABLE" };
++export const VIEW_REFUSED = { error: "This record can't be shown because the view can't be logged right now. If this is urgent, phone the operations lead and follow the audit outage steps.", code: "AUDIT_UNAVAILABLE" };
+ 
+ export async function recordSensitiveView(p: { actorId: string; actionType: string; targetEntityType: string; targetEntityId?: string; metadata?: Record<string, unknown> }): Promise<ViewRecord> {
+   const key = newAuditKey();
+   const outcome = await auditViewRecord({ key: key, ...p });
+-  if (outcome !== "recorded") pageAuditFailure("view_not_recorded", { actionType: p.actionType, key });
++  if (outcome === "recorded") return outcome;
++  pageAuditFailure("view_not_recorded", { actionType: p.actionType, key });
++  if (outcome === "fallback" && !(await auditPageAccepted("view_not_recorded"))) return "lost";
+   return outcome;
+ }
+ 
+--- a/backend/tests/isolation-manifest.json
++++ b/backend/tests/isolation-manifest.json
+@@ -4,6 +4,7 @@
+   "isolated": [
+     "tests/security/pin-takeover-chain.isolated.test.ts",
+     "tests/security/view-audit.isolated.test.ts",
++    "tests/security/watch-rule.isolated.test.ts",
+     "tests/security/recent-pin.isolated.test.ts",
+     "tests/security/new-phone-limit-window.isolated.test.ts",
+     "tests/security/held-withdrawal-rejection.isolated.test.ts",
+--- a/backend/tests/security/view-audit.isolated.test.ts
++++ b/backend/tests/security/view-audit.isolated.test.ts
+@@ -5,21 +5,21 @@
+ 
+ // FG-15 (founder decision, 8 December 2026): reports and cases are refused when the view cannot be logged; flag views are given only with the failure kept, an alert and a plain warning, and refused when
+ // it can be kept nowhere. The REAL admin routes and audit library; SIMULATED: the database, staff identity, alert delivery.
+-const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, auditDown: false, fallbackDown: false, pages: [] as unknown[] }));
++const mem = vi.hoisted(() => ({ db: null as unknown as import("../helpers/memDb").MemDb, auditDown: false, fallbackDown: false, alertUnreachable: false, pages: [] as unknown[] }));
+ vi.mock("../../src/lib/supabase", async () => {
+   const { MemDb } = await import("../helpers/memDb"); mem.db = new MemDb();
+   const from = (t: string) => { if (t === "admin_audit_fallback" && mem.fallbackDown) return { insert: async () => ({ error: { message: "down", code: "08006" } }) }; if (t === "admin_actions" && mem.auditDown) return { insert: () => ({ then: (r: (v: unknown) => unknown) => Promise.resolve({ error: { message: "down", code: "08006" } }).then(r), select: () => ({ maybeSingle: async () => ({ data: null, error: { message: "down", code: "08006" } }), single: async () => ({ data: null, error: { message: "down", code: "08006" } }) }) }) }; return mem.db.from(t); };
+   const supabase = { from, rpc: async () => ({ data: null, error: null }), auth: { admin: {} } };
+   return { supabase, createAuthClient: () => supabase };
+ });
+-vi.mock("../../src/lib/opsAlerts", () => ({ alertOpsAdmins: async (...a: unknown[]) => { mem.pages.push(a); return { reachedAnyone: true }; } }));
++vi.mock("../../src/lib/opsAlerts", () => ({ alertOpsAdmins: async (...a: unknown[]) => { mem.pages.push(a); return { reachedAnyone: !mem.alertUnreachable }; } }));
+ import admin from "../../src/routes/admin";
+ import { resetAuditPagingForTests } from "../../src/lib/auditReliable";
+ 
+ let server: Server; let base = "";
+ beforeAll(async () => { const app = express(); app.use("/admin", (req, _r, n) => { Object.assign(req, { userId: "staff-1", adminRole: { name: "o", permissions: { "*": true, manage_aml_cases: true, review_str: true } } }); n(); }, admin); await new Promise<void>(r => { server = app.listen(0, "127.0.0.1", () => r()); }); base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`; });
+ afterAll(() => new Promise<void>(r => server.close(() => r())));
+-beforeEach(() => { mem.db.reset(); mem.auditDown = false; mem.fallbackDown = false; delete process.env.AUDIT_FALLBACK_FILE; mem.pages = []; resetAuditPagingForTests(); mem.db.rows("fraud_flags").push({ id: "f1", user_id: "u1", status: "open", severity: 3 }); });
++beforeEach(() => { mem.db.reset(); mem.auditDown = false; mem.fallbackDown = false; mem.alertUnreachable = false; delete process.env.AUDIT_FALLBACK_FILE; mem.pages = []; resetAuditPagingForTests(); mem.db.rows("fraud_flags").push({ id: "f1", user_id: "u1", status: "open", severity: 3 }); });
+ const get = async (p: string) => { const r = await fetch(base + "/admin" + p); return { status: r.status, body: await r.json() as Record<string, unknown> }; };
+ 
+ describe("recording who looked", () => {
+@@ -41,6 +41,14 @@
+     mem.auditDown = true; mem.fallbackDown = true; process.env.AUDIT_FALLBACK_FILE = __dirname;      // a directory: the file fallback fails as well
+     const r = await get("/fraud/flags"); expect(r.status).toBe(503); expect(r.body.flags).toBeUndefined();
+   });
++  it("the failure is kept but the alert reaches NO operator: flags are refused, on every attempt", async () => {
++    mem.auditDown = true; mem.alertUnreachable = true;
++    for (let i = 0; i < 2; i++) { const r = await get("/fraud/flags"); expect(r.status).toBe(503); expect(r.body.flags).toBeUndefined(); expect(String(r.body.error)).toMatch(/phone the operations lead/); }
++    expect(mem.pages.length).toBe(2);
++  });
++  it("a second view inside the alert window relies on the alert already accepted", async () => {
++    mem.auditDown = true; expect((await get("/fraud/flags")).status).toBe(200); expect((await get("/fraud/flags")).status).toBe(200); expect(mem.pages.length).toBe(1);
++  });
+   it("SOURCE GUARD: withheld cases are not described as a role restriction", async () => {
+     const fs = await import("node:fs"); const path = await import("node:path");
+     expect(fs.readFileSync(path.resolve(__dirname, "../../../ops-dashboard/src/pages/PersonDetailPage.tsx"), "utf8")).toMatch(/data.aml.withheld ?/);
+--- /dev/null
++++ b/backend/tests/security/watch-rule.isolated.test.ts
+@@ -0,0 +1,44 @@
++import { describe, it, expect, vi, beforeEach } from "vitest";
++
++// FG-01 / FAD-01: "watch" alone never holds a withdrawal or utility payment; every separate reason still applies.
++// The REAL rule engine and REAL policy evaluation, with the two policy rows as seeded by migrations 20260731e/f. SIMULATED: the database, device binding.
++const h = vi.hoisted(() => ({ riskState: "normal", restrictedPhone: false }));
++vi.mock("../../src/lib/supabase", () => {
++  const b = (t: string) => {
++    let policyType = "";
++    const q: Record<string, unknown> = {};
++    for (const m of ["select", "neq", "in", "gte", "lte", "gt", "lt", "order", "limit", "is", "or", "insert", "update", "upsert", "delete", "match", "contains"]) q[m] = () => q;
++    q.eq = (c: string, v: string) => { if (c === "policy_type") policyType = v; return q; };
++    const row = () => t === "risk_policies" ? { id: "p", config: { amountThreshold: policyType === "withdrawal_manual_review" ? 1_000_000 : 100_000, requireOnRiskStates: ["watch", "review"] } }
++      : t === "risk_profiles" ? { risk_state: h.riskState } : t === "kyc_profiles" ? { kyc_tier: 3 } : t === "identity_verification" ? { selfie_verified: true } : t === "accounts" ? { balance: 10_000_000 } : null;
++    const one = async () => ({ data: row(), error: null }); q.single = one; q.maybeSingle = one;
++    q.then = (res: (v: unknown) => unknown) => Promise.resolve({ data: t === "transactions" ? [] : row(), error: null }).then(res);
++    return q;
++  };
++  return { supabase: { from: b, rpc: async () => ({ data: null, error: null }) } };
++});
++vi.mock("../../src/lib/deviceBinding", () => ({
++  getNewDeviceRestriction: async () => (h.restrictedPhone ? { windowStartedAt: new Date().toISOString(), windowEndsAt: new Date(Date.now() + 86400_000).toISOString() } : null),
++  getRestrictedOutflowSince: async () => 20_000, NEW_DEVICE_OUTFLOW_CAP: 20_000, NEW_DEVICE_WINDOW_HOURS: 24,
++}));
++import { enforceRules, ENFORCEMENT_RULES } from "../../src/lib/rules";
++import { evaluateRiskPolicy } from "../../src/lib/riskPolicy";
++
++const ACTIONS = ["withdraw", "airtime", "data", "bill"] as const;
++const run = (action: (typeof ACTIONS)[number], amount = 5_000) => enforceRules("u1", action, { amount });
++beforeEach(() => { h.riskState = "watch"; h.restrictedPhone = false; });
++
++describe("watch alone", () => {
++  it.each(ACTIONS)("%s is neither blocked nor held", async (a) => { const r = await run(a); expect(r.allowed).toBe(true); expect(r.requiresManualReview).toBeFalsy(); });
++});
++describe("a separate reason still applies, watch or not", () => {
++  it.each([["withdraw", 1_000_001], ["airtime", 100_001], ["data", 100_001], ["bill", 100_001]] as const)("%s above the amount limit is still held", async (a, amount) => {
++    expect((await run(a, amount)).requiresManualReview).toBe(true);
++  });
++  it("the reason recorded for a large payment names the amount, not watch", async () => {
++    const e = await evaluateRiskPolicy("withdrawal_manual_review", { amount: 2_000_000, riskState: "watch" }); expect(e.reason).toMatch(/exceeds policy threshold/); expect(e.reason).not.toMatch(/watch/);
++  });
++  it.each(ACTIONS)("review still holds %s", async (a) => { h.riskState = "review"; expect((await run(a)).requiresManualReview).toBe(true); });
++  it.each(ACTIONS)("restricted still blocks %s", async (a) => { h.riskState = "restricted"; expect((await run(a)).allowed).toBe(false); });
++  it.each(ACTIONS)("the new-phone limit still blocks %s", async (a) => { h.restrictedPhone = true; expect((await run(a)).ruleId).toBe(ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP); });
++});

@@ -17,7 +17,7 @@ CHiUBA today is **four independently-runnable pieces of software with no deploym
 | ops-dashboard | React + Vite (admin web app) | `vite dev`, port 5173, same machine as backend | Unknown — no Vercel/Netlify config exists |
 | Database / Auth / Storage | Supabase (hosted) | Real hosted project, ref in `supabase/.temp/linked-project.json`, named **"Chiuba-dev"**, org "Chiuba-dev", region **AWS eu-west-1**, Postgres **17.6.1**, GoTrue v2.191.0 | Same hosted project — there is only one Supabase project, and its own name (`Chiuba-dev`) says it was provisioned as development-tier, not confirmed production |
 
-There is currently no distinction in infrastructure between "development" and "production" — one Supabase project serves both, and the backend/mobile app run only on developer machines. `NODE_ENV=production` is a real, enforced code path (see §4), but nothing in the repo has ever actually deployed with it set that way.
+There is currently one Supabase project (`pjvspgmciblnmmulkena`, "Chiuba-dev", eu-west-1) and no separate production environment. **Founder confirmation, 2026-11-22 (Day 63):** that project is the DEVELOPMENT environment and no production environment currently exists (this supersedes the earlier wording that the one project "serves both development and production"; there is no production data to protect today, and a real production project must be created before launch, at which point this project stays development). The backend/mobile app run only on developer machines. `NODE_ENV=production` is a real, enforced code path (see §4), but nothing in the repo has ever actually deployed with it set that way.
 
 ---
 

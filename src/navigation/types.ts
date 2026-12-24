@@ -17,13 +17,25 @@ export type TabParamList = {
 
 export type RootStackParamList = {
   Welcome: undefined;
-  Login: undefined;
+  // biometricRequest: a changing value (Date.now()) the Help screen passes back
+  // to ask Login to start Face ID / fingerprint straight away.
+  Login: { biometricRequest?: number } | undefined;
+  LoginHelp: undefined;
   LegalDocument: { doc: LegalDocKey };
-  GetStarted: undefined;
-  VerifyNumber: { phoneNumber: string };
+  /** mode "login": the same phone-and-code front door, worded for an existing customer on this phone. Same backend flow. */
+  /** purpose "pin_reset": the customer tapped "Reset my PIN"; it lives only in navigation state (never saved), so it cannot outlive the screen or an app restart. */
+  GetStarted: { mode?: "signup" | "login"; purpose?: "pin_reset" } | undefined;
+  VerifyNumber: { phoneNumber: string; purpose?: "pin_reset" };
   VerifyIdentity: { phoneNumber: string };
   LivenessCheck: { phoneNumber: string };
-  CreatePin: { phoneNumber: string };
+  /** reset: a forgotten-PIN reset that follows a successful phone code in the same sitting; the server is told via change-pin so the owner is alerted. */
+  CreatePin: { phoneNumber: string; reset?: boolean };
+  /** Prove the existing account PIN to the server (new phone, new sign-in session, or after the PIN was changed on another phone). */
+  EnterPin: { phoneNumber?: string; returnToPrevious?: boolean } | undefined;
+  /** For a customer who can no longer receive a code on their old number: ask for the number to be changed (mode "request"), or check / finish a request already sent (mode "check"). */
+  LostNumber: { mode?: "request" | "check" } | undefined;
+  /** Offered after a sign-in with a legacy 4-digit Login PIN: choose a 6-digit one (skippable). */
+  UpgradePin: undefined;
   MainTabs: NavigatorScreenParams<TabParamList>;
   OtherBankTransfer: { selectedRecipient?: { name: string; bank: string; accountNumber: string } };
   ChiubaTransfer: { selectedRecipient?: { name?: string; accountNumber: string } };
@@ -48,11 +60,6 @@ export type RootStackParamList = {
   HowItWorks: { purpose: "business" | "goal" };
   AvailableGroups: undefined;
   GroupDetails: { groupId: string };
-  JoinGroup: { groupId: string };
-  GroupInvitePreview: { inviteCode: string };
-  ReviewConfirm: {
-    groupId: string;
-  };
   JoinSuccess: {
     groupId: string;
     groupName: string;
@@ -62,7 +69,7 @@ export type RootStackParamList = {
   GroupSettings: { groupId: string };
   GroupInvites: undefined;
   EmergencyFund: { groupId: string };
-  AddMoneyGroup: undefined;
+  AddMoneyGroup: { groupId: string };
   NotificationInbox: undefined;
   Receipt: {
     transactionType: string;
@@ -92,6 +99,7 @@ export type RootStackParamList = {
     createdAt: string;
   };
   Airtime: undefined;
+  ScheduleAirtime: undefined;
   Data: undefined;
   Tv: undefined;
   Bills: undefined;
@@ -111,6 +119,7 @@ export type RootStackParamList = {
   ChangePin: undefined;
   Notifications: undefined;
   HelpSupport: undefined;
+  Faq: undefined;
   ContactSupport: { topic?: string };
   MyTickets: undefined;
   TicketDetail: { ticketId: string };
@@ -125,7 +134,6 @@ export type RootStackParamList = {
     recipientLabel: string;
     recipientValue: string;
     amount: number;
-    cashbackEarned: number;
     newBalance: number;
     reference: string;
   };

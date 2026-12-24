@@ -27,9 +27,9 @@ export function ReceiptScreen({ navigation, route }: RootStackScreenProps<"Recei
   } = route.params;
 
   const statusConfig = {
-    successful: { label: "Successful", color: tokens.success, bg: `${tokens.success}26`, icon: "checkmark-circle" as const },
+    successful: { label: "Completed", color: tokens.success, bg: `${tokens.success}26`, icon: "checkmark-circle" as const },
     failed:     { label: "Failed",     color: tokens.error,   bg: `${tokens.error}26`,   icon: "close-circle" as const },
-    pending:    { label: "Pending",    color: tokens.warning, bg: `${tokens.warning}26`, icon: "time" as const },
+    pending:    { label: "Processing", color: tokens.warning, bg: `${tokens.warning}26`, icon: "time" as const },
   }[status];
 
   const handleShare = async () => {

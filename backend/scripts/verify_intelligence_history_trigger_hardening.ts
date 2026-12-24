@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Surgical Intelligence History Hardening: live verification.
  *
@@ -166,7 +167,7 @@ async function main() {
     if (rdId) cleanupIds.push({ table: "rule_definitions", idColumn: "id", id: rdId });
   } finally {
     for (const c of cleanupIds) {
-      await supabase.from(`${c.table}_history`).delete().eq(c.idColumn, c.id);
+      // The *_history tables are append-only at the database level (migration 20261103110000): their rows for this ZZ_TEST fixture are retained, never deleted.
       await supabase.from(c.table).delete().eq(c.idColumn, c.id);
     }
     await supabase.from("profiles").select("id").eq("id", userId); // no-op keep-alive read, harmless

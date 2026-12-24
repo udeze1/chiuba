@@ -1,0 +1,59 @@
+DO
+SET
+SET
+CREATE FUNCTION
+CREATE FUNCTION
+CREATE FUNCTION
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:97: NOTICE:  D25 | ERROR | AT accept | failure at no table (control) | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:98: NOTICE:  D25 | ERROR | AT revoke | failure at no table (control) | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:99: NOTICE:  D25 | ERROR | AT change | failure at no table (control) | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:100: NOTICE:  D25 | ERROR | AT update | failure at no table (control) | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:101: NOTICE:  D25 | ERROR | AT accept | failure at audit_logs | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:102: NOTICE:  D25 | ERROR | AT accept | failure at admin_actions | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:103: NOTICE:  D25 | ERROR | AT revoke | failure at audit_logs | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:104: NOTICE:  D25 | ERROR | AT revoke | failure at admin_actions | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:105: NOTICE:  D25 | ERROR | AT change | failure at audit_logs | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:106: NOTICE:  D25 | ERROR | AT change | failure at admin_actions | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:107: NOTICE:  D25 | ERROR | AT update | failure at audit_logs | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:108: NOTICE:  D25 | ERROR | AT update | failure at admin_actions | case must run | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+
+ROLLBACK
+CREATE FUNCTION
+BEGIN
+psql:<HOME>/chiuba-tools/scratch/rig_files/d25_atomicity_copy.sql:134: NOTICE:  D25 | ERROR | MUT swallowing mutant is flagged non-atomic | mutation control | P0001 setup: founder invitation not accepted: {"outcome": "email_not_confirmed"}
+DO
+ROLLBACK

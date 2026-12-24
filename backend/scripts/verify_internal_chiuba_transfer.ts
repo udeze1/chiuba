@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — internal User A -> User B wallet transfer, live verification.
  *

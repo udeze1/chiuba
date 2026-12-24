@@ -7,6 +7,8 @@ import {
   Alert,
   LayoutAnimation,
   Platform,
+  type TextInputInstance,
+  type ScrollViewInstance,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useState, useEffect, useRef } from "react";
@@ -116,9 +118,9 @@ export function OtherBankTransferForm({ navigation, initialSelectedRecipient, on
     setRecentExpanded((v) => !v);
   }
 
-  const scrollViewRef = useRef<ScrollView>(null);
-  const amountRef = useRef<TextInput>(null);
-  const narrationRef = useRef<TextInput>(null);
+  const scrollViewRef = useRef<ScrollViewInstance>(null);
+  const amountRef = useRef<TextInputInstance>(null);
+  const narrationRef = useRef<TextInputInstance>(null);
   const amountY = useRef(0);
   const narrationY = useRef(0);
 

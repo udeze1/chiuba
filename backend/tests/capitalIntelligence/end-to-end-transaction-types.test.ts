@@ -11,9 +11,10 @@ import { ingestAccountCapitalIntelligence } from "../../src/lib/capitalIntellige
 // transactions.transaction_type/status/metadata before writing the RPC —
 // see the ingestion RPC's own header comment for the full enumerated list).
 
-async function makeTx(type: string, amount: number, metadata: Record<string, unknown> = {}) {
-  return (await insertIdempotentTransaction({ transaction_type: type, total_amount: amount, status: "success", metadata })).transaction.transactionId;
+async function makeTx(type: string, amount: number, metadata: Record<string, unknown> = {}, status = "success") {
+  return (await insertIdempotentTransaction({ transaction_type: type, total_amount: amount, status, metadata })).transaction.transactionId;
 }
+const markSuccess = async (id: string) => { await supabase.from("transactions").update({ status: "success" }).eq("id", id).eq("status", "pending"); };
 
 describe("Capital Intelligence — end-to-end classification per real transaction type", () => {
   it("transfer: internal_transfer_in on the recipient, internal_transfer_out on the sender", async () => {
@@ -29,8 +30,9 @@ describe("Capital Intelligence — end-to-end classification per real transactio
     const transferTxId = await makeTx("transfer", 800, {
       sender_account_id: senderAccount!.id, recipient_account_id: recipientAccount!.id,
       sender_account_number: "1", recipient_account_number: "2",
-    });
+    }, "pending");   // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
     await transferBetweenAccounts({ senderAccountId: senderAccount!.id, recipientAccountId: recipientAccount!.id, transactionId: transferTxId, amount: 800 });
+    await markSuccess(transferTxId);
 
     await ingestAccountCapitalIntelligence(senderAccount!.id);
     await ingestAccountCapitalIntelligence(recipientAccount!.id);

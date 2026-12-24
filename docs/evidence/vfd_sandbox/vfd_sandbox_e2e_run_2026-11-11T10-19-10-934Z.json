@@ -1,0 +1,1647 @@
+{
+  "generatedAt": "2026-11-11T10:19:10.934Z",
+  "environment": "VFD DEV sandbox (test funds); local disposable PostgreSQL ledger",
+  "note": "No credentials or tokens are recorded. Scenarios labelled simulated-* had a local fault injected AFTER a real request reached VFD.",
+  "scenarios": [
+    {
+      "name": "auth: valid credentials",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:16:22.926Z",
+      "result": "token obtained, balance enquiry returned",
+      "poolBalanceSeen": 962830
+    },
+    {
+      "name": "auth: invalid credentials then recovery",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:16:29.116Z",
+      "vfdAuthAnswer": {
+        "httpStatus": 403,
+        "status": "01",
+        "message": "Invalid wallet credentials"
+      },
+      "transferRequestSent": false,
+      "recovered": true
+    },
+    {
+      "name": "withdrawal success intra",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:16:54.857Z",
+      "chiubaTransactionId": "604742a3-4d73-477f-9147-1ca873fbfcf6",
+      "reference": "WDR-1794392201295-QIOX9J",
+      "providerReference": null,
+      "customerDebited": 1025,
+      "amount": 1000,
+      "vfdTsq": {
+        "httpStatus": 200,
+        "status": "00",
+        "message": "Successful Transaction Retrieval",
+        "data": {
+          "TxnId": "WDR-1794392201295-QIOX9J",
+          "amount": "1000.00",
+          "accountNo": "1000074944",
+          "fromAccountNo": "1001708989",
+          "transactionStatus": "00",
+          "transactionDate": "2026-11-11 10:16:41.0",
+          "toBank": "999999",
+          "fromBank": "999999",
+          "sessionId": "090110261111111641789484222990",
+          "bankTransactionId": "2875884-",
+          "transactionType": "OUTFLOW"
+        }
+      },
+      "poolBalanceChange": -1000,
+      "canonicalOutcome": {
+        "type": "withdrawal",
+        "found": true,
+        "amount": 1000,
+        "ledger": {
+          "net": -1000,
+          "debits": 1,
+          "credits": 0,
+          "entries": 1,
+          "compensating_credits": 0
+        },
+        "status": "success",
+        "outcome": "succeeded",
+        "evidence": {
+          "attempts": [
+            "completed"
+          ],
+          "audit_outcome": "succeeded",
+          "authorisation": "consumed",
+          "payment_references": 1,
+          "payment_reference_status": [
+            "success"
+          ],
+          "provider_outcome_unknown": false
+        },
+        "anomalies": [],
+        "transaction_id": "604742a3-4d73-477f-9147-1ca873fbfcf6"
+      },
+      "integrityDeltaZero": true,
+      "vfdTransferRequests": 1
+    },
+    {
+      "name": "withdrawal inter-bank",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:17:10.499Z",
+      "httpStatus": 201,
+      "httpBody": {
+        "message": "Withdrawal successful — ₦25 fee applied"
+      },
+      "chiubaTransactionId": "68be66cc-6c62-4204-b792-733602fdf461",
+      "reference": "WDR-1794392226618-2RR7W3",
+      "firstHttpStatus": 201,
+      "firstOutcome": "succeeded",
+      "vfdTransferAnswers": [
+        {
+          "httpStatus": 200,
+          "status": "00",
+          "message": "Simulated Successful Response From Nibss"
+        }
+      ],
+      "resolutionByRealStatusQuery": null,
+      "canonicalOutcome": {
+        "type": "withdrawal",
+        "found": true,
+        "amount": 1500,
+        "ledger": {
+          "net": -1500,
+          "debits": 1,
+          "credits": 0,
+          "entries": 1,
+          "compensating_credits": 0
+        },
+        "status": "success",
+        "outcome": "succeeded",
+        "evidence": {
+          "attempts": [
+            "completed"
+          ],
+          "audit_outcome": "succeeded",
+          "authorisation": "consumed",
+          "payment_references": 1,
+          "payment_reference_status": [
+            "success"
+          ],
+          "provider_outcome_unknown": false
+        },
+        "anomalies": [],
+        "transaction_id": "68be66cc-6c62-4204-b792-733602fdf461"
+      },
+      "feeTransactions": 1,
+      "transferCalls": 1,
+      "poolBalanceChange": -1510,
+      "systemDelta": 1500
+    },
+    {
+      "name": "duplicate/concurrent request",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:17:25.394Z",
+      "statuses": [
+        201,
+        202,
+        200
+      ],
+      "vfdTransferRequests": 1,
+      "customerDebitedOnce": true,
+      "canonicalOutcome": {
+        "type": "withdrawal",
+        "found": true,
+        "amount": 800,
+        "ledger": {
+          "net": -800,
+          "debits": 1,
+          "credits": 0,
+          "entries": 1,
+          "compensating_credits": 0
+        },
+        "status": "success",
+        "outcome": "succeeded",
+        "evidence": {
+          "attempts": [
+            "completed"
+          ],
+          "audit_outcome": "succeeded",
+          "authorisation": "consumed",
+          "payment_references": 1,
+          "payment_reference_status": [
+            "success"
+          ],
+          "provider_outcome_unknown": false
+        },
+        "anomalies": [],
+        "transaction_id": "19df6c49-9c24-47f5-838e-82306bc7ecf0"
+      }
+    },
+    {
+      "name": "rejection: unresolvable beneficiary",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:17:32.262Z",
+      "httpStatus": 400,
+      "httpBody": {
+        "error": "Could not verify bank account details",
+        "message": null
+      },
+      "vfdLookup": [
+        {
+          "vfdStatus": "104",
+          "vfdMessage": "Account Not Found"
+        },
+        {
+          "vfdStatus": "104",
+          "vfdMessage": "Account Not Found"
+        },
+        {
+          "vfdStatus": "104",
+          "vfdMessage": "Account Not Found"
+        },
+        {
+          "vfdStatus": "104",
+          "vfdMessage": "Account Not Found"
+        }
+      ],
+      "customerBalanceUnchanged": true,
+      "transferRequestsSent": 0
+    },
+    {
+      "name": "timeout after provider submission, provider paid",
+      "level": "simulated-fault-after-real-request",
+      "at": "2026-11-11T10:17:56.431Z",
+      "chiubaTransactionId": "8d326bf0-7c9f-48d1-9351-135a9ca05447",
+      "reference": "WDR-1794392263600-C2OUNY",
+      "httpStatus": 202,
+      "firstOutcome": "unknown",
+      "resolution": "completed",
+      "secondResolution": "already_resolved",
+      "vfdTransferRequests": 1,
+      "refunded": false,
+      "secondDebit": false,
+      "feeTransactionsForThisWithdrawal": 1,
+      "finalOutcome": {
+        "type": "withdrawal",
+        "found": true,
+        "amount": 1200,
+        "ledger": {
+          "net": -1200,
+          "debits": 1,
+          "credits": 0,
+          "entries": 1,
+          "compensating_credits": 0
+        },
+        "status": "success",
+        "outcome": "succeeded",
+        "evidence": {
+          "attempts": [
+            "validated"
+          ],
+          "audit_outcome": "unknown",
+          "authorisation": "consumed",
+          "payment_references": 1,
+          "payment_reference_status": [
+            "success"
+          ],
+          "provider_outcome_unknown": false
+        },
+        "anomalies": [],
+        "transaction_id": "8d326bf0-7c9f-48d1-9351-135a9ca05447"
+      }
+    },
+    {
+      "name": "concurrent recovery",
+      "level": "simulated-fault-after-real-request",
+      "at": "2026-11-11T10:18:02.445Z",
+      "results": [
+        "completed",
+        "busy",
+        "already_resolved"
+      ],
+      "completedCount": 1,
+      "payoutLeftOnce": true,
+      "feeTransactionsForThisWithdrawal": 1
+    },
+    {
+      "name": "failure before send (generic network error)",
+      "level": "simulated-fault-after-real-request",
+      "at": "2026-11-11T10:18:07.249Z",
+      "note": "the generic fetch error happens AFTER the engine cannot prove non-delivery, so it must be treated as UNKNOWN, not failed",
+      "httpStatus": 202,
+      "canonicalOutcome": {
+        "type": "withdrawal",
+        "found": true,
+        "amount": 400,
+        "ledger": {
+          "net": -400,
+          "debits": 1,
+          "credits": 0,
+          "entries": 1,
+          "compensating_credits": 0
+        },
+        "status": "pending",
+        "outcome": "unknown",
+        "evidence": {
+          "attempts": [
+            "validated"
+          ],
+          "audit_outcome": null,
+          "authorisation": "consumed",
+          "payment_references": 0,
+          "payment_reference_status": [],
+          "provider_outcome_unknown": true
+        },
+        "anomalies": [
+          "pending_with_ledger_entries"
+        ],
+        "transaction_id": "e735fe8c-e26c-4484-a9f6-b4f2077d3c25"
+      },
+      "balanceChange": -400,
+      "systemDelta": 400
+    },
+    {
+      "name": "status query for a payment VFD never received",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:18:07.808Z",
+      "resolution": "still_unknown",
+      "detail": "provider says pending",
+      "refunded": false
+    },
+    {
+      "name": "rejection through route: first answer",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:18:21.175Z",
+      "requestedAmount": 957820,
+      "poolBalance": 957720,
+      "httpStatus": 202,
+      "httpBody": {
+        "status": "processing",
+        "error": null,
+        "message": "Your transfer is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned."
+      }
+    },
+    {
+      "name": "rejection through route: end state",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:18:32.176Z",
+      "chiubaTransactionId": "5ad2ea3d-1515-4c9b-8755-706d924f9f3d",
+      "reference": "WDR-1794392300006-SS6DBQ",
+      "vfdTransferAnswers": [
+        {
+          "httpStatus": 400,
+          "status": "51",
+          "message": "Insufficient Balance"
+        }
+      ],
+      "firstOutcome": "unknown",
+      "resolutionByRealStatusQuery": "reversed",
+      "finalOutcome": {
+        "type": "withdrawal",
+        "found": true,
+        "amount": 957820,
+        "ledger": {
+          "net": -957820,
+          "debits": 1,
+          "credits": 0,
+          "entries": 1,
+          "compensating_credits": 957820
+        },
+        "status": "reversed",
+        "outcome": "reversed",
+        "evidence": {
+          "attempts": [
+            "validated"
+          ],
+          "audit_outcome": "unknown",
+          "authorisation": "consumed",
+          "payment_references": 1,
+          "payment_reference_status": [
+            "failed"
+          ],
+          "provider_outcome_unknown": false
+        },
+        "anomalies": [],
+        "transaction_id": "5ad2ea3d-1515-4c9b-8755-706d924f9f3d"
+      },
+      "refundedOnce": true,
+      "feeCharged": false
+    },
+    {
+      "name": "webhook: invalid / missing token",
+      "level": "local-only",
+      "at": "2026-11-11T10:18:38.378Z",
+      "statuses": [
+        401,
+        401
+      ],
+      "paymentStillUnknown": true,
+      "note": "VFD did not send this; the payload follows VFD documentation and was delivered locally"
+    },
+    {
+      "name": "webhook: valid success then duplicate",
+      "level": "local-only",
+      "at": "2026-11-11T10:18:46.713Z",
+      "statuses": [
+        200,
+        200
+      ],
+      "body": {
+        "received": true,
+        "matched": true,
+        "resolved": "success"
+      },
+      "finalOutcome": "succeeded",
+      "feeTransactions": 1,
+      "payoutLeftOnce": true
+    },
+    {
+      "name": "webhook: payout.failed contradicted by VFD status query",
+      "level": "simulated-fault-after-real-request",
+      "at": "2026-11-11T10:18:54.762Z",
+      "webhookStatus": 200,
+      "webhookBody": {
+        "received": true,
+        "matched": true,
+        "resolved": "success"
+      },
+      "refundedOnWebhookAlone": false,
+      "resolutionByRealStatusQuery": "already_resolved",
+      "finalOutcome": "succeeded"
+    },
+    {
+      "name": "duplicate provider reference",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:18:59.638Z",
+      "reference": "CHIUBA-DUPREF-1794392335747",
+      "first": "success",
+      "second": "pending",
+      "secondVfdAnswer": {
+        "status": "98",
+        "message": "Transaction Exist"
+      },
+      "statusQuery": "success"
+    },
+    {
+      "name": "provider rejection (insufficient funds)",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:19:01.988Z",
+      "reference": "CHIUBA-REJECT-1794392340608",
+      "transferAnswer": {
+        "status": "51",
+        "message": "Insufficient Balance"
+      },
+      "chiubaReading": {
+        "status": "pending",
+        "success": false
+      },
+      "statusQueryReading": {
+        "status": "failed",
+        "success": false,
+        "message": "VFD status query: failed, code 51 [VFD DEV sandbox - not settlement evidence]"
+      },
+      "note": "if the status query says 'no record', the engine keeps the payment UNKNOWN for a human; it never refunds on a guess"
+    },
+    {
+      "name": "status/reversal queries",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:19:03.494Z",
+      "unknownReferenceReading": "pending",
+      "reversalQuery": {
+        "httpStatus": 404,
+        "status": "404",
+        "message": "Reversal Not Found"
+      }
+    },
+    {
+      "name": "scheduled resolver run",
+      "level": "provider-generated",
+      "at": "2026-11-11T10:19:10.103Z",
+      "checked": 17,
+      "completed": 0,
+      "reversed": 0,
+      "escalated": 3,
+      "errors": []
+    },
+    {
+      "name": "observed VFD DEV outage windows",
+      "level": "provider-generated",
+      "count500RuntimeError": 3,
+      "requestsRefusedBecauseVfdWasDownAndRetried": 0,
+      "first": "2026-11-11T10:16:01.465Z",
+      "last": "2026-11-11T10:16:12.792Z",
+      "endpoints": [
+        "/account/enquiry"
+      ],
+      "handling": "read-only enquiries retried (bounded); no transfer request was sent while the enquiries failed; money was never moved on a guess"
+    }
+  ],
+  "vfdCalls": [
+    {
+      "t": "2026-11-11T10:16:00.753Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful"
+    },
+    {
+      "t": "2026-11-11T10:16:01.465Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 500,
+      "vfdMessage": "Runtime Error"
+    },
+    {
+      "t": "2026-11-11T10:16:07.188Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 500,
+      "vfdMessage": "Runtime Error"
+    },
+    {
+      "t": "2026-11-11T10:16:12.792Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 500,
+      "vfdMessage": "Runtime Error"
+    },
+    {
+      "t": "2026-11-11T10:16:18.521Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:20.813Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:21.885Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:22.686Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful"
+    },
+    {
+      "t": "2026-11-11T10:16:22.916Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:23.923Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:24.194Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 403,
+      "vfdStatus": "01",
+      "vfdMessage": "Invalid wallet credentials"
+    },
+    {
+      "t": "2026-11-11T10:16:25.496Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 403,
+      "vfdStatus": "01",
+      "vfdMessage": "Invalid wallet credentials"
+    },
+    {
+      "t": "2026-11-11T10:16:26.789Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 403,
+      "vfdStatus": "01",
+      "vfdMessage": "Invalid wallet credentials"
+    },
+    {
+      "t": "2026-11-11T10:16:28.195Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 403,
+      "vfdStatus": "01",
+      "vfdMessage": "Invalid wallet credentials"
+    },
+    {
+      "t": "2026-11-11T10:16:28.881Z",
+      "method": "POST",
+      "path": "/vfd-tech/baas-portal/v1.1/baasauth/token",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful"
+    },
+    {
+      "t": "2026-11-11T10:16:29.116Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:30.088Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:39.404Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:39.718Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:39.943Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:41.294Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:16:41.806Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:42.092Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:16:42.625Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392201295-QIOX9J"
+    },
+    {
+      "t": "2026-11-11T10:16:44.393Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392201295-QIOX9J",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:16:54.183Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:54.408Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:16:55.899Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:05.092Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:05.358Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:05.594Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:06.616Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1111111103&bank=000002&transfer_type=inter",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:07.018Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:07.297Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1111111103&bank=000002&transfer_type=inter",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:07.919Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Simulated Successful Response From Nibss",
+      "reference": "WDR-1794392226618-2RR7W3"
+    },
+    {
+      "t": "2026-11-11T10:17:10.027Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:10.213Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:20.705Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:21.912Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:21.925Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:22.356Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:22.764Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:23.278Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392241913-Y0LMG2"
+    },
+    {
+      "t": "2026-11-11T10:17:26.400Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:27.032Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:28.106Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=0000000001&bank=999999&transfer_type=intra",
+      "httpStatus": 404,
+      "vfdStatus": "104",
+      "vfdMessage": "Account Not Found"
+    },
+    {
+      "t": "2026-11-11T10:17:29.524Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=0000000001&bank=999999&transfer_type=intra",
+      "httpStatus": 404,
+      "vfdStatus": "104",
+      "vfdMessage": "Account Not Found"
+    },
+    {
+      "t": "2026-11-11T10:17:30.797Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=0000000001&bank=999999&transfer_type=intra",
+      "httpStatus": 404,
+      "vfdStatus": "104",
+      "vfdMessage": "Account Not Found"
+    },
+    {
+      "t": "2026-11-11T10:17:32.107Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=0000000001&bank=999999&transfer_type=intra",
+      "httpStatus": 404,
+      "vfdStatus": "104",
+      "vfdMessage": "Account Not Found"
+    },
+    {
+      "t": "2026-11-11T10:17:33.211Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:42.718Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:43.599Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:44.087Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:44.412Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:17:44.986Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392263600-C2OUNY",
+      "note": "SIMULATED: VFD received and answered, the response was discarded locally (dropped connection)"
+    },
+    {
+      "t": "2026-11-11T10:17:46.420Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392263600-C2OUNY",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:17:47.506Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392263600-C2OUNY",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:17:57.804Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:58.807Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:17:59.688Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:00.021Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:00.448Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:00.965Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392279689-DH294M",
+      "note": "SIMULATED: VFD received and answered, the response was discarded locally (dropped connection)"
+    },
+    {
+      "t": "2026-11-11T10:18:01.502Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392279689-DH294M",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:01.517Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392279689-DH294M",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:01.932Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392279689-DH294M",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:04.219Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:04.693Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:05.600Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:06.183Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:06.491Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:06.492Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "reference": "WDR-1794392285601-SWFZC3",
+      "note": "SIMULATED: connection failed before the request was sent"
+    },
+    {
+      "t": "2026-11-11T10:18:07.806Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392285601-SWFZC3",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:18:08.898Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:09.190Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:09.507Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:18.983Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:20.005Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:20.339Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:20.587Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:21.036Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 400,
+      "vfdStatus": "51",
+      "vfdMessage": "Insufficient Balance",
+      "reference": "WDR-1794392300006-SS6DBQ"
+    },
+    {
+      "t": "2026-11-11T10:18:22.464Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392300006-SS6DBQ",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:33.599Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:34.354Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:35.410Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:35.879Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:36.289Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:36.801Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392315410-BVN50Q",
+      "note": "SIMULATED: VFD received and answered, the response was discarded locally (dropped connection)"
+    },
+    {
+      "t": "2026-11-11T10:18:38.817Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392315410-BVN50Q",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:40.217Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:41.022Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:41.994Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:42.387Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:42.822Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:43.256Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392321995-UDUYB6",
+      "note": "SIMULATED: VFD received and answered, the response was discarded locally (dropped connection)"
+    },
+    {
+      "t": "2026-11-11T10:18:48.398Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:49.322Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:50.227Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:50.617Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:50.911Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:51.342Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "WDR-1794392330228-O6MNWV",
+      "note": "SIMULATED: VFD received and answered, the response was discarded locally (dropped connection)"
+    },
+    {
+      "t": "2026-11-11T10:18:52.422Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392330228-O6MNWV",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:54.207Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392330228-O6MNWV",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:18:55.746Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:56.693Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:57.894Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:58.410Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transfer",
+      "reference": "CHIUBA-DUPREF-1794392335747"
+    },
+    {
+      "t": "2026-11-11T10:18:58.628Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:18:58.903Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:18:59.188Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 200,
+      "vfdStatus": "98",
+      "vfdMessage": "Transaction Exist",
+      "reference": "CHIUBA-DUPREF-1794392335747"
+    },
+    {
+      "t": "2026-11-11T10:18:59.636Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=CHIUBA-DUPREF-1794392335747",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:19:00.607Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:19:00.919Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:19:01.190Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer/recipient",
+      "query": "?accountNo=1000074944&bank=999999&transfer_type=intra",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Found"
+    },
+    {
+      "t": "2026-11-11T10:19:01.579Z",
+      "method": "POST",
+      "path": "/vtech-wallet/api/v2/wallet2/transfer",
+      "httpStatus": 400,
+      "vfdStatus": "51",
+      "vfdMessage": "Insufficient Balance",
+      "reference": "CHIUBA-REJECT-1794392340608"
+    },
+    {
+      "t": "2026-11-11T10:19:01.987Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=CHIUBA-REJECT-1794392340608",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Successful Transaction Retrieval"
+    },
+    {
+      "t": "2026-11-11T10:19:02.918Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:19:03.213Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=NO-SUCH-1794392342919",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:03.494Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions/reversal",
+      "query": "?reference=NO-SUCH-1794392343214",
+      "httpStatus": 404,
+      "vfdStatus": "404",
+      "vfdMessage": "Reversal Not Found"
+    },
+    {
+      "t": "2026-11-11T10:19:04.499Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/account/enquiry",
+      "httpStatus": 200,
+      "vfdStatus": "00",
+      "vfdMessage": "Account Details"
+    },
+    {
+      "t": "2026-11-11T10:19:04.968Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=OPS-A-650d724c",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:05.471Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=OPS-A-999340ef",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:05.708Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=OPS-A-818c79ea",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:06.086Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=OPS-A-21b6c24d",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:06.390Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=OPS-A-62157c4b",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:06.719Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=OPS-A-27ebeb91",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:06.998Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=SCH-F-C1-a3165def",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:07.405Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=SCH-F-C1-85f3750d",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:07.721Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794390355227-49YPC9",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:08.028Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794390616722-KB47NH",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:08.324Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794390776408-VMHWMZ",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:08.591Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794390951401-QHKSVC",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:08.853Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794391127416-6C3CW3",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:09.105Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794391595806-JINKSP",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:09.467Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794391807203-1DHUR7",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:09.872Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392010599-J26BXI",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    },
+    {
+      "t": "2026-11-11T10:19:10.103Z",
+      "method": "GET",
+      "path": "/vtech-wallet/api/v2/wallet2/transactions",
+      "query": "?reference=WDR-1794392285601-SWFZC3",
+      "httpStatus": 404,
+      "vfdStatus": "108",
+      "vfdMessage": "No Transaction!"
+    }
+  ]
+}

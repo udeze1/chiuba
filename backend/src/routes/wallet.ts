@@ -1,11 +1,16 @@
+import { getSpendability } from "../lib/spendability";
 import { Router } from "express";
+import { runChecked } from "../lib/bookkeeping";
+import { customerSafeTransaction } from "../lib/heldDepositReview";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../lib/supabase";
 import { emitEvent } from "../lib/events";
-import { creditAccount, debitAccount, transferBetweenAccounts, chargePlatformFee } from "../lib/ledger";
+import { creditAccount, debitAccount, transferBetweenAccounts } from "../lib/ledger";
+import { atomicKeys, postReversalCreditResilient, postFeeChargeResilient } from "../lib/atomicPosting";
 import { getChiubaOperatingAccount } from "../lib/platformAccounts";
 import { recordOutcome } from "../lib/outcomes";
 import { emitSignal, RULES } from "../lib/signals";
+import { emitSignalIfMemberCaused, classifyFailureCause } from "../lib/failureAttribution";
 import { enforceRules, getUserKycTier, CBN_LIMITS } from "../lib/rules";
 import {
   triggerLiquidityEvent,
@@ -16,20 +21,34 @@ import {
   markForecastFailed,
 } from "../lib/treasury";
 import { authMiddleware } from "../middleware/auth";
+import { requireRecoveryContact } from "../middleware/requireRecoveryContact";
 import { transferLimiter, statementLimiter } from "../middleware/rateLimiter";
 import { paymentProvider } from "../lib/payments";
-import { fetchStatementEntries, getAccountCreatedAt, summarize, type StatementCategory, type StatementStatus } from "../lib/statementData";
+import { fetchStatementEntries, fetchPeriodBalances, getAccountCreatedAt, summarize, watMonthRange, type StatementCategory, type StatementStatus } from "../lib/statementData";
 import { decryptBuffer } from "../lib/statementEncryption";
 import { writeAuditLog } from "../lib/compliance";
+import { inspectLedgerEntries, flagLedgerStateUnknown } from "../lib/ledgerInspection";
+import { closeAsFailedUnlessMoved } from "../lib/moneyOutcome";
 import { findIdempotentReplay, insertIdempotentTransaction, resolveIdempotencyKey, describeIdempotentReplay } from "../lib/idempotency";
+import { strictIdempotencyStorageKey, IDEMPOTENCY_KEY_ERROR_BODY } from "../lib/strictIdempotencyKey";
+import { mockFundingOnly } from "../lib/mockFunding";
 import { callProviderWithAttempts } from "../lib/transactionAttempts";
+import { callOutwardProvider, markOutwardPaymentUnknown } from "../lib/outwardPayments";
+import { respondWithSafeProviderError, safeClientMessage } from "../lib/customerErrors";
 import { calculateFee } from "../lib/fees";
 import { ingestSystemEvent } from "../lib/systemIntelligence";
 import { blockDuringMaintenance } from "../middleware/maintenanceGate";
 import { requireBoundDevice } from "../middleware/requireBoundDevice";
+import { requireBoundPhoneForReads } from "../middleware/requireBoundPhoneForReads";
+import { requirePinVerified } from "../middleware/requirePinVerified";
+import { auditMoneyMovement } from "../middleware/auditMoneyMovement";
+import { requireTransactionAuthorisation } from "../middleware/requireTransactionAuthorisation";
 import { requireDeviceSignature } from "../middleware/requireDeviceSignature";
 import { isNewDeviceCapExceeded } from "../lib/deviceBinding";
+import { isDailyLimitExceeded } from "../lib/dailyLimit";
+import { endDateIsInFuture } from "../lib/lagosDate";
 
+import { customerOrigin } from "../lib/transactionOrigin";
 const router = Router();
 router.use(authMiddleware);
 
@@ -50,22 +69,28 @@ async function getUserAccount(userId: string) {
 }
 
 // ─── GET /wallet/balance ─────────────────────────────────────────────────────
-router.get("/balance", async (req, res) => {
+router.get("/balance", requireBoundPhoneForReads, async (req, res) => {
   try {
     const account = await getUserAccount(req.userId);
     if (!account) {
       res.status(404).json({ error: "Active account not found" });
       return;
     }
+    // D-K5: `balance` stays the RECORDED ledger balance (unchanged). `spendableBalance` is what the customer may use right now: the same balance when verification conditions are met, 0 while a restriction
+    // holds (money received before verification is kept and shown, never spendable until then). Derived on read; nothing is journalled.
+    const spend = await getSpendability(req.userId);
     res.json({
       success: true,
       balance: account.balance,
+      spendableBalance: spend.spendable ? account.balance : 0,
+      restricted: !spend.spendable,
+      restrictedReason: spend.reason,
       accountNumber: account.account_number,
       accountId: account.id,
       status: account.account_status,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch balance" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch balance") });
   }
 });
 
@@ -78,7 +103,7 @@ router.get("/balance", async (req, res) => {
 // a frontend production-readiness pass: no existing route exposed
 // accounts.provider/provider_reference, so the Add Money screen had no way
 // to show a real bank name without hardcoding one.
-router.get("/account-details", async (req, res) => {
+router.get("/account-details", requireBoundPhoneForReads, async (req, res) => {
   try {
     const [account, profileRes] = await Promise.all([
       getUserAccount(req.userId),
@@ -98,7 +123,7 @@ router.get("/account-details", async (req, res) => {
       providerReference: account.provider_reference,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch account details" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch account details") });
   }
 });
 
@@ -115,7 +140,7 @@ router.get("/account-details", async (req, res) => {
 // logic, just a pre-flight preview of what would happen anyway.
 
 // GET /wallet/resolve-recipient?accountNumber=  — CHiUBA-to-CHiUBA preview
-router.get("/resolve-recipient", async (req, res) => {
+router.get("/resolve-recipient", requireBoundDevice, async (req, res) => {
   const { accountNumber } = req.query as { accountNumber?: string };
   if (!accountNumber) {
     res.status(400).json({ error: "accountNumber is required" });
@@ -152,12 +177,12 @@ router.get("/resolve-recipient", async (req, res) => {
       profileImageUrl: profile?.profile_image_url ?? null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve recipient" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to resolve recipient") });
   }
 });
 
 // GET /wallet/resolve-bank-account?bankCode=&accountNumber=  — other-bank preview
-router.get("/resolve-bank-account", async (req, res) => {
+router.get("/resolve-bank-account", requireBoundDevice, async (req, res) => {
   const { bankCode, accountNumber } = req.query as { bankCode?: string; accountNumber?: string };
   if (!bankCode || !accountNumber) {
     res.status(400).json({ error: "bankCode and accountNumber are required" });
@@ -172,7 +197,7 @@ router.get("/resolve-bank-account", async (req, res) => {
     }
     res.json({ success: true, accountName: result.accountName });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve bank account" });
+    respondWithSafeProviderError(req, res, err, "resolve_bank_account");
   }
 });
 
@@ -182,7 +207,7 @@ const RECENT_RECIPIENTS_LIMIT = 8;
 // GET /wallet/recent-recipients — real past CHiUBA-to-CHiUBA transfer recipients,
 // most recent first, deduped by account number. Empty until the user has
 // actually completed a transfer — never seeded or fabricated.
-router.get("/recent-recipients", async (req, res) => {
+router.get("/recent-recipients", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: txs, error } = await supabase
       .from("transactions")
@@ -235,14 +260,14 @@ router.get("/recent-recipients", async (req, res) => {
 
     res.json({ success: true, recipients });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent recipients" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch recent recipients") });
   }
 });
 
 // GET /wallet/recent-external-recipients — real past other-bank withdrawal
 // recipients, deduped by (bankCode, accountNumber). Same empty-until-real-
 // history rule as above.
-router.get("/recent-external-recipients", async (req, res) => {
+router.get("/recent-external-recipients", requireBoundPhoneForReads, async (req, res) => {
   try {
     const { data: txs, error } = await supabase
       .from("transactions")
@@ -271,7 +296,7 @@ router.get("/recent-external-recipients", async (req, res) => {
 
     res.json({ success: true, recipients });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch recent recipients" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch recent recipients") });
   }
 });
 
@@ -279,7 +304,7 @@ router.get("/recent-external-recipients", async (req, res) => {
 // Powers the Account Limits screen — reads the same CBN_LIMITS/getUserKycTier
 // that enforceRules() enforces against, so what's shown can never drift from
 // what's actually allowed.
-router.get("/account-limits", async (req, res) => {
+router.get("/account-limits", requireBoundPhoneForReads, async (req, res) => {
   try {
     const [account, tier, profileRes] = await Promise.all([
       getUserAccount(req.userId),
@@ -304,13 +329,13 @@ router.get("/account-limits", async (req, res) => {
       tiers,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch account limits" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch account limits") });
   }
 });
 
 // ─── GET /wallet/transactions ─────────────────────────────────────────────────
 // Query params: ?page=1&limit=20
-router.get("/transactions", async (req, res) => {
+router.get("/transactions", requireBoundPhoneForReads, async (req, res) => {
   const page  = Math.max(1, parseInt(req.query.page as string) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
   const offset = (page - 1) * limit;
@@ -319,7 +344,9 @@ router.get("/transactions", async (req, res) => {
     const { data, count, error } = await supabase
       .from("transactions")
       .select("*", { count: "exact" })
-      .eq("initiated_by", req.userId)
+      // OW-84: a chargeback refund is INITIATED by the admin who authorised it (the true actor) but BELONGS to the customer who receives it
+      // (metadata.beneficiary_user_id), so history must include it for the beneficiary, not only transactions the customer initiated.
+      .or(`initiated_by.eq.${req.userId},and(transaction_type.eq.refund,metadata->>beneficiary_user_id.eq.${req.userId})`)
       .order("created_at", { ascending: false })
       .range(offset, offset + limit - 1);
 
@@ -330,18 +357,23 @@ router.get("/transactions", async (req, res) => {
 
     res.json({
       success: true,
-      transactions: data ?? [],
+      // a row the customer did not initiate (a refund an admin authorised) never exposes the admin's identity to the customer; the admin stays in the audit trail
+      transactions: (data ?? []).map(tx => {
+        if (tx.initiated_by === req.userId) return tx;
+        const { adminActorId: _admin, _actorId: _actor, ...safeMetadata } = ((tx.metadata ?? {}) as Record<string, unknown>);   // DR-TL3: the posting-origin marker names the administrator too
+        return { ...tx, initiated_by: null, metadata: safeMetadata };
+      }).map(customerSafeTransaction),     // D-MF-15: provider evidence and staging pointers never reach a customer; a held deposit says "held for review"
       pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch transactions" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch transactions") });
   }
 });
 
 // ─── GET /wallet/ledger ───────────────────────────────────────────────────────
 // Raw immutable ledger entries — the source of financial truth
 // Query params: ?page=1&limit=20
-router.get("/ledger", async (req, res) => {
+router.get("/ledger", requireBoundPhoneForReads, async (req, res) => {
   const page  = Math.max(1, parseInt(req.query.page as string) || 1);
   const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
   const offset = (page - 1) * limit;
@@ -371,7 +403,7 @@ router.get("/ledger", async (req, res) => {
       pagination: { page, limit, total: count ?? 0, totalPages: Math.ceil((count ?? 0) / limit) },
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch ledger" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch ledger") });
   }
 });
 
@@ -382,15 +414,15 @@ router.get("/ledger", async (req, res) => {
 // because a group payout's initiator is the group leader, not the recipient —
 // account_id is the only correct lens for "what happened to *my* money."
 // Query params: ?month=1-12&year=YYYY&category=&status= (defaults to current month, all/all)
-router.get("/statement", async (req, res) => {
+router.get("/statement", requireBoundDevice, async (req, res) => {
   const now = new Date();
   const month = Math.min(12, Math.max(1, parseInt(req.query.month as string) || now.getMonth() + 1));
   const year = parseInt(req.query.year as string) || now.getFullYear();
   const category = (req.query.category as string) || "all";
   const status = (req.query.status as string) || "all";
 
-  const rangeStart = new Date(Date.UTC(year, month - 1, 1)).toISOString();
-  const rangeEnd = new Date(Date.UTC(year, month, 1)).toISOString();
+  // The month is a Nigerian calendar month (WAT), not a UTC one: see watMonthRange.
+  const { start: rangeStart, end: rangeEnd } = watMonthRange(year, month);
 
   try {
     const account = await getUserAccount(req.userId);
@@ -399,7 +431,7 @@ router.get("/statement", async (req, res) => {
       return;
     }
 
-    const [entries, accountCreatedAt] = await Promise.all([
+    const [entries, accountCreatedAt, balances] = await Promise.all([
       fetchStatementEntries({
         accountId: account.id,
         userId: req.userId,
@@ -409,18 +441,28 @@ router.get("/statement", async (req, res) => {
         status: status as StatementStatus | "all",
       }),
       getAccountCreatedAt(account.id),
+      fetchPeriodBalances({ accountId: account.id, startDate: rangeStart, endDate: rangeEnd }),
     ]);
+
+    const totals = summarize(entries);
+    // opening + money in - money out = closing, from the ledger. Only meaningful for the unfiltered month (a filter
+    // shows part of the movements), so it is null when a filter is on.
+    const unfiltered = category === "all" && status === "all";
+    const balancesReconcile = unfiltered ? balances.openingBalance + totals.totalIn - totals.totalOut === balances.closingBalance : null;
 
     res.json({
       success: true,
       month,
       year,
-      summary: summarize(entries),
+      period: { start: rangeStart, end: rangeEnd, timeZone: "Africa/Lagos" },
+      summary: { ...totals, openingBalance: balances.openingBalance, closingBalance: balances.closingBalance, balancesReconcile },
+      // The wallet's balance right now, shown apart from the period's opening/closing balances.
+      currentBalance: { amount: account.balance, asOf: new Date().toISOString() },
       entries,
       accountCreatedAt,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch statement" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to fetch statement") });
   }
 });
 
@@ -432,7 +474,7 @@ router.get("/statement", async (req, res) => {
 // Body: { startDate, endDate (YYYY-MM-DD), category?, format, includeBalance?, includeAddress?, passwordProtect? }
 const MAX_STATEMENT_RANGE_DAYS = 366 * 2;
 
-router.post("/statement/download-request", statementLimiter, async (req, res) => {
+router.post("/statement/download-request", requireBoundDevice, statementLimiter, async (req, res) => {
   const { startDate, endDate, category, format, includeBalance, includeAddress, passwordProtect } = req.body;
 
   if (!startDate || !endDate || !format || (format !== "pdf" && format !== "csv")) {
@@ -450,7 +492,8 @@ router.post("/statement/download-request", statementLimiter, async (req, res) =>
     res.status(400).json({ error: "Statement range cannot exceed 2 years" });
     return;
   }
-  if (end > new Date()) {
+  // A plain YYYY-MM-DD is a LAGOS calendar day (as everywhere in the statement code): compare it with today's Lagos date, not with UTC midnight (which wrongly refused "today" from 00:00 to 01:00 WAT).
+  if (endDateIsInFuture(endDate)) {
     res.status(400).json({ error: "End date cannot be in the future" });
     return;
   }
@@ -506,13 +549,13 @@ router.post("/statement/download-request", statementLimiter, async (req, res) =>
 
     res.status(202).json({ success: true, requestId: created.id, status: created.status });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to request statement" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to request statement") });
   }
 });
 
 // ─── GET /wallet/statement/download-request/:id ──────────────────────────────
 // Status poll. Never exposes another user's request — always scoped to req.userId.
-router.get("/statement/download-request/:id", async (req, res) => {
+router.get("/statement/download-request/:id", requireBoundDevice, async (req, res) => {
   try {
     const { data: request, error } = await supabase
       .from("statement_requests")
@@ -539,14 +582,14 @@ router.get("/statement/download-request/:id", async (req, res) => {
       downloadUrl: request.status === "completed" && !isExpired ? `/wallet/statement/download-request/${request.id}/file` : null,
     });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to check statement status" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to check statement status") });
   }
 });
 
 // ─── GET /wallet/statement/download-request/:id/file ─────────────────────────
 // Decrypts server-side and streams — the client never sees a raw storage URL
 // or the encryption key. Ownership + expiry re-checked here, not just at poll time.
-router.get("/statement/download-request/:id/file", async (req, res) => {
+router.get("/statement/download-request/:id/file", requireBoundDevice, async (req, res) => {
   try {
     const { data: request, error } = await supabase
       .from("statement_requests")
@@ -590,14 +633,14 @@ router.get("/statement/download-request/:id/file", async (req, res) => {
     res.setHeader("Content-Disposition", `attachment; filename="${filename}"`);
     res.send(decrypted);
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to download statement" });
+    res.status(500).json({ error: safeClientMessage(err, "Failed to download statement") });
   }
 });
 
 // ─── POST /wallet/deposit ─────────────────────────────────────────────────────
 // Fund the wallet (in production this comes from a VFD webhook after bank transfer)
 // Body: { amount }
-router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/deposit", mockFundingOnly, auditMoneyMovement("deposit"), blockDuringMaintenance, requireBoundDevice, requirePinVerified, requireDeviceSignature, async (req, res) => {
   const { amount, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!amount || typeof amount !== "number" || amount <= 0) {
@@ -612,7 +655,12 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
   // Rollout plumbing for a future mandatory-idempotency requirement (see
   // lib/idempotency.ts) — accepts a client key exactly as before, generates
   // one server-side (and logs the gap) only when the client omits it.
-  const idempotencyKey = resolveIdempotencyKey({ clientKey: clientIdempotencyKey, route: "wallet.deposit", userId: req.userId });
+  // LR-057 / OW-83: STRICT key (no generated fallback). Refused 400 before any database call when missing, empty, blank, non-string, over-long or badly formed.
+  const idempotencyKey = strictIdempotencyStorageKey(clientIdempotencyKey, req.userId);
+  if (!idempotencyKey) {
+    res.status(400).json(IDEMPOTENCY_KEY_ERROR_BODY);
+    return;
+  }
 
   try {
     const replay = await findIdempotentReplay(idempotencyKey);
@@ -645,7 +693,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "deposit",
+        transaction_type: "deposit", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -678,7 +726,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
         eventType: "transfer_failed",
         aggregateId: req.userId,
         aggregateType: "user",
-        payload: { transactionId, amount, type: "deposit", reason: vfdResult.message ?? "provider_rejected" },
+        payload: { transactionId, amount, type: "deposit", reason: vfdResult.message ?? "provider_rejected", attribution: classifyFailureCause({ source: "provider_response" }) },
         amount,
         transactionId,
         initiatedBy: req.userId,
@@ -686,7 +734,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
       });
       await Promise.all([
         recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "deposit", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "reversal", failureReason: "mfb_rejected" }),
-        emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] deposit transfer_failed failed:", (err as Error).message)),
+        emitSignalIfMemberCaused({ source: "provider_response" }, { userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.DEPOSIT_FAILED, signalCore: "stability", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] deposit transfer_failed failed:", (err as Error).message)),
       ]);
       res.status(502).json({ error: "Payment provider rejected deposit" });
       return;
@@ -745,7 +793,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
       message: "Deposit successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Deposit failed";
+    const message = safeClientMessage(err, "Deposit failed");
     res.status(500).json({ error: message });
   }
 });
@@ -761,7 +809,7 @@ router.post("/deposit", blockDuringMaintenance, requireBoundDevice, requireDevic
 // identity — deliberately not built in this pass.
 // Body: { recipientAccountNumber, amount, description? }
 // Rate limit: max 5 transfers/min per user (spec Layer D)
-router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/transfer", transferLimiter, auditMoneyMovement("transfer"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("transfer"), async (req, res) => {
   const { recipientAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!recipientAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -840,7 +888,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "transfer",
+        transaction_type: "transfer", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
@@ -855,6 +903,14 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
         },
       });
     } catch (err) {
+      if (isNewDeviceCapExceeded(err)) {          // the database trigger refused this insert: a newly replaced device is over its 24-hour cap
+        res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
+        return;
+      }
       console.error("[wallet/transfer] tx insert error:", (err as Error).message);
       res.status(500).json({ error: "Failed to create transaction record" });
       return;
@@ -876,10 +932,42 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
         description: narration,
       });
     } catch (transferErr) {
+      // The transfer call threw. That does not say whether the money moved, so the LEDGER decides:
+      //   both entries exist   -> it moved: carry on as a successful transfer (balances come from the entries);
+      //   none                 -> nothing moved: close as failed (below);
+      //   partial / unreadable -> unknown: leave it pending, flag for an operator; never fail, refund or retry.
+      const inspected = await inspectLedgerEntries(transactionId, [
+        { accountId: senderAccount.id, entryType: "debit" }, { accountId: recipientAccount.id, entryType: "credit" },
+      ]);
+      if (inspected.state === "posted") {
+        console.error("[wallet/transfer] transfer call errored but the ledger shows it posted; continuing as completed", { transactionId });
+        const [debit, credit] = inspected.entries;
+        result = {
+          senderBalanceBefore: Number(debit.balance_before), senderBalanceAfter: Number(debit.balance_after),
+          recipientBalanceBefore: Number(credit.balance_before), recipientBalanceAfter: Number(credit.balance_after),
+        };
+      } else if (inspected.state === "partial" || inspected.state === "unreadable") {
+        await flagLedgerStateUnknown({ transactionId, operationType: "transfer", amount, accountId: senderAccount.id, reason: `transfer_ledger_state_unknown: ${inspected.detail}` });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your transfer is being checked. Please do not try again. Check History for the result.",
+        });
+        return;
+      } else {
       // Real ledger-level failure (not the earlier clean "insufficient
       // funds" 400 pre-check) — MM-05, previously never emitted anywhere
       // despite having a real notification-mapping case waiting for it.
-      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+      // Closed atomically: under the transaction lock the guarded transfer takes, the ledger is read again. If a delayed statement moved the money after
+      // the verdict above, this is not a failure: flag it and let reconciliation settle it from the ledger.
+      const closedTransfer = await closeAsFailedUnlessMoved(transactionId);
+      if (closedTransfer.kind === "moved") {
+        await flagLedgerStateUnknown({ transactionId, operationType: "transfer", amount, accountId: senderAccount.id, reason: "transfer_moved_after_failure_verdict: a delayed statement committed" });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your transfer is being checked. Please do not try again. Check History for the result.",
+        });
+        return;
+      }
       const failMessage = transferErr instanceof Error ? transferErr.message : "Transfer failed";
       const failedEvent = await emitEvent({
         eventType: "transfer_failed",
@@ -900,9 +988,10 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
       });
       await Promise.all([
         recordOutcome({ transactionId, eventId: failedEvent.id, operationType: "transfer", product: "daily_utilities", status: "failed", amount, happyPath: false, frictionType: "retry", failureReason: "system_error" }),
-        emitSignal({ userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
+        emitSignalIfMemberCaused(/insufficient/i.test(failMessage) ? { source: "none" } : { source: "ledger_error" }, { userId: req.userId, eventId: failedEvent.id, eventType: "transfer_failed", ruleId: RULES.TRANSFER_FAILED, signalCore: "engagement", rawSignal: -0.2, signalDirection: "negative", intentClass: "neutral", productType: "daily_utilities", transactionId }).catch(err => console.error("[SIGNAL] transfer_failed failed:", (err as Error).message)),
       ]);
       throw transferErr;
+      }
     }
 
     // 3. Mark success
@@ -967,7 +1056,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
       message: "Transfer successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Transfer failed";
+    const message = safeClientMessage(err, "Transfer failed");
     const status = message === "Insufficient funds" ? 400 : 500;
     res.status(status).json({ error: message });
   }
@@ -976,7 +1065,7 @@ router.post("/transfer", transferLimiter, blockDuringMaintenance, requireBoundDe
 // ─── POST /wallet/withdraw ────────────────────────────────────────────────────
 // Withdraw to a Nigerian bank account via VFD
 // Body: { bankCode, bankAccountNumber, amount, description? }
-router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDeviceSignature, async (req, res) => {
+router.post("/withdraw", auditMoneyMovement("withdraw"), blockDuringMaintenance, requireRecoveryContact, requireBoundDevice, requirePinVerified, requireDeviceSignature, requireTransactionAuthorisation("withdraw"), async (req, res) => {
   const { bankCode, bankAccountNumber, amount, description, idempotencyKey: clientIdempotencyKey } = req.body;
 
   if (!bankCode || !bankAccountNumber || !amount || typeof amount !== "number" || amount <= 0) {
@@ -1030,7 +1119,7 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         await insertIdempotentTransaction({
           id: holdTransactionId,
           reference: holdReference,
-          transaction_type: "withdrawal",
+          transaction_type: "withdrawal", ...customerOrigin(req.userId),
           status: "pending",
           total_amount: amount,
           currency: "NGN",
@@ -1048,6 +1137,10 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
       } catch (err) {
         if (isNewDeviceCapExceeded(err)) {
           res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+          return;
+        }
+        if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+          res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
           return;
         }
         console.error("[wallet/withdraw] hold tx insert error:", (err as Error).message);
@@ -1109,23 +1202,30 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
       txInsert = await insertIdempotentTransaction({
         id: transactionId,
         reference,
-        transaction_type: "withdrawal",
+        transaction_type: "withdrawal", ...customerOrigin(req.userId),
         status: "pending",
         total_amount: amount,
         currency: "NGN",
         idempotency_key: idempotencyKey ?? null,
         initiated_by: req.userId,
+        // The facts recovery needs if the process dies after the debit (the fee to charge on confirmation, the rule it came from, the narration) are written WITH the transaction, before any money moves.
+        // They used to exist only in memory, so an interrupted withdrawal could not be completed with its correct fee.
         metadata: {
           account_id: account.id,
           bank_code: bankCode,
           bank_account_number: bankAccountNumber,
           beneficiary_name: nameEnquiry.accountName,
           description: narration,
+          feeAmount, feeRuleId, narration,
         },
       });
     } catch (err) {
       if (isNewDeviceCapExceeded(err)) {
         res.status(403).json({ error: err.message, code: "NEW_DEVICE_CAP_EXCEEDED" });
+        return;
+      }
+      if (isDailyLimitExceeded(err)) {          // the database reservation trigger refused this insert: a concurrent request used the remaining daily budget
+        res.status(403).json({ error: err.message, code: "DAILY_LIMIT_EXCEEDED" });
         return;
       }
       console.error("[wallet/withdraw] tx insert error:", (err as Error).message);
@@ -1141,9 +1241,14 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
     // 3. Lock a settlement reserve — funds are committed, unavailable for other outflows
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(); // +2 hours
     const reserveId = await lockSettlementReserve({ purpose: "withdrawal_pending", amount, expiresAt });
+    // Record the reserve on the transaction BEFORE the debit, so recovery can release it. Best effort: a reserve expires by itself after 2 hours, so a failed write here is logged, never allowed to stop the withdrawal.
+    if (reserveId) {
+      const noted = await runChecked(() => supabase.from("transactions").update({ metadata: { account_id: account.id, bank_code: bankCode, bank_account_number: bankAccountNumber, beneficiary_name: nameEnquiry.accountName, description: narration, feeAmount, feeRuleId, narration, reserveId } }).eq("id", transactionId).eq("status", "pending"));
+      if (!noted.ok) console.error("[wallet/withdraw] could not record the settlement reserve on the transaction (it expires by itself):", { transactionId, reserveId, error: noted.error });
+    }
 
     // 4. Debit ledger BEFORE calling VFD (prevents double-spend)
-    let ledgerResult;
+    let ledgerResult!: Awaited<ReturnType<typeof debitAccount>>;
     try {
       ledgerResult = await debitAccount({
         accountId: account.id,
@@ -1151,53 +1256,83 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         amount,
         description: narration,
         referenceType: "withdrawal",
+        firstMovementGuard: true,   // D-S1-02: a late or replayed first debit on a closed / already-moved transaction is refused by the database
       });
     } catch (ledgerErr) {
-      if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
-      await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
-      const msg = ledgerErr instanceof Error ? ledgerErr.message : "Ledger error";
-      res.status(400).json({ error: msg });
-      return;
+      // The debit call threw. The LEDGER decides what happened (see lib/ledgerInspection.ts):
+      //   debit entry exists -> the money moved: carry on exactly as if the call had succeeded (send, settle);
+      //   none               -> nothing moved: release the reserve and close as failed;
+      //   partial / unreadable -> unknown: keep the reserve, leave it pending, flag it; never fail, refund or resend.
+      const inspected = await inspectLedgerEntries(transactionId, [{ accountId: account.id, entryType: "debit" }]);
+      if (inspected.state === "posted") {
+        console.error("[wallet/withdraw] debit call errored but the ledger shows it posted; continuing as debited", { transactionId });
+        ledgerResult = { balanceBefore: Number(inspected.entries[0].balance_before), balanceAfter: Number(inspected.entries[0].balance_after) } as typeof ledgerResult;
+      } else if (inspected.state === "none") {
+        if (reserveId) await releaseSettlementReserve(reserveId, "ledger_debit_failed");
+        await supabase.from("transactions").update({ status: "failed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+        const msg = ledgerErr instanceof Error ? ledgerErr.message : "Ledger error";
+        res.status(400).json({ error: msg });
+        return;
+      } else {
+        await flagLedgerStateUnknown({ transactionId, operationType: "withdrawal", amount, accountId: account.id, reason: `withdrawal_debit_state_unknown: ${inspected.detail}` });
+        res.status(202).json({
+          success: true, status: "processing", transactionId, reference, amount,
+          message: "Your withdrawal is being checked. Please do not try again. Check History for the result.",
+        });
+        return;
+      }
     }
 
-    // 5. Execute bank transfer via VFD (attempt-tracked, retried on transient failure)
-    let vfdResult;
-    try {
-      vfdResult = await callProviderWithAttempts(transactionId, () =>
-        paymentProvider.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
-      );
-    } catch {
-      vfdResult = { success: false, reference: null, providerReference: null, message: "provider_error" };
+    // 5. Execute bank transfer via VFD (attempt-tracked). Three outcomes, never confused (D2): paid, definitely
+    // not paid, or UNKNOWN (timeout, dropped connection, 5xx, "pending"). An unknown outcome is NOT a failure:
+    // the bank may have paid, so we neither refund nor resend. The debit stands and the payment stays pending
+    // until the provider's status check or a verified webhook settles it (lib/outwardPayments.ts).
+    const providerOutcome = await callOutwardProvider(transactionId, () =>
+      paymentProvider.transfer({ reference, amount, destinationAccountNumber: bankAccountNumber, destinationBankCode: bankCode, narration })
+    );
+    if (providerOutcome.kind === "unknown") {
+      await markOutwardPaymentUnknown({
+        transactionId, userId: req.userId, operationType: "withdrawal", amount, reason: providerOutcome.reason,
+        providerReference: providerOutcome.providerReference,
+        extraMetadata: { reserveId, feeAmount, feeRuleId, narration, account_id: account.id },
+      });
+      res.status(202).json({
+        success: true,
+        status: "processing",
+        transactionId,
+        reference,
+        amount,
+        message: "Your transfer is being processed. Please do not try again. Check History for the result; if it did not go through your money will be returned.",
+      });
+      return;
     }
+    const vfdResult = providerOutcome.kind === "success"
+      ? providerOutcome.result
+      : { success: false, reference: null as string | null, providerReference: null as string | null, message: providerOutcome.message };
 
     if (!vfdResult.success) {
       // VFD failed — write a reversal credit entry (never delete the debit), release the reserve
       if (reserveId) await releaseSettlementReserve(reserveId, "provider_transfer_failed");
-      const reversalId = uuidv4();
       try {
-        // The ledger entry's transaction_id points at reversalId, not the
-        // original transactionId — it needs its own transactions row or it's
-        // an orphaned ledger entry with no matching transaction (unreconcilable).
-        await supabase.from("transactions").insert({
-          id: reversalId,
-          reference: `REV-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "reversal",
-          status: "success",
-          total_amount: amount,
-          currency: "NGN",
-          initiated_by: req.userId,
-          metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
-        });
-        await creditAccount({
+        // W3 Family 1 (OW-92): the reversal row and the credit are ONE database transaction (post_reversal_credit): no "success" reversal row can exist
+        // without its ledger entry, a lost answer is retried with the SAME key (never a new one), and a second reversal of this original by any other path
+        // is refused (CG043). Any other database refusal is thrown to the catch below (original failed + manual review, recovered from the ledger).
+        const reversal = await postReversalCreditResilient({
           accountId: account.id,
-          transactionId: reversalId,
+          originalId: transactionId,
+          userId: req.userId,
           amount,
+          key: atomicKeys.outwardReversal(transactionId),
           description: `Reversal: ${narration}`,
-          referenceId: transactionId,
-          referenceType: "reversal",
           metadata: { originalTransactionId: transactionId, reason: "provider_failure" },
         });
         await supabase.from("transactions").update({ status: "reversed", updated_at: new Date().toISOString() }).eq("id", transactionId);
+        if (reversal.kind === "already_reversed") {
+          // CG043: another path (recovery, administrator or a legacy reversal) already credited this original. Nothing was posted now; the original is marked reversed above
+          // and that path emitted its own events, so none are repeated here.
+          console.warn("[wallet/withdraw] reversal skipped: the original already has its credit", { transactionId });
+        } else {
+        const reversalId = reversal.transactionId;
         const reversedEvent = await emitEvent({
           eventType: "withdrawal_reversed",
           aggregateId: req.userId,
@@ -1217,18 +1352,7 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         });
         // Negative signal — VFD failure is recorded as a behavioral event so the pipeline
         // can observe reliability patterns and repeated external failures over time.
-        emitSignal({
-          userId:          req.userId,
-          eventId:         reversedEvent.id,
-          eventType:       "withdrawal_reversed",
-          ruleId:          RULES.WITHDRAWAL_REVERSED,
-          signalCore:      "recovery",
-          rawSignal:       -0.3,
-          signalDirection: "negative",
-          intentClass:     "neutral",
-          productType:     "daily_utilities",
-          transactionId,
-        }).catch(err => console.error("[SIGNAL] withdrawal_reversed failed:", (err as Error).message));
+        // Stage 3 / Phase 3: A reversal after a provider (VFD) failure. Not member behaviour (settled decision 2), so no behavioural signal is emitted here; the event and outcome are still recorded.
         await recordOutcome({ transactionId, eventId: reversedEvent.id, operationType: "withdrawal", product: "daily_utilities", status: "reversed", amount, happyPath: false, frictionType: "reversal" });
         // No triggerLiquidityEvent here: withdrawal_processed (the float
         // debit) only ever fires on VFD success, below — a failed attempt
@@ -1238,6 +1362,7 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
         // Found live during this pass; reversal_credit is reserved for a
         // genuine reversal of a previously-*completed* debit (see admin.ts's
         // generic transaction reversal).
+        }
       } catch (reversalErr) {
         console.error("CRITICAL: withdrawal debit succeeded but reversal failed", { transactionId, userId: req.userId, amount, error: reversalErr });
         // Real defect found on re-audit (2026-08-05), approved fix: two
@@ -1286,28 +1411,21 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
     // — see ledger.ts's chargePlatformFee.
     let feeBalanceAfter = ledgerResult.balanceAfter;
     if (feeAmount > 0) {
-      const feeTransactionId = uuidv4();
       try {
         const operatingAccount = await getChiubaOperatingAccount();
         if (!operatingAccount) throw new Error("chiuba_operating account not found");
-        await supabase.from("transactions").insert({
-          id: feeTransactionId,
-          reference: `FEE-${Date.now()}-${Math.random().toString(36).substring(2, 8).toUpperCase()}`,
-          transaction_type: "fee",
-          status: "success",
-          total_amount: feeAmount,
-          currency: "NGN",
-          initiated_by: req.userId,
-          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
-        });
-        const feeLedgerResult = await chargePlatformFee({
+        // W3 Family 2 (OW-92): the fee row and its ledger posting are ONE database transaction (post_fee_charge), keyed by the withdrawal (the same key the outward-payment resolver uses, so the
+        // two paths can never both charge), retried with the SAME key on a lost answer. A refusal (including the frozen/closed-account guard) leaves NO fee row: no orphan "success" fee.
+        const feeResult = await postFeeChargeResilient({
           payerAccountId: account.id,
           operatingAccountId: operatingAccount.id,
-          transactionId: feeTransactionId,
+          userId: req.userId,
           amount: feeAmount,
+          key: atomicKeys.outwardFee(transactionId),
           description: `Transfer fee for ${narration}`,
+          metadata: { originalTransactionId: transactionId, feeRuleId, reason: "withdrawal_fee" },
         });
-        feeBalanceAfter = feeLedgerResult.payerBalanceAfter;
+        if (feeResult.balanceAfter !== null) feeBalanceAfter = feeResult.balanceAfter;
       } catch (feeErr) {
         // The withdrawal itself already succeeded and must not be rolled
         // back for a fee-collection failure — log clearly for reconciliation
@@ -1345,15 +1463,14 @@ router.post("/withdraw", blockDuringMaintenance, requireBoundDevice, requireDevi
       message: feeAmount > 0 ? `Withdrawal successful — ₦${feeAmount.toLocaleString()} fee applied` : "Withdrawal successful",
     });
   } catch (err: unknown) {
-    const message = err instanceof Error ? err.message : "Withdrawal failed";
-    res.status(500).json({ error: message });
+    respondWithSafeProviderError(req, res, err, "withdraw", { genericMessage: "Your withdrawal could not be completed. Please check your transaction history before trying again." });
   }
 });
 
 // ─── POST /wallet/verify-account ─────────────────────────────────────────────
 // Resolve a Nigerian bank account number to account name
 // Body: { bankCode, accountNumber }
-router.post("/verify-account", async (req, res) => {
+router.post("/verify-account", requireBoundDevice, async (req, res) => {
   const { bankCode, accountNumber } = req.body;
   if (!bankCode || !accountNumber) {
     res.status(400).json({ error: "Bank code and account number are required" });
@@ -1367,7 +1484,7 @@ router.post("/verify-account", async (req, res) => {
     }
     res.json({ success: true, accountName: result.accountName, accountNumber, bankCode });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Account verification failed" });
+    respondWithSafeProviderError(req, res, err, "verify_account");
   }
 });
 

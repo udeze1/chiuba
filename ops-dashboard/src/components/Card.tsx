@@ -63,3 +63,19 @@ export function Badge({ children, tone = "default" }: { children: ReactNode; ton
     </span>
   );
 }
+
+// Shown above the health tiles whenever the snapshot is missing, stale or has
+// unknown components, so missing data can never read as healthy.
+export function DataStatusBanner({ status, age }: { status: { hasSnapshot: boolean; stale: boolean; unknown: string[] } | null; age: string }) {
+  if (!status) return null;
+  if (status.hasSnapshot && !status.stale && status.unknown.length === 0) return null;
+  const lines: string[] = [];
+  if (!status.hasSnapshot) lines.push("No health snapshot has been computed yet.");
+  else if (status.stale) lines.push(`Health snapshot is stale (computed ${age}). The scores below may not reflect the current system.`);
+  if (status.unknown.length > 0) lines.push(`Not measurable right now: ${status.unknown.join("; ")}.`);
+  return (
+    <div className="mb-4 rounded-xl bg-chiuba-yellow-light border border-amber-200 px-4 py-3 text-sm text-amber-800 font-medium">
+      {lines.map((l) => <div key={l}>{l}</div>)}
+    </div>
+  );
+}

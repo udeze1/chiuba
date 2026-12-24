@@ -194,7 +194,7 @@ export function AvailableGroupsScreen({
           ListFooterComponent={
             groups.length > 0
               ? <CreateOwnCta onPress={() => navigation.navigate("CreateGroup")} tokens={tokens} style={{ marginTop: 8 }} />
-              : null
+              : undefined
           }
           refreshControl={<RefreshControl refreshing={refreshing} onRefresh={onRefresh} tintColor={tokens.primary} colors={[tokens.primary]} />}
           renderItem={({ item }) => (

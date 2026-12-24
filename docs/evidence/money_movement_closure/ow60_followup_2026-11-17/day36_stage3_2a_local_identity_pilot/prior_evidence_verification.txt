@@ -1,0 +1,6 @@
+Day 35 manifest: 22 OK of 22; not-OK: 
+day33_stage2_backend_schema_closure: 73 OK; not-OK: 
+day34_final_stage2_live_verification: 113 OK; not-OK: 
+day33_stage2_backend_schema_closure: 73 OK; not-OK: 
+day34_final_stage2_live_verification: 113 OK; not-OK: 
+day35_stage3_identity_investigation: 22 OK; not-OK: 

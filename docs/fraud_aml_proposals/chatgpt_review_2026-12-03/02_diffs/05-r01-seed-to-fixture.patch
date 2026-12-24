@@ -1,0 +1,27 @@
+diff --git a/backend/tests/security/frozen-debit-authority.isolated.test.ts b/backend/tests/security/frozen-debit-authority.isolated.test.ts
+index 8f3ca6c..188ca7e 100644
+--- a/backend/tests/security/frozen-debit-authority.isolated.test.ts
++++ b/backend/tests/security/frozen-debit-authority.isolated.test.ts
+@@ -60,7 +60,7 @@ describe("A2: two individually named holders; fail closed", () => {
+   it("nobody is created or assigned by the code: no invented identity, no seed of people, no wildcard grant anywhere in the module", () => {
+     const src = fs.readFileSync(path.join(ROOT, "src/lib/frozenDebitAuthority.ts"), "utf8").split("\n").filter((l) => !l.trim().startsWith("//")).join("\n");
+     expect(src).not.toMatch(/\.insert\(|\.rpc\(|supabase|admin_users|createUser|"\*"\s*:\s*true/);
+-    const seed = fs.readFileSync(path.join(ROOT, "../supabase/proposed/20261126130000_frozen_debit_role_seed.sql"), "utf8").replace(/--.*$/gm, "");
++    const seed = fs.readFileSync(path.join(ROOT, "tests/fixtures/frozen_debit_role_seed.sql"), "utf8").replace(/--.*$/gm, "");
+     expect(seed).not.toMatch(/admin_users/i); expect(seed).not.toMatch(/"\*"|"all"/);
+   });
+ });
+diff --git a/backend/tests/security/frozen-debit-authority-identity.live.test.ts b/backend/tests/security/frozen-debit-authority-identity.live.test.ts
+index c03edcd..ddc24b8 100644
+--- a/backend/tests/security/frozen-debit-authority-identity.live.test.ts
++++ b/backend/tests/security/frozen-debit-authority-identity.live.test.ts
+@@ -183,7 +183,7 @@ d("A1-A3: the database verifies requester and approver, fails closed without two
+   });
+ 
+   it("the proposed role seed creates ONE role with ONLY the protected key, no wildcard, assigns nobody, and is idempotent (rolled back here)", () => {
+-    const seed = fs.readFileSync(path.resolve(__dirname, "../../../supabase/proposed/20261126130000_frozen_debit_role_seed.sql"), "utf8").replace(/--.*$/gm, "").trim();
++    const seed = fs.readFileSync(path.resolve(__dirname, "../fixtures/frozen_debit_role_seed.sql"), "utf8").replace(/--.*$/gm, "").trim();
+     const out = sql(`begin; ${seed} ${seed} select count(*) || '|' || coalesce(string_agg(permissions::text, ','), '') || '|' || (select count(*) from admin_users u join admin_roles r on r.id = u.role_id where r.name = 'Frozen Debit Authoriser') from admin_roles where name = 'Frozen Debit Authoriser'; rollback;`);
+     const last = out.split("\n").filter((l) => /\|/.test(l)).pop()!;
+     const [n, perms, assigned] = last.split("|");
+Also: move supabase/proposed/20261126130000_frozen_debit_role_seed.sql -> backend/tests/fixtures/frozen_debit_role_seed.sql (content unchanged).

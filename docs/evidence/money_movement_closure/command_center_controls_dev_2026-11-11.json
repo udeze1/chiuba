@@ -1,0 +1,120 @@
+{
+ "generatedAt": "2026-11-11T19:38:38.440Z",
+ "target": "Chiuba-dev (pjvspgmciblnmmulkena.supabase.co); read-only; no browser involved; the controls' own code run through a script",
+ "keysExpected": 14,
+ "controls": [
+  {
+   "key": "money_integrity",
+   "status": "warn",
+   "summary": "13 integrity measure(s) need attention: balance_differs_from_ledger, balance_differs_from_last_entry, entry_arithmetic_broken, hash_chain_broken, duplicate_ledger_postings, success_without_ledger, .... Open the money-integrity report for the exact transactions",
+   "drilldownRows": 13,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "held_deposits",
+   "status": "ok",
+   "summary": "No deposit is waiting because the bank confirmed a different amount.",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Yes: measured and clean."
+  },
+  {
+   "key": "payout_recovery",
+   "status": "warn",
+   "summary": "56 group payout(s) pending over 30 min, oldest 102 days: 36 already paid to the member (the money moved) but not yet recorded as complete; 20 waiting to be retried. The recovery job settles these from the ledger and never pays twice.",
+   "drilldownRows": 56,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "uncertain_outcomes",
+   "status": "ok",
+   "summary": "No payment is waiting on the provider's answer.",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Yes: measured and clean."
+  },
+  {
+   "key": "pending_thresholds",
+   "status": "critical",
+   "summary": "255 transaction(s) are past their alert time (20 transfer, 140 withdrawal, 5 bill, 32 airtime, 2 data, 56 payout); 53 already have money moved. This is an alert only: nothing is failed, refunded or retried automatically.",
+   "drilldownRows": 6,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "webhook_evidence",
+   "status": "ok",
+   "summary": "No provider notification arrived in the last 7 days, so there was nothing to check. This is not evidence that evidence capture works under load: it only says no failure was recorded.",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Yes: measured and clean."
+  },
+  {
+   "key": "operating_funds",
+   "status": "critical",
+   "summary": "The company operating account is NEGATIVE (₦-86,076). The company has paid out more than it has earned; the shortfall is being carried by the platform's own float, not by a stated reserve. This needs attention. No operating buffer has been set. A positive bala",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "bank_mirror",
+   "status": "warn",
+   "summary": "No verified opening balance has been recorded for the bank mirror. Until the real provider balance is verified and recorded, the mirror cannot be trusted and no difference against it can be explained away. 114 cash movement(s) (₦0 in, ₦657,800 out) happened bu",
+   "drilldownRows": 100,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "reconciliation_findings",
+   "status": "warn",
+   "summary": "34 reconciliation finding(s) are still open (12 mfb mirror balance mismatch, 22 external partner balance mismatch), the oldest from 2026-08-05. Each is individually reviewed; open means NOT resolved, even where the cause is understood.",
+   "drilldownRows": 34,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "notification_queue",
+   "status": "critical",
+   "summary": "1352 notification(s) have been queued for more than 30 minutes and 0 were dead-lettered in the last 48 hours. Customers may not have been told about a money movement; the money itself is unaffected.",
+   "drilldownRows": 3,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "No."
+  },
+  {
+   "key": "backup_readiness",
+   "status": "unknown",
+   "summary": "Cannot be measured from inside the application: the hosting provider's backup and point-in-time-recovery settings are not visible here, so this is NOT shown as healthy. A restore drill has been rehearsed on a local copy; the hosted configuration is unverified ",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Unknown: this could not be measured, so it must not be assumed fine."
+  },
+  {
+   "key": "audit_activity",
+   "status": "ok",
+   "summary": "No audit record has failed to be written.",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Yes: measured and clean."
+  },
+  {
+   "key": "withdrawal_fees",
+   "status": "ok",
+   "summary": "No successful withdrawal in the last 14 days, so there was nothing to check. This is not evidence that fees work: it only says no withdrawal needed judging.",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Yes: measured and clean."
+  },
+  {
+   "key": "liquidity_events",
+   "status": "ok",
+   "summary": "No successful payment was sent in the last 14 days, so there was nothing to check. This is not evidence that liquidity events are recorded.",
+   "drilldownRows": 0,
+   "drilldownAnswers": 10,
+   "resolvedAnswer": "Yes: measured and clean."
+  }
+ ],
+ "falseGreenSuspects": 0
+}

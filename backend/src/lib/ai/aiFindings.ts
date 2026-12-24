@@ -10,7 +10,7 @@
 // in this codebase uses, no parallel mechanism.
 
 import { supabase } from "../supabase";
-import { logAdminAction } from "../security";
+import { newAuditKey, auditBestEffort } from "../auditReliable";
 import type { AiInvestigationInput, AiInvestigationOutput, AiInvestigationResult } from "./aiProvider";
 import { boundSeverity } from "./aiValidation";
 
@@ -304,7 +304,7 @@ async function transitionFinding(
     return false;
   }
 
-  await logAdminAction({
+  await auditBestEffort({ key: newAuditKey(), 
     actorId,
     actionType,
     targetEntityType: "ai_finding",

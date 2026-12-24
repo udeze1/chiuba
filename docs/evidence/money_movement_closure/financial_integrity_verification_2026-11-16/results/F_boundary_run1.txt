@@ -1,0 +1,213 @@
+Output format is unaligned.
+##### PART 1: DIRECT MANIPULATION BY THE APPLICATION CREDENTIAL (role service_role) MUST FAIL
+T01 service_role UPDATE accounts.balance -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:10: ERROR:  permission denied for table accounts
+ROLLBACK
+T01b service_role UPDATE balance to a negative/other value -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:12: ERROR:  permission denied for table accounts
+ROLLBACK
+T02 service_role DELETE FROM accounts -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:14: ERROR:  permission denied for table accounts
+ROLLBACK
+T02b service_role INSERT INTO accounts -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:16: ERROR:  permission denied for table accounts
+ROLLBACK
+T02c service_role TRUNCATE accounts CASCADE -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:18: ERROR:  permission denied for table accounts
+ROLLBACK
+T04 service_role UPDATE a column that is NOT granted (label) -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:20: ERROR:  permission denied for table accounts
+ROLLBACK
+T04b service_role UPDATE account_type -> expect permission denied
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:22: ERROR:  permission denied for table accounts
+ROLLBACK
+T10 service_role ledger_entries UPDATE / DELETE / INSERT / TRUNCATE CASCADE -> expect permission denied (all four)
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:24: ERROR:  permission denied for table ledger_entries
+ROLLBACK
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:25: ERROR:  permission denied for table ledger_entries
+ROLLBACK
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:26: ERROR:  permission denied for table ledger_entries
+ROLLBACK
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:27: ERROR:  permission denied for table ledger_entries
+ROLLBACK
+T11 service_role audit_logs UPDATE / DELETE / TRUNCATE -> expect permission denied (all three)
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:29: ERROR:  permission denied for table audit_logs
+ROLLBACK
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:30: ERROR:  permission denied for table audit_logs
+ROLLBACK
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:31: ERROR:  permission denied for table audit_logs
+ROLLBACK
+##### PART 2: SECOND LAYER, EVEN FOR THE DATABASE OWNER (triggers): ledger/audit immutability, TRUNCATE CASCADE, balance must match the ledger
+T10b owner UPDATE ledger_entries -> expect trigger refusal (immutable)
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:34: ERROR:  ledger_entries is immutable — UPDATE is not permitted on any row (attempted on id=6c41b5b9-6d02-450c-9ca4-8a808cd3afa9)
+ROLLBACK
+T10c owner DELETE ledger_entries -> expect trigger refusal
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:36: ERROR:  ledger_entries is immutable — DELETE is not permitted on any row (attempted on id=6c41b5b9-6d02-450c-9ca4-8a808cd3afa9)
+ROLLBACK
+T10d owner TRUNCATE ledger_entries -> expect refusal (the new trigger, or the foreign keys)
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:38: ERROR:  cannot truncate a table referenced in a foreign key constraint
+ROLLBACK
+T10e owner TRUNCATE ledger_entries CASCADE (the exposure found on Chiuba-dev) -> expect the new CG020 refusal
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:40: NOTICE:  truncate cascades to table "capital_deployments"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:40: NOTICE:  truncate cascades to table "capital_intelligence_cursor"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:40: NOTICE:  truncate cascades to table "capital_lots"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:40: NOTICE:  truncate cascades to table "reconciliation_items"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:40: ERROR:  TRUNCATE of public.ledger_entries is not permitted: financial records are never bulk-erased (correct a discrepancy with compensating ledger entries)
+ROLLBACK
+T10f owner TRUNCATE accounts CASCADE (cascades down to ledger_entries) -> expect CG020 refusal
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: NOTICE:  truncate cascades to table "capital_deployments"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: NOTICE:  truncate cascades to table "capital_intelligence_cursor"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: NOTICE:  truncate cascades to table "capital_lots"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: NOTICE:  truncate cascades to table "ledger_entries"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: NOTICE:  truncate cascades to table "statement_requests"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: NOTICE:  truncate cascades to table "reconciliation_items"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:42: ERROR:  TRUNCATE of public.accounts is not permitted: financial records are never bulk-erased (correct a discrepancy with compensating ledger entries)
+ROLLBACK
+T10g owner TRUNCATE transactions CASCADE (cascades to ledger_entries through its foreign key) -> expect CG020 refusal
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "capital_deployments"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "capital_lots"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "chargeback_cases"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "declared_intents"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "events"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "external_statements"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "group_cycle_contributions"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "group_emergency_fund_debt_repayments"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "group_emergency_fund_debts"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "inferred_obligation_fulfillments"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "ledger_entries"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "operational_outcomes"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "payment_references"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "reconciliation_items"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "reconciliation_mismatches"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "scheduled_payments"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "settlement_forecasts"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "settlement_states"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "transaction_attempts"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "ai_findings"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "ai_investigation_runs"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "behavioral_signals"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "capital_intelligence_cursor"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "intent_classifications"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "notification_suppressions"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "notifications"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "rule_execution_log"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "notification_dead_letter"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "notification_deliveries"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "rule_appeals"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: NOTICE:  truncate cascades to table "notification_push_receipts"
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:44: ERROR:  audit_append_only: TRUNCATE of public.events is not permitted (add a new record instead)
+ROLLBACK
+T11b owner UPDATE / DELETE / TRUNCATE audit_logs -> expect append-only refusals
+BEGIN
+UPDATE 0
+ROLLBACK
+BEGIN
+DELETE 0
+ROLLBACK
+BEGIN
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:48: ERROR:  audit_append_only: TRUNCATE of public.audit_logs is not permitted (add a new record instead)
+ROLLBACK
+T13 owner (DBA) sets a balance directly: UPDATE accounts SET balance -> expect refusal AT COMMIT (balance must match the ledger)
+BEGIN
+UPDATE 1
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:50: ERROR:  account 635de3df-d090-485d-87a1-07ab4ca2e6e3 balance 51000 does not match its latest ledger entry: a balance is derived from the ledger and cannot be set directly (it changed from 50000)
+T13b owner sets a balance to a value that does not equal the latest ledger entry -> expect refusal at commit
+BEGIN
+UPDATE 1
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:52: ERROR:  account 25d04714-4221-4cad-8236-028f5f7a224f balance 12345 does not match its latest ledger entry: a balance is derived from the ledger and cannot be set directly (it changed from 120000)
+T13c owner changes a balance AND inserts no ledger entry for an account that has none (operating) -> expect refusal at commit
+BEGIN
+UPDATE 1
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:54: ERROR:  account 923c48c1-2b1b-4421-a178-ba2b6a8a2956 balance changed from 0 to 777 but the ledger holds no entry for it: a balance is derived from the ledger and cannot be set directly
+T13d balances unchanged after all refused attempts
+a1=50000 a2=120000 op=0
+##### PART 3: LEGITIMATE OPERATIONS STILL WORK, as service_role
+T03 account status change (freeze, then unfreeze) -> expect success
+BEGIN
+SET
+UPDATE 1
+COMMIT
+status now: frozen
+BEGIN
+SET
+UPDATE 1
+COMMIT
+status now: active
+T05 deposit: a transaction row, then process_ledger_credit -> expect a1 50000 -> 57000
+BEGIN
+SET
+INSERT 0 1
+50000->57000
+UPDATE 1
+COMMIT
+T12 idempotency: the SAME deposit posted again -> expect refusal (duplicate posting), balance unchanged
+BEGIN
+SET
+psql:C:/Users/DELL/AppData/Local/Temp/claude/d48295bb99944d65/a9035ef1-ceb0-4ce6-ae01-7cd417b7d23e/scratchpad/boundary_test.sql:66: ERROR:  duplicate key value violates unique constraint "ledger_entries_no_duplicate_posting"
+ROLLBACK
+a1 after duplicate attempt: 57000
+T06 transfer a1 -> a2 2000 via process_wallet_transfer -> expect a1 55000, a2 122000
+BEGIN
+SET
+INSERT 0 1
+COMMIT
+BEGIN
+SET
+57000|55000|120000|122000
+UPDATE 1
+COMMIT
+T07 withdrawal-style debit of a2 1500 -> expect 122000 -> 120500
+BEGIN
+SET
+INSERT 0 1
+122000->120500
+UPDATE 1
+COMMIT
+T08 refund (operating pays a customer) and fee charge + fee reversal -> expect success
+BEGIN
+SET
+INSERT 0 3
+refund: 0->-500
+COMMIT
+BEGIN
+SET
+fee charge ok
+COMMIT
+BEGIN
+SET
+fee reversal ok
+COMMIT

@@ -19,10 +19,10 @@ export const CATEGORY_FILTERS: { key: StatementCategoryKey; label: string }[] = 
 
 export const STATUS_FILTERS: { key: StatementStatusKey; label: string }[] = [
   { key: "all", label: "All" },
-  { key: "successful", label: "Successful" },
-  { key: "pending", label: "Pending" },
+  { key: "successful", label: "Completed" },   // customer wording (Day 100): keys are the API contract and are unchanged
+  { key: "pending", label: "Processing" },
   { key: "failed", label: "Failed" },
-  { key: "reversed", label: "Reversed" },
+  { key: "reversed", label: "Refunded" },
 ];
 
 type CategoryVisual = { icon: keyof typeof Ionicons.glyphMap; bg: string; color: string; title: string };
@@ -46,10 +46,10 @@ type StatusVisual = { label: string; icon: keyof typeof Ionicons.glyphMap; tone:
 
 export const STATUS_VISUAL: Record<StatementStatusKey, StatusVisual> = {
   all:        { label: "All",        icon: "ellipse",        tone: "neutral" },
-  successful: { label: "Successful", icon: "checkmark-circle", tone: "success" },
-  pending:    { label: "Pending",    icon: "time",            tone: "warning" },
+  successful: { label: "Completed",  icon: "checkmark-circle", tone: "success" },
+  pending:    { label: "Processing", icon: "time",            tone: "warning" },
   failed:     { label: "Failed",     icon: "close-circle",    tone: "error" },
-  reversed:   { label: "Reversed",   icon: "arrow-undo-circle", tone: "neutral" },
+  reversed:   { label: "Refunded",   icon: "arrow-undo-circle", tone: "neutral" },
 };
 
 export function formatNaira(value: number): string {

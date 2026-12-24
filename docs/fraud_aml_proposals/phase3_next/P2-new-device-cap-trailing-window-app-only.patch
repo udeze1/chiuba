@@ -1,0 +1,15 @@
+diff --git a/backend/src/lib/rules.ts b/backend/src/lib/rules.ts
+index ab90679..9d123a6 100644
+--- a/backend/src/lib/rules.ts
++++ b/backend/src/lib/rules.ts
+@@ -393,7 +393,9 @@ export async function enforceRules(
+     if (["withdraw", "airtime", "data", "bill", "transfer"].includes(action) && amount > 0) {
+       const restriction = await getNewDeviceRestriction(userId);
+       if (restriction) {
+-        const used = await getRestrictedOutflowSince(userId, restriction.windowStartedAt);
++        // FG-41: re-binding a phone moves the window start, so counting "since activation" gave a fresh allowance every time. While any restriction is active, count the whole trailing window.
++        // The database trigger still counts since activation (unchanged until a migration is approved).
++        const used = await getRestrictedOutflowSince(userId, new Date(Date.now() - NEW_DEVICE_WINDOW_HOURS * 3_600_000).toISOString());
+         if (used + amount > NEW_DEVICE_OUTFLOW_CAP) {
+           const remaining = Math.max(0, NEW_DEVICE_OUTFLOW_CAP - used);
+           logBlock(userId, action, ENFORCEMENT_RULES.NEW_DEVICE_OUTFLOW_CAP, "high", eventId, groupId,

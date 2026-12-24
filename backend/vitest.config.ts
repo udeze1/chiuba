@@ -1,16 +1,20 @@
 import { defineConfig } from "vitest/config";
+import fs from "node:fs";
+import path from "node:path";
 
-// These are integration tests against a real Supabase project (no mocking —
-// matches how every notification-layer bug so far was actually caught: by
-// running real code against real data, not by type-checking). Sequential,
-// not parallel — several tests share one disposable fixture user and assert
-// on that user's exact notification/delivery counts, which parallel runs
-// would race.
+// DEFAULT = the ISOLATED suite (`npm test`, `npx vitest run`): every test here mocks or fakes its external services, and
+// setup.isolated.ts forces the database address to a dead local port, so nothing in this run can reach a real project.
+// The integration tests that need a real Supabase project are in vitest.live.config.ts, behind a hard guard
+// (tests/guard) that refuses production, the shared development project and any project not explicitly approved.
+// Which file is which: tests/isolation-manifest.json.
+const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, "tests/isolation-manifest.json"), "utf8"));
+
 export default defineConfig({
   test: {
     globals: true,
     environment: "node",
-    setupFiles: ["./tests/setup.ts"],
+    include: manifest.isolated,
+    setupFiles: ["./tests/setup.isolated.ts"],
     testTimeout: 60_000,
     hookTimeout: 60_000,
     fileParallelism: false,

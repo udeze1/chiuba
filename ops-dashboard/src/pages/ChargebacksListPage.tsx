@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { apiRequest, ApiError } from "../lib/apiClient";
 import { Card, Badge } from "../components/Card";
+import { Pager } from "../components/Pager";
+
+const PAGE_SIZE = 50;
 
 type Chargeback = {
   id: string;
@@ -97,6 +100,8 @@ export function ChargebacksListPage() {
   const [searchParams] = useSearchParams();
   const highlightCaseId = searchParams.get("caseId");
   const [cases, setCases] = useState<Chargeback[]>([]);
+  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [status, setStatus] = useState("");
@@ -106,16 +111,17 @@ export function ChargebacksListPage() {
     setLoading(true);
     setError(null);
     try {
-      const params = new URLSearchParams();
+      const params = new URLSearchParams({ limit: String(PAGE_SIZE), page: String(page) });
       if (status) params.set("status", status);
-      const res = await apiRequest<{ chargebacks: Chargeback[]; count: number }>(`/support/admin/chargebacks?${params.toString()}`);
+      const res = await apiRequest<{ chargebacks: Chargeback[]; total: number }>(`/support/admin/chargebacks?${params.toString()}`);
       setCases(res.chargebacks);
+      setTotal(res.total);
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't load chargebacks.");
     } finally {
       setLoading(false);
     }
-  }, [status]);
+  }, [status, page]);
 
   useEffect(() => {
     load();
@@ -130,7 +136,7 @@ export function ChargebacksListPage() {
 
       <Card>
         <div className="flex flex-wrap items-center gap-3 mb-4">
-          <select value={status} onChange={(e) => setStatus(e.target.value)} className="rounded-lg border border-gray-200 text-sm px-3 py-2 font-medium text-chiuba-text">
+          <select value={status} onChange={(e) => { setStatus(e.target.value); setPage(1); }} className="rounded-lg border border-gray-200 text-sm px-3 py-2 font-medium text-chiuba-text">
             <option value="">All statuses</option>
             <option value="open">Open</option>
             <option value="refunded">Refunded</option>
@@ -175,6 +181,7 @@ export function ChargebacksListPage() {
             </tbody>
           </table>
         )}
+        <Pager page={page} limit={PAGE_SIZE} total={total} onChange={setPage} />
       </Card>
 
       {resolving && (

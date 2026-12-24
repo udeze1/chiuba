@@ -1,0 +1,20 @@
+{
+  "_comment": "Exact-script, exact-project exceptions to the shared-development-project denial in approved-test-targets.json. The denial itself is UNCHANGED and still applies to every other script, test and fixture-creator. An entry lets ONE named script reach ONE named project, only with ALLOW_LIVE_TESTS=1, VFD_MOCK_MODE=true and a matching service key, for one stated purpose. applyApproved controls whether the script may WRITE: false means dry-run only. Add or change an entry only on the founder's written approval.",
+  "exceptions": [
+    {
+      "script": "scripts/stage3b_trust_recompute_chiuba_dev.ts",
+      "projectRef": "pjvspgmciblnmmulkena",
+      "purpose": "Stage 3B Task 1: recompute the Chiuba-dev Trust rows with the existing triggerTrust(); dry run compares old and proposed results without writing",
+      "creates_fixtures": false,
+      "allowedWriteTables": [
+        "trust_engine"
+      ],
+      "dryRunApproved": true,
+      "applyApproved": false,
+      "approvedBy": "founder, written instruction in the Stage 3B final closure session",
+      "approvedOn": "2026-11-05",
+      "applyNote": "Application requires SEPARATE founder approval after the dry-run report is reviewed; flip applyApproved only then.",
+      "applyAuthorisation": "USED ONCE on 2026-11-05 (founder-delegated, after the corrected dry run passed): 3,033 Chiuba-dev trust_engine rows recomputed; backup verified; flag returned to false. A further apply needs a new written approval."
+    }
+  ]
+}

@@ -1,0 +1,449 @@
+{
+ "generatedAt": "2026-11-12T09:32:57.752Z",
+ "target": "Chiuba-dev (pjvspgmciblnmmulkena), read-only SELECT/function calls only, after the audit-index migration was applied",
+ "integrityAndInventory": {
+  "attempt_audit_indexes": [
+   "audit_logs_action_attempt_ref_idx",
+   "audit_logs_action_idx",
+   "audit_logs_action_request_idx"
+  ],
+  "counts": {
+   "accounts": 11500,
+   "attempts": 171,
+   "audit_logs": 5282,
+   "ledger_entries": 19044,
+   "sum_balance": 190237408,
+   "transactions": 16217
+  },
+  "dev_audit_triggers": [
+   "trg_audit_logs_append_only:O",
+   "trg_audit_logs_no_truncate:O"
+  ],
+  "findings_open": 34,
+  "findings_open_by_type_sev": [
+   {
+    "issue_type": "external_partner_balance_mismatch",
+    "n": 22,
+    "severity": "low"
+   },
+   {
+    "issue_type": "mfb_mirror_balance_mismatch",
+    "n": 12,
+    "severity": "high"
+   }
+  ],
+  "findings_resolved": 4360,
+  "generated_at": "2026-11-12T09:31:04.307106+00:00",
+  "integrity_count": 13,
+  "integrity_needs_attention": [
+   "balance_differs_from_ledger",
+   "balance_differs_from_last_entry",
+   "entry_arithmetic_broken",
+   "hash_chain_broken",
+   "duplicate_ledger_postings",
+   "success_without_ledger",
+   "reversed_without_full_compensation",
+   "overdue_pending_with_ledger_entries",
+   "overdue_pending_transactions",
+   "ef_debt_without_proven_disbursement",
+   "suspense_balance_held",
+   "reconciliation_not_run_in_36h",
+   "open_reconciliation_findings"
+  ],
+  "integrity_verdict": "attention",
+  "last_recon_run": {
+   "at": "2026-10-09T17:46:41.95+00:00",
+   "status": "completed"
+  },
+  "ledger_triggers": [
+   "trg_enforce_ledger_entry_integrity:O",
+   "trg_enforce_ledger_fund_segregation:O",
+   "trg_prevent_ledger_mutation:O"
+  ],
+  "pending": {
+   "dormant": 0,
+   "older_than_30d": 255,
+   "oldest": "2026-08-01T10:44:46.016179+00:00",
+   "total": 255,
+   "with_attempts": 0,
+   "with_ledger_entries": 53,
+   "with_unknown_outcome": 0
+  },
+  "pending_by_type": [
+   {
+    "n": 140,
+    "oldest_days": 83,
+    "type": "withdrawal",
+    "with_attempt": 0,
+    "with_ledger": 16
+   },
+   {
+    "n": 56,
+    "oldest_days": 102,
+    "type": "payout",
+    "with_attempt": 0,
+    "with_ledger": 36
+   },
+   {
+    "n": 32,
+    "oldest_days": 38,
+    "type": "airtime",
+    "with_attempt": 0,
+    "with_ledger": 0
+   },
+   {
+    "n": 20,
+    "oldest_days": 41,
+    "type": "transfer",
+    "with_attempt": 0,
+    "with_ledger": 1
+   },
+   {
+    "n": 5,
+    "oldest_days": 38,
+    "type": "bill",
+    "with_attempt": 0,
+    "with_ledger": 0
+   },
+   {
+    "n": 2,
+    "oldest_days": 38,
+    "type": "data",
+    "with_attempt": 0,
+    "with_ledger": 0
+   }
+  ],
+  "pending_test_fixture": 254,
+  "platform_accounts": [
+   {
+    "balance": -86076,
+    "status": "active",
+    "type": "chiuba_operating"
+   },
+   {
+    "balance": 19,
+    "status": "active",
+    "type": "mfb_mirror"
+   },
+   {
+    "balance": 320002,
+    "status": "active",
+    "type": "suspense"
+   }
+  ],
+  "project_db": "postgres",
+  "running_recon_locks": 0,
+  "timezone": "UTC"
+ },
+ "operatingAccountAndPendingClassification": {
+  "mirror_entries": {
+   "n": 70,
+   "net": 19
+  },
+  "op_account": {
+   "balance": -86076,
+   "entries": 180,
+   "first": "2026-08-05T06:49:59.847431+00:00",
+   "id": "e49edec9-75b6-49ed-aadb-2e950e04c282",
+   "last": "2026-10-09T16:07:58.186512+00:00",
+   "sum_credits": 10063,
+   "sum_debits": 96139
+  },
+  "op_by_description": [
+   {
+    "amount": 58165,
+    "d": "Referral reward",
+    "et": "debit",
+    "n": 47
+   },
+   {
+    "amount": 18000,
+    "d": "Admin reversal: test",
+    "et": "debit",
+    "n": 6
+   },
+   {
+    "amount": 10061,
+    "d": "Platform fee revenue",
+    "et": "credit",
+    "n": 104
+   },
+   {
+    "amount": 9000,
+    "d": "Admin reversal: Live verification reversal",
+    "et": "debit",
+    "n": 3
+   },
+   {
+    "amount": 6666,
+    "d": "Chargeback refund: Approved — live verification",
+    "et": "debit",
+    "n": 3
+   },
+   {
+    "amount": 3000,
+    "d": "Admin reversal: concurrent A",
+    "et": "debit",
+    "n": 3
+   },
+   {
+    "amount": 1000,
+    "d": "Admin reversal: concurrent B",
+    "et": "debit",
+    "n": 1
+   },
+   {
+    "amount": 300,
+    "d": "Platform fee revenue reversed",
+    "et": "debit",
+    "n": 3
+   },
+   {
+    "amount": 8,
+    "d": "TEST E — chiuba_operating unaffected by new constr",
+    "et": "debit",
+    "n": 8
+   },
+   {
+    "amount": 2,
+    "d": "TEST — treasury float account-type regression (chi",
+    "et": "credit",
+    "n": 2
+   }
+  ],
+  "op_by_txn_type": [
+   {
+    "amount": 58173,
+    "entry_type": "debit",
+    "n": 55,
+    "type": "reward"
+   },
+   {
+    "amount": 31000,
+    "entry_type": "debit",
+    "n": 13,
+    "type": "reversal"
+   },
+   {
+    "amount": 10061,
+    "entry_type": "credit",
+    "n": 104,
+    "type": "fee"
+   },
+   {
+    "amount": 6666,
+    "entry_type": "debit",
+    "n": 3,
+    "type": "refund"
+   },
+   {
+    "amount": 300,
+    "entry_type": "debit",
+    "n": 3,
+    "type": "fee_reversal"
+   },
+   {
+    "amount": 2,
+    "entry_type": "credit",
+    "n": 2,
+    "type": "deposit"
+   }
+  ],
+  "op_entries_by_initiator_fixture": {
+   "fixture_entries": 145,
+   "fixture_net": -89378,
+   "other_entries": 35,
+   "other_net": 3302
+  },
+  "pending_no_ledger_amount": {
+   "n": 202,
+   "sum": 12004731
+  },
+  "pending_real_users": [
+   {
+    "amount": 1000,
+    "created": "2026-08-05T20:02:39.248023+00:00",
+    "id": "940ac2ca-3dd7-4f09-a9f4-4aaa7c613676",
+    "name": null,
+    "type": "payout"
+   }
+  ],
+  "pending_with_ledger_by_type_and_ledger_effect": [
+   {
+    "credit": 36000,
+    "debit": 36000,
+    "entries": 72,
+    "n": 36,
+    "type": "payout"
+   },
+   {
+    "credit": 1200,
+    "debit": 1200,
+    "entries": 2,
+    "n": 1,
+    "type": "transfer"
+   },
+   {
+    "credit": 0,
+    "debit": 104000,
+    "entries": 16,
+    "n": 16,
+    "type": "withdrawal"
+   }
+  ],
+  "suspense": {
+   "entries": 26,
+   "net": 320002
+  }
+ },
+ "pendingDetail": {
+  "created_range": {
+   "max": "2026-10-09T16:55:03.744958+00:00",
+   "min": "2026-08-01T10:44:46.016179+00:00"
+  },
+  "pending_age_buckets": [
+   {
+    "bucket": ">90d",
+    "n": 34
+   },
+   {
+    "bucket": "30-60d",
+    "n": 199
+   },
+   {
+    "bucket": "60-90d",
+    "n": 22
+   }
+  ],
+  "unnamed_payout": {
+   "amount": 1000,
+   "created": "2026-08-05T20:02:39.248023+00:00",
+   "group": null,
+   "id": "940ac2ca-3dd7-4f09-a9f4-4aaa7c613676",
+   "initiated_by_has_auth_user": false,
+   "ledger_entries": 0,
+   "meta_keys": [
+    "group_id",
+    "stuckNotifiedAt"
+   ],
+   "profile_exists": false,
+   "ref": "ZZPAY-1785960161267",
+   "status": "pending",
+   "updated": "2026-08-05T20:02:39.248023+00:00"
+  },
+  "withdrawals_pending_debited": [
+   {
+    "amount": 3000,
+    "created": "2026-10-08T23:28:10.10902+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-10-08T23:28:06.885411+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-10-05T01:04:21.68474+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-10-05T01:04:17.040638+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-10-04T16:48:07.661508+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-10-04T16:48:04.74565+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-10-04T13:37:26.172206+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-10-04T13:37:22.259814+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-09-26T01:11:23.437708+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-09-26T01:11:18.690859+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-08-20T13:41:45.755525+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-08-20T13:41:41.837701+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-08-20T13:31:58.354153+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-08-20T13:31:54.31705+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 3000,
+    "created": "2026-08-20T12:34:01.561205+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   },
+   {
+    "amount": 10000,
+    "created": "2026-08-20T12:33:57.709193+00:00",
+    "fixture": true,
+    "manual_review": null,
+    "meta_keys": null
+   }
+  ]
+ }
+}

@@ -1,0 +1,9 @@
+# identity-event once-only: lookup race versus a database uniqueness rule (disposable restore; test rows are append-only and stay)
+== existing duplicates of identity events among REAL (non-test-prefixed) aggregates (a unique index could be created only if 0)
+0
+== A. what the route does today: lookup, then insert; two simultaneous requests (each looks, sleeps 1 s, inserts)
+rows created without a uniqueness rule: 2
+== B. with a partial unique index (aggregate_id, event_type) for the two identity events (created in a transaction that is ROLLED BACK at the end; the predicate excludes the two duplicate rows that experiment A deliberately created, because append-only rows cannot be removed. The REAL hosted data has 0 duplicates, so the same index would build there)
+ERROR:  duplicate key value violates unique constraint "zz_events_identity_once"
+(the second insert is refused: unique_violation; the transaction is not committed here, so no index or row remains)
+index present after the experiment: 0

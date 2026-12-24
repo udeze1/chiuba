@@ -1,0 +1,52 @@
+
+ RUN  v4.1.10 <CHIUBA_REPO>/backend
+
+stdout | tests/audit/staff-identity-pilot.live.test.ts
+[test target database] opfund_verify_d36 (from the environment; local PostgreSQL 127.0.0.1)
+
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > a genuine administrator token (aal2): the database derives the identity 116ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > no token -> 401 and nothing reaches the database 284ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: forged: payload swapped to another administrator's sub, signature kept 293ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: wrong signature (signed with a different secret) 416ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: expired token 419ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: unsigned token (alg none) 434ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: garbage token 315ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: aal1 (second factor not completed) 312ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: aal claim missing 274ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: sub missing 281ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: sub empty 590ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: sub malformed 264ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: wrong database role: token role service_role (signed with the real secret) carrying an administrator's sub 287ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: wrong database role: token role anon 267ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > refused: anonymous session (is_anonymous true) 278ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 1. identity: the database trusts only a verified token > a refused token also cannot revoke anyone and writes nothing 726ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 2. administrator eligibility is decided by the database > an ordinary customer (valid signed-in token, no administrator row) is refused by the DATABASE 27ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 2. administrator eligibility is decided by the database > an inactive administrator is refused 146ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 2. administrator eligibility is decided by the database > a role-less administrator is refused 133ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 2. administrator eligibility is decided by the database > an administrator revoked through the pilot is refused immediately afterwards 198ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 2. administrator eligibility is decided by the database > a second ACTIVE administrator row for one user cannot even be created (unique index) 227ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 2. administrator eligibility is decided by the database > behind the REAL backend guard: a valid administrator still works, and a customer or role-less administrator is stopped there as well 322ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 3. authority and audit: the actor cannot be substituted > an authorised administrator revokes an ordinary administrator; the audit actor is the AUTHENTICATED user 718ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 3. authority and audit: the actor cannot be substituted > an administrator WITHOUT manage_admins is denied and nothing changes 843ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 3. authority and audit: the actor cannot be substituted > the caller cannot substitute another actor or supply owner / founder / permission authority in the BODY, query or headers 652ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 3. authority and audit: the actor cannot be substituted > injected claim headers cannot override the verified claims: the identity is still the token's subject 11ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 3. authority and audit: the actor cannot be substituted > the database function does not exist with an actor / owner / permission parameter (direct call through PostgREST, genuine administrator token) 719ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 3. authority and audit: the actor cannot be substituted > business rules still apply: short reason, self-revocation, unknown target, wildcard-role target 792ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 4. the service role cannot act as a person > the service key alone is denied on both pilot functions and on the helper 560ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 4. the service role cannot act as a person > the service key plus injected claim headers is still denied 226ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 4. the service role cannot act as a person > a customer / ordinary token cannot call the helper directly 18ms
+stdout | tests/audit/staff-identity-pilot.live.test.ts > 5. configuration fails closed and nothing is logged > publishable key missing -> 503 and no database write; the secret key is not used instead
+[2026-11-20T13:13:12.090Z] [ERROR] Staff identity call refused: configuration  {"reason":"missing"}
+
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 5. configuration fails closed and nothing is logged > publishable key missing -> 503 and no database write; the secret key is not used instead 608ms
+stdout | tests/audit/staff-identity-pilot.live.test.ts > 5. configuration fails closed and nothing is logged > publishable key set to the service-role key -> 503, no database write
+[2026-11-20T13:13:12.692Z] [ERROR] Staff identity call refused: configuration  {"reason":"looks_like_secret"}
+
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 5. configuration fails closed and nothing is logged > publishable key set to the service-role key -> 503, no database write 583ms
+ ✓ tests/audit/staff-identity-pilot.live.test.ts > 5. configuration fails closed and nothing is logged > no access token is printed by the helper or the route during refusals and failures 76ms
+
+ Test Files  1 passed (1)
+      Tests  34 passed (34)
+   Start at  14:12:57
+   Duration  17.48s (transform 601ms, setup 133ms, import 1.12s, tests 15.75s, environment 0ms)
+

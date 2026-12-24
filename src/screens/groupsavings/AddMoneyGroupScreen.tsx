@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { V1_SCOPE } from "../../lib/v1Scope";
 import {
   View,
   Text,
@@ -14,6 +15,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { generateIdempotencyKey } from "../../lib/idempotency";
+import { describeContributionOutcome, describeContributionError, contributionReceipt, mayRenewIdempotencyKey, type ContributionResponse } from "../../lib/contributionOutcome";
 
 type MyGroup = {
   groupId: string;
@@ -32,8 +34,14 @@ type ScheduleEntry = { cycle: number; dueDate: string; status: string };
 // so unlike a wallet deposit there's nothing for the member to choose here.
 export function AddMoneyGroupScreen({
   navigation,
+  route,
 }: RootStackScreenProps<"AddMoneyGroup">) {
   const { tokens } = useTheme();
+  const requestedGroupId = route.params?.groupId;
+  // True only when the load succeeded and the requested group is not in the member's list (or no id was passed) —
+  // never set on a failed load, and never replaced by another group.
+  const [groupMissing, setGroupMissing] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [walletBalance, setWalletBalance] = useState(0);
@@ -41,18 +49,27 @@ export function AddMoneyGroupScreen({
   const [dueDate, setDueDate] = useState<string | null>(null);
   const [platformFee, setPlatformFee] = useState(0);
   const idempotencyKey = useRef(generateIdempotencyKey());
+  const lastResult = useRef<"none" | "success" | "processing" | "failed-definite" | "unknown">("none");
 
   const loadData = useCallback(async () => {
     setLoading(true);
+    // No group id was passed: nothing to pay, and no request is made.
+    if (!requestedGroupId || typeof requestedGroupId !== "string") {
+      setGroupMissing(true);
+      setLoading(false);
+      return;
+    }
+    setLoadError(false);
     try {
       const [balanceRes, groupsRes] = await Promise.all([
         apiRequest<{ balance: number }>("/wallet/balance"),
         apiRequest<{ groups: MyGroup[] }>("/groups/mine"),
       ]);
-      setWalletBalance(balanceRes.balance);
-      const activeGroup = groupsRes.groups.find(g => g.status === "active") ?? groupsRes.groups[0] ?? null;
-      setGroup(activeGroup);
+      // Exactly the group that was asked for — never another one.
+      const activeGroup = groupsRes.groups.find(g => g.groupId === requestedGroupId) ?? null;
 
+      let nextDueDate: string | null = null;
+      let nextPlatformFee = 0;
       if (activeGroup) {
         const [scheduleRes, feeRes] = await Promise.all([
           apiRequest<{ schedule: ScheduleEntry[] }>(`/groups/${activeGroup.groupId}/schedule`),
@@ -62,15 +79,23 @@ export function AddMoneyGroupScreen({
           apiRequest<{ feeAmount: number }>(`/groups/contribution-fee?amount=${activeGroup.contributionAmount}`).catch(() => ({ feeAmount: 0 })),
         ]);
         const currentEntry = scheduleRes.schedule.find(s => s.cycle === activeGroup.currentCycle);
-        setDueDate(currentEntry?.dueDate ?? null);
-        setPlatformFee(feeRes.feeAmount);
+        nextDueDate = currentEntry?.dueDate ?? null;
+        nextPlatformFee = feeRes.feeAmount;
       }
+
+      // Nothing is shown until every request has succeeded, so a half-loaded screen is never drawn.
+      setWalletBalance(balanceRes.balance);
+      setDueDate(nextDueDate);
+      setPlatformFee(nextPlatformFee);
+      setGroup(activeGroup);
+      setGroupMissing(activeGroup === null);
     } catch {
-      // Leave group null — the empty state below handles it.
+      // A failed load is its own state ("Couldn't load your group"), never "not in a group".
+      setLoadError(true);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [requestedGroupId]);
 
   useEffect(() => {
     loadData();
@@ -81,19 +106,34 @@ export function AddMoneyGroupScreen({
   const isBalanceLow = walletBalance < totalCharge;
 
   async function submitContribution() {
-    if (!group) return;
+    if (!group || submitting) return;   // a second tap while a request is in flight never sends a second request
     setSubmitting(true);
     try {
-      await apiRequest("/groups/contribute", {
+      // FI-040: the screen says "successful" only when the answer explicitly says so; a 202 "processing" answer, a replayed failure
+      // and an unrecognised answer are not success (see lib/contributionOutcome.ts for the server's response contract).
+      const response = await apiRequest<ContributionResponse>("/groups/contribute", {
         method: "POST",
         body: { groupId: group.groupId, amount: contributionAmount, idempotencyKey: idempotencyKey.current },
       });
-      Alert.alert("Contribution Successful", `₦${contributionAmount.toLocaleString()} has been added to ${group.name}'s pool.`, [
-        { text: "OK", onPress: () => navigation.goBack() },
-      ]);
+      const outcome = describeContributionOutcome(response);
+      if (outcome.kind === "success") {
+        lastResult.current = "success";
+        Alert.alert("Contribution Successful", contributionReceipt({ amount: contributionAmount, groupName: group.name, cycle: group.currentCycle, reference: outcome.reference }), [
+          { text: "OK", onPress: () => navigation.goBack() },
+        ]);
+      } else if (outcome.kind === "processing") {
+        lastResult.current = "processing";   // unknown outcome: a retry keeps the SAME idempotency key
+        Alert.alert("Contribution Being Verified", [outcome.message, `Cycle: ${group.currentCycle}`, outcome.reference ? `Reference: ${outcome.reference}` : ""].filter(Boolean).join("\n"), [
+          { text: "OK", onPress: () => navigation.goBack() },
+        ]);
+      } else {
+        lastResult.current = "failed-definite";
+        Alert.alert("Contribution Not Completed", [outcome.message, outcome.reference ? `Reference: ${outcome.reference}` : ""].filter(Boolean).join("\n"));
+      }
     } catch (err) {
-      const message = err instanceof ApiError ? err.message : "Couldn't complete this contribution. Check your connection and try again.";
-      Alert.alert("Contribution Failed", message);
+      const outcome = describeContributionError(err, err instanceof ApiError, err instanceof ApiError ? err.message : undefined);
+      lastResult.current = outcome.definite ? "failed-definite" : "unknown";
+      Alert.alert(outcome.kind === "failed" ? "Contribution Not Completed" : "Contribution Not Confirmed", outcome.message);
     } finally {
       setSubmitting(false);
     }
@@ -114,7 +154,7 @@ export function AddMoneyGroupScreen({
       );
       return;
     }
-    idempotencyKey.current = generateIdempotencyKey();
+    if (mayRenewIdempotencyKey(lastResult.current)) idempotencyKey.current = generateIdempotencyKey();   // after an unknown outcome the SAME key is kept so a retry cannot become a second contribution
     Alert.alert(
       "Confirm Contribution",
       platformFee > 0
@@ -158,15 +198,33 @@ export function AddMoneyGroupScreen({
       </View>
 
       <ScrollView style={{ flex: 1 }} showsVerticalScrollIndicator={false} contentContainerStyle={{ padding: 20, paddingBottom: 48 }}>
-        {!group ? (
+        {!group && groupMissing ? (
           <View style={{ alignItems: "center", paddingTop: 60 }}>
             <Ionicons name="people-outline" size={48} color={tokens.textSecondary} />
             <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
-              You're not in a group yet
+              You're no longer in this group
             </Text>
-            <Text style={[typography.body, { color: tokens.textSecondary, marginTop: 6, textAlign: "center" }]}>
-              Join or create a group savings circle to start contributing.
+            <TouchableOpacity
+              onPress={() => navigation.goBack()}
+              activeOpacity={0.8}
+              style={{ marginTop: 16, backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 24 }}
+            >
+              <Text style={[typography.button, { color: tokens.onPrimary }]}>Go back</Text>
+            </TouchableOpacity>
+          </View>
+        ) : loadError || !group ? (
+          <View style={{ alignItems: "center", paddingTop: 60 }}>
+            <Ionicons name="cloud-offline-outline" size={48} color={tokens.textSecondary} />
+            <Text style={[typography.cardTitle, { color: tokens.textPrimary, marginTop: 16, textAlign: "center" }]}>
+              Couldn't load your group. Check your connection and try again.
             </Text>
+            <TouchableOpacity
+              onPress={loadData}
+              activeOpacity={0.8}
+              style={{ marginTop: 16, backgroundColor: tokens.primary, borderRadius: 14, paddingVertical: 12, paddingHorizontal: 24 }}
+            >
+              <Text style={[typography.button, { color: tokens.onPrimary }]}>Try again</Text>
+            </TouchableOpacity>
           </View>
         ) : (
           <>
@@ -243,10 +301,12 @@ export function AddMoneyGroupScreen({
               )}
             </TouchableOpacity>
 
-            <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, color: tokens.textSecondary }]}>
-              3% of every contribution funds the group's Emergency Fund, which covers payout
-              shortfalls if another member defaults.
-            </Text>
+            {V1_SCOPE.emergencyFund && (
+              <Text style={[typography.caption, { textAlign: "center", lineHeight: 18, color: tokens.textSecondary }]}>
+                3% of every contribution funds the group's Emergency Fund, which covers payout
+                shortfalls if another member defaults.
+              </Text>
+            )}
           </>
         )}
       </ScrollView>

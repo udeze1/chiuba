@@ -1,6 +1,7 @@
 import { useCallback, useState } from "react";
 import { useFocusEffect } from "@react-navigation/native";
 import { apiRequest, ApiError } from "../lib/apiClient";
+import { saveDisplayName } from "../lib/session";
 
 export type Profile = {
   fullName: string | null;
@@ -45,6 +46,8 @@ export function useProfile() {
     try {
       const res = await apiRequest<MeResponse>("/auth/me");
       setProfile(res.profile);
+      // Keep the Login screen's "whose account is this" name current.
+      saveDisplayName(res.profile.fullName).catch(() => undefined);
       return res.profile;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't load your profile.");

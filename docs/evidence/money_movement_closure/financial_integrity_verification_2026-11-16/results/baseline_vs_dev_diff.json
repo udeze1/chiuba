@@ -1,0 +1,7 @@
+{
+ "missing": [],
+ "extra": [],
+ "diff": [
+  "index|ledger_entries_no_duplicate_posting"
+ ]
+}

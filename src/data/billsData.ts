@@ -9,7 +9,6 @@ export interface DataBundle {
   size: string;
   validity: string;
   price: number;
-  cashback: number;
 }
 
 export interface TvProvider {
@@ -61,12 +60,12 @@ export const NETWORKS: Network[] = [
 export const AIRTIME_AMOUNTS = [100, 200, 300, 500, 1000, 2000];
 
 export const DATA_BUNDLES: DataBundle[] = [
-  { id: "d1", size: "500MB", validity: "1 Day", price: 150, cashback: 9 },
-  { id: "d2", size: "1GB", validity: "1 Day", price: 300, cashback: 18 },
-  { id: "d3", size: "2GB", validity: "7 Days", price: 500, cashback: 30 },
-  { id: "d4", size: "3GB", validity: "30 Days", price: 1000, cashback: 60 },
-  { id: "d5", size: "5GB", validity: "30 Days", price: 1500, cashback: 90 },
-  { id: "d6", size: "10GB", validity: "30 Days", price: 3000, cashback: 180 },
+  { id: "d1", size: "500MB", validity: "1 Day", price: 150 },
+  { id: "d2", size: "1GB", validity: "1 Day", price: 300 },
+  { id: "d3", size: "2GB", validity: "7 Days", price: 500 },
+  { id: "d4", size: "3GB", validity: "30 Days", price: 1000 },
+  { id: "d5", size: "5GB", validity: "30 Days", price: 1500 },
+  { id: "d6", size: "10GB", validity: "30 Days", price: 3000 },
 ];
 
 export const TV_PROVIDERS: TvProvider[] = [
@@ -86,14 +85,11 @@ export const TV_PACKAGES: TvPackage[] = [
 ];
 
 export const BILL_CATEGORIES: BillCategory[] = [
-  { id: "water", name: "Water", icon: "water-outline" },
   { id: "internet", name: "Internet", icon: "wifi-outline" },
   { id: "others", name: "Others", icon: "ellipsis-horizontal" },
 ];
 
 export const BILL_PROVIDERS: BillProvider[] = [
-  { id: "fctwb", name: "FCT Water Board", categoryId: "water" },
-  { id: "lswc", name: "Lagos Water Corporation", categoryId: "water" },
   { id: "spectranet", name: "Spectranet", categoryId: "internet" },
   { id: "smile", name: "Smile", categoryId: "internet" },
 ];
@@ -124,5 +120,3 @@ export const BOOKMAKERS: Bookmaker[] = [
 
 export const BETTING_AMOUNTS = [500, 1000, 2000, 5000];
 
-export const CASHBACK_PERCENT = 6;
-export const CASHBACK_BALANCE = 456;

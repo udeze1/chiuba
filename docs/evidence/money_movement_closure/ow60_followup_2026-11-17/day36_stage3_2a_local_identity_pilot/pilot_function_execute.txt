@@ -1,0 +1,3 @@
+staff_actor: anon=false authenticated=false service_role=false public=false
+staff_revoke_member: anon=false authenticated=true service_role=false public=false
+staff_whoami: anon=false authenticated=true service_role=false public=false

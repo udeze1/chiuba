@@ -1,0 +1,17 @@
+select 'tables_public', count(*) from information_schema.tables where table_schema='public' and table_type='BASE TABLE';
+select 'rowcounts_md5', md5(string_agg(table_name||':'||c, ',' order by table_name)) from (select table_name, (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text c from information_schema.tables where table_schema='public' and table_type='BASE TABLE') q;
+select 'rows_total', sum(c::bigint) from (select (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', table_schema, table_name), false, true, '')))[1]::text c from information_schema.tables where table_schema='public' and table_type='BASE TABLE') q;
+select 'functions', count(*), md5(string_agg(pg_get_functiondef(p.oid), '' order by p.oid::regprocedure::text)) from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prokind='f';
+select 'triggers', count(*), md5(string_agg(c.relname||'.'||t.tgname||':'||t.tgenabled::text, ',' order by c.relname, t.tgname)) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and not t.tgisinternal;
+select 'indexes', count(*), md5(string_agg(indexdef, ',' order by indexname)) from pg_indexes where schemaname='public';
+select 'constraints', count(*), md5(string_agg(conrelid::regclass::text||'.'||conname||':'||pg_get_constraintdef(oid), ',' order by conrelid::regclass::text, conname)) from pg_constraint where connamespace='public'::regnamespace;
+select 'rls_tables', count(*) filter (where relrowsecurity), count(*) filter (where relforcerowsecurity) from pg_class where relnamespace='public'::regnamespace and relkind='r';
+select 'policies', count(*), md5(string_agg(tablename||'.'||policyname||':'||cmd||':'||coalesce(qual,'')||':'||coalesce(with_check,''), ',' order by tablename, policyname)) from pg_policies where schemaname='public';
+select 'grants', count(*), md5(string_agg(grantee||'.'||table_name||'.'||privilege_type, ',' order by grantee, table_name, privilege_type)) from information_schema.role_table_grants where table_schema='public' and grantee in ('anon','authenticated','service_role');
+select 'func_exec_grants', count(*), md5(string_agg(p.oid::regprocedure::text||':'||coalesce(p.proacl::text,''), ',' order by p.oid::regprocedure::text)) from pg_proc p where pronamespace='public'::regnamespace and prokind='f';
+select 'accounts', count(*), sum(balance), md5(string_agg(id::text||':'||balance::text, ',' order by id)) from accounts;
+select 'ledger_entries', count(*), md5(string_agg(id::text||':'||amount::text||':'||coalesce(entry_hash,''), ',' order by id)) from ledger_entries;
+select 'transactions', count(*), md5(string_agg(id::text||':'||status::text, ',' order by id)) from transactions;
+select 'audit_logs', count(*), md5(string_agg(id::text, ',' order by id)) from audit_logs;
+select 'integrity_report', money_integrity_report(60,0,false)->>'verdict', jsonb_array_length(money_integrity_report(60,0,false)->'needs_attention'), (money_integrity_report(60,0,false)->'needs_attention')::text;
+select 'audit_detector', (detect_audit_discrepancies(interval '15 minutes', interval '2 hours')::jsonb - 'x')::text;

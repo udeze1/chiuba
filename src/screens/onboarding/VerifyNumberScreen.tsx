@@ -8,6 +8,7 @@ import {
   Platform,
   Alert,
   ActivityIndicator,
+  type TextInputInstance,
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
@@ -16,6 +17,8 @@ import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
 import { saveSession } from "../../lib/session";
+import { canonicalPhone } from "../../lib/phoneCanonical";
+import { nextScreenAfter, openScreen } from "../../lib/nextStep";
 import { buildDeviceProof } from "../../lib/deviceKey";
 
 const OTP_LENGTH = 6;
@@ -34,12 +37,12 @@ export function VerifyNumberScreen({
   route,
 }: RootStackScreenProps<"VerifyNumber">) {
   const { tokens } = useTheme();
-  const { phoneNumber } = route.params;
+  const { phoneNumber, purpose } = route.params;
   const [otp, setOtp] = useState<string[]>(Array(OTP_LENGTH).fill(""));
   const [timer, setTimer] = useState(45);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const inputRefs = useRef<(TextInput | null)[]>([]);
+  const inputRefs = useRef<(TextInputInstance | null)[]>([]);
 
   const isComplete = otp.every((d) => d !== "");
 
@@ -81,10 +84,11 @@ export function VerifyNumberScreen({
       // CBN device binding: the code just entered is the new-device
       // verification, so this request also carries this phone's device proof
       // (signed over a server challenge, pinned to this phone number).
-      const device = await buildDeviceProof(`otp:${phoneNumber}`);
+      const canonical = canonicalPhone(phoneNumber);
+      const device = await buildDeviceProof(`otp:${canonical}`);
       const data = await apiRequest<{ userId: string; token: string; refreshToken: string; newDeviceRestrictedUntil?: string }>(
         "/auth/verify-otp",
-        { method: "POST", auth: false, body: { phone: phoneNumber, otp: otp.join(""), device } },
+        { method: "POST", auth: false, body: { phone: canonical, otp: otp.join(""), device } },
       );
       await saveSession({
         accessToken: data.token,
@@ -95,10 +99,11 @@ export function VerifyNumberScreen({
       if (data.newDeviceRestrictedUntil) {
         Alert.alert(
           "New device activated",
-          "For your security, this phone can send up to ₦20,000 in total to outside Chiuba during its first 24 hours. Moves between Chiuba accounts and group savings are not affected. Your other phone has been signed out.",
+          "For your security, this phone can send up to ₦20,000 in total out of your wallet (to banks, other Chiuba accounts, airtime, data and bills) during its first 24 hours. Group savings contributions are not affected. Your other phone has been signed out.",
         );
       }
-      navigation.navigate("VerifyIdentity", { phoneNumber });
+      // the code is single-use — Back must not return to it. Open whatever the server says is still outstanding (a returning customer skips what they already finished).
+      openScreen(navigation, await nextScreenAfter(canonicalPhone(phoneNumber), { pinReset: purpose === "pin_reset" }));
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "Couldn't verify your code. Check your connection and try again.";
       setError(message);

@@ -1,0 +1,9 @@
+== ACTIVE TREE tests/decisionSnapshots/decision-snapshots.isolated.test.ts
+ Test Files  1 passed (1)
+      Tests  46 passed (46)
+== ACTIVE TREE tests/evidence/derivation-protection.isolated.test.ts
+ Test Files  1 passed (1)
+      Tests  24 passed (24)
+== ACTIVE TREE tests/evidence/obligation-evidence-protection.isolated.test.ts
+ Test Files  1 passed (1)
+      Tests  29 passed (29)

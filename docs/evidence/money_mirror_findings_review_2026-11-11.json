@@ -1,0 +1,432 @@
+{
+ "generated": "2026-11-10T21:31:48.656Z",
+ "now": {
+  "mirrorBalance": 19,
+  "mirrorNetFromLedger": 19,
+  "expectedNow": -641329,
+  "unpostedNow": {
+   "credit": {
+    "n": 1,
+    "amt": 3000
+   },
+   "debit": {
+    "n": 83,
+    "amt": 645900
+   },
+   "noRef": {
+    "n": 2,
+    "amt": 1554,
+    "signed": 1554
+   }
+  },
+  "eventsInScope": 154,
+  "floatTreasuryBalance": -573079,
+  "mirrorEntries": 70,
+  "mirrorCreated": "2026-08-05T06:16:33.416219+00:00"
+ },
+ "openingBalanceEstablished": false,
+ "findings": [
+  {
+   "finding_id": "d8a4bab1-a34f-43dd-af65-0c3083b3a3f5",
+   "created": "2026-08-05T07:42:18.554194+00:00",
+   "stated": {
+    "m": 2777,
+    "x": 86581,
+    "v": 83804
+   },
+   "recomputed": {
+    "mirror": 2777,
+    "expected": 2831,
+    "variance": 54
+   },
+   "statedMatchesRecompute": false,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 4,
+     "amt": 4500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": 54,
+   "residualUnexplained": 0,
+   "classification": "STATED FIGURES NOT REPRODUCIBLE: raised by an earlier version of the check that summed all history (since fixed in reconciliation.ts); the corrected figures are in the recomputed columns"
+  },
+  {
+   "finding_id": "fdbda357-d777-4268-98ba-35cf51bddd40",
+   "created": "2026-08-05T08:14:42.787264+00:00",
+   "stated": {
+    "m": 2777,
+    "x": 86581,
+    "v": 83804
+   },
+   "recomputed": {
+    "mirror": 2777,
+    "expected": 2831,
+    "variance": 54
+   },
+   "statedMatchesRecompute": false,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 4,
+     "amt": 4500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": 54,
+   "residualUnexplained": 0,
+   "classification": "STATED FIGURES NOT REPRODUCIBLE: raised by an earlier version of the check that summed all history (since fixed in reconciliation.ts); the corrected figures are in the recomputed columns"
+  },
+  {
+   "finding_id": "a5ef3141-0056-4bde-ac7d-2604cdd69a28",
+   "created": "2026-08-05T14:41:42.358851+00:00",
+   "stated": {
+    "m": 22917,
+    "x": 19971,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 22917,
+    "expected": 19971,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "29913b2f-cf80-477f-abb6-32d796458b4a",
+   "created": "2026-08-05T20:34:25.189115+00:00",
+   "stated": {
+    "m": 21917,
+    "x": 18971,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 21917,
+    "expected": 18971,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "5fed662f-5d88-4a1f-9f17-b3c4de6eabe3",
+   "created": "2026-08-05T21:10:50.654221+00:00",
+   "stated": {
+    "m": 21917,
+    "x": 18971,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 21917,
+    "expected": 18971,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "47803f6b-dc3f-45e3-b732-619791e31f6f",
+   "created": "2026-08-05T23:15:01.23052+00:00",
+   "stated": {
+    "m": 21417,
+    "x": 18471,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 21417,
+    "expected": 18471,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "6a3fb1f1-e4cf-4ad6-894d-f6ab20b305ce",
+   "created": "2026-08-09T07:53:00.272956+00:00",
+   "stated": {
+    "m": 20917,
+    "x": 17971,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 20917,
+    "expected": 17971,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "fc8a0b3a-975f-4cef-ac9d-84773ce7a753",
+   "created": "2026-08-13T22:08:38.678782+00:00",
+   "stated": {
+    "m": 18917,
+    "x": 15971,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 18917,
+    "expected": 15971,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "aeacd972-0309-42e1-a214-7dada2364963",
+   "created": "2026-08-15T13:44:37.227916+00:00",
+   "stated": {
+    "m": 18917,
+    "x": 15971,
+    "v": 2946
+   },
+   "recomputed": {
+    "mirror": 18917,
+    "expected": 15971,
+    "variance": 2946
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": 0,
+   "classification": "FULLY EXPLAINED: float cash movements the mirror never recorded (debits it could not cover, a credit that was skipped, and events with no transaction reference)"
+  },
+  {
+   "finding_id": "2c692a8d-1a53-4f8b-9d08-25712c9ae205",
+   "created": "2026-08-20T10:19:02.794237+00:00",
+   "stated": {
+    "m": 18919,
+    "x": 15971,
+    "v": 2948
+   },
+   "recomputed": {
+    "mirror": 18919,
+    "expected": 15971,
+    "variance": 2948
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": -2,
+   "classification": "EXPLAINED: float cash movements the mirror never recorded, plus exactly ₦2 from two ₦1 credits a test posted directly to the mirror (\"TEST — treasury float account-type regression\", 2026-08-20) with no liquidity event",
+   "residualAfterTestCredits": 0
+  },
+  {
+   "finding_id": "e429643f-5ab7-4c34-be22-d7bdaf28bfba",
+   "created": "2026-08-20T13:27:12.576606+00:00",
+   "stated": {
+    "m": 17919,
+    "x": 14971,
+    "v": 2948
+   },
+   "recomputed": {
+    "mirror": 17919,
+    "expected": 14971,
+    "variance": 2948
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 5,
+     "amt": 7500
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -2946,
+   "residualUnexplained": -2,
+   "classification": "EXPLAINED: float cash movements the mirror never recorded, plus exactly ₦2 from two ₦1 credits a test posted directly to the mirror (\"TEST — treasury float account-type regression\", 2026-08-20) with no liquidity event",
+   "residualAfterTestCredits": 0
+  },
+  {
+   "finding_id": "36aae1e3-d20c-4e80-91f2-57289f97e71a",
+   "created": "2026-10-09T16:38:45.622089+00:00",
+   "stated": {
+    "m": 19,
+    "x": -641329,
+    "v": 641348
+   },
+   "recomputed": {
+    "mirror": 19,
+    "expected": -641329,
+    "variance": 641348
+   },
+   "statedMatchesRecompute": true,
+   "unposted": {
+    "credit": {
+     "n": 1,
+     "amt": 3000
+    },
+    "debit": {
+     "n": 83,
+     "amt": 645900
+    },
+    "noRef": {
+     "n": 2,
+     "amt": 1554,
+     "signed": 1554
+    }
+   },
+   "explainedByUnposted": -641346,
+   "residualUnexplained": -2,
+   "classification": "EXPLAINED: float cash movements the mirror never recorded, plus exactly ₦2 from two ₦1 credits a test posted directly to the mirror (\"TEST — treasury float account-type regression\", 2026-08-20) with no liquidity event",
+   "residualAfterTestCredits": 0
+  }
+ ],
+ "disposition": "ALL 12 REMAIN OPEN. Every difference is now identified, but none is resolvable: the mirror has no verified opening balance, 83 float debits (₦645,900) could not be posted because the mirror never held enough, and the real provider balance is unavailable (mock mode). Customer funds are not affected (the mirror shadows provider cash; customer balances come from the customer ledger).",
+ "customerFundsAffected": false,
+ "companyOperatingLiquidityNote": "treasury float account (mock provider cash) is -573079 because withdrawals and purchases exceeded deposits in mock mode; chiuba_operating is reported separately by the operating-funds check"
+}

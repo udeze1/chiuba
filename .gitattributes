@@ -1,0 +1,22 @@
+# Day 50: keep these files BYTE-EXACT. core.autocrlf rewrites carriage returns on `git add`, which changed the schema baseline (5 CR bytes inside a function body, so the fresh-database fingerprint test failed on the staged copy)
+# and the recorded SHA-256 of the Day 36-50 evidence files (their SHA256SUMS were computed on the exact bytes). Only these paths are affected; every other file keeps its existing line-ending handling.
+supabase/baseline/chiuba_schema_baseline_2026-11-20.sql -text
+supabase/baseline/chiuba_schema_fingerprint_2026-11-20.json -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day36_stage3_2a_local_identity_pilot/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day37_hosted_identity_verification_preparation/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day38_a1_read_only_chiuba_dev_preflight/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day39_a1_read_only_preflight/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day40_founder_totp_readiness/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day41_founder_identity_discovery/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day42_founder_self_identification/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day43_founder_dashboard_access/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day45_founder_authority_protection/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day46_hosted_readonly_preflight/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day47_jwt_bound_redemption/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day48_local_e2e_verification/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day49_hosted_probe_preparation/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day50_git_checkpoint/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day51_privacy_final_review/** -text
+docs/evidence/money_movement_closure/ow60_followup_2026-11-17/day52_register_verification_and_commit/** -text
+# R-01 (Day 107): shell scripts are checked out with LF (a CRLF shebang line breaks them outside Git Bash)
+*.sh text eol=lf

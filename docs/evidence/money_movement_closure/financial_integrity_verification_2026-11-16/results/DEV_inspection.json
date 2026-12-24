@@ -1,0 +1,838 @@
+{
+ "accounts_columns_service_role_update": [
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "id",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "account_number",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "owner_id",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "owner_type",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "account_type",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "account_status",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "balance",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "currency",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "label",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "created_at",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "updated_at",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "provider",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  },
+  {
+   "anon_can_update": false,
+   "authenticated_can_update": false,
+   "column": "provider_reference",
+   "explicit_column_acl": "none",
+   "service_role_can_update": true
+  }
+ ],
+ "column_level_acl_rows_on_three_tables": 0,
+ "functions_executable_by": {
+  "anon": 1,
+  "authenticated": 1,
+  "public_functions_total": 151
+ },
+ "identity": {
+  "db": "postgres",
+  "server_version": "17.6",
+  "session_user": "postgres",
+  "txn_read_only": "off"
+ },
+ "migration_history_tail": [
+  "20261113110000",
+  "20261112120000",
+  "20261111170000",
+  "20261111160000",
+  "20261111151000",
+  "20261111150000",
+  "20261111130000",
+  "20261111120000",
+  "20261111110000",
+  "20261111100000",
+  "20261110130000",
+  "20261110120000"
+ ],
+ "money_functions": [
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "process_ledger_credit(uuid,uuid,numeric,text,uuid,text,jsonb)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  },
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "process_ledger_debit(uuid,uuid,numeric,text,uuid,text,jsonb)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  },
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "process_platform_expense(uuid,uuid,uuid,numeric,text)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  },
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "process_platform_fee_charge(uuid,uuid,uuid,numeric,text)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  },
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "process_platform_fee_reversal(uuid,uuid,uuid,numeric,text)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  },
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "process_wallet_transfer(uuid,uuid,uuid,numeric,text)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  },
+  {
+   "anon": false,
+   "authenticated": false,
+   "function": "verify_ledger_chain_integrity(uuid)",
+   "owner": "postgres",
+   "search_path": "search_path=pg_catalog, public, extensions, pg_temp",
+   "security_definer": true,
+   "service_role": true
+  }
+ ],
+ "operating_funds_objects_on_dev": {
+  "operating_functions": [],
+  "operating_tables": []
+ },
+ "public_schema_default_privileges": [
+  {
+   "acl": "{postgres=rwU/supabase_admin,anon=rwU/supabase_admin,authenticated=rwU/supabase_admin,service_role=rwU/supabase_admin}",
+   "for_role": "supabase_admin",
+   "object_type": "S"
+  },
+  {
+   "acl": "{postgres=arwdDxtm/supabase_admin,anon=arwdDxtm/supabase_admin,authenticated=arwdDxtm/supabase_admin,service_role=arwdDxtm/supabase_admin}",
+   "for_role": "supabase_admin",
+   "object_type": "r"
+  },
+  {
+   "acl": "{postgres=X/supabase_admin,anon=X/supabase_admin,authenticated=X/supabase_admin,service_role=X/supabase_admin}",
+   "for_role": "supabase_admin",
+   "object_type": "f"
+  },
+  {
+   "acl": "{postgres=X/postgres,service_role=X/postgres}",
+   "for_role": "postgres",
+   "object_type": "f"
+  },
+  {
+   "acl": "{postgres=X/postgres,service_role=X/postgres}",
+   "for_role": "postgres",
+   "object_type": "f"
+  },
+  {
+   "acl": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "for_role": "postgres",
+   "object_type": "r"
+  },
+  {
+   "acl": "{postgres=rwU/postgres,service_role=rwU/postgres}",
+   "for_role": "postgres",
+   "object_type": "S"
+  }
+ ],
+ "roles": [
+  {
+   "bypassrls": false,
+   "canlogin": false,
+   "inherit": true,
+   "member_of": [],
+   "members": [
+    "authenticator",
+    "postgres"
+   ],
+   "role": "anon",
+   "superuser": false
+  },
+  {
+   "bypassrls": false,
+   "canlogin": false,
+   "inherit": true,
+   "member_of": [],
+   "members": [
+    "authenticator",
+    "postgres"
+   ],
+   "role": "authenticated",
+   "superuser": false
+  },
+  {
+   "bypassrls": false,
+   "canlogin": true,
+   "inherit": false,
+   "member_of": [
+    "anon",
+    "authenticated",
+    "service_role"
+   ],
+   "members": [
+    "postgres",
+    "supabase_storage_admin"
+   ],
+   "role": "authenticator",
+   "superuser": false
+  },
+  {
+   "bypassrls": true,
+   "canlogin": true,
+   "inherit": true,
+   "member_of": [
+    "anon",
+    "authenticated",
+    "authenticator",
+    "pg_create_subscription",
+    "pg_monitor",
+    "pg_read_all_data",
+    "pg_signal_backend",
+    "service_role",
+    "supabase_privileged_role"
+   ],
+   "members": [
+    "cli_login_postgres"
+   ],
+   "role": "postgres",
+   "superuser": false
+  },
+  {
+   "bypassrls": true,
+   "canlogin": false,
+   "inherit": true,
+   "member_of": [],
+   "members": [
+    "authenticator",
+    "postgres"
+   ],
+   "role": "service_role",
+   "superuser": false
+  },
+  {
+   "bypassrls": true,
+   "canlogin": true,
+   "inherit": true,
+   "member_of": [],
+   "members": [],
+   "role": "supabase_admin",
+   "superuser": true
+  }
+ ],
+ "tables": [
+  {
+   "effective": {
+    "anon": {
+     "DELETE": false,
+     "INSERT": false,
+     "REFERENCES": false,
+     "SELECT": false,
+     "TRIGGER": false,
+     "TRUNCATE": false,
+     "UPDATE": false
+    },
+    "authenticated": {
+     "DELETE": false,
+     "INSERT": false,
+     "REFERENCES": false,
+     "SELECT": false,
+     "TRIGGER": false,
+     "TRUNCATE": false,
+     "UPDATE": false
+    },
+    "service_role": {
+     "DELETE": true,
+     "INSERT": true,
+     "REFERENCES": true,
+     "SELECT": true,
+     "TRIGGER": true,
+     "TRUNCATE": true,
+     "UPDATE": true
+    }
+   },
+   "explicit_acl": [
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "DELETE"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "INSERT"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "MAINTAIN"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "REFERENCES"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "SELECT"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "TRIGGER"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "TRUNCATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "UPDATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "DELETE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "INSERT"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "MAINTAIN"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "REFERENCES"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "SELECT"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "TRIGGER"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "TRUNCATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "UPDATE"
+    }
+   ],
+   "owner": "postgres",
+   "policies": [
+    {
+     "cmd": "DELETE",
+     "name": "Block deletes",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "false",
+     "with_check": null
+    },
+    {
+     "cmd": "INSERT",
+     "name": "Block inserts",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": null,
+     "with_check": "false"
+    },
+    {
+     "cmd": "UPDATE",
+     "name": "Block updates",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "false",
+     "with_check": null
+    },
+    {
+     "cmd": "SELECT",
+     "name": "Users view own accounts",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "((owner_type = 'user'::account_owner_type) AND (owner_id = auth.uid()))",
+     "with_check": null
+    },
+    {
+     "cmd": "ALL",
+     "name": "backend_service_role",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "service_role"
+     ],
+     "using": "true",
+     "with_check": "true"
+    }
+   ],
+   "relacl_raw": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls_enabled": true,
+   "rls_forced": false,
+   "table": "accounts",
+   "triggers": []
+  },
+  {
+   "effective": {
+    "anon": {
+     "DELETE": false,
+     "INSERT": false,
+     "REFERENCES": false,
+     "SELECT": false,
+     "TRIGGER": false,
+     "TRUNCATE": false,
+     "UPDATE": false
+    },
+    "authenticated": {
+     "DELETE": false,
+     "INSERT": false,
+     "REFERENCES": false,
+     "SELECT": false,
+     "TRIGGER": false,
+     "TRUNCATE": false,
+     "UPDATE": false
+    },
+    "service_role": {
+     "DELETE": true,
+     "INSERT": true,
+     "REFERENCES": true,
+     "SELECT": true,
+     "TRIGGER": true,
+     "TRUNCATE": true,
+     "UPDATE": true
+    }
+   },
+   "explicit_acl": [
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "DELETE"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "INSERT"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "MAINTAIN"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "REFERENCES"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "SELECT"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "TRIGGER"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "TRUNCATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "UPDATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "DELETE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "INSERT"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "MAINTAIN"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "REFERENCES"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "SELECT"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "TRIGGER"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "TRUNCATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "UPDATE"
+    }
+   ],
+   "owner": "postgres",
+   "policies": [
+    {
+     "cmd": "ALL",
+     "name": "backend_service_role",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "service_role"
+     ],
+     "using": "true",
+     "with_check": "true"
+    },
+    {
+     "cmd": "ALL",
+     "name": "service_role_manage_audit_logs",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "(auth.role() = 'service_role'::text)",
+     "with_check": null
+    }
+   ],
+   "relacl_raw": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls_enabled": true,
+   "rls_forced": false,
+   "table": "audit_logs",
+   "triggers": [
+    {
+     "definition": "CREATE TRIGGER trg_audit_logs_append_only BEFORE DELETE OR UPDATE ON public.audit_logs FOR EACH ROW EXECUTE FUNCTION audit_block_mutation()",
+     "enabled": "O",
+     "fn_owner": "postgres",
+     "fn_security_definer": false,
+     "function": "audit_block_mutation",
+     "name": "trg_audit_logs_append_only"
+    },
+    {
+     "definition": "CREATE TRIGGER trg_audit_logs_no_truncate BEFORE TRUNCATE ON public.audit_logs FOR EACH STATEMENT EXECUTE FUNCTION audit_block_mutation()",
+     "enabled": "O",
+     "fn_owner": "postgres",
+     "fn_security_definer": false,
+     "function": "audit_block_mutation",
+     "name": "trg_audit_logs_no_truncate"
+    }
+   ]
+  },
+  {
+   "effective": {
+    "anon": {
+     "DELETE": false,
+     "INSERT": false,
+     "REFERENCES": false,
+     "SELECT": false,
+     "TRIGGER": false,
+     "TRUNCATE": false,
+     "UPDATE": false
+    },
+    "authenticated": {
+     "DELETE": false,
+     "INSERT": false,
+     "REFERENCES": false,
+     "SELECT": false,
+     "TRIGGER": false,
+     "TRUNCATE": false,
+     "UPDATE": false
+    },
+    "service_role": {
+     "DELETE": true,
+     "INSERT": true,
+     "REFERENCES": true,
+     "SELECT": true,
+     "TRIGGER": true,
+     "TRUNCATE": true,
+     "UPDATE": true
+    }
+   },
+   "explicit_acl": [
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "DELETE"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "INSERT"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "MAINTAIN"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "REFERENCES"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "SELECT"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "TRIGGER"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "TRUNCATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "postgres",
+     "privilege": "UPDATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "DELETE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "INSERT"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "MAINTAIN"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "REFERENCES"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "SELECT"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "TRIGGER"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "TRUNCATE"
+    },
+    {
+     "grantable": false,
+     "grantee": "service_role",
+     "privilege": "UPDATE"
+    }
+   ],
+   "owner": "postgres",
+   "policies": [
+    {
+     "cmd": "ALL",
+     "name": "backend_service_role",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "service_role"
+     ],
+     "using": "true",
+     "with_check": "true"
+    },
+    {
+     "cmd": "INSERT",
+     "name": "ledger_insert_service_only",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": null,
+     "with_check": "(auth.role() = 'service_role'::text)"
+    },
+    {
+     "cmd": "DELETE",
+     "name": "ledger_no_delete",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "false",
+     "with_check": null
+    },
+    {
+     "cmd": "UPDATE",
+     "name": "ledger_no_update",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "false",
+     "with_check": null
+    },
+    {
+     "cmd": "SELECT",
+     "name": "ledger_select_service_only",
+     "permissive": "PERMISSIVE",
+     "roles": [
+      "public"
+     ],
+     "using": "(auth.role() = 'service_role'::text)",
+     "with_check": null
+    }
+   ],
+   "relacl_raw": "{postgres=arwdDxtm/postgres,service_role=arwdDxtm/postgres}",
+   "rls_enabled": true,
+   "rls_forced": false,
+   "table": "ledger_entries",
+   "triggers": [
+    {
+     "definition": "CREATE TRIGGER trg_enforce_ledger_entry_integrity BEFORE INSERT ON public.ledger_entries FOR EACH ROW EXECUTE FUNCTION enforce_ledger_entry_integrity()",
+     "enabled": "O",
+     "fn_owner": "postgres",
+     "fn_security_definer": false,
+     "function": "enforce_ledger_entry_integrity",
+     "name": "trg_enforce_ledger_entry_integrity"
+    },
+    {
+     "definition": "CREATE TRIGGER trg_enforce_ledger_fund_segregation BEFORE INSERT ON public.ledger_entries FOR EACH ROW EXECUTE FUNCTION enforce_ledger_fund_segregation()",
+     "enabled": "O",
+     "fn_owner": "postgres",
+     "fn_security_definer": false,
+     "function": "enforce_ledger_fund_segregation",
+     "name": "trg_enforce_ledger_fund_segregation"
+    },
+    {
+     "definition": "CREATE TRIGGER trg_prevent_ledger_mutation BEFORE DELETE OR UPDATE ON public.ledger_entries FOR EACH ROW EXECUTE FUNCTION prevent_ledger_mutation()",
+     "enabled": "O",
+     "fn_owner": "postgres",
+     "fn_security_definer": false,
+     "function": "prevent_ledger_mutation",
+     "name": "trg_prevent_ledger_mutation"
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,24 @@
+{
+ "w_admin_users": {
+  "hash": "31f9a4a1d355c1fe288c162ca50e6677",
+  "rows": 111
+ },
+ "w_admin_roles": {
+  "hash": "d953314815282a72ec8e5ead67bbad17",
+  "rows": 69
+ },
+ "w_founder_positions": {
+  "hash": "3a4206048a80e442add8c293512b8108",
+  "rows": 2
+ },
+ "w_audit_logs": {
+  "rows": 5282,
+  "max_created_at": "2026-11-10T16:11:11.001648+00:00"
+ },
+ "w_admin_actions": {
+  "rows": 1360,
+  "max_created_at": "2026-10-09T16:07:28.26883+00:00"
+ },
+ "w_ledger_entries": 19044,
+ "w_accounts_balance_hash": "6fbe6e811b5c0736e2f82c944d17f425"
+}

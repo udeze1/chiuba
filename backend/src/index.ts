@@ -13,32 +13,68 @@
 process.env.TZ = "Africa/Lagos";
 
 import "dotenv/config";
+import "./lib/bootEnvironment"; // ── declares production when EITHER NODE_ENV or APP_ENV says so, before anything reads NODE_ENV
 import { validateEnv } from "./lib/env";
+import { assertTestOriginClosedInProduction } from "./lib/testOriginPolicy";
 validateEnv(); // ── Layer 19: crash fast if env is broken, before any other import runs
+
+import { enforceEnvironmentIsolation, developerToolsAllowed } from "./lib/environmentIsolation";
+enforceEnvironmentIsolation(); // ── Developer Edition / Production isolation: refuse a boot that mixes environments
 
 import { runProductionReadinessGate } from "./lib/productionReadinessGate";
 runProductionReadinessGate(); // ── Phase 9: refuse a production boot with unresolved go-live blockers
 
 import express from "express";
+import { installGlobalJsonParser } from "./lib/bodyParsers";
 import cors from "cors";
 import helmet from "helmet";
 import compression from "compression";
 import { authMiddleware, requireAdmin } from "./middleware/auth";
+import consentRightsRoutes from "./routes/consentRights";
 import { generalLimiter, authLimiter, adminLimiter } from "./middleware/rateLimiter";
 import { requestId, requestLogger } from "./middleware/requestLogger";
+import { requestContextMiddleware } from "./lib/requestContext";
 import { globalErrorHandler } from "./middleware/errorHandler";
-import { logger } from "./lib/logger";
+import { logger, installProductionConsoleCapture } from "./lib/logger";
+installProductionConsoleCapture(); // production only: stray console.* calls become redacted, structured JSON lines
+import { parseTrustProxy } from "./lib/trustProxy";
+import { registerHealthRoutes } from "./lib/healthRoutes";
+import { configureServerTimeouts } from "./lib/serverTimeouts";
 import { supabase } from "./lib/supabase";
 
 import authRoutes from "./routes/auth";
+import authPinRoutes from "./routes/authPin";
+import deviceReplacementRoutes from "./routes/deviceReplacement";
+import phoneChangeRoutes from "./routes/phoneChange";
+import adminRecoveryRoutes from "./routes/adminRecovery";
+import adminTraceRoutes from "./routes/adminTrace";
+import adminRetentionRoutes from "./routes/adminRetention";
+import adminMoneyIntegrityRoutes from "./routes/adminMoneyIntegrity";
+import adminOperatingFundsRoutes from "./routes/adminOperatingFunds";
+import adminProviderReconciliationRoutes from "./routes/adminProviderReconciliation";
+import adminAuditOpsRoutes from "./routes/adminAuditOps";
+import adminStaffRoutes from "./routes/adminStaff";
+import adminStaffIdentityPilotRoutes from "./routes/adminStaffIdentityPilot";
+import staffActivationRoutes from "./routes/staffActivation";
+import lostNumberRoutes from "./routes/lostNumber";
+import transactionPinRoutes from "./routes/transactionPin";
+import transactionAuthRoutes from "./routes/transactionAuth";
 import walletRoutes from "./routes/wallet";
 import groupRoutes from "./routes/groups";
+import groupCycleStatusRoutes from "./routes/groupCycleStatus";
+import invitePublicRoutes from "./routes/invitePublic";
 import utilitiesRoutes from "./routes/utilities";
 import adminRoutes from "./routes/admin";
+import adminOpsRoutes from "./routes/adminOps";
+import adminMonitoringRoutes from "./routes/adminMonitoring";
+import { requestMetricsMiddleware } from "./lib/monitoring/appMetrics";
+import { startMonitoring } from "./lib/monitoring/monitoringService";
+import adminMfaRoutes from "./routes/adminMfa";
 import supportRoutes from "./routes/support";
-import notificationRoutes from "./routes/notifications";
+import notificationRoutes, { pushTokenReleaseRouter } from "./routes/notifications";
 import referralRoutes from "./routes/referrals";
 import webhookRoutes from "./routes/webhooks";
+import supabaseHookRoutes from "./routes/supabaseHooks";
 import { paymentProvider } from "./lib/payments";
 import { processPendingEvents, getPendingEventCount } from "./lib/eventProcessor";
 import {
@@ -63,13 +99,24 @@ import {
   getOpenMismatches,
   type RunType,
 } from "./lib/reconciliation";
-import { logAdminAction, getAdminActions, hasPermission } from "./lib/security";
+import { getAdminActions, hasPermission } from "./lib/security";
+import { newAuditKey, auditBestEffort } from "./lib/auditReliable";
+import { unknownComponents } from "./lib/healthScoring";
+import { installAdminGuards } from "./middleware/adminGuard";
+import { requireAdminPermission } from "./middleware/requireAdminPermission";
+import { requireManageSystem } from "./middleware/requireManageSystem";
+import { recordCrash, recordStartup } from "./lib/crashReporting";
+import { buildInfo } from "./lib/buildInfo";
 import {
   startScheduler,
+  stopScheduler,
   triggerJobNow,
   getSchedulerRuns,
   getSchedulerStatus,
+  waitForRunningJobs,
 } from "./lib/scheduler";
+import { createLifecycle, closeHttpServer } from "./lib/lifecycle";
+import { setCriticalFailureReporter, waitForBackgroundTasks } from "./lib/backgroundTask";
 import {
   getCurrentMetrics,
   getMetricsHistory,
@@ -149,64 +196,97 @@ import productAnalyticsRoutes from "./routes/productAnalytics";
 const app = express();
 const PORT = process.env.PORT ?? 3000;
 
+// Behind a hosting platform's load balancer, req.ip is the balancer unless Express is told how many proxies to trust, which would
+// make the per-IP rate limits ONE bucket for every customer. TRUST_PROXY (a hop count, usually 1) fixes that; an invalid value
+// has already been refused at boot (env.ts). See lib/trustProxy.ts.
+const trustProxy = parseTrustProxy(process.env.TRUST_PROXY);
+if (trustProxy.ok && trustProxy.value !== undefined) app.set("trust proxy", trustProxy.value);
+else if (process.env.NODE_ENV === "production") {
+  logger.warn("TRUST_PROXY is not set: if this process sits behind a load balancer, every customer shares one rate-limit bucket (set TRUST_PROXY=1)");
+}
+
 // ── Layer 19: Infrastructure middleware (innermost — runs first) ───────────────
 app.use(requestId);       // stamp every request with a traceable UUID
+app.use(requestContextMiddleware);   // carry request id + actor to the audit trail, events and provider telemetry
 app.use(requestLogger);   // log method + path + status + duration
+app.use(requestMetricsMiddleware());   // in-memory counts and latency histogram for the operations monitoring page (no request content stored; health probes excluded)
 app.use(compression());   // gzip — critical for mobile on Nigerian networks
 
 // ── Layer 18: Security ────────────────────────────────────────────────────────
 app.use(helmet());
-app.use(cors());
+// CORS is a browser-only control. The native app and provider webhooks send no
+// Origin header and are never affected; the only real browser client is the ops
+// dashboard. Production allows only CORS_ALLOWED_ORIGINS (comma-separated,
+// e.g. the deployed ops-dashboard URL); outside production any localhost origin
+// is also allowed so local dashboards / Expo web keep working.
+const allowedCorsOrigins = (process.env.CORS_ALLOWED_ORIGINS ?? "")
+  .split(",").map((o: string) => o.trim()).filter(Boolean);
+app.use(cors({
+  origin(origin, callback) {
+    if (!origin) return callback(null, true);
+    if (allowedCorsOrigins.includes(origin)) return callback(null, true);
+    if (process.env.NODE_ENV !== "production" && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  },
+}));
 // verify stashes the exact raw bytes on req.rawBody — needed by
 // /webhooks/:provider to check a provider's signature against what it
 // actually signed, since the parsed-then-reserialized body can differ
 // byte-for-byte from the original (key order, whitespace, number formatting).
-app.use(express.json({
-  limit: "1mb",   // body size cap — blast radius control
-  verify: (req: express.Request & { rawBody?: Buffer }, _res, buf) => { req.rawBody = Buffer.from(buf); },
-}));
+// 1 MB JSON cap everywhere (blast-radius control); the liveness selfie upload alone parses its own, larger body inside its route after authentication
+// (lib/bodyParsers.ts).
+installGlobalJsonParser(app);
 
 // Global rate limiter: 200 req/min per IP
 app.use(generalLimiter);
 
 // Strict rate limit on auth endpoints (brute-force + OTP enumeration protection)
-app.use("/auth", authLimiter);
+// The authenticated PIN / phone-change routes and the onboarding-status read are NOT counted here: they require a valid session and are protected by per-ACCOUNT limits
+// (PIN lockout, phone-change allowances), whereas a per-IP budget would let one shared network (a market Wi-Fi) block customers from their own PIN check.
+const PER_ACCOUNT_LIMITED = (p: string) => p.startsWith("/pin/") || p.startsWith("/tx-pin/") || p.startsWith("/tx-auth/") || p.startsWith("/phone-change/") || p === "/onboarding-status";
+app.use("/auth", (req, res, next) => (PER_ACCOUNT_LIMITED(req.path) ? next() : authLimiter(req, res, next)));
 
-// Admin guard: all ops/internal paths require a valid JWT + active admin_users record.
-// Registered BEFORE route handlers so every matching endpoint inherits the guard.
-app.use(
-  ["/treasury", "/reconciliation", "/events", "/scheduler", "/analytics", "/admin", "/system", "/maintenance"],
-  authMiddleware,
-  requireAdmin,
-  adminLimiter
-);
+// Admin guard chain (JWT + active admin + second factor + rate limit, and the
+// manage_system permission for mutating job/analytics/reconciliation/treasury
+// routes). Defined in middleware/adminGuard.ts so tests use the same wiring.
+installAdminGuards(app);
+
+// ── Shutdown / crash policy (one place: lib/lifecycle.ts) ──────────────────────
+// SIGTERM/SIGINT drain then exit 0; an unhandled rejection drains (10 s) then exits 1; an uncaught exception exits 1 at once.
+// `server` is created further down; the closures only run at shutdown, long after it exists.
+const lifecycle = createLifecycle({
+  closeServer:            (done) => closeHttpServer(server, done),
+  stopScheduler,
+  waitForJobs:            waitForRunningJobs,
+  waitForBackgroundTasks,
+  recordCrash,
+  log:                    logger,
+  exit:                   (code) => process.exit(code),
+});
+// A critical background task that fails is also written to the system-event table, not only the log.
+setCriticalFailureReporter((task, message) => ingestSystemEvent({
+  event_type: "background_task_failed", source_layer: 19, entity_type: "background_task", severity: "high",
+  metadata: { task, message },
+}));
+// While draining, tell keep-alive clients to close the connection so they do not hold the shutdown open.
+app.use((_req, res, next) => { if (lifecycle.isDraining()) res.setHeader("Connection", "close"); next(); });
 
 // ── Health check (public — no auth) ───────────────────────────────────────────
-// Checks live DB connectivity so load balancers and uptime monitors get a real signal.
-app.get("/health", async (_req, res) => {
-  const start = Date.now();
-  try {
-    const { error } = await supabase.from("profiles").select("user_id").limit(1);
-    const dbMs = Date.now() - start;
-    if (error) throw error;
-    res.json({
-      status:    "ok",
-      service:   "chiuba-backend",
-      env:       process.env.NODE_ENV,
-      paymentProvider: paymentProvider.name,
-      paymentMode:     paymentProvider.isMockMode() ? "mock" : "live",
-      db:        { status: "ok", latencyMs: dbMs },
-      timestamp: new Date().toISOString(),
-    });
-  } catch (err: unknown) {
-    res.status(503).json({
-      status:  "degraded",
-      service: "chiuba-backend",
-      db:      { status: "error", message: err instanceof Error ? err.message : "DB unreachable" },
-      timestamp: new Date().toISOString(),
-    });
-  }
+// /health = readiness (database answered, within a bound; never returns the database's error text). /health/live = liveness (no
+// database). Point the uptime monitor at /health and the host's restart check at /health/live. See lib/healthRoutes.ts.
+registerHealthRoutes(app, {
+  dbCheck:  () => supabase.from("profiles").select("user_id").limit(1),
+  provider: () => ({ name: paymentProvider.name, mock: paymentProvider.isMockMode() }),
+  version:  () => buildInfo().gitSha,
+  logError: (message, context) => logger.error(message, context),
+  isDraining: () => lifecycle.isDraining(),   // 503 "draining" once shutdown has begun, so the load balancer / monitor stops routing here
 });
+
+// ── Invitation link routing (public — no auth, no database) ──────────────────
+// The store redirect and the iOS/Android link-association files for https://chiuba.com/invite/<token>. See routes/invitePublic.ts.
+app.use(invitePublicRoutes);
 
 // ── Event processing endpoints (internal / admin use only) ───────────────────
 // POST /events/process — advance pending events to processed state
@@ -292,15 +372,24 @@ app.get("/reconciliation/runs/:runId", async (req, res) => {
 });
 
 app.post("/reconciliation/mismatches/:mismatchId/resolve", async (req, res) => {
+  // resolvedBy comes from the authenticated admin's own JWT (req.userId),
+  // never from the request body: a client-supplied actor field would let any
+  // admin misattribute a resolution to someone else in the audit trail.
+  const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+  if (!reason) {
+    res.status(400).json({ error: "A reason is required to resolve a mismatch" });
+    return;
+  }
   try {
-    // resolvedBy comes from the authenticated admin's own JWT (req.userId,
-    // set by authMiddleware on this route), never from the request body —
-    // a client-supplied actor field would let any admin misattribute a
-    // resolution to someone else in the audit trail.
-    await resolveMismatch(req.params.mismatchId, req.userId);
+    await resolveMismatch(req.params.mismatchId, req.userId, reason);
+    await auditBestEffort({ key: newAuditKey(), 
+      actorId: req.userId, actionType: "resolve_reconciliation_mismatch", targetEntityType: "reconciliation_mismatch",
+      targetEntityId: req.params.mismatchId, afterState: { resolved: true }, reason,
+    });
     res.json({ success: true, message: "Mismatch marked resolved" });
   } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to resolve mismatch" });
+    const message = err instanceof Error ? err.message : "Failed to resolve mismatch";
+    res.status(/not found|already resolved/i.test(message) ? 404 : 500).json({ error: message });
   }
 });
 
@@ -813,7 +902,8 @@ app.get("/analytics/predictions/entity/:entityType/:entityId", async (req, res) 
 
 app.use(["/security"], authMiddleware, requireAdmin, adminLimiter);
 
-app.get("/security/admin-actions", async (req, res) => {
+// Administrator authority, Step 1 (Day 27): both audit-trail READS now need log_actions (the key POST /security/admin-actions and GET /admin/audit already use); they used to be open to any active administrator.
+app.get("/security/admin-actions", requireAdminPermission("log_actions"), async (req, res) => {
   const { actor, entity, type, limit: rawLimit } = req.query as Record<string, string | undefined>;
   try {
     const actions = await getAdminActions({
@@ -828,43 +918,19 @@ app.get("/security/admin-actions", async (req, res) => {
   }
 });
 
-app.get("/security/admin-actions/:entityId", async (req, res) => {
+app.get("/security/admin-actions/:entityId", requireAdminPermission("log_actions"), async (req, res) => {
   try {
-    const actions = await getAdminActions({ targetEntityId: req.params.entityId });
+    const actions = await getAdminActions({ targetEntityId: String(req.params.entityId) });
     res.json({ success: true, count: actions.length, actions });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch admin actions" });
   }
 });
 
-app.post("/security/admin-actions", async (req, res) => {
-  const { actionType, targetEntityType, targetEntityId, beforeState, afterState, reason, metadata } =
-    req.body as {
-      actionType: string; targetEntityType: string; targetEntityId?: string;
-      beforeState?: Record<string, unknown>; afterState?: Record<string, unknown>;
-      reason?: string; metadata?: Record<string, unknown>;
-    };
-
-  if (!actionType || !targetEntityType) {
-    res.status(400).json({ error: "actionType and targetEntityType are required" });
-    return;
-  }
-
-  // Only admins with "log_actions" or superadmin permission can write
-  if (!hasPermission(req.adminRole, "log_actions")) {
-    res.status(403).json({ error: "Insufficient permission: log_actions required" });
-    return;
-  }
-
-  try {
-    await logAdminAction({
-      actorId: req.userId, actionType, targetEntityType,
-      targetEntityId, beforeState, afterState, reason, metadata,
-    });
-    res.json({ success: true });
-  } catch (err: unknown) {
-    res.status(500).json({ error: err instanceof Error ? err.message : "Failed to log action" });
-  }
+// Stage 3 (Batch 3): this route is CLOSED. It let any holder of log_actions write an arbitrary audit entry (a caller-chosen action type), i.e. forge the audit trail. Audit entries are
+// written only by the system, at the moment an action happens. Nothing in the repository or the apps called it. The reads above are unchanged.
+app.post("/security/admin-actions", async (_req, res) => {
+  res.status(410).json({ error: "Writing audit entries by hand is not permitted. Audit entries are recorded by the system when an action happens.", code: "AUDIT_WRITE_CLOSED" });
 });
 
 // ── Scheduler endpoints (internal / admin use only) ──────────────────────────
@@ -920,7 +986,19 @@ app.post("/scheduler/trigger/:jobName", async (req, res) => {
 app.get("/system/metrics", async (_req, res) => {
   try {
     const metrics = await getCurrentMetrics();
-    res.json({ success: true, metrics });
+    // Nulls mean "unknown", not healthy. Staleness is reported so a stopped
+    // metrics job cannot leave an old snapshot looking current.
+    const ageMs = metrics ? Date.now() - new Date(metrics.last_updated_at as string).getTime() : null;
+    res.json({
+      success: true,
+      metrics,
+      dataStatus: {
+        hasSnapshot: !!metrics,
+        ageSeconds: ageMs === null ? null : Math.round(ageMs / 1000),
+        stale: ageMs === null ? true : ageMs > 2 * 3600000,
+        unknownComponents: metrics ? unknownComponents(metrics as never) : [],
+      },
+    });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : "Failed to fetch metrics" });
   }
@@ -1330,7 +1408,7 @@ app.get("/financial-identity/me/snapshots", authMiddleware, async (req, res) => 
 });
 
 // Admin — compute all users
-app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, async (_req, res) => {
+app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, requireManageSystem, async (_req, res) => {
   try {
     const result = await computeAllFinancialIdentities("admin_triggered");
     res.json({ success: result.success, processed: result.processed, failed: result.failed, errors: result.errors });
@@ -1340,7 +1418,7 @@ app.post("/financial-identity/run", authMiddleware, requireAdmin, adminLimiter, 
 });
 
 // Admin — compute one user
-app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, adminLimiter, async (req, res) => {
+app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, adminLimiter, requireManageSystem, async (req, res) => {
   try {
     const result = await computeFinancialIdentity(String(req.params.userId), "admin_triggered");
     res.json({ success: true, ...result });
@@ -1350,24 +1428,72 @@ app.post("/financial-identity/:userId/compute", authMiddleware, requireAdmin, ad
 });
 
 // Routes
+// PIN and phone-change routes are authenticated and have their own per-account lockout / allowances; they are mounted ahead of /auth, but note the blanket per-IP
+// authLimiter (app.use("/auth", authLimiter)) is registered earlier and still applies to them unless exempted there.
+app.use("/auth/pin", authPinRoutes);
+app.use("/auth/device-replacement", deviceReplacementRoutes);   // G1 Option B and B2: both switches in lib/deviceReplacementPolicy.ts are OFF, so every route answers "unavailable" until a separately approved edit
+app.use("/auth/phone-change", phoneChangeRoutes);
+app.use("/auth/tx-pin", transactionPinRoutes);          // Transaction PIN (separate from the Login PIN)
+app.use("/auth/tx-auth", transactionAuthRoutes);        // authorising one payment
+app.use("/auth/lost-number", lostNumberRoutes);      // unauthenticated by design (the customer cannot sign in); stays under the blanket per-IP authLimiter and has its own allowances
 app.use("/auth", authRoutes);
 app.use("/wallet", walletRoutes);
+app.use("/groups", groupCycleStatusRoutes);   // GET /groups/:groupId/my-cycle-status (read-only); auth is on the route itself
 app.use("/groups", groupRoutes);
 app.use("/utilities", utilitiesRoutes);
 app.use("/product-analytics", productAnalyticsRoutes);
+// Developer Edition tools. Mounted ONLY in a correctly isolated Developer Edition that has switched them
+// on (environmentIsolation.ts); in every other environment the route does not exist. Required lazily so
+// the simulation code is not even loaded elsewhere.
+if (developerToolsAllowed()) {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  app.use("/dev", authMiddleware, requireAdmin, adminLimiter, require("./routes/devEdition").default);
+  logger.warn("DEVELOPER TOOLS ARE ON: /dev can create test users and simulated money. This must never be seen in production.");
+}
+app.use("/admin-mfa", authLimiter, adminMfaRoutes);
+app.use("/admin/ops", adminOpsRoutes);
+app.use("/admin/monitoring", adminMonitoringRoutes);   // system health, severity alerts, incidents, thresholds (read: any admin; change: manage_system + audit first)
+app.use("/admin/staff", adminStaffRoutes);            // staff administration: invitations, roles, revocation (manage_admins; atomic and audited)
+app.use("/admin/staff-identity", adminStaffIdentityPilotRoutes);   // Stage 3.2a PILOT: database-derived administrator identity (forwards the signed-in admin's own token; no service-role client)
+app.use("/staff-activation", authLimiter, staffActivationRoutes);   // an invitee redeems a one-time invitation while signed in as themselves (NOT public registration)
+app.use("/admin/audit-ops", adminAuditOpsRoutes);   // audit health + payment attempts without outcomes (narrow permissions; every change audited)
+app.use("/admin/provider-reconciliation", adminProviderReconciliationRoutes);   // provider statement ingestion + matching queue (manage_finance_inputs to write; every write audited, mock evidence only until the provider is live)
+app.use("/admin/money-integrity", adminMoneyIntegrityRoutes);   // read-only money-integrity report and one-call transaction lifecycle (view_money_integrity or view_financial_trace)
+app.use("/admin/operating-funds", adminOperatingFundsRoutes);   // operating-account policy view, ledger-derived statement, dual-approval funding (explicit permissions only; the database enforces every rule)
+app.use("/admin/retention", adminRetentionRoutes);    // retention policies, legal holds, two-person erasure (narrow permissions; every step audited; ledger/evidence never erased)
+app.use("/admin/trace", adminTraceRoutes);           // read-only financial evidence for investigators (narrow permission view_financial_trace; every read is audited)
+app.use("/admin/review", adminRecoveryRoutes);        // account-recovery and BVN/NIN conflict review (narrow permissions; see routes/adminRecovery.ts)
 app.use("/admin", adminRoutes);
 // Support routes: all require user auth; admin sub-routes apply requireAdmin inline
 app.use("/support", authMiddleware, supportRoutes);
+// Offline-logout push-token release: public by design (the app has no session by
+// then); authenticated by proof of possession of the token — see notifications.ts.
+app.use("/notifications/push-token/release", pushTokenReleaseRouter);
 app.use("/notifications", authMiddleware, notificationRoutes);
+// B2-04: consent withdrawal, prepared and INERT unless explicitly configured (BLOCKED — COUNSEL). See routes/consentRights.ts.
+app.use("/consent", authMiddleware, consentRightsRoutes);
 app.use("/referrals", referralRoutes);
 // Provider webhooks — authenticated by request signature (see webhooks.ts),
 // never by user JWT. The caller is the payment provider, not a CHiUBA user.
 app.use("/webhooks", webhookRoutes);
+// Supabase Auth "Send SMS" hook (OTP delivery through Termii) — authenticated by Standard Webhooks signature, never by user JWT.
+app.use("/hooks", supabaseHookRoutes);
 
 // ── Layer 19: Global error handler (must be last middleware registered) ────────
 app.use(globalErrorHandler);
 
 // ── Layer 19: Server startup ───────────────────────────────────────────────────
+// Founder decision 2026-12-01: in LIVE KYC mode, prove the durable history is usable at startup; refuse to keep running if it is not (per-call gating also refuses every provider call regardless).
+if (process.env.VFD_MOCK_MODE === "false") {
+  void import("./lib/kyc/providerCall").then(async ({ liveHistoryProblem }) => {
+    const { resolveProviderCallStore } = await import("./lib/kyc/providerCallStoreDb");
+    const problem = await liveHistoryProblem("live", resolveProviderCallStore(), false);
+    if (problem) { console.error("[KYC] ❌ Live provider mode refused: " + problem + ". Fix the configuration or the kyc_provider_interactions table and restart."); process.exit(1); }
+  }).catch((err: unknown) => {            // a start-up proof that cannot be run is a refusal: record it and drain through the one shutdown path (lib/lifecycle.ts), never a bare exit
+    console.error("[KYC] ❌ Live provider mode refused: the durable history could not be checked: " + (err instanceof Error ? err.message : String(err)));
+    return lifecycle.beginShutdown("unhandled_rejection", 1, err);
+  });
+}
 const server = app.listen(PORT, () => {
   logger.info("CHiUBA backend started", {
     port:    PORT,
@@ -1377,44 +1503,40 @@ const server = app.listen(PORT, () => {
     pid:     process.pid,
   });
 
+  // Production must refuse test-origin accounts and instructions: the database policy is default-deny; a production process that finds it OPEN stops (docs/evidence/money_movement_closure/test_origin_marker_design_2026-11-12.md).
+  assertTestOriginClosedInProduction().catch(err => { logger.error((err as Error).message); process.exit(1); });
+
   ensureTreasuryAccounts().catch(err =>
     logger.error("Treasury bootstrap failed", { message: (err as Error).message })
   );
-  startScheduler();
+  // SCHEDULER_ENABLED=false runs this process as API only (no cron jobs): for a
+  // second API instance, local UI verification, or while jobs are being investigated.
+  // Unset or any other value keeps the previous behaviour (jobs run).
+  if (process.env.SCHEDULER_ENABLED === "false") logger.warn("Scheduler disabled by SCHEDULER_ENABLED=false: no cron jobs will run in this process");
+  else startScheduler();
+  recordStartup();
+  // Operations monitoring (read-only signals; MONITORING_DISABLED=true switches it off). A failure inside it never affects requests.
+  if (process.env.MONITORING_DISABLED !== "true") {
+    try { startMonitoring({ db: supabase as never, dbCheck: () => supabase.from("profiles").select("user_id").limit(1), collector: () => ({ schedulerEnabled: process.env.SCHEDULER_ENABLED !== "false", providerMode: paymentProvider.isMockMode() ? "mock" : "live" }) }); }
+    catch (err) { logger.error("Monitoring could not start", { message: (err as Error).message }); }
+  }
 });
 
-// ── Layer 19: Graceful shutdown ────────────────────────────────────────────────
-// On SIGTERM / SIGINT: stop accepting new requests, let in-flight ones finish,
-// then exit cleanly. Prevents mid-transaction kills during deploys.
-function shutdown(signal: string): void {
-  logger.info(`Received ${signal} — shutting down gracefully`);
-  server.close(() => {
-    logger.info("HTTP server closed. Exiting.");
-    process.exit(0);
-  });
+configureServerTimeouts(server); // keep-alive longer than a load balancer's idle timeout (avoids sporadic 502s)
 
-  // Force exit after 15s if connections don't drain
-  setTimeout(() => {
-    logger.warn("Graceful shutdown timeout — forcing exit");
-    process.exit(1);
-  }, 15_000);
+// ── Layer 19: process signals and crash handlers ───────────────────────────────
+// Registered once, here; every path (SIGTERM, SIGINT, unhandled rejection, uncaught exception) is handled by lib/lifecycle.ts.
+lifecycle.install(process);
+
+// Live SMS with the SHARED ledger: before serving, prove the ledger functions exist and may be executed (one no-effect call, see probeSharedLedger). A missing function or refused permission is a configuration error and the service refuses
+// to run live SMS; a database that merely does not answer in time is only logged (the hook fails closed per request). Never runs in mock mode, so staging with mocks ON touches no ledger.
+if (process.env.SMS_MOCK_MODE === "false" && process.env.HOOK_LEDGER === "postgres") {
+  void import("./lib/smsHookLedger").then(async ({ probeSharedLedger }) => {
+    const p = await probeSharedLedger();
+    if (p.ok) { console.log("[SMS_HOOK] shared ledger functions are present"); return; }
+    console.error("[SMS_HOOK] ❌ shared ledger check failed (" + p.reason + "): " + p.hint + ". Live SMS " + (p.fatal ? "will not run: stopping." : "stays fail-closed until the database answers."));
+    if (p.fatal) process.exit(1);
+  }).catch((err: unknown) => { console.error("[SMS_HOOK] shared ledger check could not run: " + (err instanceof Error ? err.message : String(err))); });
 }
-
-process.on("SIGTERM", () => shutdown("SIGTERM"));
-process.on("SIGINT",  () => shutdown("SIGINT"));
-
-// Catch unhandled promise rejections — log and exit so the process restarts clean
-process.on("unhandledRejection", (reason) => {
-  logger.error("Unhandled promise rejection", {
-    reason: reason instanceof Error ? reason.message : String(reason),
-    stack:  reason instanceof Error ? reason.stack  : undefined,
-  });
-  process.exit(1);
-});
-
-process.on("uncaughtException", (err) => {
-  logger.error("Uncaught exception", { message: err.message, stack: err.stack });
-  process.exit(1);
-});
 
 export default app;

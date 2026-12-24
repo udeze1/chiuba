@@ -18,6 +18,7 @@ import type { RootStackScreenProps } from "../../navigation/types";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { apiRequest } from "../../lib/apiClient";
+import { isAuthorisationCancelled } from "../../lib/transactionAuth";
 import { describePaymentError, resolvePostPaymentBalance } from "../../lib/billErrors";
 import { generateIdempotencyKey } from "../../lib/idempotency";
 import { useWalletBalance } from "../../hooks/useWalletBalance";
@@ -62,6 +63,7 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
     try {
       const result = await apiRequest<BillPaymentResult>("/utilities/bill", {
         method: "POST",
+        authorise: { purpose: "bill", title: "You are paying", amountLabel: "₦" + Number(amount).toLocaleString("en-NG"), subtitle: selectedBookmaker.name },
         body: {
           billType: "betting",
           customerId: accountId,
@@ -77,11 +79,11 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         recipientLabel: "Account ID",
         recipientValue: accountId,
         amount,
-        cashbackEarned: 0,
         newBalance: await resolvePostPaymentBalance(result.newBalance, refetchBalance, balance),
         reference: result.reference,
       });
     } catch (err) {
+      if (isAuthorisationCancelled(err)) return;                  // the customer backed out of the approval: nothing was sent, nothing to report
       const { tone, message } = describePaymentError(err);
       setErrorTone(tone);
       setErrorMessage(message);
@@ -293,7 +295,6 @@ export function BettingScreen({ navigation }: RootStackScreenProps<"Betting">) {
         onPay={handlePay}
         submitting={submitting}
         amount={amount}
-        cashback={0}
         balance={balance}
         details={[
           { label: "Bookmaker", value: selectedBookmaker.name },

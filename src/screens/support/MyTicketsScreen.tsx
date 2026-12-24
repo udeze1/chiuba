@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import {
   View,
   Text,
@@ -15,6 +15,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 import { apiRequest, ApiError } from "../../lib/apiClient";
+import { mergeTicketPage } from "../../lib/ticketPaging";
 
 type TicketStatus = "Open" | "In Progress" | "Resolved" | "Closed";
 
@@ -99,7 +100,10 @@ type TicketsResponse = {
   tickets: Array<{
     id: string; ref: string; title: string; date: string; updatedAgo: string; status: TicketStatus;
   }>;
+  total: number;
 };
+
+const PAGE_SIZE = 20;
 
 export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets">) {
   const { tokens } = useTheme();
@@ -107,20 +111,62 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
   const [tickets, setTickets] = useState<Ticket[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Paging: the server returns 20 per page (newest first). Older tickets load as
+  // the customer scrolls to the end of the list.
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [loadMoreFailed, setLoadMoreFailed] = useState(false);
+  const loadingMoreRef = useRef(false);
+  // Bumped on every fresh load so a slow response for a previous filter (or a
+  // stale "load more") can't overwrite the list the customer is looking at now.
+  const loadGeneration = useRef(0);
 
   const loadTickets = useCallback(async (status: "All" | TicketStatus) => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
     setError(null);
+    setLoadMoreFailed(false);
     try {
-      const query = status === "All" ? "" : `?status=${encodeURIComponent(status)}`;
-      const res = await apiRequest<TicketsResponse>(`/support/tickets${query}`);
-      setTickets(res.tickets as Ticket[]);
+      const params = new URLSearchParams({ page: "1", limit: String(PAGE_SIZE) });
+      if (status !== "All") params.set("status", status);
+      const res = await apiRequest<TicketsResponse>(`/support/tickets?${params.toString()}`);
+      if (generation !== loadGeneration.current) return;
+      const merged = mergeTicketPage<Ticket>([], res.tickets as Ticket[], res.total, false);
+      setTickets(merged.items);
+      setHasMore(merged.hasMore);
+      setPage(1);
     } catch (err) {
+      if (generation !== loadGeneration.current) return;
       setError(err instanceof ApiError ? err.message : "Couldn't load tickets. Check your connection.");
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
   }, []);
+
+  const loadMore = useCallback(async () => {
+    if (loadingMoreRef.current || !hasMore || loading) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    setLoadMoreFailed(false);
+    const generation = loadGeneration.current;
+    try {
+      const nextPage = page + 1;
+      const params = new URLSearchParams({ page: String(nextPage), limit: String(PAGE_SIZE) });
+      if (activeFilter !== "All") params.set("status", activeFilter);
+      const res = await apiRequest<TicketsResponse>(`/support/tickets?${params.toString()}`);
+      if (generation !== loadGeneration.current) return; // filter changed or list reloaded meanwhile
+      const merged = mergeTicketPage<Ticket>(tickets, res.tickets as Ticket[], res.total, true);
+      setTickets(merged.items);
+      setHasMore(merged.hasMore);
+      setPage(nextPage);
+    } catch {
+      if (generation === loadGeneration.current) setLoadMoreFailed(true);
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [hasMore, loading, page, activeFilter, tickets]);
 
   // Refetch every time the screen gains focus — a reply or new ticket
   // elsewhere in the app should be reflected without a manual pull.
@@ -221,6 +267,19 @@ export function MyTicketsScreen({ navigation }: RootStackScreenProps<"MyTickets"
           )}
           contentContainerStyle={{ paddingHorizontal: 20, paddingBottom: 40, paddingTop: 8 }}
           showsVerticalScrollIndicator={false}
+          onEndReached={loadMore}
+          onEndReachedThreshold={0.4}
+          ListFooterComponent={
+            loadingMore ? (
+              <View className="items-center py-4">
+                <ActivityIndicator color={tokens.primary} />
+              </View>
+            ) : loadMoreFailed ? (
+              <TouchableOpacity activeOpacity={0.7} onPress={loadMore} className="items-center py-4">
+                <Text style={[typography.secondaryBody, { color: tokens.primary }]}>Couldn't load older tickets — tap to retry</Text>
+              </TouchableOpacity>
+            ) : undefined
+          }
           ListEmptyComponent={
             <View className="items-center justify-center py-16">
               <Ionicons name="albums-outline" size={48} color={tokens.disabled} />

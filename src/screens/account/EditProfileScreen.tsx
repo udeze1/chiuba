@@ -265,8 +265,11 @@ export function EditProfileScreen({
     }
   }, [profile, seeded]);
 
+  // Stage 4 (KYC-02): once a BVN or NIN is verified, the legal name and date of birth are the VERIFIED facts. They are shown read-only; the server refuses a change too.
+  const identityLocked = !!(profile?.bvnVerified || profile?.ninVerified);
+
   async function handleSave() {
-    if (!fullName.trim()) {
+    if (!identityLocked && !fullName.trim()) {
       Alert.alert("Full name required", "Please enter your full name.");
       return;
     }
@@ -275,10 +278,9 @@ export function EditProfileScreen({
       await apiRequest("/auth/profile", {
         method: "PATCH",
         body: {
-          fullName: fullName.trim(),
+          ...(identityLocked ? {} : { fullName: fullName.trim(), dateOfBirth: dateOfBirth ? dateOfBirth.toISOString().slice(0, 10) : null }),
           address: address.trim() || null,
           occupation: occupation.trim() || null,
-          dateOfBirth: dateOfBirth ? dateOfBirth.toISOString().slice(0, 10) : null,
           gender: gender ?? null,
         },
       });
@@ -392,14 +394,35 @@ export function EditProfileScreen({
 
           {/* Editable fields */}
           <SectionCard title="Personal Details" tokens={tokens}>
-            <EditField
-              label="Full Name"
-              value={fullName}
-              onChangeText={setFullName}
-              placeholder="Enter your full name"
-              tokens={tokens}
-            />
-            <DobField value={dateOfBirth} onChange={setDateOfBirth} tokens={tokens} />
+            {identityLocked ? (
+              <>
+                <LockedField
+                  label="Full Name"
+                  value={profile?.fullName ?? "—"}
+                  note="Confirmed during identity verification. If it is wrong, tap to contact support."
+                  onPress={() => navigation.navigate("ContactSupport", { topic: "Account & Profile" })}
+                  tokens={tokens}
+                />
+                <LockedField
+                  label="Date of Birth"
+                  value={profile?.dateOfBirth ? new Date(profile.dateOfBirth).toISOString().slice(0, 10) : "—"}
+                  note="Confirmed during identity verification. If it is wrong, tap to contact support."
+                  onPress={() => navigation.navigate("ContactSupport", { topic: "Account & Profile" })}
+                  tokens={tokens}
+                />
+              </>
+            ) : (
+              <>
+                <EditField
+                  label="Full Name"
+                  value={fullName}
+                  onChangeText={setFullName}
+                  placeholder="Enter your full name"
+                  tokens={tokens}
+                />
+                <DobField value={dateOfBirth} onChange={setDateOfBirth} tokens={tokens} />
+              </>
+            )}
             <View>
               <Text style={[typography.label, { color: tokens.primaryDark, marginBottom: 8, letterSpacing: 0.3, textTransform: "uppercase" }]}>
                 Gender
@@ -466,7 +489,7 @@ export function EditProfileScreen({
             />
             <LockedField
               label="Bank Verification Number (BVN)"
-              value={profile?.bvnVerified ? "Verified" : "Not linked yet"}
+              value={profile?.bvnVerified ? "Verified" : profile?.ninVerified ? "Verified (NIN)" : "Not linked yet"}
               note="Contact support to update your BVN"
               tokens={tokens}
             />

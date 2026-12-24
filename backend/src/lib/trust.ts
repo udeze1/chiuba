@@ -1,6 +1,8 @@
 import { supabase } from "./supabase";
 import { emitEvent } from "./events";
+import { unknownTrustInputs, trustInputStates } from "./trustUnknownInputs";
 import { EMERGENCY_FUND_DEBT_CONFIG } from "../config/groupSavingsConfig";
+import { loadGroupObligationEvidence } from "./groupObligationEvidence";
 
 export type TrustBand = "emerging" | "known" | "trusted" | "respected" | "elder";
 type DisplayBand     = "Emerging" | "Known" | "Trusted" | "Respected" | "Elder";
@@ -358,8 +360,13 @@ export async function triggerTrust(userId: string): Promise<void> {
   const maturity    = classifyMaturity(chiubaTrustScore, accountAgeDays);
   const riskState   = classifyRiskState(accountAgeDays, bm?.behavioral_class ?? null, chiubaTrustScore);
   const predBasis   = predictBasis(bm?.current_streak ?? null, bm?.behavioral_class ?? null, cm?.capacity_trend ?? null, isColdStart, hasCrossContext);
-  const limits      = limitsForBand(trustBand);
-  const message     = displayMessage(trustBand, scoreTrend);
+  // Stage 3B Task 1 (T1-T5, "insufficient evidence is not a favourable assessment"): the capabilities derived from the band (early payout, emergency access, emergency loan limit) are GRANTED only when every Trust
+  // input was measured. If any input is insufficient or unknown (a missing failure ratio reads as a perfect recovery input in the unchanged audit score), the band-derived capabilities are stored as not granted.
+  // The score, weights, confidence factors and band lines are unchanged; the stored band stays the audit-calculated one (withheld at decision time by TRUST_THREE_STATE_ENFORCEMENT, which stays OFF).
+  const inputStatesForLimits = trustInputStates(bm as never, cm as never);
+  const evidenceInsufficient = inputStatesForLimits.inputs.some(i => i.state !== "measured");
+  const limits      = evidenceInsufficient ? { emergencyLoanLimit: 0, earlyPayout: false, emergencyAccess: false } : limitsForBand(trustBand);
+  const message    = displayMessage(trustBand, scoreTrend);
 
   const behavioralDiversityMet = hasCrossContext;
   // groupSavingsStable, utilitiesStable, inflowRhythmStable computed at step 4
@@ -373,7 +380,31 @@ export async function triggerTrust(userId: string): Promise<void> {
 
   const idempotencyKey = `${userId}:${windowType}:${now.toISOString().slice(0, 10)}`;
 
+  // Stage 3 / Phase 8 (F-10, F-11, F-12; D-S3-01, D-S3-05, D-S3-09): record, next to the inputs, what the score could and could not see. SHADOW ONLY: nothing below enters
+  // the score, the caps, the band or any decision, and the formula, weights, windows and rate limits are unchanged (changing them is a founder-approval item). Fail-open:
+  // if the obligation evidence cannot be read, the score is computed exactly as before and the block says so.
+  let obligationShadow: Record<string, unknown> | null = null;
+  try {
+    const o = await loadGroupObligationEvidence({ userId });
+    obligationShadow = { sufficient: o.sufficient, assessable_obligations: o.assessableObligations, total_obligations: o.totalObligations, counts: o.counts, fulfilled_rate: o.rates.fulfilled.value, original_default_rate: o.rates.originalDefault.value, personal_default_rate: o.rates.personalDefault.value, consecutive_unrecovered_defaults: o.consecutiveUnrecoveredDefaults };
+  } catch { obligationShadow = null; }
+  const evidenceBlock = {
+    note: "shadow evidence; not an input to the score",
+    behaviour_signals_processed: bm?.signals_processed ?? null,
+    behaviour_sufficient: !!bm && bm.is_cold_start !== true,
+    consistency_known: bm?.consistency_score != null,
+    capacity_known: cm?.capacity_score != null,
+    cashflow_stability_known: cm?.cashflow_stability_score != null,
+    income_rhythm_known: cm?.income_rhythm_score != null,
+    recovery_mode_ever_set_by_this_engine: false,
+    unknown_inputs_read_as_zero: unknownTrustInputs(bm as never, cm as never),
+    input_states: inputStatesForLimits,
+    capabilities_withheld_for_insufficient_evidence: evidenceInsufficient,
+    group_obligation_shadow: obligationShadow,
+  };
+
   const inputsSnapshot = {
+    evidence: evidenceBlock,
     input_ratios: inputRatios,
     input_consistency: inputConsistency,
     input_decayed_behavior: inputDecayedBehavior,

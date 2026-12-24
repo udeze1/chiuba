@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — Contribution Platform Fee + Duplicate-Contribution Protection,
  * live end-to-end verification.

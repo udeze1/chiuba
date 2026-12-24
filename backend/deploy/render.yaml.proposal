@@ -1,0 +1,92 @@
+# PROPOSAL ONLY (14 December 2026). NOT used by anything, NOT a decision, NOT connected to any account. Rename to render.yaml at the repository ROOT only if the founder chooses Render.
+# Why a persistent Node host at all: the backend is one long-running Express process that runs 68 in-process cron jobs (lib/scheduler.ts), so it cannot be request-scoped serverless
+# (docs/launch/CHIUBA_LAUNCH_TRIGGER_REGISTER.md section 2.v has the evidence and the comparison). The same shape fits Fly.io or Railway; nothing below is Render-specific except the file format.
+# FIRST DEPLOYMENT = a NON-production environment pointed at the existing Chiuba_dev project, with EVERY mock switch on. It is NOT a production deployment and must not hold real money.
+# NODE_ENV=development is REQUIRED for a mock-mode staging (NODE_ENV=production demands VFD credentials and refuses mocks). It relaxes production-only controls, so ALSO decide (founder) whether to set, for staging:
+#   the production-only controls listed under "STAGING HARDENING" below are INCLUDED in this proposal; removing any is a founder decision (backend/scripts/staging-preflight.js reports each as DECIDE). Never set RATE_LIMIT_DEV_BYPASS, DEV_TOOLS_ENABLED, RECOVERY_EMAIL_CHANNEL_TEST or PHONE_CHANGE_NATIVE_VERIFIED on the host. APP_ENV=staging also makes error responses hide messages and stacks.
+services:
+  - type: web
+    name: chiuba-backend
+    runtime: node
+    rootDir: backend
+    # region: Render has NO Ireland region (oregon, ohio, virginia, frankfurt, singapore). frankfurt is nearest to the Supabase pooler (aws-0-eu-west-1, Ireland). A region CANNOT be changed after the service is created: founder decision.
+    region: frankfurt
+    branch: staging/render-free-20261215   # the reviewed staging branch (created from 3482b92); never the default branch by accident
+    plan: free               # Render FREE = 512 MB RAM and 0.1 CPU; spins down after 15 idle minutes (about a minute to start); one instance only. Idle footprint measured locally at about 80 MB; real load NOT measured (launch register 2.u; capacity document section 11).
+    buildCommand: npm ci --include=dev --ignore-scripts && npm run build   # --include=dev: tsc is a devDependency (a production NODE_ENV would otherwise skip it); --ignore-scripts: the only install script in the lockfile is the unused dev tool ngrok, which downloads a binary
+    startCommand: npm start
+    healthCheckPath: /health/live     # liveness only (never touches the database); point the external uptime monitor at /health instead
+    autoDeployTrigger: "off"          # replaces the deprecated autoDeploy; every deploy is a manual click. New services default to deploy-on-commit, so this line matters.
+    maxShutdownDelaySeconds: 30       # Render sends SIGTERM then waits this long; the backend drains in 10 s (lib/lifecycle.ts)
+    envVars:
+      - key: NODE_VERSION
+        value: "22"                   # MUST be 22 or newer: supabase-js realtime needs native WebSocket (Node 20 crashes at import, before the port opens)
+      - key: NODE_ENV
+        value: development            # first deployment is NOT production (production demands VFD credentials, the support encryption key and refuses every mock)
+      - key: APP_ENV
+        value: staging
+      - key: TRUST_PROXY
+        value: "1"                    # one load balancer in front; without it every customer shares one rate-limit bucket
+      - key: SCHEDULER_ENABLED
+        value: "false"                # API only at first; the money jobs are proven separately (launch register LR-010)
+      - key: OTP_MOCK_MODE
+        value: "false"                # so Supabase, not the mock code, generates the OTP
+      - key: SMS_MOCK_MODE
+        value: "true"
+      - key: AUTH_EMAIL_MOCK_MODE
+        value: "true"
+      - key: EMAIL_MOCK_MODE
+        value: "true"
+      - key: PUSH_MOCK_MODE
+        value: "true"
+      - key: VFD_MOCK_MODE
+        value: "true"
+      # STAGING HARDENING: controls that are ON by default only when NODE_ENV=production, switched on explicitly so staging tests the production behaviour
+      - key: ADMIN_REQUIRE_MFA
+        value: "true"
+      - key: KYC_TIER_GATE_ENFORCED
+        value: "true"
+      - key: RECOVERY_CONTACT_REQUIRED
+        value: "true"
+      - key: ADMIN_APPROVAL_THRESHOLD_NGN
+        value: "100000"                # production default; 0 would switch dual approval OFF
+      # MONITORING allowance = the plan (Starter: 512 MB, 0.5 CPU); turns memory/CPU into percentages for the monitoring page
+      - key: MONITORING_MEMORY_LIMIT_MB
+        value: "512"
+      - key: MONITORING_CPU_CORES
+        value: "0.1"                  # Render FREE = 0.1 CPU (Starter would be 0.5)
+      - key: MONITORING_DISABLED
+        value: "true"                 # initial bring-up only: switches the read-only monitoring off (no periodic database reads); remove this entry to enable it once staging is stable
+      - key: SUPABASE_URL
+        sync: false                   # enter in the host's dashboard, never in Git
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false                   # read by userScopedClient.ts (falls back to the service key if unset); the same public key as the publishable key
+      - key: STATEMENT_ENCRYPTION_KEY
+        sync: false                   # 64 hex characters; without it Download Statement fails
+      - key: SUPPORT_CONTENT_ENCRYPTION_KEY
+        sync: false                   # 64 hex characters; without it support text is stored in plain outside production
+      - key: TERMII_BASE_URL
+        sync: false                   # account-specific; unconfirmed
+      - key: TERMII_SMS_CHANNEL
+        sync: false
+      - key: CHIUBA_ORG_ID
+        sync: false
+      - key: CORS_ALLOWED_ORIGINS
+        sync: false
+      # STAGING: leave TERMII_API_KEY EMPTY (do not create it). With every mock switch on nothing is sent anyway; with no key a real send is impossible even if a switch is flipped by mistake.
+      - key: TERMII_API_KEY
+        sync: false                   # production only
+      - key: TERMII_SENDER_ID
+        sync: false                   # the approved sender ID, when it exists
+      - key: TERMII_EMAIL_OTP_CONFIGURATION_ID
+        sync: false
+      - key: SUPABASE_SEND_SMS_HOOK_SECRET
+        sync: false
+      - key: SUPABASE_SEND_EMAIL_HOOK_SECRET
+        sync: false
+      - key: SMS_OTP_EXPIRY_MINUTES
+        sync: false                   # 10, equal to the Supabase OTP expiry

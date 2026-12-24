@@ -5,6 +5,8 @@ import { apiRequest, ApiError } from "../lib/apiClient";
 type BalanceResponse = {
   success: boolean;
   balance: number;
+  spendableBalance?: number;
+  restricted?: boolean;
   accountNumber: string;
   accountId: string;
   status: string;
@@ -17,6 +19,8 @@ type BalanceResponse = {
 // the first thing in the Bills module to actually call it.
 export function useWalletBalance() {
   const [balance, setBalance] = useState<number | null>(null);
+  // KYC D-K5: money received before verification is kept and shown, but cannot be spent until verification is complete. `restricted` says so; `balance` is always the full recorded balance.
+  const [restricted, setRestricted] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
@@ -30,6 +34,7 @@ export function useWalletBalance() {
     try {
       const res = await apiRequest<BalanceResponse>("/wallet/balance");
       setBalance(res.balance);
+      setRestricted(res.restricted === true);
       return res.balance;
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Couldn't load your balance.");
@@ -47,5 +52,5 @@ export function useWalletBalance() {
     }, [refetch])
   );
 
-  return { balance, loading, error, refetch };
+  return { balance, restricted, loading, error, refetch };
 }

@@ -1,0 +1,47 @@
+# One source of truth: every change is checked here before it can be promoted.
+# Developer Edition tracks `master`; production deploys only tagged releases (see docs/DEVELOPER_EDITION.md).
+name: ci
+on:
+  push:
+    branches: [master]
+  pull_request:
+jobs:
+  typecheck-and-isolation:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Backend typecheck
+        working-directory: backend
+        run: npm ci && npx tsc --noEmit -p .
+      - name: No floating promises (an unhandled rejection ends the process)
+        working-directory: backend
+        run: npm run check:floating
+      - name: Environment-isolation tests (no database needed)
+        working-directory: backend
+        run: npx vitest run tests/devEdition/environment-isolation.test.ts
+      - name: App typecheck
+        run: npm ci && npx tsc --noEmit
+      - name: Dashboard typecheck
+        working-directory: ops-dashboard
+        run: npm ci && npx tsc -b
+      - name: Production config must be byte-identical to app.json
+        run: node scripts/check-production-config.js
+      - name: Invitation link configuration (chiuba.com domain, Universal Links, App Links)
+        run: node scripts/check-invite-link-config.js
+      - name: Migration file names (full timestamp only; the Supabase CLI ignores other forms)
+        run: node scripts/check-migration-names.js
+  # The offline test suite: every test that needs no database (the live-database tests are listed separately in
+  # backend/tests/isolation-manifest.json and are never run here). The suite points the database address at a dead local port,
+  # so it cannot reach any real project. Added 2026-10-27; configured here, its first run on GitHub has not yet been observed.
+  isolated-test-suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: Backend offline test suite
+        working-directory: backend
+        run: npm ci && npm test

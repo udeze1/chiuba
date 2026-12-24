@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { getPendingEventCount } from "./eventProcessor";
+import { scoreSystemHealth } from "./healthScoring";
 
 // ── Layer 20 — System Intelligence & Observability ────────────────────────────
 //
@@ -43,70 +44,70 @@ export async function computeSystemMetrics(): Promise<Record<string, unknown>> {
   const now       = new Date();
   const oneDayAgo = new Date(now.getTime() - 24 * 3600000).toISOString();
 
-  // 1. Transaction success rate (last 24h)
-  const { data: txRows } = await supabase
-    .from("transactions")
-    .select("status")
-    .gte("created_at", oneDayAgo);
+  // Inputs are gathered here; the scoring rules live in healthScoring.ts.
+  // Counts use head queries so no row cap (default 1,000) can skew a rate.
+  const countTx = async (success: boolean) => {
+    let q = supabase.from("transactions").select("id", { count: "exact", head: true }).gte("created_at", oneDayAgo);
+    if (success) q = q.eq("status", "success");
+    const { count, error } = await q;
+    return error ? null : count ?? 0;
+  };
+  const [txTotal, txSuccess] = await Promise.all([countTx(false), countTx(true)]);
 
-  const txTotal   = (txRows ?? []).length;
-  const txSuccess = (txRows ?? []).filter(t => t.status === "success").length;
-  const transactionSuccessRate = txTotal > 0
-    ? Math.round((txSuccess / txTotal) * 1000) / 10
-    : 100;
+  // ledger_invariants status values: "ok" | "warning" | "violated"
+  const countInv = async (status?: string) => {
+    let q = supabase.from("ledger_invariants").select("id", { count: "exact", head: true }).eq("org_id", ORG_ID).gte("created_at", oneDayAgo);
+    if (status) q = q.eq("status", status);
+    const { count, error } = await q;
+    return error ? null : count ?? 0;
+  };
+  const [invariantRows, invViolated, invWarning] = await Promise.all([countInv(), countInv("violated"), countInv("warning")]);
 
-  // 2. Ledger integrity score (based on invariant violations in last 24h)
-  // status values: "ok" | "warning" | "violated" (from analytics.checkLedgerInvariants)
-  const { data: invariants } = await supabase
-    .from("ledger_invariants")
-    .select("status")
-    .eq("org_id", ORG_ID)
-    .gte("created_at", oneDayAgo);
-
-  const invViolated = (invariants ?? []).filter(i => i.status === "violated").length;
-  const invWarning  = (invariants ?? []).filter(i => i.status === "warning").length;
-  const ledgerIntegrityScore = Math.max(0, 100 - invViolated * 25 - invWarning * 5);
-
-  // 3. Fraud risk score — 0=clean, 100=max risk (inverted for global average)
   const [fraudResult, amlResult] = await Promise.all([
     supabase.from("fraud_flags").select("id", { count: "exact", head: true }).eq("status", "open"),
     supabase.from("aml_cases").select("id", { count: "exact", head: true }).eq("case_status", "open"),
   ]);
-  const fraudRiskScore = Math.min(100,
-    (fraudResult.count ?? 0) * 5 + (amlResult.count ?? 0) * 10
-  );
 
-  // 4. Reconciliation score (latest run — critical_count is stored in metadata JSON)
+  // Latest reconciliation run (critical_count is stored in metadata JSON)
   const { data: latestRun } = await supabase
     .from("reconciliation_runs")
-    .select("metadata, status")
+    .select("metadata, status, started_at")
     .order("started_at", { ascending: false })
     .limit(1)
     .maybeSingle();
+  const reconMeta = latestRun?.metadata && typeof latestRun.metadata === "object"
+    ? (latestRun.metadata as Record<string, unknown>) : null;
 
-  let reconciliationScore = 100;
-  if (latestRun?.metadata && typeof latestRun.metadata === "object") {
-    const meta          = latestRun.metadata as Record<string, unknown>;
-    const criticalCount = (meta.critical_count as number) ?? 0;
-    reconciliationScore = Math.max(0, 100 - criticalCount * 20);
-    if (latestRun.status === "failed") reconciliationScore = Math.max(0, reconciliationScore - 20);
-  }
-
-  // 5. Infrastructure health (scheduler recent success rate + event backlog)
   const { data: schedRuns } = await supabase
     .from("scheduler_runs")
-    .select("status")
+    .select("status, started_at")
     .order("started_at", { ascending: false })
     .limit(10);
 
-  const schedTotal   = (schedRuns ?? []).length;
-  const schedSuccess = (schedRuns ?? []).filter(r => r.status === "completed").length;
-  const schedulerScore = schedTotal > 0 ? (schedSuccess / schedTotal) * 100 : 100;
+  // getPendingEventCount returns -1 if unavailable (treated as partial degradation)
+  const stuckEventCount = await getPendingEventCount(5);
 
-  // getPendingEventCount returns -1 if unavailable (treat as partial degradation)
-  const stuckEventCount      = await getPendingEventCount(5);
-  const eventScore           = stuckEventCount < 0 ? 50 : Math.max(0, 100 - stuckEventCount * 2);
-  const infrastructureHealthScore = Math.round((schedulerScore + eventScore) / 2 * 10) / 10;
+  const scores = scoreSystemHealth({
+    now,
+    txTotal,
+    txSuccess,
+    invariantRows,
+    invViolated: invViolated ?? 0,
+    invWarning:  invWarning ?? 0,
+    fraudOpen: fraudResult.error ? null : fraudResult.count ?? 0,
+    amlOpen:   amlResult.error   ? null : amlResult.count   ?? 0,
+    latestRun: latestRun
+      ? {
+          status: latestRun.status as string,
+          startedAt: latestRun.started_at as string,
+          criticalCount: typeof reconMeta?.critical_count === "number" ? (reconMeta.critical_count as number) : null,
+        }
+      : null,
+    schedulerTotal:     (schedRuns ?? []).length,
+    schedulerCompleted: (schedRuns ?? []).filter(r => r.status === "completed").length,
+    schedulerLatestAt:  (schedRuns ?? [])[0]?.started_at ?? null,
+    stuckEventCount,
+  });
 
   // 6. Active alerts (unresolved high/critical system events)
   const { count: activeAlerts } = await supabase
@@ -115,24 +116,10 @@ export async function computeSystemMetrics(): Promise<Record<string, unknown>> {
     .in("severity", ["high", "critical"])
     .eq("status", "open");
 
-  // 7. Global health score — fraud risk is inverted (0=good, 100=bad)
-  const globalHealthScore = Math.round((
-    transactionSuccessRate    * 0.30 +
-    ledgerIntegrityScore      * 0.25 +
-    (100 - fraudRiskScore)    * 0.20 +
-    reconciliationScore       * 0.15 +
-    infrastructureHealthScore * 0.10
-  ) * 10) / 10;
-
   const metrics = {
-    global_health_score:          globalHealthScore,
-    ledger_integrity_score:       Math.round(ledgerIntegrityScore * 10) / 10,
-    transaction_success_rate:     transactionSuccessRate,
-    fraud_risk_score:             Math.round(fraudRiskScore * 10) / 10,
-    reconciliation_score:         Math.round(reconciliationScore * 10) / 10,
-    infrastructure_health_score:  infrastructureHealthScore,
-    active_alerts_count:          activeAlerts ?? 0,
-    last_updated_at:              now.toISOString(),
+    ...scores,
+    active_alerts_count: activeAlerts ?? 0,
+    last_updated_at:     now.toISOString(),
   };
 
   const { error } = await supabase.from("system_state_metrics").insert(metrics);

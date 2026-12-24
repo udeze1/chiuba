@@ -1,5 +1,19 @@
 import { supabase } from "./supabase";
 
+/**
+ * An error from a ledger call that carries what the database said, so a caller can tell a DEFINITIVE database refusal (PostgREST answered with a
+ * PostgreSQL error code: the function ran and rolled back) from a LOST or unreadable answer (no code: a timeout, a dropped connection, a gateway
+ * error), after which the money may or may not have moved. Message text is unchanged. See lib/moneyOutcome.ts.
+ */
+export class LedgerCallError extends Error {
+  dbCode?: string;
+  constructor(message: string, source?: { code?: string | null }) {
+    super(message);
+    this.name = "LedgerCallError";
+    if (source?.code) this.dbCode = String(source.code);
+  }
+}
+
 // Every balance movement in CHiUBA goes through this file.
 // No code anywhere else should directly modify account balances.
 // All operations delegate to Postgres RPCs so balance fetch + ledger write + balance update
@@ -21,6 +35,8 @@ export type WriteLedgerParams = {
   referenceId?: string;   // must be a UUID if provided — links to another entity
   referenceType?: string; // text label: "deposit", "withdrawal", "reversal", etc.
   metadata?: Record<string, unknown>;
+  /** D-S1-02: set ONLY on the FIRST debit of a withdrawal / airtime / data / bill. The debit then goes through guarded_process_ledger_debit_first, which refuses (CG001-CG004) a transaction that is unknown, closed, held for review or has already moved money, under the transaction row lock. */
+  firstMovementGuard?: boolean;
 };
 
 // Credit an account — money coming in
@@ -52,7 +68,7 @@ export async function creditAccount(params: WriteLedgerParams): Promise<LedgerRe
 // Postgres function enforces insufficient-funds check atomically
 export async function debitAccount(params: WriteLedgerParams): Promise<LedgerResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase as any).rpc("process_ledger_debit", {
+  const { data, error } = await (supabase as any).rpc(params.firstMovementGuard ? "guarded_process_ledger_debit_first" : "process_ledger_debit", {
     p_account_id: params.accountId,
     p_transaction_id: params.transactionId,
     p_amount: params.amount,
@@ -67,7 +83,8 @@ export async function debitAccount(params: WriteLedgerParams): Promise<LedgerRes
     if (error.message?.includes("Insufficient funds")) {
       throw new Error("Insufficient funds");
     }
-    throw new Error(`Ledger debit failed: ${error.message}`);
+    // keep the database's own code (CG001-CG004 from the first-debit guard, or a SQLSTATE) on the thrown error so a caller can classify it; the message is unchanged
+    throw Object.assign(new Error(`Ledger debit failed: ${error.message}`), { dbCode: (error as { code?: string }).code });
   }
   if (!data || data.length === 0) throw new Error("Ledger debit returned no result");
 
@@ -199,7 +216,7 @@ export async function transferBetweenAccounts(
   params: TransferLedgerParams
 ): Promise<TransferResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase as any).rpc("process_wallet_transfer", {
+  const { data, error } = await (supabase as any).rpc("guarded_process_wallet_transfer", {
     p_sender_account_id: params.senderAccountId,
     p_recipient_account_id: params.recipientAccountId,
     p_transaction_id: params.transactionId,
@@ -211,7 +228,7 @@ export async function transferBetweenAccounts(
     if (error.message?.includes("Insufficient funds")) {
       throw new Error("Insufficient funds");
     }
-    throw new Error(`Transfer failed: ${error.message}`);
+    throw new LedgerCallError(`Transfer failed: ${error.message}`, error);
   }
   if (!data || data.length === 0) throw new Error("Transfer returned no result");
 
@@ -251,7 +268,7 @@ export type SplitTransferResult = {
 // using transferBetweenAccounts unchanged.
 export async function creditAccountsSplit(params: SplitTransferParams): Promise<SplitTransferResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase as any).rpc("process_group_contribution_split", {
+  const { data, error } = await (supabase as any).rpc("guarded_process_group_contribution_split", {
     p_sender_account_id: params.senderAccountId,
     p_pool_account_id: params.poolAccountId,
     p_ef_account_id: params.emergencyFundAccountId,
@@ -266,7 +283,7 @@ export async function creditAccountsSplit(params: SplitTransferParams): Promise<
     if (error.message?.includes("Insufficient funds")) {
       throw new Error("Insufficient funds");
     }
-    throw new Error(`Split contribution failed: ${error.message}`);
+    throw new LedgerCallError(`Split contribution failed: ${error.message}`, error);
   }
   if (!data || data.length === 0) throw new Error("Split contribution returned no result");
 
@@ -311,7 +328,7 @@ export type PayoutWithDebtRepaymentResult = {
 // additive, not a replacement.
 export async function processGroupPayoutWithDebtRepayment(params: PayoutWithDebtRepaymentParams): Promise<PayoutWithDebtRepaymentResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase as any).rpc("process_group_payout_with_debt_repayment", {
+  const { data, error } = await (supabase as any).rpc("guarded_process_group_payout_with_debt_repayment", {
     p_pool_account_id: params.poolAccountId,
     p_recipient_account_id: params.recipientAccountId,
     p_ef_account_id: params.efAccountId,
@@ -325,7 +342,7 @@ export async function processGroupPayoutWithDebtRepayment(params: PayoutWithDebt
     if (error.message?.includes("Insufficient funds")) {
       throw new Error("Insufficient funds");
     }
-    throw new Error(`Payout with debt repayment failed: ${error.message}`);
+    throw new LedgerCallError(`Payout with debt repayment failed: ${error.message}`, error);
   }
   if (!data || data.length === 0) throw new Error("Payout with debt repayment returned no result");
 
@@ -367,7 +384,7 @@ export type VoluntaryDebtRepaymentResult = {
 // needed ₦X of the ₦Y offered."
 export async function processVoluntaryDebtRepayment(params: VoluntaryDebtRepaymentParams): Promise<VoluntaryDebtRepaymentResult> {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const { data, error } = await (supabase as any).rpc("process_emergency_fund_debt_voluntary_repayment", {
+  const { data, error } = await (supabase as any).rpc("guarded_process_emergency_fund_debt_voluntary_repayment", {
     p_member_account_id: params.memberAccountId,
     p_ef_account_id: params.efAccountId,
     p_transaction_id: params.transactionId,
@@ -383,7 +400,7 @@ export async function processVoluntaryDebtRepayment(params: VoluntaryDebtRepayme
     if (error.message?.includes("Debt already fully repaid")) {
       throw new Error("Debt already fully repaid");
     }
-    throw new Error(`Voluntary debt repayment failed: ${error.message}`);
+    throw new LedgerCallError(`Voluntary debt repayment failed: ${error.message}`, error);
   }
   if (!data || data.length === 0) throw new Error("Voluntary debt repayment returned no result");
 
@@ -447,4 +464,20 @@ export async function verifyLedgerChainIntegrity(accountId: string): Promise<Led
     firstBrokenEntryId: firstBroken?.entryId ?? null,
     entries,
   };
+}
+
+// ── Transaction-status guard (supabase/migrations/20261031130000_transaction_status_guard.sql) ──────────────────────────────────────────────
+// The four one-shot movements above now call guarded_* wrappers: in the SAME database transaction as the movement, the transaction row is locked
+// and must still be open (pending/processing), not held for manual review, and have no ledger entry yet. A delayed or repeated request therefore
+// cannot move money after the transaction was failed, closed or already paid. Refusals carry SQLSTATE CG001 (not found), CG002 (not open),
+// CG003 (held for manual review: treated as UNKNOWN by lib/moneyOutcome.ts) and CG004 (already moved: the ledger then shows it as posted).
+export type FailIfNoLedgerResult = "failed" | "has_ledger" | "not_pending";
+
+/** Closes a transaction as failed ONLY if, under the same row lock the guarded movements take, it is still pending and has no ledger entry. */
+export async function failTransactionIfNoLedger(transactionId: string): Promise<FailIfNoLedgerResult> {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const { data, error } = await (supabase as any).rpc("reconcile_fail_transaction_if_no_ledger", { p_transaction_id: transactionId });
+  if (error) throw new LedgerCallError(`Could not close the transaction: ${error.message}`, error);
+  if (data !== "failed" && data !== "has_ledger" && data !== "not_pending") throw new LedgerCallError(`Unexpected answer closing a transaction: ${String(data)}`);
+  return data;
 }

@@ -1,5 +1,13 @@
 import * as ImagePicker from "expo-image-picker";
+import * as FileSystem from "expo-file-system/legacy";
 import { apiRequest, ApiError } from "./apiClient";
+import { prepareImage, ImagePrepError } from "./imagePrep";
+import { expoEngine } from "./imagePrepExpo";
+
+// The avatars bucket accepts at most 3 MB per file and a full-resolution phone photo can exceed that, so the picture is prepared on the phone first (same automatic
+// resize/re-encode as the liveness selfie, a smaller profile-picture ladder).
+const AVATAR_LADDER = [{ maxDimension: 800, compress: 0.8 }, { maxDimension: 800, compress: 0.65 }, { maxDimension: 640, compress: 0.55 }] as const;
+const AVATAR_MAX_BYTES = 1_500_000;
 
 export type AvatarPickSource = "camera" | "gallery";
 
@@ -42,16 +50,21 @@ export async function pickAndUploadAvatar(source: AvatarPickSource): Promise<str
   const asset = await pickImage(source);
   if (!asset) return null;
 
-  const contentType = asset.mimeType && ["image/png", "image/jpeg", "image/jpg"].includes(asset.mimeType)
-    ? asset.mimeType
-    : "image/jpeg";
+  const contentType = "image/jpeg";                       // the prepared picture is always a JPEG, whatever the camera or gallery format was
+
+  let prepared;
+  try {
+    prepared = await prepareImage(asset.uri, expoEngine, { ladder: AVATAR_LADDER, maxBytes: AVATAR_MAX_BYTES });
+  } catch (err) {
+    throw new AvatarUploadError(err instanceof ImagePrepError ? err.message : "We couldn't prepare that photo. Please choose another one.");
+  }
 
   try {
     const { uploadUrl, path } = await apiRequest<{ uploadUrl: string; path: string }>(
       `/auth/avatar-upload-url?contentType=${encodeURIComponent(contentType)}`
     );
 
-    const fileResponse = await fetch(asset.uri);
+    const fileResponse = await fetch(prepared.uri);
     const blob = await fileResponse.blob();
     const putResult = await fetch(uploadUrl, {
       method: "PUT",
@@ -69,6 +82,8 @@ export async function pickAndUploadAvatar(source: AvatarPickSource): Promise<str
     if (err instanceof AvatarUploadError) throw err;
     const message = err instanceof ApiError ? err.message : "Couldn't upload your photo. Check your connection and try again.";
     throw new AvatarUploadError(message);
+  } finally {
+    FileSystem.deleteAsync(prepared.uri, { idempotent: true }).catch(() => undefined);   // temporary prepared copy is not kept
   }
 }
 

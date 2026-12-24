@@ -8,6 +8,7 @@ import { ingestSystemEvent } from "./systemIntelligence";
 import { alertOpsAdmins } from "./opsAlerts";
 import { getMfbMirrorAccount } from "./platformAccounts";
 import { CUSTOMER_FLOAT_ACCOUNT_TYPES } from "./treasury";
+import { readAll, chunk, eachPage } from "./pagedRead";
 
 // ── Layer 11 — Reconciliation System ─────────────────────────────────────────
 //
@@ -75,9 +76,18 @@ async function getTestUserIds(): Promise<Set<string>> {
   const ids = new Set<string>();
   const PAGE_SIZE = 1000;
   for (let offset = 0; ; offset += PAGE_SIZE) {
-    const { data } = await supabase.from("profiles").select("user_id").ilike("full_name", "ZZ_TEST%").range(offset, offset + PAGE_SIZE - 1);
+    const { data } = await supabase.from("profiles").select("user_id").ilike("full_name", "ZZ_TEST%").order("user_id", { ascending: true }).range(offset, offset + PAGE_SIZE - 1);   // stable order for offset paging
     for (const row of data ?? []) ids.add(row.user_id);
     if (!data || data.length < PAGE_SIZE) break;
+  }
+  // The system-controlled test-origin marker (docs/evidence/money_movement_closure/test_origin_marker_design_2026-11-12.md) is honoured too, where the marker migration is installed. A database without the
+  // column answers with an error, which simply means "no marked accounts": the name convention above keeps working exactly as before.
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data, error } = await (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: boolean) => { order: (c: string, o: { ascending: boolean }) => { range: (a: number, b: number) => Promise<{ data: { user_id: string }[] | null; error: unknown }> } } } } })
+      .from("profiles").select("user_id").eq("is_test_origin", true).order("user_id", { ascending: true }).range(offset, offset + PAGE_SIZE - 1);
+    if (error || !data) break;
+    for (const row of data) ids.add(row.user_id);
+    if (data.length < PAGE_SIZE) break;
   }
   return ids;
 }
@@ -94,7 +104,31 @@ export type RunType =
   | "hash_chain_integrity"
   | "emergency_fund_debt"
   | "mfb_mirror"
-  | "external_partner_balance";
+  | "external_partner_balance"
+  | "suspense_age"
+  | "reserve_reconciliation";
+
+// Every check a complete reconciliation consists of. The coverage watchdog (verifyReconciliationCoverage) fails if any of
+// them has not COMPLETED within the last day, so a skipped, timed-out or never-scheduled check is reported, not assumed.
+export const REQUIRED_CHECKS: readonly RunType[] = [
+  "ledger_balance", "transaction_state", "group_pool", "provider_settlement", "unbalanced_transaction", "hash_chain_integrity",
+  "emergency_fund_debt", "mfb_mirror", "external_partner_balance", "suspense_age", "reserve_reconciliation",
+];
+
+// Which checks stand behind each kind of money. There are six account types (the account_type enum); "liabilities" and
+// "restricted funds" are not account types of their own: customer wallets, group pools, Emergency Funds and Suspense are what
+// CHiUBA owes (customer funds, group pools and Emergency Funds are the segregated/restricted ones, Suspense is money held for
+// a sender nobody has been matched to). A test keeps this map honest: every account type and every required check appears.
+export const FUND_COVERAGE: Record<string, { accountTypes: string[]; checks: RunType[] }> = {
+  customer_funds:       { accountTypes: ["user_main"],            checks: ["ledger_balance", "hash_chain_integrity", "transaction_state", "unbalanced_transaction", "external_partner_balance"] },
+  group_pools:          { accountTypes: ["group_pool"],           checks: ["ledger_balance", "hash_chain_integrity", "group_pool", "external_partner_balance"] },
+  emergency_funds:      { accountTypes: ["group_emergency_fund"], checks: ["ledger_balance", "hash_chain_integrity", "group_pool", "emergency_fund_debt", "external_partner_balance"] },
+  company_operating:    { accountTypes: ["chiuba_operating"],     checks: ["ledger_balance", "hash_chain_integrity", "external_partner_balance"] },
+  suspense:             { accountTypes: ["suspense"],             checks: ["ledger_balance", "hash_chain_integrity", "suspense_age", "external_partner_balance"] },
+  bank_mirror:          { accountTypes: ["mfb_mirror"],           checks: ["ledger_balance", "hash_chain_integrity", "mfb_mirror"] },   // the mirror shadows money counted elsewhere, so it is excluded from the partner total
+  provider_settlements: { accountTypes: [],                       checks: ["provider_settlement"] },
+  locked_reserves:      { accountTypes: [],                       checks: ["reserve_reconciliation"] },
+};
 
 type Severity = "low" | "medium" | "high" | "critical";
 type FinalState = "reconciled" | "unreconciled" | "dispute";
@@ -117,11 +151,58 @@ export type RunSummary = {
   criticalCount: number;
   durationMs:    number;
   settlementStatesUpdated: number;
+  /** Why the run failed (a check could not read its data, a query failed). Absent on a completed run. */
+  error?: string;
 };
+
+// ── Deadline ──────────────────────────────────────────────────────────────────
+// A run that overruns its time budget must STOP and say so. The scheduler's own timeout only marks the job failed while
+// the work carries on in the background holding the single-run lock; here the run checks the clock between pages and
+// batches and throws, so a check that did not finish is a recorded failure, never a quiet success.
+let runDeadline: number | null = null;
+export class ReconciliationDeadlineError extends Error {}
+function checkDeadline(where: string): void {
+  if (runDeadline !== null && Date.now() > runDeadline) {
+    throw new ReconciliationDeadlineError(`${where}: the time budget for this run was exceeded; the check did not finish and is NOT reported as verified`);
+  }
+}
+
+// ── Stale run lock ────────────────────────────────────────────────────────────
+// The longest legitimate run is the 40-minute budget of recon_transactions (a manual full run was measured at about 36
+// minutes). A run still "running" after this long belongs to a process that is gone.
+export const RECONCILIATION_STALE_RUN_MS = 50 * 60 * 1000;
+
+async function reclaimStaleRunLock(): Promise<boolean> {
+  const cutoff = new Date(Date.now() - RECONCILIATION_STALE_RUN_MS).toISOString();
+  const { data, error } = await supabase
+    .from("reconciliation_runs")
+    .update({
+      status:       "failed",
+      completed_at: new Date().toISOString(),
+      metadata:     { abandoned: true, reason: `Reclaimed: still "running" after ${RECONCILIATION_STALE_RUN_MS / 60_000} minutes; the process that started it is presumed gone` },
+    })
+    .eq("status", "running")
+    .lt("started_at", cutoff)
+    .select("id");
+  if (error) { console.error("[RECONCILIATION] stale run lock reclaim failed:", error.message); return false; }
+  const reclaimed = data?.length ?? 0;
+  if (reclaimed > 0) console.error(`[RECONCILIATION] reclaimed ${reclaimed} stale run lock(s); the abandoned run(s) are recorded as failed and their checks count as NOT verified`);
+  return reclaimed > 0;
+}
 
 // ── Entry point ───────────────────────────────────────────────────────────────
 
-export async function runReconciliation(runType: RunType): Promise<RunSummary> {
+export async function runReconciliation(runType: RunType, opts: { deadlineMs?: number } = {}): Promise<RunSummary> {
+  const previousDeadline = runDeadline;
+  runDeadline = opts.deadlineMs !== undefined ? Date.now() + opts.deadlineMs : null;
+  try {
+    return await runReconciliationInner(runType);
+  } finally {
+    runDeadline = previousDeadline;
+  }
+}
+
+async function runReconciliationInner(runType: RunType): Promise<RunSummary> {
   const runId     = uuidv4();
   const startedAt = new Date().toISOString();
 
@@ -130,12 +211,18 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
   // whether that's the scheduled 2am job or a concurrent manual trigger via
   // POST /reconciliation/run, which (unlike the cron job) never went through
   // scheduler.ts's own distributed lock.
-  const { error: lockError } = await supabase.from("reconciliation_runs").insert({
+  const startRun = () => supabase.from("reconciliation_runs").insert({
     id:         runId,
     run_type:   runType,
     status:     "running",
     started_at: startedAt,
   });
+  let { error: lockError } = await startRun();
+
+  // A crashed host leaves its row "running", and the single-active-run index would then refuse every later run (all the
+  // nightly groups) until the next restart. A row older than any run can legitimately last is reclaimed, recorded as
+  // abandoned, and the start is retried once. A run that is genuinely still going is never touched.
+  if (lockError?.code === "23505" && await reclaimStaleRunLock()) ({ error: lockError } = await startRun());
 
   if (lockError) {
     if (lockError.code === "23505") {
@@ -150,6 +237,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
   let criticalCount = 0;
   let settlementStatesUpdated = 0;
   let failed = false;
+  let failureReason: string | null = null;
 
   try {
     // Step 1: Import provider data into external_statements before any comparison runs.
@@ -170,19 +258,32 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       ["emergency_fund_debt",   () => checkEmergencyFundDebt(runId)],
       ["mfb_mirror",            () => checkMfbMirror(runId)],
       ["external_partner_balance", () => checkExternalPartnerBalance(runId)],
+      ["suspense_age",          () => checkSuspenseAge(runId)],
+      ["reserve_reconciliation", () => checkReserveReconciliation(runId)],
     ];
 
     const checksToRun = runType === "full"
       ? allChecks
       : allChecks.filter(([name]) => name === runType);
 
+    // One check that cannot run must not hide the others: each check is isolated, the failures are collected, and the
+    // run as a whole is then reported FAILED with every reason (never "completed, 0 items, 0 problems").
+    const checkFailures: string[] = [];
     for (const [name, fn] of checksToRun) {
-      const result = await fn();
-      checksRun.push(name);
-      itemsChecked  += result.itemsChecked;
-      mismatchCount += result.mismatchCount;
-      criticalCount += result.criticalCount;
+      try {
+        checkDeadline(name);
+        const result = await fn();
+        checksRun.push(name);
+        itemsChecked  += result.itemsChecked;
+        mismatchCount += result.mismatchCount;
+        criticalCount += result.criticalCount;
+      } catch (checkErr) {
+        checkFailures.push(`${name}: ${(checkErr as Error).message}`);
+        console.error(`[RECONCILIATION] check ${name} failed:`, (checkErr as Error).message);
+      }
     }
+    if (checkFailures.length > 0) throw new Error(checkFailures.join("; "));
+
 
     // Step 3: Final authoritative pass — upsert settlement_states for every
     // transaction touched in this run. This is the single source of truth
@@ -191,7 +292,8 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
 
   } catch (err) {
     failed = true;
-    console.error("[RECONCILIATION] Run failed:", { runId, error: (err as Error).message });
+    failureReason = (err as Error).message;
+    console.error("[RECONCILIATION] Run failed:", { runId, error: failureReason });
   }
 
   const completedAt = new Date().toISOString();
@@ -208,6 +310,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       critical_count:           criticalCount,
       settlement_states_updated: settlementStatesUpdated,
       duration_ms:              durationMs,
+      ...(failureReason ? { error: failureReason } : {}),
     },
   }).eq("id", runId);
 
@@ -223,6 +326,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
       critical:                 criticalCount,
       settlement_states_updated: settlementStatesUpdated,
       duration_ms:              durationMs,
+      ...(failureReason ? { error: failureReason } : {}),
     },
   });
 
@@ -255,6 +359,7 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
     startedAt, completedAt, checksRun,
     itemsChecked, mismatchCount, criticalCount,
     durationMs, settlementStatesUpdated,
+    ...(failureReason ? { error: failureReason } : {}),
   };
 }
 
@@ -265,88 +370,101 @@ export async function runReconciliation(runType: RunType): Promise<RunSummary> {
 // not a hardcoded VFD call — whichever provider is active answers this the
 // same way every other provider-facing call site does.
 
-async function importExternalStatements(): Promise<number> {
-  const { data: refs, error } = await supabase
-    .from("payment_references")
-    .select("id, transaction_id, provider, provider_reference, status, created_at, response_payload");
+// Settled references older than this, whose internal and provider verdicts already agree, are not asked about again every
+// night (a settlement can still be reversed or charged back, so recent ones are always re-asked). Keeps the nightly provider
+// calls proportional to recent activity instead of to all history.
+export const SETTLEMENT_REQUERY_AFTER_MS = 30 * 24 * 3_600_000;
 
-  if (error || !refs) {
-    console.error("[RECONCILIATION] importExternalStatements: failed to fetch payment_references:", error?.message);
-    return 0;
+async function importExternalStatements(): Promise<number> {
+  let refs: Array<{ id: string; transaction_id: string; provider: string | null; provider_reference: string | null; status: string | null; created_at: string | null; response_payload: unknown }>;
+  try {
+    refs = await readAll((from, to) => supabase
+      .from("payment_references")
+      .select("id, transaction_id, provider, provider_reference, status, created_at, response_payload")
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+  } catch (err) {
+    throw new Error(`provider_settlement could not read the payment references: ${(err as Error).message}`);
   }
 
   let imported = 0;
+  let asked = 0;
+  let answered = 0;
 
-  for (const ref of refs) {
-    if (!ref.provider_reference) continue;
+  for (const batch of chunk(refs.filter(r => r.provider_reference), 100)) {
+    checkDeadline("provider_settlement");
+    const { data: existingRows, error: existingError } = await supabase
+      .from("external_statements").select("id, external_reference, status")
+      .in("external_reference", batch.map(r => r.provider_reference as string));
+    if (existingError) throw new Error(`provider_settlement could not read the external statements: ${existingError.message}`);
+    const existingByRef = new Map<string, { id: string; status: string }>();
+    for (const e of existingRows ?? []) if (!existingByRef.has(e.external_reference as string)) existingByRef.set(e.external_reference as string, e as { id: string; status: string });
 
-    // Check if this external_reference already exists to avoid duplicates
-    const { data: existing } = await supabase
-      .from("external_statements")
-      .select("id")
-      .eq("external_reference", ref.provider_reference)
-      .maybeSingle();
+    for (const ref of batch) {
+      checkDeadline("provider_settlement");
+      const existing = existingByRef.get(ref.provider_reference as string);
+      const ageMs = Date.now() - new Date(ref.created_at ?? Date.now()).getTime();
+      const final = !!existing && existing.status === "settled" && ref.status === "success" && ageMs > SETTLEMENT_REQUERY_AFTER_MS;
+      if (final) continue;
 
-    const providerStatus = await getProviderSettlementStatus(ref.provider_reference, ref.status);
+      asked++;
+      const verdict = await getProviderSettlementStatus(ref.provider_reference as string);
+      if (verdict.verified) answered++;
 
-    const statementData = {
-      source:             ref.provider ?? paymentProvider.name,
-      external_reference: ref.provider_reference,
-      amount:             0,             // populated from transaction in real mode
-      currency:           "NGN",
-      transaction_date:   ref.created_at ?? new Date().toISOString(),
-      transaction_id:     ref.transaction_id,
-      status:             providerStatus,
-      raw_payload:        {
-        provider_reference:   ref.provider_reference,
+      const rawPayload = {
+        provider_reference:    ref.provider_reference,
         internal_reference_id: ref.id,
-        provider:             ref.provider,
-        provider_response:    ref.response_payload,
-      },
-    };
+        provider:              ref.provider,
+        provider_response:     ref.response_payload,
+        // The provider could not be asked or did not answer: the status below is NOT a provider verdict.
+        ...(verdict.verified ? {} : { statusUnverified: true, statusUnverifiedReason: verdict.reason }),
+      };
 
-    if (existing) {
-      // Update the existing record — provider status may have changed
-      await supabase
-        .from("external_statements")
-        .update({ status: statementData.status, raw_payload: statementData.raw_payload })
-        .eq("id", existing.id);
-    } else {
-      const { error: insertError } = await supabase
-        .from("external_statements")
-        .insert({ ...statementData });
-
-      if (insertError) {
-        console.error("[RECONCILIATION] external_statements insert failed:", insertError.message);
-        continue;
+      if (existing) {
+        // Update the existing record — provider status may have changed
+        const { error: updateError } = await supabase.from("external_statements")
+          .update({ status: verdict.status, raw_payload: rawPayload }).eq("id", existing.id);
+        if (updateError) console.error("[RECONCILIATION] external_statements update failed:", updateError.message);
+      } else {
+        const { error: insertError } = await supabase.from("external_statements").insert({
+          source:             ref.provider ?? paymentProvider.name,
+          external_reference: ref.provider_reference,
+          amount:             0,             // 0 = the provider supplied no amount (the PaymentProvider contract returns none)
+          currency:           "NGN",
+          transaction_date:   ref.created_at ?? new Date().toISOString(),
+          transaction_id:     ref.transaction_id,
+          status:             verdict.status,
+          raw_payload:        rawPayload,
+        });
+        if (insertError) { console.error("[RECONCILIATION] external_statements insert failed:", insertError.message); continue; }
+        imported++;
       }
-      imported++;
     }
   }
 
+  // If the provider could not be asked about ANYTHING, nothing was verified: fail the check rather than record a pile of
+  // "unverifiable" rows under a run that looks like it completed.
+  if (asked > 0 && answered === 0) {
+    throw new Error(`provider_settlement: the payment provider (${paymentProvider.name}) answered none of the ${asked} status request(s); no settlement was verified`);
+  }
   return imported;
 }
 
-// Asks the active provider for real settlement status via checkStatus().
-// In mock mode this returns a synthetic success — see VFDPaymentProvider —
-// so the shape here is identical in mock and live mode; only the answer's
-// truthfulness changes. If the provider call throws (network/timeout, or
-// "live mode not yet configured"), that's a real unknown, not a settlement
-// verdict — falls back to "pending" rather than guessing.
+// Asks the active provider for real settlement status via checkStatus(). In mock mode this returns a synthetic success —
+// see VFDPaymentProvider — so the shape here is identical in mock and live mode; only the answer's truthfulness changes.
+// If the provider call throws (network/timeout, or "live mode not yet configured") that is a real unknown, not a settlement
+// verdict: it is returned as UNVERIFIED (status "pending") and reported as such. It is never answered from our own records,
+// which would make the comparison compare us with ourselves and call it a match.
 async function getProviderSettlementStatus(
   providerReference: string,
-  internalStatus: string | null
-): Promise<"settled" | "pending" | "failed"> {
+): Promise<{ status: "settled" | "pending" | "failed"; verified: boolean; reason?: string }> {
   try {
     const result = await paymentProvider.checkStatus(providerReference);
-    if (result.status === "success") return "settled";
-    if (result.status === "failed") return "failed";
-    return "pending";
+    if (result.status === "success") return { status: "settled", verified: true };
+    if (result.status === "failed") return { status: "failed", verified: true };
+    return { status: "pending", verified: true };
   } catch (err) {
-    console.error("[RECONCILIATION] checkStatus failed, falling back to internal status:", (err as Error).message);
-    if (internalStatus === "success") return "settled";
-    if (internalStatus === "reversed") return "failed";
-    return "pending";
+    console.error("[RECONCILIATION] checkStatus failed; the status is unverified:", (err as Error).message);
+    return { status: "pending", verified: false, reason: (err as Error).message };
   }
 }
 
@@ -354,32 +472,53 @@ async function getProviderSettlementStatus(
 // Verifies accounts.balance == last ledger_entries.balance_after for each account.
 // A mismatch here is CRITICAL — the balance shown to the user is wrong.
 
-async function checkLedgerBalance(runId: string): Promise<CheckResult> {
-  const { data: accounts, error } = await supabase
-    .from("accounts")
-    .select("id, balance, owner_id, owner_type, account_type, account_status");
+const LEDGER_BALANCE_LOOKUP_BATCH = 25;
 
-  if (error || !accounts) {
-    console.error("[RECONCILIATION] checkLedgerBalance: failed to fetch accounts:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+async function checkLedgerBalance(runId: string): Promise<CheckResult> {
+  // Every account, not just the first 1,000 a bare select returns (PostgREST's row cap):
+  // an account beyond the cap would otherwise never be checked, silently.
+  let accounts: Array<{ id: string; balance: number; owner_id: string; owner_type: string; account_type: string; account_status: string }>;
+  try {
+    accounts = await readAll((from, to) => supabase
+      .from("accounts")
+      .select("id, balance, owner_id, owner_type, account_type, account_status")
+      .order("id")
+      .range(from, to));
+  } catch (err) {
+    console.error("[RECONCILIATION] checkLedgerBalance: failed to fetch accounts:", (err as Error).message);
+    throw new Error(`ledger_balance could not read the accounts: ${(err as Error).message}`);
   }
 
   let mismatchCount = 0;
   let criticalCount = 0;
 
-  for (const account of accounts) {
-    const { data: lastEntry } = await supabase
+  // The last-entry lookups are independent reads, so they run a batch at a time instead of
+  // strictly one after another. Findings are still written one account at a time, in order.
+  for (const batch of chunk(accounts, LEDGER_BALANCE_LOOKUP_BATCH)) {
+  checkDeadline("ledger_balance");
+  const lastEntries = await Promise.all(batch.map(async (a) => {
+    const { data, error: lookupError } = await supabase
       .from("ledger_entries")
       .select("id, balance_after, created_at")
-      .eq("account_id", account.id)
+      .eq("account_id", a.id)
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
+    // A failed read is not "no ledger entries": treating it that way would raise a false
+    // critical mismatch. Fail the check visibly instead.
+    if (lookupError) throw new Error(`ledger lookup failed for account ${a.id}: ${lookupError.message}`);
+    return data;
+  }));
+
+  const pendingItems: ItemRow[] = [];
+  for (let i = 0; i < batch.length; i++) {
+    const account = batch[i];
+    const lastEntry = lastEntries[i];
 
     if (!lastEntry) {
       // No ledger entries — balance must be 0
       const matched = account.balance === 0;
-      await writeItem(runId, {
+      pendingItems.push({
         transactionId:       null,
         ledgerEntryId:       null,
         externalStatementId: null,
@@ -393,6 +532,7 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
       if (!matched) {
         const { suppressed } = await writeMismatch(runId, {
           transactionId: null,
+          subjectKey:   `account:${account.id}`,
           issueType:    "balance_without_ledger",
           severity:     "critical",
           description:  `Account ${account.id} has balance ₦${account.balance} but has no ledger entries`,
@@ -405,7 +545,7 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
     const variance = Math.abs(account.balance - lastEntry.balance_after);
     const matched  = variance < 0.01;
 
-    await writeItem(runId, {
+    pendingItems.push({
       transactionId:       null,
       ledgerEntryId:       lastEntry.id,
       externalStatementId: null,
@@ -420,6 +560,7 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
     if (!matched) {
       const { suppressed } = await writeMismatch(runId, {
         transactionId: null,
+        subjectKey:   `account:${account.id}`,
         issueType:    "balance_mismatch",
         severity:     "critical",
         description:  `Account ${account.id} stored balance ₦${account.balance} does not match ` +
@@ -428,8 +569,89 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
       if (!suppressed) { mismatchCount++; criticalCount++; }
     }
   }
+  await writeItemsBulk(runId, pendingItems);
+  }
+
+  // Derivability: a stored balance that equals the last entry's balance_after can still be impossible to derive from the
+  // ledger (money that entered an account without an entry). Walks every entry once, one account at a time.
+  const derivation = await checkBalanceDerivation(runId);
+  mismatchCount += derivation.mismatchCount;
+  criticalCount += derivation.criticalCount;
 
   return { itemsChecked: accounts.length, mismatchCount, criticalCount };
+}
+
+export type LedgerEntryForDerivation = { id: string; account_id: string; entry_type: string; amount: number; balance_before: number; balance_after: number };
+export type DerivationBreak = { kind: "opening_unexplained" | "continuity_break" | "entry_arithmetic"; entryId: string; amount: number; detail: string };
+
+/** One account's entries, oldest first. An account's history must start from zero, each entry must continue from the one
+ *  before, and each entry's own arithmetic must hold. Pure: no reads, no writes. */
+export function findDerivationBreaks(entries: LedgerEntryForDerivation[]): DerivationBreak[] {
+  const out: DerivationBreak[] = [];
+  entries.forEach((e, i) => {
+    if (i === 0 && e.balance_before !== 0) {
+      out.push({ kind: "opening_unexplained", entryId: e.id, amount: e.balance_before,
+        detail: `the account's first ledger entry starts from ₦${e.balance_before}, but no ledger entry put that money there` });
+    }
+    if (i > 0 && e.balance_before !== entries[i - 1].balance_after) {
+      out.push({ kind: "continuity_break", entryId: e.id, amount: e.balance_before - entries[i - 1].balance_after,
+        detail: `entry starts from ₦${e.balance_before} but the previous entry ended at ₦${entries[i - 1].balance_after}` });
+    }
+    const expected = e.entry_type === "credit" ? e.balance_before + e.amount : e.balance_before - e.amount;
+    if (e.balance_after !== expected) {
+      out.push({ kind: "entry_arithmetic", entryId: e.id, amount: e.balance_after - expected,
+        detail: `${e.entry_type} of ₦${e.amount} took ₦${e.balance_before} to ₦${e.balance_after} (expected ₦${expected})` });
+    }
+  });
+  return out;
+}
+
+const DERIVATION_ISSUE: Record<DerivationBreak["kind"], string> = {
+  opening_unexplained: "ledger_opening_balance_unexplained",
+  continuity_break:    "ledger_continuity_break",
+  entry_arithmetic:    "ledger_entry_arithmetic",
+};
+
+async function checkBalanceDerivation(runId: string): Promise<{ mismatchCount: number; criticalCount: number }> {
+  let mismatchCount = 0;
+  let criticalCount = 0;
+  let current: LedgerEntryForDerivation[] = [];
+
+  const flush = async () => {
+    if (current.length === 0) return;
+    const accountId = current[0].account_id;
+    for (const b of findDerivationBreaks(current)) {
+      const { suppressed } = await writeMismatch(runId, {
+        transactionId: null,
+        // An opening balance can occur once per account; a continuity break or a bad entry is about one entry, so two of
+        // them on the same account stay two findings instead of the second overwriting the first.
+        subjectKey:   b.kind === "opening_unexplained" ? `account:${accountId}:${b.kind}` : `account:${accountId}:${b.kind}:${b.entryId}`,
+        issueType:    DERIVATION_ISSUE[b.kind],
+        severity:     "critical",
+        description:  `Account ${accountId} balance cannot be derived from its ledger: ${b.detail} (ledger entry ${b.entryId}, difference ₦${b.amount}).`,
+      });
+      if (!suppressed) { mismatchCount++; criticalCount++; }
+    }
+    current = [];
+  };
+
+  checkDeadline("ledger_balance");
+  // Ordered by account then time so one account's entries are contiguous across pages; a page read error fails the check.
+  await eachPage<LedgerEntryForDerivation & { created_at: string }>(
+    (from, to) => supabase.from("ledger_entries")
+      .select("id, account_id, entry_type, amount, balance_before, balance_after, created_at")
+      .order("account_id", { ascending: true }).order("created_at", { ascending: true }).order("id", { ascending: true })
+      .range(from, to),
+    async (rows) => {
+      checkDeadline("ledger_balance");
+      for (const row of rows) {
+        if (current.length > 0 && current[0].account_id !== row.account_id) await flush();
+        current.push(row);
+      }
+    },
+  );
+  await flush();
+  return { mismatchCount, criticalCount };
 }
 
 // ── Step 2b: Transaction state check ─────────────────────────────────────────
@@ -439,28 +661,26 @@ async function checkLedgerBalance(runId: string): Promise<CheckResult> {
 async function checkTransactionStates(runId: string): Promise<CheckResult> {
   const stuckThreshold = new Date(Date.now() - 30 * 60 * 1000).toISOString();
 
-  const [stuckResult, completedResult, testUserIds] = await Promise.all([
-    supabase
+  // EVERY pending transaction older than the threshold, not just the first page a bare select returns.
+  const [allStuck, testUserIds] = await Promise.all([
+    readAll((from, to) => supabase
       .from("transactions")
       .select("id, reference, transaction_type, total_amount, status, created_at, initiated_by, metadata")
       .eq("status", "pending")
-      .lt("created_at", stuckThreshold),
-    supabase
-      .from("transactions")
-      .select("id, reference, transaction_type, total_amount, status, created_at")
-      .in("status", ["success", "reversed"])
-      .order("created_at", { ascending: false })
-      .limit(500),
+      .lt("created_at", stuckThreshold)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to)),
     getTestUserIds(),
   ]);
 
   // See getTestUserIds()'s comment — a "stuck" test transaction was, in
   // every real case checked this pass, a leftover test-run artifact never
   // meant to resolve, not a real stuck payment.
-  const stuckTxs     = (stuckResult.data ?? []).filter(tx => !tx.initiated_by || !testUserIds.has(tx.initiated_by));
-  const completedTxs = completedResult.data ?? [];
+  const stuckTxs     = allStuck.filter(tx => !tx.initiated_by || !testUserIds.has(tx.initiated_by));
   let mismatchCount  = 0;
   let criticalCount  = 0;
+  let completedChecked = 0;
 
   // Stuck pending transactions
   for (const tx of stuckTxs) {
@@ -509,46 +729,55 @@ async function checkTransactionStates(runId: string): Promise<CheckResult> {
     }
   }
 
-  // Completed transactions — verify each has a ledger entry
-  for (const tx of completedTxs) {
-    const { data: ledgerEntry } = await supabase
-      .from("ledger_entries")
-      .select("id")
-      .eq("transaction_id", tx.id)
-      .limit(1)
-      .maybeSingle();
-
-    if (!ledgerEntry) {
-      await writeItem(runId, {
-        transactionId:       tx.id,
-        ledgerEntryId:       null,
-        externalStatementId: null,
-        matchStatus:         "missing_ledger",
-        varianceAmount:      tx.total_amount ?? 0,
-        notes:               `${tx.reference} status="${tx.status}" has no ledger entry`,
-      });
-      const { suppressed } = await writeMismatch(runId, {
-        transactionId: tx.id,
-        issueType:    "success_without_ledger",
-        severity:     "critical",
-        description:  `${tx.transaction_type} ${tx.reference} ₦${tx.total_amount} is marked "${tx.status}" ` +
-                      `but has no corresponding ledger entry — financial integrity at risk`,
-      });
-      if (!suppressed) { mismatchCount++; criticalCount++; }
-    } else {
-      await writeItem(runId, {
-        transactionId:       tx.id,
-        ledgerEntryId:       ledgerEntry.id,
-        externalStatementId: null,
-        matchStatus:         "matched",
-        varianceAmount:      0,
-        notes:               null,
-      });
-    }
-  }
+  // Completed transactions — verify each has a ledger entry. EVERY success/reversed transaction is checked (it used
+  // to be only the newest 500), a page at a time with one batched ledger lookup per page, so memory and query count
+  // stay bounded however large the table is. A run that overruns its budget stops and fails (checkDeadline).
+  await eachPage(
+    (from, to) => supabase
+      .from("transactions")
+      .select("id, reference, transaction_type, total_amount, status, created_at")
+      .in("status", ["success", "reversed"])
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to),
+    async (txs) => {
+      checkDeadline("transaction_state");
+      const withEntry = new Set<string>();
+      for (const ids of chunk(txs.map(t => t.id as string), 200)) {
+        const { data, error } = await supabase.from("ledger_entries").select("transaction_id").in("transaction_id", ids);
+        if (error) throw new Error(`transaction_state could not read ledger entries: ${error.message}`);
+        for (const r of data ?? []) withEntry.add(r.transaction_id as string);
+      }
+      const matchedItems: ItemRow[] = [];
+      for (const tx of txs) {
+        completedChecked++;
+        if (!withEntry.has(tx.id as string)) {
+          await writeItem(runId, {
+            transactionId:       tx.id,
+            ledgerEntryId:       null,
+            externalStatementId: null,
+            matchStatus:         "missing_ledger",
+            varianceAmount:      tx.total_amount ?? 0,
+            notes:               `${tx.reference} status="${tx.status}" has no ledger entry`,
+          });
+          const { suppressed } = await writeMismatch(runId, {
+            transactionId: tx.id,
+            issueType:    "success_without_ledger",
+            severity:     "critical",
+            description:  `${tx.transaction_type} ${tx.reference} ₦${tx.total_amount} is marked "${tx.status}" ` +
+                          `but has no corresponding ledger entry — financial integrity at risk`,
+          });
+          if (!suppressed) { mismatchCount++; criticalCount++; }
+        } else {
+          matchedItems.push({ transactionId: tx.id, ledgerEntryId: null, externalStatementId: null, matchStatus: "matched", varianceAmount: 0, notes: null });
+        }
+      }
+      await writeItemsBulk(runId, matchedItems);
+    },
+  );
 
   return {
-    itemsChecked:  stuckTxs.length + completedTxs.length,
+    itemsChecked:  stuckTxs.length + completedChecked,
     mismatchCount,
     criticalCount,
   };
@@ -581,7 +810,7 @@ async function checkTransactionStates(runId: string): Promise<CheckResult> {
 // this shape check.
 const INTERNAL_PAIR_TYPES = new Set(["transfer", "payout", "emergency_fund_disbursement", "fee", "fee_reversal"]);
 const SPLIT_CREDIT_TYPES  = new Set(["contribution"]); // 1 debit, N credits summing to the debit
-const SINGLE_ENTRY_TYPES  = new Set(["deposit", "withdrawal", "airtime", "data", "bill", "reversal"]);
+const SINGLE_ENTRY_TYPES  = new Set(["deposit", "withdrawal", "airtime", "data", "bill", "reversal", "operating_funding"]);
 
 // A NULL initiated_by transaction is legitimate ONLY for transaction_type
 // "suspense_credit" — an unmatched inbound webhook credit genuinely has no
@@ -638,48 +867,33 @@ export function shouldEvaluateForUnbalancedCheck(
   return !isTestReference(tx.reference);
 }
 
-async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> {
-  const [txsResult, testUserIds, mirrorAccount] = await Promise.all([
-    supabase
-      .from("transactions")
-      .select("id, reference, transaction_type, total_amount, status, initiated_by")
-      .eq("status", "success")
-      .order("created_at", { ascending: false })
-      .limit(500),
-    getTestUserIds(),
-    getMfbMirrorAccount(),
-  ]);
+type ShapeTx = { id: string; reference: string | null; transaction_type: string | null; total_amount: number | null; metadata?: unknown };
+type ShapeRow = { id: string; entry_type: string; amount: number; account_id: string };
 
-  if (txsResult.error || !txsResult.data) {
-    console.error("[RECONCILIATION] checkUnbalancedTransactions: failed to fetch transactions:", txsResult.error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
-  }
-
-  // See getTestUserIds()'s and shouldEvaluateForUnbalancedCheck()'s own
-  // comments above for the full reasoning behind this filter.
-  const txs = txsResult.data.filter(
-    (tx: { initiated_by: string | null; transaction_type: string | null; reference: string | null }) =>
-      shouldEvaluateForUnbalancedCheck(tx, testUserIds)
-  );
-
-  let mismatchCount = 0;
-  let criticalCount = 0;
-
-  for (const tx of txs) {
-    const { data: entries } = await supabase
-      .from("ledger_entries")
-      .select("id, entry_type, amount, account_id")
-      .eq("transaction_id", tx.id);
-
-    // mfb_mirror entries deliberately reuse the real transaction's id (see
-    // treasury.ts's recordLiquidityEvent) so the FK to transactions is
-    // satisfiable — but mfb_mirror is a pure observational shadow account,
-    // never a real economic party to any transaction, so it must never
-    // count toward a transaction TYPE's own expected double-entry shape.
-    const rows = (entries ?? []).filter(r => r.account_id !== mirrorAccount?.id);
+// The expected ledger shape for each transaction type; null when the entries are right. Pure, so it is tested directly.
+export function shapeProblem(tx: ShapeTx, rows: ShapeRow[]): string | null {
     let problem: string | null = null;
 
-    if (INTERNAL_PAIR_TYPES.has(tx.transaction_type ?? "")) {
+    if (tx.transaction_type === "payout") {
+      // A payout is one pool debit and a credit to the recipient. When it also repays Emergency
+      // Fund debt (metadata.deducted_for_debt), the same single debit funds two credits: the
+      // member's net amount and the repayment into the Emergency Fund. Both are legitimate.
+      const meta = (tx.metadata ?? {}) as Record<string, unknown>;
+      const deducted = typeof meta.deducted_for_debt === "number" && meta.deducted_for_debt > 0 ? meta.deducted_for_debt : 0;
+      const debits  = rows.filter(r => r.entry_type === "debit");
+      const credits = rows.filter(r => r.entry_type === "credit");
+      const creditTotal = credits.reduce((s, r) => s + r.amount, 0);
+      const expectedCredits = deducted > 0 ? 2 : 1;
+      if (debits.length !== 1 || credits.length !== expectedCredits) {
+        problem = `expected exactly 1 debit + ${expectedCredits} credit(s) for a payout${deducted > 0 ? " that repays Emergency Fund debt" : ""}, found ${debits.length} debit(s) + ${credits.length} credit(s)`;
+      } else if (debits[0].amount !== creditTotal) {
+        problem = `debit (₦${debits[0].amount}) doesn't equal total credits (₦${creditTotal}) — not balanced`;
+      } else if (debits[0].amount !== tx.total_amount) {
+        problem = `ledger entries move ₦${debits[0].amount} but transaction.total_amount is ₦${tx.total_amount}`;
+      } else if (deducted > 0 && !credits.some(c => c.amount === deducted)) {
+        problem = `payout says ₦${deducted} was deducted for debt but no credit of that amount exists`;
+      }
+    } else if (INTERNAL_PAIR_TYPES.has(tx.transaction_type ?? "")) {
       const debits  = rows.filter(r => r.entry_type === "debit");
       const credits = rows.filter(r => r.entry_type === "credit");
       if (rows.length !== 2 || debits.length !== 1 || credits.length !== 1) {
@@ -708,27 +922,72 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
       }
     }
     // Other types (e.g. group-savings types not yet built) are skipped — not this layer's concern.
+  return problem;
+}
 
-    if (problem) {
-      await writeItem(runId, {
-        transactionId:       tx.id,
-        ledgerEntryId:       rows[0]?.id ?? null,
-        externalStatementId: null,
-        matchStatus:         "unbalanced",
-        varianceAmount:      tx.total_amount ?? 0,
-        notes:               `${tx.reference} (${tx.transaction_type}): ${problem}`,
-      });
-      const { suppressed } = await writeMismatch(runId, {
-        transactionId: tx.id,
-        issueType:    "unbalanced_transaction",
-        severity:     "critical",
-        description:  `${tx.transaction_type} ${tx.reference}: ${problem}`,
-      });
-      if (!suppressed) { mismatchCount++; criticalCount++; }
-    }
-  }
+async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> {
+  const [testUserIds, mirrorAccount] = await Promise.all([getTestUserIds(), getMfbMirrorAccount()]);
 
-  return { itemsChecked: txs.length, mismatchCount, criticalCount };
+  let mismatchCount = 0;
+  let criticalCount = 0;
+  let itemsChecked  = 0;
+
+  // EVERY successful transaction (it used to be only the newest 500), a page at a time; one batched read of the ledger
+  // entries per page instead of one query per transaction.
+  await eachPage(
+    (from, to) => supabase
+      .from("transactions")
+      .select("id, reference, transaction_type, total_amount, status, initiated_by, metadata")
+      .eq("status", "success")
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to),
+    async (page) => {
+      checkDeadline("unbalanced_transaction");
+      // See getTestUserIds()'s and shouldEvaluateForUnbalancedCheck()'s own comments for the full reasoning behind this filter.
+      const txs = page.filter(
+        (tx: { initiated_by: string | null; transaction_type: string | null; reference: string | null }) =>
+          shouldEvaluateForUnbalancedCheck(tx, testUserIds)
+      );
+      const byTx = new Map<string, ShapeRow[]>();
+      for (const ids of chunk(txs.map(t => t.id as string), 200)) {
+        const { data, error } = await supabase.from("ledger_entries").select("id, entry_type, amount, account_id, transaction_id").in("transaction_id", ids);
+        if (error) throw new Error(`unbalanced_transaction could not read ledger entries: ${error.message}`);
+        for (const r of data ?? []) {
+          const list = byTx.get(r.transaction_id as string) ?? [];
+          list.push({ id: r.id, entry_type: r.entry_type, amount: r.amount, account_id: r.account_id });
+          byTx.set(r.transaction_id as string, list);
+        }
+      }
+      for (const tx of txs) {
+        itemsChecked++;
+        // mfb_mirror entries deliberately reuse the real transaction's id (see treasury.ts's recordLiquidityEvent) so the
+        // FK to transactions is satisfiable — but mfb_mirror is a pure observational shadow account, never a real
+        // economic party to any transaction, so it must never count toward a transaction TYPE's own expected shape.
+        const rows = (byTx.get(tx.id as string) ?? []).filter(r => r.account_id !== mirrorAccount?.id);
+        const problem = shapeProblem(tx as ShapeTx, rows);
+        if (problem) {
+          await writeItem(runId, {
+            transactionId:       tx.id,
+            ledgerEntryId:       rows[0]?.id ?? null,
+            externalStatementId: null,
+            matchStatus:         "unbalanced",
+            varianceAmount:      tx.total_amount ?? 0,
+            notes:               `${tx.reference} (${tx.transaction_type}): ${problem}`,
+          });
+          const { suppressed } = await writeMismatch(runId, {
+            transactionId: tx.id,
+            issueType:    "unbalanced_transaction",
+            severity:     "critical",
+            description:  `${tx.transaction_type} ${tx.reference}: ${problem}`,
+          });
+          if (!suppressed) { mismatchCount++; criticalCount++; }
+        }
+      }
+    },
+  );
+
+  return { itemsChecked, mismatchCount, criticalCount };
 }
 
 // ── Step 2f: Hash-chain integrity check ────────────────────────────────────────
@@ -739,22 +998,23 @@ async function checkUnbalancedTransactions(runId: string): Promise<CheckResult> 
 // mismatch is flagged.
 
 async function checkHashChainIntegrity(runId: string): Promise<CheckResult> {
-  const { data: accounts, error } = await supabase
-    .from("accounts")
-    .select("id")
-    .in("id", (await supabase.from("ledger_entries").select("account_id")).data?.map(r => r.account_id) ?? []);
-
-  if (error || !accounts) {
-    console.error("[RECONCILIATION] checkHashChainIntegrity: failed to fetch accounts:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  // Every account that has ledger entries. A bare select returns at most 1,000 rows, so the old version verified only the
+  // accounts that happened to appear in the first 1,000 entries (live: 1,002 items checked against 19,044 entries), and a
+  // long .in() list could exceed the URL limit. Paged through readAll with a stable order instead.
+  let uniqueAccountIds: string[];
+  try {
+    const rows = await readAll((from, to) => supabase.from("ledger_entries").select("account_id").order("id").range(from, to));
+    uniqueAccountIds = [...new Set(rows.map(r => r.account_id as string))];
+  } catch (err) {
+    console.error("[RECONCILIATION] checkHashChainIntegrity: failed to fetch ledger accounts:", (err as Error).message);
+    throw err;   // fail the run visibly: a partial list would silently skip accounts
   }
-
-  const uniqueAccountIds = [...new Set(accounts.map(a => a.id))];
   let itemsChecked  = 0;
   let mismatchCount = 0;
   let criticalCount = 0;
 
   for (const accountId of uniqueAccountIds) {
+    checkDeadline("hash_chain_integrity");
     const result = await verifyLedgerChainIntegrity(accountId);
     itemsChecked += result.checkedCount;
 
@@ -770,6 +1030,7 @@ async function checkHashChainIntegrity(runId: string): Promise<CheckResult> {
       });
       const { suppressed } = await writeMismatch(runId, {
         transactionId: null,
+        subjectKey:   `account:${accountId}`,
         issueType:    "hash_chain_broken",
         severity:     "critical",
         description:  `Account ${accountId} ledger chain integrity check failed at entry ${result.firstBrokenEntryId}: ${brokenEntry?.issue ?? "unknown"}`,
@@ -808,7 +1069,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
 
   if (error || !allGroups) {
     console.error("[RECONCILIATION] checkGroupPools: failed to fetch groups:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`group_pool could not read the groups: ${error?.message ?? "no data"}`);
   }
 
   // See getTestUserIds()'s comment — same ZZ_TEST naming convention, applied
@@ -832,6 +1093,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     if (!poolAccount) {
       await writeMismatch(runId, {
         transactionId: null,
+        subjectKey:   `group:${group.id}`,
         issueType:    "missing_pool_account",
         severity:     "critical",
         description:  `Group "${group.name}" (${group.id}) has no pool account`,
@@ -844,6 +1106,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     if (!efAccount) {
       await writeMismatch(runId, {
         transactionId: null,
+        subjectKey:   `group:${group.id}`,
         issueType:    "missing_emergency_fund_account",
         severity:     "critical",
         description:  `Group "${group.name}" (${group.id}) has no Emergency Fund account`,
@@ -859,7 +1122,16 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     // than assuming a flat percentage, so per-transaction rounding
     // (Math.round(amount * 0.03) in groups.ts) can never drift the expected
     // total away from what was actually credited.
-    const [contribResult, payoutResult, efDisbursementResult, efRepaymentResult] = await Promise.all([
+    const [efSeedResult, contribResult, payoutResult, efDisbursementResult, efRepaymentResult] = await Promise.all([
+      // Developer Edition only: a simulated, labelled Emergency Fund reserve (money placed in the
+      // fund so a brand-new simulated group can cover a default). Real groups never have one:
+      // only the developer tools write this exact label, and they refuse to run in production.
+      supabase
+        .from("transactions")
+        .select("total_amount")
+        .eq("transaction_type", "deposit")
+        .eq("status", "success")
+        .contains("metadata", { group_id: group.id, devSimulation: true, note: "simulated pre-existing Emergency Fund reserve" }),
       supabase
         .from("transactions")
         .select("total_amount, metadata")
@@ -909,7 +1181,12 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
     }, 0);
 
     const poolExpected = poolInTotal - totalOut + efDisbursedOut; // EF top-ups flow into the pool
-    const efExpected   = efInTotal - efDisbursedOut + efFromVoluntaryRepayment + efFromPayoutDeduction;
+    // Counted only in the Developer Edition: in any other environment a deposit carrying this label can
+    // never make an Emergency Fund shortfall look explained.
+    const efSimulatedReserve = process.env.APP_ENV === "development" && process.env.NODE_ENV !== "production"
+      ? (efSeedResult.data ?? []).reduce((s, t) => s + (t.total_amount ?? 0), 0)
+      : 0;
+    const efExpected   = efInTotal + efSimulatedReserve - efDisbursedOut + efFromVoluntaryRepayment + efFromPayoutDeduction;
 
     const poolVariance = Math.abs(poolAccount.balance - poolExpected);
     const efVariance    = Math.abs(efAccount.balance - efExpected);
@@ -943,6 +1220,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
       const severity: Severity = efVariance > (group.contribution_amount ?? 0) * 0.03 ? "critical" : "high";
       await writeMismatch(runId, {
         transactionId: null,
+        subjectKey:   `group:${group.id}`,
         issueType:    "emergency_fund_balance_mismatch",
         severity,
         description:  `Group "${group.name}" Emergency Fund ₦${efAccount.balance} ≠ ` +
@@ -957,6 +1235,7 @@ async function checkGroupPools(runId: string): Promise<CheckResult> {
       const severity: Severity = poolVariance > (group.contribution_amount ?? 0) ? "critical" : "high";
       await writeMismatch(runId, {
         transactionId: null,
+        subjectKey:   `group:${group.id}`,
         issueType:    "pool_balance_mismatch",
         severity,
         description:  `Group "${group.name}" pool ₦${poolAccount.balance} ≠ ` +
@@ -991,7 +1270,7 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
 
   if (error || !mirrorAccount) {
     console.error("[RECONCILIATION] checkMfbMirror: mfb_mirror account not found:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`mfb_mirror account not found or unreadable: ${error?.message ?? "no such account"}`);
   }
 
   // Real bug found and fixed during verification: liquidity_events has
@@ -1002,15 +1281,25 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
   // a large, entirely expected false variance. Scoped to events recorded
   // at or after the account's own creation, matching what it could
   // actually have observed.
-  const { data: events } = await supabase
-    .from("liquidity_events")
-    .select("event_type, amount")
-    .gte("created_at", mirrorAccount.created_at);
+  // Paged: an unpaged read stops at 1,000 rows, and this history was already past that (1,017 events), so the sum would
+  // have been taken over a truncated list. A failed page read fails the check instead of summing what arrived.
+  let events: Array<{ event_type: string; amount: number | null; reference_id?: string | null }>;
+  try {
+    events = await readAll((from, to) => supabase
+      .from("liquidity_events")
+      .select("id, event_type, amount, reference_id")
+      .gte("created_at", mirrorAccount.created_at)
+      .order("created_at", { ascending: true })
+      .order("id", { ascending: true })
+      .range(from, to));
+  } catch (err) {
+    throw new Error(`mfb_mirror could not read the liquidity events: ${(err as Error).message}`);
+  }
 
   const CREDIT_TYPES = new Set(["deposit_received", "reversal_credit"]);
   const DEBIT_TYPES  = new Set(["withdrawal_processed", "utility_payment_processed"]);
 
-  const expected = (events ?? []).reduce((s, e) => {
+  const expected = events.reduce((s, e) => {
     if (CREDIT_TYPES.has(e.event_type)) return s + (e.amount ?? 0);
     if (DEBIT_TYPES.has(e.event_type))  return s - (e.amount ?? 0);
     return s; // reserve/settlement/payout_disbursed/reconciliation_adjust never touch mfb_mirror
@@ -1031,11 +1320,23 @@ async function checkMfbMirror(runId: string): Promise<CheckResult> {
   });
 
   if (!matched) {
+    // Say WHY, not just by how much: the mirror is written best-effort after the event row, so an event with no reference, or
+    // whose mirror posting was rejected (the debit function refuses to take the mirror below zero), leaves the two apart.
+    let cause = "";
+    try {
+      const mirrored = new Set((await readAll((from, to) => supabase.from("ledger_entries").select("id, transaction_id")
+        .eq("account_id", mirrorAccount.id).order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to)))
+        .map(e => String(e.transaction_id)));
+      const moving = events.filter(e => CREDIT_TYPES.has(e.event_type) || DEBIT_TYPES.has(e.event_type));
+      const missing = moving.filter(e => !e.reference_id || !mirrored.has(String(e.reference_id)));
+      const missingAmount = missing.reduce((s, e) => s + Number(e.amount ?? 0), 0);
+      cause = ` ${missing.length} of ${moving.length} money-moving liquidity event(s) (₦${missingAmount.toFixed(2)}) have no mirror ledger entry (no reference, or the mirror posting did not happen).`;
+    } catch (err) { cause = ` (cause not determined: ${(err as Error).message})`; }
     await writeMismatch(runId, {
       transactionId: null,
       issueType:    "mfb_mirror_balance_mismatch",
       severity:     "high",
-      description:  `mfb_mirror ₦${mirrorAccount.balance} ≠ expected ₦${expected.toFixed(2)} from liquidity_events history. Variance: ₦${variance.toFixed(2)}`,
+      description:  `mfb_mirror ₦${mirrorAccount.balance} ≠ expected ₦${expected.toFixed(2)} from liquidity_events history. Variance: ₦${variance.toFixed(2)}.${cause}`,
     });
     return { itemsChecked: 1, mismatchCount: 1, criticalCount: 0 };
   }
@@ -1099,7 +1400,7 @@ async function checkExternalPartnerBalance(runId: string): Promise<CheckResult> 
 
   if (error || !accounts) {
     console.error("[RECONCILIATION] checkExternalPartnerBalance: failed to fetch accounts:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+    throw new Error(`external_partner_balance could not read the accounts: ${error?.message ?? "no data"}`);
   }
   const chiubaTotal = accounts.reduce((s, a) => s + (a.balance ?? 0), 0);
 
@@ -1231,6 +1532,7 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
         const { data: page } = await supabase
           .from("group_emergency_fund_debts")
           .select("id, group_id, user_id, repaid_amount, disbursement_transaction_id, group_cycle_contribution_id, reconciliation_note")
+          .order("id", { ascending: true })   // stable order: unordered offset paging can skip or repeat debts, which would hide or double-count them in this reconciliation check
           .range(offset, offset + PAGE_SIZE - 1);
         for (const row of page ?? []) rawDebts.push(row as DebtRow);
         if (!page || page.length < PAGE_SIZE) break;
@@ -1309,6 +1611,7 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
       if (variance >= 0.01) {
         await writeMismatch(runId, {
           transactionId: null,
+          subjectKey:   `debt:${debt.id}`,
           issueType:    "emergency_fund_debt_repayment_log_mismatch",
           severity:     "critical",
           description:  `Debt ${debt.id}: repaid_amount ₦${debt.repaid_amount} ≠ sum of logged repayments ₦${loggedSum.toFixed(2)} — variance ₦${variance.toFixed(2)}`,
@@ -1333,6 +1636,7 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
       if (!txOk || !contribOk) {
         await writeMismatch(runId, {
           transactionId: debt.disbursement_transaction_id,
+          subjectKey:   `debt:${debt.id}`,
           issueType:    "emergency_fund_debt_orphaned_reference",
           severity:     "critical",
           description:  `Debt ${debt.id} (group ${debt.group_id}): ` +
@@ -1356,87 +1660,133 @@ async function checkEmergencyFundDebt(runId: string): Promise<CheckResult> {
 // external_statement_id in reconciliation_items points to the actual
 // external_statements.id record — not a freeform label.
 
+// Compares every payment reference with the provider's settlement record for it, and the records with each other.
+//   missing_external_statement       no settlement record for a payment we sent                         (medium)
+//   settlement_duplicate             two settlement records for one provider reference, or one provider
+//                                    reference claimed by two payments                                  (high)
+//   settlement_without_payment_reference  a settlement record for which we have no payment               (high)
+//   settlement_unverifiable          the provider could not be asked / did not answer for this payment  (medium)
+//   settlement_amount_mismatch       the provider's amount differs from ours (only when the provider
+//                                    supplied one; 0 means none was supplied and nothing is claimed)     (critical)
+//   settlement_dispute               we say success, the provider says failed                           (critical)
+//   settlement_unrecorded_internally the provider says settled, we do not say success                   (high)
+//   settlement_pending               we say success, the provider has not settled it                    (high)
+// Only the provider's answer to checkStatus() is real provider data today; listing the provider's own settlement records
+// and their amounts needs a provider capability that does not exist yet (see docs/RECONCILIATION_TRIAGE_AND_OPERATIONS.md).
 async function checkProviderSettlement(runId: string): Promise<CheckResult> {
-  const { data: refs, error } = await supabase
-    .from("payment_references")
-    .select("id, transaction_id, provider, provider_reference, status");
+  let refs: Array<{ id: string; transaction_id: string; provider: string | null; provider_reference: string | null; status: string | null }>;
+  let stmts: Array<{ id: string; external_reference: string; transaction_id: string | null; status: string; amount: number | null; raw_payload?: { statusUnverified?: boolean } | null; unverified?: string | boolean | null }>;
+  try {
+    refs = await readAll((from, to) => supabase
+      .from("payment_references").select("id, transaction_id, provider, provider_reference, status")
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+    stmts = await readAll((from, to) => supabase
+      .from("external_statements").select("id, external_reference, transaction_id, status, amount, unverified:raw_payload->>statusUnverified")
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+  } catch (err) {
+    throw new Error(`provider_settlement could not read the settlement data: ${(err as Error).message}`);
+  }
 
-  if (error || !refs) {
-    console.error("[RECONCILIATION] checkProviderSettlement: failed to fetch payment_references:", error?.message);
-    return { itemsChecked: 0, mismatchCount: 0, criticalCount: 0 };
+  const stmtsByRef = new Map<string, typeof stmts>();
+  for (const s of stmts) stmtsByRef.set(s.external_reference, [...(stmtsByRef.get(s.external_reference) ?? []), s]);
+  const refsByProviderRef = new Map<string, typeof refs>();
+  for (const r of refs) if (r.provider_reference) refsByProviderRef.set(r.provider_reference, [...(refsByProviderRef.get(r.provider_reference) ?? []), r]);
+
+  // Our own amount for each payment, to compare with the provider's when it gave one.
+  const amountOf = new Map<string, number>();
+  for (const ids of chunk([...new Set(stmts.filter(s => Number(s.amount ?? 0) > 0 && s.transaction_id).map(s => s.transaction_id as string))], 100)) {
+    const { data, error } = await supabase.from("transactions").select("id, total_amount").in("id", ids);
+    if (error) throw new Error(`provider_settlement could not read the transaction amounts: ${error.message}`);
+    for (const t of data ?? []) amountOf.set(t.id as string, Number(t.total_amount));
   }
 
   let mismatchCount = 0;
   let criticalCount = 0;
+  const flag = async (m: { transactionId: string | null; subjectKey?: string; issueType: string; severity: Severity; description: string }) => {
+    const { suppressed } = await writeMismatch(runId, m);
+    if (!suppressed) { mismatchCount++; if (m.severity === "critical") criticalCount++; }
+  };
 
   for (const ref of refs) {
     if (!ref.provider_reference) continue;
+    checkDeadline("provider_settlement");
 
-    // Find the matching external_statement created in importExternalStatements()
-    const { data: extStmt } = await supabase
-      .from("external_statements")
-      .select("id, status, amount, transaction_date")
-      .eq("external_reference", ref.provider_reference)
-      .maybeSingle();
+    const own = refsByProviderRef.get(ref.provider_reference) ?? [];
+    if (own.length > 1 && own[0].id === ref.id) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: null, matchStatus: "mismatch", varianceAmount: 0, notes: `Provider reference ${ref.provider_reference} is claimed by ${own.length} payments` });
+      await flag({ transactionId: ref.transaction_id, subjectKey: `settlement-dup-payments:${ref.provider_reference}`, issueType: "settlement_duplicate", severity: "high",
+        description: `Provider reference ${ref.provider_reference} is recorded on ${own.length} different payments (${own.map(o => o.transaction_id).join(", ")}): one provider settlement cannot back more than one payment` });
+    }
 
-    if (!extStmt) {
-      // No external statement exists — provider data is missing
-      await writeItem(runId, {
-        transactionId:       ref.transaction_id,
-        ledgerEntryId:       null,
-        externalStatementId: null,
-        matchStatus:         "missing_external",
-        varianceAmount:      0,
-        notes:               `No external statement found for provider_reference ${ref.provider_reference}`,
-      });
-      const { suppressed } = await writeMismatch(runId, {
-        transactionId: ref.transaction_id,
-        issueType:    "missing_external_statement",
-        severity:     "medium",
-        description:  `Payment reference ${ref.provider_reference} has no matching external statement — ` +
-                      `provider data may not have been imported yet`,
-      });
-      if (!suppressed) mismatchCount++;
+    const found = stmtsByRef.get(ref.provider_reference) ?? [];
+    if (found.length === 0) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: null, matchStatus: "missing_external", varianceAmount: 0, notes: `No external statement found for provider_reference ${ref.provider_reference}` });
+      await flag({ transactionId: ref.transaction_id, issueType: "missing_external_statement", severity: "medium",
+        description: `Payment reference ${ref.provider_reference} has no matching external statement — provider data may not have been imported yet` });
+      continue;
+    }
+    if (found.length > 1) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: found[0].id, matchStatus: "mismatch", varianceAmount: 0, notes: `${found.length} settlement records for provider_reference ${ref.provider_reference}` });
+      await flag({ transactionId: ref.transaction_id, subjectKey: `settlement-dup-records:${ref.provider_reference}`, issueType: "settlement_duplicate", severity: "high",
+        description: `Provider reference ${ref.provider_reference} has ${found.length} settlement records: the same settlement is recorded more than once` });
+    }
+    const extStmt = found[0];
+
+    if (extStmt.unverified === true || extStmt.unverified === "true" || extStmt.raw_payload?.statusUnverified === true) {
+      await writeItem(runId, { transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: extStmt.id, matchStatus: "pending_timeout", varianceAmount: 0, notes: `Provider could not confirm ${ref.provider_reference}: NOT verified` });
+      await flag({ transactionId: ref.transaction_id, issueType: "settlement_unverifiable", severity: "medium",
+        description: `Payment ${ref.provider_reference}: the provider could not be asked or did not answer, so its settlement is NOT verified (internal="${ref.status}")` });
       continue;
     }
 
     // Compare internal status vs provider status
-    const internalSettled  = ref.status === "success";
-    const externalSettled  = extStmt.status === "settled";
-    const matched          = internalSettled === externalSettled;
-    const isDispute        = internalSettled && extStmt.status === "failed";
+    const internalSettled = ref.status === "success";
+    const externalSettled = extStmt.status === "settled";
+    const matched         = internalSettled === externalSettled;
+    const isDispute       = internalSettled && extStmt.status === "failed";
+    const unrecorded      = !internalSettled && externalSettled;
 
-    const matchStatus = matched
-      ? "matched"
-      : isDispute
-        ? "dispute"
-        : "unreconciled";
+    const providerAmount = Number(extStmt.amount ?? 0);
+    const ourAmount = extStmt.transaction_id ? amountOf.get(extStmt.transaction_id) : undefined;
+    const amountDiffers = providerAmount > 0 && ourAmount !== undefined && Math.abs(providerAmount - ourAmount) >= 0.01;
 
     await writeItem(runId, {
-      transactionId:       ref.transaction_id,
-      ledgerEntryId:       null,
-      externalStatementId: extStmt.id,   // UUID reference to external_statements record
-      matchStatus,
-      varianceAmount:      0,
-      notes: `Internal: ${ref.status} | Provider: ${extStmt.status} | Match: ${matched}`,
+      transactionId: ref.transaction_id, ledgerEntryId: null, externalStatementId: extStmt.id,
+      matchStatus: amountDiffers ? "mismatch" : matched ? "matched" : isDispute ? "dispute" : "unreconciled",
+      varianceAmount: amountDiffers ? Math.abs(providerAmount - (ourAmount as number)) : 0,
+      notes: `Internal: ${ref.status} | Provider: ${extStmt.status} | Match: ${matched}${providerAmount > 0 ? ` | Amount: provider ₦${providerAmount} vs ours ₦${ourAmount ?? "?"}` : " | Amount: provider supplied none"}`,
     });
 
+    if (amountDiffers) {
+      await flag({ transactionId: ref.transaction_id, subjectKey: `settlement-amount:${ref.provider_reference}`, issueType: "settlement_amount_mismatch", severity: "critical",
+        description: `Payment ${ref.provider_reference}: the provider settled ₦${providerAmount} but our payment is ₦${ourAmount}. Variance: ₦${Math.abs(providerAmount - (ourAmount as number)).toFixed(2)}` });
+    }
     if (!matched) {
       const severity: Severity = isDispute ? "critical" : "high";
-      const { suppressed } = await writeMismatch(runId, {
+      await flag({
         transactionId: ref.transaction_id,
-        issueType:    isDispute ? "settlement_dispute" : "settlement_pending",
+        issueType:    isDispute ? "settlement_dispute" : unrecorded ? "settlement_unrecorded_internally" : "settlement_pending",
         severity,
         description:  `Payment ${ref.provider_reference}: internal="${ref.status}" but provider="${extStmt.status}". ` +
-                      (isDispute
-                        ? "DISPUTE: funds may have been credited internally but provider shows failure."
-                        : "Settlement still pending on provider side."),
+                      (isDispute ? "DISPUTE: funds may have been credited internally but provider shows failure."
+                       : unrecorded ? "The provider reports this settled but we do not record it as successful: money may have moved without a matching entry."
+                       : "Settlement still pending on provider side."),
       });
-      if (!suppressed) { mismatchCount++; if (severity === "critical") criticalCount++; }
     }
   }
 
-  return { itemsChecked: refs.length, mismatchCount, criticalCount };
+  // Settlement records with no payment of ours behind them: the provider (or the intake) claims money we have no record of.
+  let orphans = 0;
+  for (const [providerRef, rows] of stmtsByRef) {
+    if (refsByProviderRef.has(providerRef)) continue;
+    checkDeadline("provider_settlement");
+    orphans++;
+    await writeItem(runId, { transactionId: rows[0].transaction_id, ledgerEntryId: null, externalStatementId: rows[0].id, matchStatus: "missing_internal", varianceAmount: Number(rows[0].amount ?? 0), notes: `Settlement record ${providerRef} has no payment reference` });
+    await flag({ transactionId: null, subjectKey: `settlement-orphan:${providerRef}`, issueType: "settlement_without_payment_reference", severity: "high",
+      description: `Settlement record ${providerRef} (${rows[0].status}, ₦${Number(rows[0].amount ?? 0)}) has no payment reference on our side` });
+  }
+
+  return { itemsChecked: refs.length + orphans, mismatchCount, criticalCount };
 }
 
 // ── Step 3: Update settlement_states (authoritative reconciliation truth) ─────
@@ -1562,6 +1912,31 @@ async function updateSettlementStates(runId: string): Promise<number> {
 
 // ── Internal write helpers ────────────────────────────────────────────────────
 
+type ItemRow = {
+  transactionId:       string | null;
+  ledgerEntryId:       string | null;
+  externalStatementId: string | null;
+  matchStatus:         string;
+  varianceAmount:      number;
+  notes:               string | null;
+};
+
+// Same rows writeItem() writes, inserted together. Used where a check produces one item per
+// account (thousands per run): one insert per batch instead of one round trip per row.
+async function writeItemsBulk(runId: string, items: ItemRow[]): Promise<void> {
+  if (items.length === 0) return;
+  const { error } = await supabase.from("reconciliation_items").insert(items.map((item) => ({
+    run_id:                runId,
+    transaction_id:        item.transactionId,
+    ledger_entry_id:       item.ledgerEntryId,
+    external_statement_id: item.externalStatementId,
+    match_status:          item.matchStatus,
+    variance_amount:       item.varianceAmount,
+    notes:                 item.notes,
+  })));
+  if (error) console.error("[RECONCILIATION] writeItemsBulk failed:", error.message);
+}
+
 async function writeItem(runId: string, item: {
   transactionId:       string | null;
   ledgerEntryId:       string | null;
@@ -1588,21 +1963,45 @@ async function writeItem(runId: string, item: {
 // metadata.data_integrity_note by the review pass that found them) got
 // re-flagged CRITICAL on every single run forever, since "resolved" only
 // ever applied to one run's mismatch row, never to the underlying issue.
-// A daily reconciliation job whose critical count never reaches zero on
-// genuinely accepted exceptions trains admins to ignore criticals — the
-// opposite of what this layer exists for. If the exact same
-// (transaction_id, issue_type) was ever explicitly resolved by an admin
-// before, this run's occurrence is logged (audit trail stays complete) but
-// pre-resolved and excluded from the run's mismatch/critical counts.
+//
+// Two rules, both keyed on the SUBJECT of a finding (the thing it is about), never on the alert count:
+//
+// 1. DE-DUPLICATION. A finding about a subject that already has an OPEN row is not inserted again. The open row is
+//    refreshed to the latest wording and severity (an ageing item escalates in place), and the run still COUNTS the
+//    finding, so the job report, the critical count and the admin page are exactly as loud as before. What disappears is
+//    only the pile of identical rows (a third of the open log was repeats).
+// 2. ACCEPTED EXCEPTIONS. If an admin has already resolved the same finding it is logged (the audit trail stays complete)
+//    but pre-resolved and excluded from this run's counts. For a finding tied to a transaction the key is
+//    (transaction_id, issue_type), as before. For a finding NOT tied to a transaction the key is the subject plus the
+//    exact discrepancy (the base wording carries the balances and variances): the same account drifting by a different
+//    amount is a new, unsuppressed finding. Suppression never applies to a different discrepancy.
+//
+// The subject is stored in the description as " [subject=...]" because the table has no column for it
+// (a proposed migration would add one; see docs/RECONCILIATION_TRIAGE_AND_OPERATIONS.md).
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+export function subjectOfFinding(m: { transactionId: string | null; subjectKey?: string; description: string }): string {
+  if (m.subjectKey) return m.subjectKey;
+  if (m.transactionId) return `tx:${m.transactionId}`;
+  const id = m.description.match(UUID_RE)?.[0];
+  return id ? `id:${id}` : "singleton";
+}
+const likeEscape = (v: string) => v.replace(/[\\%_]/g, (c) => "\\" + c);
+
 async function writeMismatch(runId: string, m: {
   transactionId: string | null;
   issueType:     string;
   severity:      Severity;
   description:   string;
-}): Promise<{ suppressed: boolean }> {
-  let suppressed = false;
+  /** What the finding is about, when that is not simply the transaction (a debt, an account, a reserve, a suspense item). */
+  subjectKey?:   string;
+}): Promise<{ suppressed: boolean; duplicate?: boolean }> {
+  const subject = subjectOfFinding(m);
+  const marker = ` [subject=${subject}]`;
+  const keyedByTransaction = !!m.transactionId && !m.subjectKey;
 
-  if (m.transactionId) {
+  // 2. accepted exception
+  let suppressed = false;
+  if (keyedByTransaction) {
     const { data: priorResolution } = await supabase
       .from("reconciliation_mismatches")
       .select("id")
@@ -1612,6 +2011,43 @@ async function writeMismatch(runId: string, m: {
       .limit(1)
       .maybeSingle();
     suppressed = !!priorResolution;
+  } else {
+    const { data: priorResolution } = await supabase
+      .from("reconciliation_mismatches")
+      .select("id")
+      .eq("issue_type", m.issueType)
+      .eq("resolved", true)
+      .like("description", likeEscape(m.description) + "%")
+      .limit(1)
+      .maybeSingle();
+    suppressed = !!priorResolution;
+  }
+
+  // 1. de-duplication of OPEN findings
+  if (!suppressed) {
+    let open: { id: string; description: string; severity: string } | null = null;
+    if (keyedByTransaction) {
+      const { data } = await supabase.from("reconciliation_mismatches").select("id, description, severity")
+        .eq("transaction_id", m.transactionId).eq("issue_type", m.issueType).eq("resolved", false).limit(1).maybeSingle();
+      open = data ?? null;
+    } else {
+      const bySubject = await supabase.from("reconciliation_mismatches").select("id, description, severity")
+        .eq("issue_type", m.issueType).eq("resolved", false).like("description", "%" + likeEscape(marker) + "%").limit(1).maybeSingle();
+      open = bySubject.data ?? null;
+      if (!open) {
+        const byWording = await supabase.from("reconciliation_mismatches").select("id, description, severity")
+          .eq("issue_type", m.issueType).eq("resolved", false).like("description", likeEscape(m.description) + "%").limit(1).maybeSingle();
+        open = byWording.data ?? null;   // an older open row for the same discrepancy that predates the subject marker
+      }
+    }
+    if (open) {
+      const refreshed = m.description + (keyedByTransaction ? "" : marker);
+      if (open.description !== refreshed || open.severity !== m.severity) {
+        const { error: updateError } = await supabase.from("reconciliation_mismatches").update({ description: refreshed, severity: m.severity }).eq("id", open.id);
+        if (updateError) console.error("[RECONCILIATION] refreshing an open finding failed:", updateError.message);
+      }
+      return { suppressed: false, duplicate: true };
+    }
   }
 
   const { error } = await supabase.from("reconciliation_mismatches").insert({
@@ -1619,13 +2055,226 @@ async function writeMismatch(runId: string, m: {
     transaction_id: m.transactionId,
     issue_type:     m.issueType,
     severity:       m.severity,
-    description:    suppressed
+    description:    (suppressed
       ? `${m.description} [previously resolved as an accepted exception — not counted this run]`
-      : m.description,
+      : m.description) + (keyedByTransaction ? "" : marker),
     resolved:       suppressed,
   });
   if (error) console.error("[RECONCILIATION] writeMismatch failed:", error.message);
   return { suppressed };
+}
+
+// ── Suspense-item age monitoring ──────────────────────────────────────────────
+// Unmatched inbound money is staged in Suspense until an operator resolves it to a user or refunds it. Money waiting there
+// is a liability nobody is looking after, so how long each item has waited is checked, with escalating tiers:
+//   under 24 h   normal: recorded, no finding
+//   24 h         finding, severity HIGH ("overdue")
+//   72 h         finding, severity CRITICAL: counted in the run's critical total, which pages the on-call admins
+//   7 days       finding stays CRITICAL and the wording says URGENT (an item this old needs a named owner today)
+// The finding is refreshed in place as the item ages (one row per item, never one per night). A second check compares the
+// Suspense account's balance with the items that explain it: any difference is money nobody is tracking (CRITICAL).
+export const SUSPENSE_WARN_AFTER_MS = 24 * 60 * 60 * 1000;
+export const SUSPENSE_ESCALATE_AFTER_MS = 72 * 60 * 60 * 1000;
+export const SUSPENSE_URGENT_AFTER_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function suspenseAgeTier(ageMs: number): "ok" | "overdue" | "escalated" | "urgent" {
+  if (ageMs >= SUSPENSE_URGENT_AFTER_MS) return "urgent";
+  if (ageMs >= SUSPENSE_ESCALATE_AFTER_MS) return "escalated";
+  if (ageMs >= SUSPENSE_WARN_AFTER_MS) return "overdue";
+  return "ok";
+}
+
+const SUSPENSE_TERMINAL_STATUSES = new Set(["resolved", "refunded"]);
+
+async function checkSuspenseAge(runId: string): Promise<CheckResult> {
+  const now = Date.now();
+  // Unresolved = anything not explicitly resolved or refunded. Selecting only resolutionStatus = "pending" would make an item
+  // with no status, or an unexpected one, invisible to both the age tiers and the balance check.
+  const everyItem = await readAll((from, to) => supabase
+    .from("transactions")
+    .select("id, reference, total_amount, created_at, metadata")
+    .eq("transaction_type", "suspense_credit")
+    .eq("status", "success")
+    .order("created_at", { ascending: true })
+    .order("id", { ascending: true })
+    .range(from, to));
+  const items = everyItem.filter(i => !SUSPENSE_TERMINAL_STATUSES.has(String((i.metadata as { resolutionStatus?: string } | null)?.resolutionStatus ?? "")));
+  const { data: account, error: accountError } = await supabase
+    .from("accounts").select("id, balance").eq("account_type", "suspense").eq("account_status", "active").maybeSingle();
+  if (accountError || !account) throw new Error(`suspense_age could not read the Suspense account: ${accountError?.message ?? "no active suspense account"}`);
+
+  let mismatchCount = 0;
+  let criticalCount = 0;
+  let itemsChecked = 0;
+  for (const item of items) {
+    checkDeadline("suspense_age");
+    itemsChecked++;
+    const ageMs = now - new Date(item.created_at as string).getTime();
+    const tier = suspenseAgeTier(ageMs);
+    const hours = Math.floor(ageMs / 3_600_000);
+    if (tier === "ok") {
+      await writeItem(runId, { transactionId: item.id, ledgerEntryId: null, externalStatementId: null, matchStatus: "matched", varianceAmount: 0, notes: `Suspense item ${item.reference ?? item.id} is ${hours}h old: within the 24h limit` });
+      continue;
+    }
+    const severity: Severity = tier === "overdue" ? "high" : "critical";
+    const recorded = String((item.metadata as { resolutionStatus?: string } | null)?.resolutionStatus ?? "");
+    const noStatus = recorded !== "pending" ? ` (resolution status ${recorded ? `"${recorded}"` : "not recorded"}: treated as unresolved)` : "";
+    const wording = tier === "urgent" ? "URGENT, over 7 days: needs a named owner today"
+      : tier === "escalated" ? "ESCALATED, over 72 hours: resolve to a user or refund the sender"
+      : "overdue, over 24 hours";
+    await writeItem(runId, { transactionId: item.id, ledgerEntryId: null, externalStatementId: null, matchStatus: "pending_timeout", varianceAmount: Number(item.total_amount ?? 0), notes: `Suspense item ${item.reference ?? item.id} unresolved for ${hours}h (${tier})` });
+    const { suppressed } = await writeMismatch(runId, {
+      transactionId: item.id,
+      subjectKey:    `suspense:${item.id}`,
+      issueType:    "suspense_item_aged",
+      severity,
+      description:  `Unmatched inbound money ${item.reference ?? item.id} (₦${item.total_amount}) has waited in Suspense ${hours} hours: ${wording}${noStatus}`,
+    });
+    if (!suppressed) { mismatchCount++; if (severity === "critical") criticalCount++; }
+  }
+
+  // What the unresolved items actually hold in Suspense, from the ledger (credits less debits those transactions posted on
+  // the Suspense account), not from the amount a transaction row claims.
+  let explained = 0;
+  for (const ids of chunk(items.map(i => i.id as string), 100)) {
+    checkDeadline("suspense_age");
+    const { data: held, error: heldError } = await supabase.from("ledger_entries").select("amount, entry_type")
+      .eq("account_id", account.id).in("transaction_id", ids);
+    if (heldError) throw new Error(`suspense_age could not read the Suspense ledger entries: ${heldError.message}`);
+    for (const e of held ?? []) explained += (e.entry_type === "credit" ? 1 : -1) * Number(e.amount ?? 0);
+  }
+  itemsChecked++;
+  if (Number(account.balance) !== explained) {
+    await writeItem(runId, { transactionId: null, ledgerEntryId: null, externalStatementId: null, matchStatus: "mismatch", varianceAmount: Math.abs(Number(account.balance) - explained), notes: `Suspense account holds ₦${account.balance}; unresolved items explain ₦${explained}` });
+    const { suppressed } = await writeMismatch(runId, {
+      transactionId: null,
+      subjectKey:    "suspense-balance",
+      issueType:    "suspense_unexplained_balance",
+      severity:     "critical",
+      description:  `Suspense account holds ₦${account.balance} but the unresolved items explain ₦${explained}: ₦${Math.abs(Number(account.balance) - explained)} ${Number(account.balance) > explained ? "is held with no item to account for it" : "is claimed by items but not held"}`,
+    });
+    if (!suppressed) { mismatchCount++; criticalCount++; }
+  } else {
+    await writeItem(runId, { transactionId: null, ledgerEntryId: null, externalStatementId: null, matchStatus: "matched", varianceAmount: 0, notes: `Suspense account (₦${account.balance}) equals its unresolved items` });
+  }
+  return { itemsChecked, mismatchCount, criticalCount };
+}
+
+// ── Locked reserves versus pending outflows ───────────────────────────────────
+// A withdrawal that is still waiting for the bank holds a settlement reserve so the same cash is not promised twice. The
+// reserve and the pending payment must agree both ways:
+//   a locked reserve that no pending payment explains, past its expiry (or, for a withdrawal, past 3 hours) -> the cash is
+//     held back for nothing (HIGH; CRITICAL once a day past expiry);
+//   a pending payment whose reserve is missing or released -> the cash is not held back for money that may still leave (HIGH);
+//   a reserve whose amount differs from the payment it belongs to -> CRITICAL.
+// The link is transactions.metadata.reserveId, written when a withdrawal's outcome is unknown.
+export const RESERVE_WITHDRAWAL_GRACE_MS = 3 * 60 * 60 * 1000;
+export const PENDING_OUTFLOW_RESERVE_AFTER_MS = 30 * 60 * 1000;
+
+async function checkReserveReconciliation(runId: string): Promise<CheckResult> {
+  const now = Date.now();
+  const [reserves, pending] = await Promise.all([
+    readAll((from, to) => supabase.from("settlement_reserves").select("id, purpose, amount, locked, expires_at, created_at")
+      .eq("locked", true).order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to)),
+    readAll((from, to) => supabase.from("transactions").select("id, reference, total_amount, status, created_at, metadata")
+      .eq("transaction_type", "withdrawal").in("status", ["pending", "processing"])
+      .order("created_at", { ascending: true }).order("id", { ascending: true }).range(from, to)),
+  ]);
+
+  const byReserve = new Map<string, (typeof pending)[number]>();
+  for (const tx of pending) {
+    const reserveId = (tx.metadata as { reserveId?: unknown } | null)?.reserveId;
+    if (typeof reserveId === "string") byReserve.set(reserveId, tx);
+  }
+  const lockedIds = new Set(reserves.map(r => r.id as string));
+
+  let mismatchCount = 0;
+  let criticalCount = 0;
+  const flag = async (issueType: string, severity: Severity, subjectKey: string, description: string, transactionId: string | null, variance: number) => {
+    await writeItem(runId, { transactionId, ledgerEntryId: null, externalStatementId: null, matchStatus: "mismatch", varianceAmount: variance, notes: description });
+    const { suppressed } = await writeMismatch(runId, { transactionId, subjectKey, issueType, severity, description });
+    if (!suppressed) { mismatchCount++; if (severity === "critical") criticalCount++; }
+  };
+
+  for (const reserve of reserves) {
+    checkDeadline("reserve_reconciliation");
+    const tx = byReserve.get(reserve.id as string);
+    if (tx) {
+      if (Number(tx.total_amount) !== Number(reserve.amount)) {
+        await flag("reserve_amount_mismatch", "critical", `reserve:${reserve.id}`,
+          `Reserve ${reserve.id} holds ₦${reserve.amount} but the pending withdrawal ${tx.reference} it belongs to is ₦${tx.total_amount}`, tx.id as string, Math.abs(Number(tx.total_amount) - Number(reserve.amount)));
+      }
+      continue;
+    }
+    const expiresAt = reserve.expires_at ? new Date(reserve.expires_at as string).getTime() : null;
+    const ageMs = now - new Date(reserve.created_at as string).getTime();
+    if (expiresAt !== null && expiresAt < now) {
+      const pastHours = Math.floor((now - expiresAt) / 3_600_000);
+      await flag("reserve_expired_still_locked", pastHours >= 24 ? "critical" : "high", `reserve:${reserve.id}`,
+        `Reserve ${reserve.id} (${reserve.purpose}, ₦${reserve.amount}) expired ${pastHours}h ago but is still locked and no pending payment explains it`, null, Number(reserve.amount));
+    } else if (reserve.purpose === "withdrawal_pending" && ageMs > RESERVE_WITHDRAWAL_GRACE_MS) {
+      await flag("reserve_without_pending_outflow", "high", `reserve:${reserve.id}`,
+        `Reserve ${reserve.id} (₦${reserve.amount}) has been locked for a withdrawal for over 3 hours but no pending withdrawal refers to it`, null, Number(reserve.amount));
+    }
+  }
+  for (const tx of pending) {
+    const reserveId = (tx.metadata as { reserveId?: unknown } | null)?.reserveId;
+    if (typeof reserveId !== "string") continue;
+    if (now - new Date(tx.created_at as string).getTime() < PENDING_OUTFLOW_RESERVE_AFTER_MS) continue;
+    if (!lockedIds.has(reserveId)) {
+      await flag("pending_outflow_without_reserve", "high", `tx-reserve:${tx.id}`,
+        `Pending withdrawal ${tx.reference} (₦${tx.total_amount}) points at reserve ${reserveId}, which is not locked: the cash is not held back for money that may still leave`, tx.id as string, Number(tx.total_amount));
+    }
+  }
+
+  const lockedTotal = reserves.reduce((sum, r) => sum + Number(r.amount ?? 0), 0);
+  const pendingTotal = pending.filter(t => typeof (t.metadata as { reserveId?: unknown } | null)?.reserveId === "string").reduce((sum, t) => sum + Number(t.total_amount ?? 0), 0);
+  await writeItem(runId, { transactionId: null, ledgerEntryId: null, externalStatementId: null, matchStatus: mismatchCount === 0 ? "matched" : "mismatch", varianceAmount: Math.abs(lockedTotal - pendingTotal),
+    notes: `Locked reserves ₦${lockedTotal} (${reserves.length}); pending withdrawals holding a reserve ₦${pendingTotal}; ${mismatchCount} finding(s)` });
+  return { itemsChecked: reserves.length + pending.length, mismatchCount, criticalCount };
+}
+
+// ── Running the checks as bounded groups, and proving all of them ran ─────────
+// The nightly work is split into groups of checks, each with its own time budget (scheduler.ts). Nothing here ever
+// reports a group as fine when a check was skipped, did not finish, or could not read its data.
+export type ReconciliationGroupResult = { success: boolean; errors: string[]; runs: RunSummary[] };
+
+export async function runReconciliationGroup(types: RunType[], opts: { budgetMs: number }): Promise<ReconciliationGroupResult> {
+  const deadline = Date.now() + opts.budgetMs;
+  const errors: string[] = [];
+  const runs: RunSummary[] = [];
+  for (const type of types) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) { errors.push(`${type}: SKIPPED, the time budget was used up before it started`); continue; }
+    try {
+      const run = await runReconciliation(type, { deadlineMs: remaining });
+      runs.push(run);
+      if (run.status !== "completed") errors.push(`${type}: run ${run.runId} FAILED: ${run.error ?? "unknown error"}`);
+      else if (run.criticalCount > 0) errors.push(`${type}: ${run.criticalCount} critical mismatch(es) found, see reconciliation_mismatches`);
+    } catch (err) {
+      errors.push(`${type}: could not run: ${(err as Error).message}`);
+    }
+  }
+  return { success: errors.length === 0, errors, runs };
+}
+
+export type CoverageReport = { ok: boolean; missing: RunType[]; covered: RunType[]; windowHours: number };
+
+// Did every required check COMPLETE recently? Reads the run log only. A check counts as covered only by a run that
+// finished successfully and lists it in checks_run, so a skipped, timed-out, failed or never-scheduled check shows up
+// here as missing, which is what the watchdog job reports and pages on.
+export async function verifyReconciliationCoverage(now: Date = new Date(), windowHours = 30): Promise<CoverageReport> {
+  const since = new Date(now.getTime() - windowHours * 3_600_000).toISOString();
+  const runs = await readAll((from, to) => supabase
+    .from("reconciliation_runs").select("id, run_type, metadata, started_at")
+    .eq("status", "completed").gte("started_at", since).order("started_at", { ascending: true }).order("id", { ascending: true }).range(from, to));
+  const covered = new Set<string>();
+  for (const run of runs) {
+    const checks = (run.metadata as { checks_run?: string[] } | null)?.checks_run;
+    for (const c of Array.isArray(checks) && checks.length ? checks : [run.run_type as string]) covered.add(c);
+  }
+  const missing = REQUIRED_CHECKS.filter(c => !covered.has(c));
+  return { ok: missing.length === 0, missing, covered: REQUIRED_CHECKS.filter(c => covered.has(c)), windowHours };
 }
 
 // ── Query API — settlement_states is the authoritative source ─────────────────
@@ -1637,18 +2286,26 @@ async function writeMismatch(runId: string, m: {
 // all runs without paging through run history by hand. This is the direct
 // "what still needs my attention" view a real manual reconciliation workflow
 // needs.
+// Most severe first. Severity is stored as text, so ordering by the column
+// sorts alphabetically (medium, low, high, critical), which put critical
+// mismatches LAST and let a limit cut them off. Query each level in rank order
+// instead, until the limit is filled.
 export async function getOpenMismatches(opts: { severity?: Severity; limit?: number } = {}) {
-  let query = supabase
-    .from("reconciliation_mismatches")
-    .select("*")
-    .eq("resolved", false)
-    .order("severity", { ascending: false })
-    .order("created_at", { ascending: false })
-    .limit(opts.limit ?? 100);
-
-  if (opts.severity) query = query.eq("severity", opts.severity);
-  const { data } = await query;
-  return data ?? [];
+  const limit = opts.limit ?? 100;
+  const levels: Severity[] = opts.severity ? [opts.severity] : ["critical", "high", "medium", "low"];
+  const out: Record<string, unknown>[] = [];
+  for (const level of levels) {
+    if (out.length >= limit) break;
+    const { data } = await supabase
+      .from("reconciliation_mismatches")
+      .select("*")
+      .eq("resolved", false)
+      .eq("severity", level)
+      .order("created_at", { ascending: false })
+      .limit(limit - out.length);
+    out.push(...(data ?? []));
+  }
+  return out;
 }
 
 export async function getSettlementState(transactionId: string) {
@@ -1737,22 +2394,29 @@ export async function cleanupAbandonedReconciliationRuns(): Promise<void> {
   else       console.log("[RECONCILIATION] Startup: abandoned run cleanup complete.");
 }
 
-export async function resolveMismatch(mismatchId: string, resolvedBy: string): Promise<void> {
-  const { error } = await supabase
+// Throws on failure so the caller can never report success for a resolution
+// that did not happen (this used to log the error and return normally, so the
+// admin route answered "resolved" even when the update failed or the id did
+// not exist). Only an unresolved mismatch can be resolved, exactly once.
+export async function resolveMismatch(mismatchId: string, resolvedBy: string, reason?: string): Promise<void> {
+  const { data, error } = await supabase
     .from("reconciliation_mismatches")
     .update({ resolved: true })
-    .eq("id", mismatchId);
+    .eq("id", mismatchId)
+    .eq("resolved", false)
+    .select("id");
 
   if (error) {
     console.error("[RECONCILIATION] resolveMismatch failed:", error.message);
-    return;
+    throw new Error(`Could not resolve mismatch: ${error.message}`);
   }
+  if (!data || data.length === 0) throw new Error("Mismatch not found or already resolved");
 
   await writeAuditLog({
     action:     "reconciliation_mismatch_resolved",
     userId:     resolvedBy,
     entityId:   mismatchId,
     entityType: "reconciliation_mismatch",
-    metadata:   { resolved_by: resolvedBy, resolved_at: new Date().toISOString() },
+    metadata:   { resolved_by: resolvedBy, resolved_at: new Date().toISOString(), reason: reason ?? null },
   });
 }

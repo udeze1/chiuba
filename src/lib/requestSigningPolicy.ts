@@ -8,10 +8,31 @@
 const SIGNED_ROUTES: RegExp[] = [
   /^\/wallet\/(deposit|transfer|withdraw)(\?|$)/,
   /^\/utilities\/(airtime|data|bill)(\?|$)/,
+  /^\/utilities\/airtime\/schedule(\?|$)/,
   /^\/groups\/contribute(\?|$)/,
   /^\/groups\/[^/?]+\/emergency-fund\/repay(\?|$)/,
+  // PIN and phone-number changes are also signed by the bound device (backend: routes/authPin.ts, routes/phoneChange.ts).
+  /^\/auth\/pin\/(enroll|change|upgrade|reset)(\?|$)/,
+  /^\/auth\/tx-pin\/(create|change|reset|biometric\/enable|biometric\/disable)(\?|$)/,
+  /^\/auth\/tx-auth\/(begin|confirm)(\?|$)/,
+  /^\/auth\/phone-change\/(request|verify)(\?|$)/,
+  // FG-35 / FG-40 (9 December 2026): sensitive group actions (backend: middleware/sensitiveAction.ts).
+  /^\/groups\/(create|join|join-request)(\?|$)/,
+  /^\/groups\/invites\/[^/?]+\/accept(\?|$)/,
+  /^\/groups\/join-requests\/[^/?]+\/approve(\?|$)/,
+  /^\/groups\/migration-confirmation\/[^/?]+\/confirm(\?|$)/,      // W33 (founder-approved)
+  /^\/groups\/[^/?]+\/(leave|activate|renew|dissolve|invite-link\/regenerate|invitation-links|transfer-leadership|early-access\/mark-paid)(\?|$)/,
+];
+// The same protected actions that are not POSTs. DELETE and PATCH carry the same signature (a body-less request signs the empty body).
+const SIGNED_OTHER: { method: string; re: RegExp }[] = [
+  { method: "DELETE", re: /^\/auth\/account(\?|$)/ },
+  { method: "DELETE", re: /^\/auth\/devices\/[^/?]+(\?|$)/ },
+  { method: "PATCH", re: /^\/groups\/[^/?]+(\?|$)/ },
+  { method: "PATCH", re: /^\/auth\/biometric(\?|$)/ },      // the server asks for the signature only when the request turns biometrics ON; turning it off is refused-and-re-sent-signed at worst
 ];
 
 export function requiresDeviceSignature(method: string, path: string): boolean {
-  return method.toUpperCase() === "POST" && SIGNED_ROUTES.some((re) => re.test(path));
+  const m = method.toUpperCase();
+  if (m === "POST") return SIGNED_ROUTES.some((re) => re.test(path));
+  return SIGNED_OTHER.some((r) => r.method === m && r.re.test(path));
 }

@@ -1,0 +1,15 @@
+{
+  "//": "Why this file exists: Vitest 4 (Vite 8, oxc) looks for the nearest tsconfig that INCLUDES each test file. backend/tsconfig.json only includes src/, so for a file under tests/ it walked up to the repository-root tsconfig.json, which extends 'expo/tsconfig.base'. CI installs only backend dependencies, so that package is missing and every test file failed with TSCONFIG_ERROR 'Tsconfig not found' (also on 14 December, before the SMS work). This file gives tests/ its own self-contained tsconfig. It is NOT used by `tsc -p .` (backend/tsconfig.json is) and changes no compiler behaviour for src/.",
+  "compilerOptions": {
+    "target": "ES2020",
+    "module": "commonjs",
+    "lib": ["ES2020"],
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "noEmit": true
+  },
+  "include": ["./**/*.ts", "../src/**/*.ts"],
+  "exclude": ["../node_modules", "./fixtures"]
+}

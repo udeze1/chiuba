@@ -1,3 +1,5 @@
+> **Superseded in part (2026-10-09).** The dashboard now has Command Center, Money, Reconciliation & Treasury, Risk & KYC, People, Provider, Jobs, Audit, Approvals, MFA and Business sections. This document's plan and its note that only one endpoint uses `hasPermission` are out of date. The current state, decisions and open items are in `CHiUBA_OPERATIONAL_DASHBOARD_PRODUCTION_READINESS.md`.
+
 # CHiUBA Internal Operations Dashboard — Architecture
 
 **Status: draft, pending approval. No frontend code has been written for this yet.**
@@ -196,3 +198,19 @@ Not a commitment, just a sane sequencing given what's live vs. blocked:
 
 *This document is the deliverable for the "audit first" step. Per project
 process: no frontend code starts until this is reviewed and approved.*
+
+---
+
+## Operational monitoring and accountability requirements (moved here from Stage 1, 2026-10-31)
+Not implemented in the Stage 1 remediation phase; this is the single home for these requirements (no parallel monitoring plan exists elsewhere; `docs/RECOMMENDATIONS.md` R-056 / R-061 point here). Nothing here names a person: the roles below are filled by the founder.
+**Facts today (verified in code):** every monitoring and paging job runs inside the one scheduler process; `/health` probes the database only and `/health/live` the process only; an essential job failure pages ALL active `admin_users` (59 on Chiuba-dev) through the critical notification ladder (push, SMS, WhatsApp), throttled to one page per job per 6 hours in process memory; other job-failure pages cannot be acknowledged; bookkeeping failures can be acknowledged (`PATCH /system/events/:id/status`, escalation page after 24 h); the boot gate already requires the attestation `uptime-monitor-configured`.
+**Requirements for the dashboard workstream:**
+1. **Scheduler and background-job health:** per-job last run, duration, status and staleness against its expected cadence (from `scheduler_runs` / `getSchedulerStatus`); a clear red state when an every-minute job has not started within 3 minutes.
+2. **Independent scheduler heartbeat:** a public-safe `GET /health/scheduler` (200 only if an every-minute job started within 3 minutes and the process is not draining; no error text), polled by an external monitor together with `/health`; an optional dead-man's-switch ping job (`HEARTBEAT_PING_URL`, off when unset) so total host loss pages someone. The external monitoring service and account are founder inputs; none exists or was created.
+3. **Missed or failed evidence checks:** show the latest `run_evidence_divergence_check` result and findings, `evidence_capture_failures` count, and a stale-check alarm if the daily check did not run.
+4. **Failed financial operations:** one panel for transactions pending beyond the lease, transactions flagged `requiresManualReview`, stranded-transaction recovery results, and `report_repeated_ledger_movements()` rows that are not known historic cases.
+5. **Critical alerts and acknowledgement:** every critical page can be acknowledged, snoozed with a reason, and escalated; the page records who saw it and when.
+6. **Roles:** accountable administrator (paged first), deputy, escalation contact; paging shrinks from "all active admins" to these roles, with automatic escalation to the next role after a stated timeout. Roles are stored (a small table or a role column) and edited only by an administrator holding the `manage_system` permission.
+7. **Incident history and audit trail:** each incident (job failure, divergence finding, manual-review hold) keeps open / investigating / resolved with timestamps, the acting administrator, and links to the underlying `system_events_aggregated` / `operational_outcomes` rows; the history is append-only.
+8. **Operational status on the dashboard:** one status strip (scheduler, database, provider mode, maintenance mode, backups attested or not, open critical incidents).
+Founder inputs still needed: the monitoring service/account, the three named roles, and who restarts the host.

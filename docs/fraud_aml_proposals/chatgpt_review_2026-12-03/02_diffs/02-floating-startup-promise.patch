@@ -1,0 +1,14 @@
+diff --git a/backend/src/index.ts b/backend/src/index.ts
+index 8c450c6..6824a35 100644
+--- a/backend/src/index.ts
++++ b/backend/src/index.ts
+@@ -1480,6 +1480,9 @@ if (process.env.VFD_MOCK_MODE === "false") {
+     const { resolveProviderCallStore } = await import("./lib/kyc/providerCallStoreDb");
+     const problem = await liveHistoryProblem("live", resolveProviderCallStore(), false);
+     if (problem) { console.error("[KYC] ❌ Live provider mode refused: " + problem + ". Fix the configuration or the kyc_provider_interactions table and restart."); process.exit(1); }
++  }).catch((err: unknown) => {            // a start-up proof that cannot be run is a refusal, never an unhandled rejection
++    console.error("[KYC] ❌ Live provider mode refused: the durable history could not be checked: " + (err instanceof Error ? err.message : String(err)));
++    process.exit(1);
+   });
+ }
+ const server = app.listen(PORT, () => {

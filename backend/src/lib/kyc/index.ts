@@ -8,3 +8,5 @@ export function getKYCProvider(): KYCProvider {
 }
 
 export type { KYCProvider, KYCVerificationResult } from "./types";
+export { runIdentityLookup, runLivenessAndMatch, kycProviderMode } from "./adapter";
+export * from "./contract";

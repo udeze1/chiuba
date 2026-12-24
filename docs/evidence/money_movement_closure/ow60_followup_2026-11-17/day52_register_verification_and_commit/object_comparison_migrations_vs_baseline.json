@@ -1,0 +1,65 @@
+[
+ {
+  "version": "20261117110000",
+  "name": "balance_check_multi_posting",
+  "functions": [
+   {
+    "function": "assert_balance_matches_ledger",
+    "in_baseline": true,
+    "args_match_after_cast_normalisation": true,
+    "body_identical_after_whitespace_normalisation": true
+   }
+  ],
+  "triggers": []
+ },
+ {
+  "version": "20261117120000",
+  "name": "wallet_transfer_self_guard",
+  "functions": [
+   {
+    "function": "process_wallet_transfer",
+    "in_baseline": true,
+    "args_match_after_cast_normalisation": true,
+    "body_identical_after_whitespace_normalisation": true
+   }
+  ],
+  "triggers": []
+ },
+ {
+  "version": "20261117140000",
+  "name": "transaction_status_transitions",
+  "functions": [
+   {
+    "function": "guard_transaction_status_transition",
+    "in_baseline": true,
+    "args_match_after_cast_normalisation": true,
+    "body_identical_after_whitespace_normalisation": true
+   }
+  ],
+  "triggers": [
+   {
+    "trigger": "trg_transactions_status_transition",
+    "in_baseline": true
+   }
+  ]
+ },
+ {
+  "version": "20261117150000",
+  "name": "financial_integrity_findings",
+  "functions": [
+   {
+    "function": "financial_integrity_report",
+    "in_baseline": true,
+    "args_match_after_cast_normalisation": true,
+    "body_identical_after_whitespace_normalisation": true
+   },
+   {
+    "function": "financial_integrity_findings",
+    "in_baseline": true,
+    "args_match_after_cast_normalisation": true,
+    "body_identical_after_whitespace_normalisation": true
+   }
+  ],
+  "triggers": []
+ }
+]

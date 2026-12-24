@@ -1,0 +1,26 @@
+== T1 default build (no bound): both tracked identity migrations applied by the build alone
+3/3 migrations newer than the baseline (version > 20261121100000 and <= 99999999999999), excluding the held one
+  applying 20261122090000_staff_identity_pilot.sql
+  applying 20261123090000_founder_authority_protection.sql
+done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerpr
+pilot/day45 present: true/true
+
+== T2 bound 20261121100000 (baseline state), then each migration applied ONCE explicitly
+3/3 migrations newer than the baseline (version > 20261121100000 and <= 20261121100000), excluding the held one
+done. Compare with Chiuba-dev: run supabase/baseline/schema_fingerprint.sql here and diff against chiuba_schema_fingerpr
+after build, pilot/day45 present: false/false
+pilot explicit apply errors: 0
+day45 explicit apply errors: 0
+after explicit applies: true/true
+
+== T3 bound = pilot only
+  applying 20261122090000_staff_identity_pilot.sql
+pilot/day45: true/false
+
+== T4 refusals
+  [MIGRATIONS_UP_TO=abc opfund_verify_d51z] REFUSING: MIGRATIONS_UP_TO must be a 14-digit migration version
+  [X=1 postgres] REFUSING: postgres is a protected or production-like database name
+  [X=1 prod_copy] REFUSING: prod_copy is a protected or production-like database name
+  [X=1 supabase_x] REFUSING: supabase_x is a protected or production-like database name
+  [X=1 pjvspgmciblnmmulkena] REFUSING: pjvspgmciblnmmulkena is a protected or production-like database name
+databases that must not exist after the refusals: 0

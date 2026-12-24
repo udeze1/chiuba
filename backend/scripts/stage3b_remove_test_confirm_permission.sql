@@ -1,0 +1,4 @@
+-- Stage 3B Task 2 (2026-11-04), Chiuba-dev (pjvspgmciblnmmulkena) ONLY. DATA change, not a migration. Founder instruction: the nine risk_officer holders are ZZ_TEST verification accounts; remove their confirmation permission; do NOT deactivate the accounts.
+-- The key lives on the shared role, whose ONLY holders are those nine accounts (verified immediately before: holders=9, all ZZ_TEST), so removing it from the role removes it from exactly them. Real Risk Officers, once assigned, need the key granted again (stage3b_attribution_permission_grants.sql shows how).
+-- Rollback: UPDATE public.admin_roles SET permissions = permissions || '{"confirm_failure_attribution": true}'::jsonb WHERE name = 'risk_officer';
+UPDATE public.admin_roles SET permissions = permissions - 'confirm_failure_attribution' WHERE name = 'risk_officer' AND permissions ? 'confirm_failure_attribution';

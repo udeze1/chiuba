@@ -1,0 +1,17 @@
+== tests/decisionSnapshots/decision-snapshots.isolated.test.ts
+ FAIL  tests/decisionSnapshots/decision-snapshots.isolated.test.ts > mutation tests: breaking a safeguard makes its test fail > M3: without ON CONFLICT DO NOTHING a retry fails instead of returning the same snapshot
+ Test Files  1 failed (1)
+      Tests  1 failed | 45 passed (46)
+== tests/evidence/derivation-protection.isolated.test.ts
+ FAIL  tests/evidence/derivation-protection.isolated.test.ts > mutation checks: deliberately broken M3 variants are detected > derivation moved back outside the block is detected
+ Test Files  1 failed (1)
+      Tests  1 failed | 23 passed (24)
+== tests/evidence/obligation-evidence-protection.isolated.test.ts
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: baseline, rollback and installation properties > the baseline is ONE statement over the locked table, group_cycles and ledger_entries and never 
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: claim detection made NULL-unsafe is noticed by "claimRecorded
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: function-side empty-change guard AND the WHEN gate removed is
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: protection triggers left in ORIGIN mode (ALWAYS removed) is n
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: TRUNCATE guard removed is noticed by "truncateRefused"
+ FAIL  tests/evidence/obligation-evidence-protection.isolated.test.ts > M1: mutation checks (each deliberate defect must be noticed by the probes) > mutation: table privileges not revoked from the API roles is noticed by
+ Test Files  1 failed (1)
+      Tests  6 failed | 23 passed (29)

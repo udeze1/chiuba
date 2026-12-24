@@ -1,10 +1,24 @@
 import { describe, it, expect } from "vitest";
+import { verifyTestUserKyc, holdTestUserKyc } from "../helpers/kycFixtures";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
 import { mapEventToNotification } from "../../src/lib/notificationEventMapping";
 import { generateNotification } from "../../src/lib/notificationDecisionEngine";
-import { processPendingEvents } from "../../src/lib/eventProcessor";
+import { processPendingEvents as processPendingEventsOnce } from "../../src/lib/eventProcessor";
+
+// The real processor takes the OLDEST `limit` pending events per call (strict FIFO), so on a shared database that already holds older pending events a single call never reaches the event this test just
+// created (found 2026-11-12 in the marked full regression; the same class as roadmap-phase1). The subject here is what the real linkMember()/resolveDispute() events become, not the queue depth, so keep calling
+// the REAL processor until it reports nothing left, and return the summed result so the assertions below are unchanged. No event is deleted or skipped.
+async function processPendingEvents(limit = 100): ReturnType<typeof processPendingEventsOnce> {
+  const total = { processed: 0, failed: 0, skipped: 0, notificationsGenerated: 0, notificationsSuppressed: 0 };
+  for (let i = 0; i < 100; i++) {
+    const r = await processPendingEventsOnce(limit);
+    total.processed += r.processed; total.failed += r.failed; total.skipped += r.skipped; total.notificationsGenerated += r.notificationsGenerated; total.notificationsSuppressed += r.notificationsSuppressed;
+    if (r.processed + r.failed + r.skipped === 0) return total;
+  }
+  throw new Error("pending-event backlog did not drain within 100 batches");
+}
 import {
   createCheckpoint, addMemberClaim, submitForConfirmation, resolveLeader,
   linkMember, disputeOwnClaim, resolveDispute,
@@ -82,10 +96,7 @@ describe("Existing-Group Migration — notifications (Phase 6)", () => {
   it("real linkMember()/resolveDispute() calls produce real pending events that the real event processor turns into real notifications", async () => {
     const leader = await createTestUser(`migration-notif-e2e-leader-${Date.now()}`);
     const member = await createTestUser(`migration-notif-e2e-member-${Date.now()}`);
-    await Promise.all([
-      supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", leader.userId),
-      supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", member.userId),
-    ]);
+    await Promise.all([verifyTestUserKyc(leader.userId), verifyTestUserKyc(member.userId)]);
 
     const cp = await createCheckpoint({
       initiatedByAdminId: leader.userId, idempotencyKey: `notif-e2e-${uuidv4()}`,

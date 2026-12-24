@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from "uuid";
 import { createHash } from "crypto";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
+import { deleteTransactionsFixture } from "../helpers/financialFixtures";
 import { runReconciliation, shouldEvaluateForUnbalancedCheck, isTestReference } from "../../src/lib/reconciliation";
 
 // R-040 — checkUnbalancedTransactions() already called getTestUserIds() and
@@ -110,14 +111,17 @@ let createdEntryIds: string[] = [];
 
 afterEach(async () => {
   if (createdEntryIds.length > 0) await supabase.from("ledger_entries").delete().in("id", createdEntryIds);
-  if (createdTxIds.length > 0) await supabase.from("transactions").delete().in("id", createdTxIds);
+  if (createdTxIds.length > 0) await deleteTransactionsFixture(createdTxIds);   // owner-side cleanup of a disposable database (OW-60(d))
   createdTxIds = [];
   createdEntryIds = [];
 });
 
 describe.skip("Reconciliation — checkUnbalancedTransactions end-to-end (real run, slow — see skip comment above)", () => {
   it("excludes ZZ-referenced test noise and still flags a real anomaly, via a real live reconciliation run", async () => {
-    const user = await createTestUser(`unbal-e2e-${Date.now()}`);
+    // a REAL-looking fixture must be created without the system test-origin marker (OW-37), or reconciliation would exclude it like a ZZ_TEST-named user
+    const priorMarking = process.env.TEST_ORIGIN_MARKING; process.env.TEST_ORIGIN_MARKING = "0";
+    let user: Awaited<ReturnType<typeof createTestUser>>;
+    try { user = await createTestUser(`unbal-e2e-${Date.now()}`); } finally { if (priorMarking === undefined) delete process.env.TEST_ORIGIN_MARKING; else process.env.TEST_ORIGIN_MARKING = priorMarking; }
     await supabase.from("profiles").update({ full_name: `Real E2E Fixture ${Date.now()}` }).eq("user_id", user.userId);
     const { data: account } = await supabase.from("accounts").select("id").eq("owner_id", user.userId).maybeSingle();
     if (!account) throw new Error("test user has no account");

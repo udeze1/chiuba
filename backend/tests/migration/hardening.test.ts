@@ -1,4 +1,5 @@
 import { describe, it, expect } from "vitest";
+import { verifyTestUserKyc, holdTestUserKyc } from "../helpers/kycFixtures";
 import { v4 as uuidv4 } from "uuid";
 import { supabase } from "../../src/lib/supabase";
 import { createTestUser } from "../helpers/testUser";
@@ -13,8 +14,8 @@ import {
 
 // Existing-Group Migration — Phase 7 hardening tests. Covers the three
 // genuine gaps found by Phase 7's investigation (docs/MIGRATION_IMPLEMENTATION_
-// PLAN.md): (1) cold-start ranking's exact resulting order vs. joined_at,
-// not just the position set; (2) ledger-primitive correctness for a
+// PLAN.md): (1) the leader's agreed order becoming the exact payout order
+// (previously: cold-start ranking vs. joined_at), not just the position set; (2) ledger-primitive correctness for a
 // migrated group's first real contribution, at the same primitive
 // /groups/contribute itself calls (matching this suite's own established
 // "test the primitive, not the full HTTP route" convention — see
@@ -22,11 +23,11 @@ import {
 // (3) real admin_actions audit rows for every privileged migration action.
 
 async function verifyTestUser(userId: string) {
-  await supabase.from("profiles").update({ kyc_status: "tier1_verified", kyc_tier: 1 }).eq("user_id", userId);
+  await verifyTestUserKyc(userId);
 }
 
 describe("Existing-Group Migration — hardening (Phase 7)", () => {
-  it("cold-start ranking: unpaid members are assigned positions in exact joined_at order, not just the correct set", async () => {
+  it("the leader's agreed order is the exact payout order, whatever order the members were linked in", async () => {
     const leader = await createTestUser(`hardening-leader-${Date.now()}`);
     await verifyTestUser(leader.userId);
 
@@ -42,10 +43,9 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
     expect(leaderClaim.ok).toBe(true);
     if (!leaderClaim.ok) return;
 
-    // 4 more cold-start members — none have any Trust/behavior history, so
-    // per docs/MIGRATION_PAYOUT_SCHEDULING.md, joined_at (i.e. the order
-    // they're linked in) is the sole effective determinant of their final
-    // payout_position among positions 2-5.
+    // 4 more members with no Trust/behavior history. Their payout positions 2-5
+    // are the LEADER's agreed order for the initial migrated rotation. Neither
+    // the order they are linked in nor any ranking changes it.
     const members = [];
     for (let i = 0; i < 4; i++) {
       const u = await createTestUser(`hardening-cold-${i}-${Date.now()}`);
@@ -65,18 +65,18 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
     // determinism requirement itself), recording the real order.
     await linkMember(cp.checkpointId, leaderClaim.memberId, leader.userId, leader.userId);
     await confirmOwnClaim(leader.userId, cp.checkpointId);
-    const linkOrder: string[] = [];
-    for (const m of members) {
+    // Linked in the OPPOSITE order to the agreed positions, so the test fails if
+    // link order ever decides payout order again.
+    for (const m of [...members].reverse()) {
       const linked = await linkMember(cp.checkpointId, m.claimId, m.user.userId, leader.userId);
       expect(linked.ok).toBe(true);
       await confirmOwnClaim(m.user.userId, cp.checkpointId);
-      linkOrder.push(m.user.userId);
     }
 
     const activated = await activateMigration(cp.checkpointId, leader.userId);
     expect(activated.ok).toBe(true);
 
-    // The exact claim under test: payout_position 2,3,4,5 map to linkOrder[0..3] respectively.
+    // The exact claim under test: payout_position 2,3,4,5 map to the members in the order the leader agreed.
     const { data: memberRows } = await supabase
       .from("group_members")
       .select("user_id, payout_position")
@@ -87,7 +87,7 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
     expect(memberRows?.length).toBe(4);
     for (let i = 0; i < 4; i++) {
       expect(memberRows?.[i].payout_position).toBe(i + 2);
-      expect(memberRows?.[i].user_id).toBe(linkOrder[i]); // exact match, not just membership in the set
+      expect(memberRows?.[i].user_id).toBe(members[i].user.userId); // exact match, not just membership in the set
     }
   }, 120000);
 
@@ -152,7 +152,8 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
     const contribTxId = uuidv4();
     await insertIdempotentTransaction({
       id: contribTxId, reference: `ZZ-HARDENING-CONTRIB-${Date.now()}`, transaction_type: "contribution",
-      status: "success", total_amount: contributionAmount, currency: "NGN", initiated_by: leader.userId,
+      // first-debit guard: money may only move under a PENDING transaction; it is marked successful after the movement is posted
+      status: "pending", total_amount: contributionAmount, currency: "NGN", initiated_by: leader.userId,
       metadata: { group_id: groupId, emergency_fund_amount: efAmount },
     });
     const splitResult = await creditAccountsSplit({
@@ -160,6 +161,7 @@ describe("Existing-Group Migration — hardening (Phase 7)", () => {
       transactionId: contribTxId, totalAmount: contributionAmount, poolAmount, emergencyFundAmount: efAmount,
       description: "ZZ_TEST hardening first contribution",
     });
+    await supabase.from("transactions").update({ status: "success" }).eq("id", contribTxId).eq("status", "pending");
     expect(splitResult.poolBalanceAfter).toBe(48500);
 
     const { data: poolAfter } = await supabase.from("accounts").select("balance").eq("id", poolAccount!.id).maybeSingle();

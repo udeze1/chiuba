@@ -1,0 +1,4 @@
+staged files scanned: 363
+totals: {"home_tilde_tools":12}
+files with any hit: 12
+home_tilde_tools files: 12

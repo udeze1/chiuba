@@ -1,3 +1,4 @@
+import "../tests/guard/assertScriptTarget";
 /**
  * CHiUBA — End-to-End Integration Test
  *
@@ -683,7 +684,8 @@ async function cleanup() {
   }
   await supabase.from("behavioral_signals").delete().eq("user_id", testUserId);
   await supabase.from("financial_identity_evidence").delete().eq("user_id", testUserId);
-  await supabase.from("financial_identity_history").delete().eq("user_id", testUserId);
+  // financial_identity_history is an APPEND-ONLY log (migration 20261103110000 makes the database refuse UPDATE/DELETE/TRUNCATE on it, and on the other intelligence history tables).
+  // This script therefore never deletes history rows. The isolated test identity keeps its immutable history; see the end of this function for how the user is retired.
   await supabase.from("financial_identity_snapshots").delete().eq("user_id", testUserId);
   await supabase.from("financial_identity_traits").delete().eq("user_id", testUserId);
   await supabase.from("financial_identities").delete().eq("user_id", testUserId);
@@ -711,7 +713,20 @@ async function cleanup() {
   // reasoning. The four synthetic "TEST-" transactions from phase 2 never
   // touch the ledger, so removing them is safe.
   if (fundTxId) {
-    await supabase.from("transactions").delete().eq("initiated_by", testUserId).neq("id", fundTxId);
+    // OW-60(d): the application credential may no longer delete transaction records (migration 20261117100000, proposed). These synthetic TEST- rows are left in place: run this script against a DISPOSABLE database and drop that database; never clean a financial table by hand.
+    console.log("[cleanup] synthetic TEST- transactions left in place (transactions are never deleted by the application credential)");
+  }
+
+  // The test identity is a unique throw-away user (test-<timestamp>@chiuba-integration.test) created by this run only. Its immutable records (the identity history above, and the
+  // ledger entries noted earlier) cannot be deleted, and the auth user they reference therefore cannot be deleted either. Deleting the user is attempted ONLY when no immutable
+  // history refers to it; otherwise the user is disabled (banned) and left in place, which is the safe retirement for an isolated test identity. Nothing is ever force-deleted.
+  const { count: retainedHistory } = await supabase.from("financial_identity_history").select("*", { count: "exact", head: true }).eq("user_id", testUserId);
+  if ((retainedHistory ?? 0) > 0) {
+    const { error: banError } = await supabase.auth.admin.updateUserById(testUserId, { ban_duration: "876000h" });
+    console.log(banError
+      ? `  ${RED}Could not disable the retained test user ${testUserId}: ${banError.message}${RESET}`
+      : `  ${GREEN}✓${RESET}  Mutable test data removed; test user ${testUserId} disabled and retained with ${retainedHistory} immutable history row(s) (by design)`);
+    return;
   }
 
   // Delete auth user — cascade handles users/profiles/accounts/kyc

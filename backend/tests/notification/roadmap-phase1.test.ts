@@ -11,7 +11,18 @@ import { runMonthlyMoneySummary } from "../../src/lib/moneySummary";
 import { runUsagePrediction } from "../../src/lib/usagePrediction";
 import { sendPlatformBroadcast } from "../../src/lib/broadcasts";
 import { runKycIncompleteReminders } from "../../src/lib/kycReminder";
-import { processPendingEvents } from "../../src/lib/eventProcessor";
+import { processPendingEvents as processPendingEventsOnce } from "../../src/lib/eventProcessor";
+
+// The real processor takes the OLDEST 100 pending events per call (strict FIFO), so on a shared database that already holds older pending events a single call never reaches the
+// event this test just created (3 of 31 tests failed in a full-file run on 2026-11-12; each passed alone and the file passed on rerun once the backlog was consumed). The tests'
+// subject is what the real jobs and mapping produce, not the queue depth, so keep calling the real processor until it reports nothing left to do. No event is deleted or skipped.
+async function processPendingEvents(): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    const r = await processPendingEventsOnce(200);
+    if (r.processed + r.failed + r.skipped === 0) return;
+  }
+  throw new Error("pending-event backlog did not drain within 100 batches");
+}
 import { createTestUser } from "../helpers/testUser";
 import { getUserAccount } from "../../src/lib/groupAccounts";
 import { creditAccount, debitAccount } from "../../src/lib/ledger";
@@ -231,7 +242,9 @@ describe("Roadmap Phase 1.8 — Anniversary & Tenure Tracking (GS-33, RL-04)", (
     oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
     await supabase.from("users").update({ created_at: oneMonthAgo.toISOString() }).eq("id", user.userId);
 
-    const result = await runAnniversaryTracking();
+    // Scoped to this test's own user: the job otherwise scans every user in the shared dev
+    // database, which fires milestones for every old fixture that shares today's day-of-month.
+    const result = await runAnniversaryTracking({ userIds: [user.userId] });
     expect(result.success).toBe(true);
     await processPendingEvents();
 
@@ -261,7 +274,7 @@ describe("Roadmap Phase 1.7 — Dormant Account Re-engagement (RL-03)", () => {
     const fortyDaysAgo = new Date(Date.now() - 40 * 24 * 3600 * 1000).toISOString();
     await supabase.from("users").update({ last_login_at: fortyDaysAgo }).eq("id", user.userId);
 
-    const result = await runDormantAccountReengagement();
+    const result = await runDormantAccountReengagement({ userIds: [user.userId] });
     expect(result.success).toBe(true);
 
     await processPendingEvents();
@@ -274,7 +287,7 @@ describe("Roadmap Phase 1.7 — Dormant Account Re-engagement (RL-03)", () => {
       .maybeSingle();
     expect(notif?.rendered_copy).toContain("We haven’t seen you in a while");
 
-    await runDormantAccountReengagement();
+    await runDormantAccountReengagement({ userIds: [user.userId] });
     const { data: allReminders } = await supabase.from("notifications").select("id").eq("user_id", user.userId).eq("event_type", "RL-03");
     expect(allReminders?.length).toBe(1);
   });
@@ -356,7 +369,7 @@ describe("Roadmap Phase 1.4 — Security Setup Completeness Check (SR-10)", () =
     // neither of which would match the real job's real query.
     await supabase.from("profiles").update({ onboarding_completed: true, created_at: eightDaysAgo }).eq("user_id", user.userId);
 
-    const result = await runSecuritySetupReminders();
+    const result = await runSecuritySetupReminders({ userIds: [user.userId] });
     expect(result.success).toBe(true);
 
     // emitEvent() only writes the raw events-table row — turning it into a
@@ -373,7 +386,7 @@ describe("Roadmap Phase 1.4 — Security Setup Completeness Check (SR-10)", () =
     expect(notif?.rendered_copy).toBe("Adding a PIN or fingerprint takes a minute and makes your account harder to access without you.");
 
     // Second run within the cooldown window must not create a duplicate.
-    await runSecuritySetupReminders();
+    await runSecuritySetupReminders({ userIds: [user.userId] });
     const { data: allReminders } = await supabase
       .from("notifications")
       .select("id")
@@ -442,7 +455,7 @@ describe("Roadmap Phase 2.1 — Money Summary / Digest Engine (MM-18)", () => {
     const now = new Date();
     const asOf = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)).toISOString();
 
-    const result = await runMonthlyMoneySummary(asOf);
+    const result = await runMonthlyMoneySummary(asOf, { ownerIds: [user.userId] });
     expect(result.success).toBe(true);
 
     await processPendingEvents();

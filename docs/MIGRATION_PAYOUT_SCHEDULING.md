@@ -1,5 +1,14 @@
 # CHiUBA Migration — Payout Scheduling & Cold-Start Ranking
 
+> **SUPERSEDED (2026-10-28) for how the migrated rotation is ordered.** This document describes the
+> earlier design, in which the members still to be paid were re-ranked by trust at activation, with
+> `joined_at` (link order) deciding a cold-start cohort. That is no longer how it works:
+> the **leader's agreed order is the initial migrated rotation** (`lib/migrationActivationPlan.ts`),
+> nothing in a migration influences trust or later rotations (`lib/migrationTrustBoundary.ts`), the tie-break
+> is a reproducible draw rather than `joined_at` (`lib/payoutDraw.ts`), and a later rotation is ranked on the
+> latest Chiuba data (`lib/groupRenewal.ts`). See `docs/GROUP_ADMISSION_MIGRATION_RENEWAL_IMPLEMENTATION.md`.
+> The rest of this document is kept as history.
+
 **Status: draft, pending approval.** Traced against the actual production
 ranking implementation. No new ranking algorithm is proposed anywhere in
 this document — that is a hard constraint, not a preference.

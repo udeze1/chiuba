@@ -4,7 +4,8 @@ import { emitSignal, RULES } from "./signals";
 import { resolveLatestPredictionForEntity } from "./predictions";
 import { triggerGroupHealth } from "./groupHealth";
 import { triggerGroupBehavior } from "./groupBehavior";
-import { rankPayoutOrder } from "./rules";
+import { decideSuccessor } from "./decisionSnapshots";
+import { recordLeaderRemovalSnapshotGap } from "./decisionSnapshotGaps";
 
 // System-driven removal — see docs/GROUP_MANAGEMENT_MODEL.md §2. The leader
 // never removes a member directly; this runs after 2 consecutive missed
@@ -54,8 +55,12 @@ export async function removeDefaultingMember(params: {
     // always proceeds even with no eligible successor (unlike a voluntary
     // leave): a defaulting leader can't use "no successor" to block their
     // own removal — the group is left explicitly leaderless instead.
-    const ranked = await rankPayoutOrder(groupId);
-    const successor = ranked.find(r => r.memberId !== memberId) ?? null;
+    // Stage 2: with decision snapshots on, the ranking and each candidate's leadership decision are recorded. THIS removal is a rule consequence, so (unlike a
+    // request someone is waiting on) it is NOT blocked when recording fails: the same rule runs unrecorded, and the missing snapshot is made durable (audit_logs
+    // gap record written BEFORE the removal) and reported by the gap monitor until explicitly resolved. Nothing retries the removal itself: this function is
+    // idempotent for a replay (a member who is no longer active is a no-op), and the caller has already moved the miss out of 'pending'.
+    const { successor, snapshotFailure } = await decideSuccessor({ groupId, leavingMemberId: memberId, process: "lib/groupMembership.ts removeDefaultingMember", requestKey: `removal-${memberId}`, proceedOnSnapshotFailure: true });
+    if (snapshotFailure) await recordLeaderRemovalSnapshotGap({ groupId, memberId, userId: memberBeingRemoved.user_id, reason, failure: snapshotFailure });
 
     const { data: rpcResult, error: rpcError } = await (supabase as any).rpc(
       "remove_leader_with_succession_atomic",
@@ -96,6 +101,19 @@ export async function removeDefaultingMember(params: {
       }
     }
   } else {
+    // Pillar 5 / FI-048: ONE atomic, serialised removal (migration 20261201100000_remove_member_atomic, proposed) so that overlapping runs neither lose a group-count update nor announce the removal
+    // twice. When the function is not installed (an environment without that migration) the previous two-write path below runs unchanged.
+    const { data: atomic, error: atomicError } = await (supabase as any).rpc("remove_member_atomic", { p_group_id: groupId, p_member_id: memberId, p_removal_reason: reason });
+    const fnMissing = !!atomicError && (atomicError.code === "PGRST202" || atomicError.code === "42883" || /could not find the function|does not exist/i.test(atomicError.message ?? ""));
+    if (atomicError && !fnMissing) {
+      console.error("[GROUP_MEMBERSHIP] remove_member_atomic failed:", atomicError.message, { groupId, memberId });
+      return;   // nothing was changed; the next run decides again from the database
+    }
+    if (!atomicError) {
+      if (atomic !== "ok") return;   // 'already_removed' (a replay or an overlapping run won), 'not_found' or 'is_leader': nothing more to do, no second announcement
+      removedMember = { user_id: memberBeingRemoved.user_id };
+      groupCountsAlreadyUpdatedAtomically = true;   // the function updated current_member_count and total_defaults in the same transaction
+    } else {
     const removedAt = new Date().toISOString();
     const { data } = await supabase
       .from("group_members")
@@ -109,6 +127,7 @@ export async function removeDefaultingMember(params: {
       .select("user_id")
       .single();
     removedMember = data;
+    }
   }
 
   // Prediction Intelligence — if rules.ts's free-rider flag predicted this

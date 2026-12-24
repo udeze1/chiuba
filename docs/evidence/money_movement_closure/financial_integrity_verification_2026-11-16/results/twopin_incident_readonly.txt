@@ -1,0 +1,43 @@
+SET
+=== session identity
+twopin_rehearsal|on
+=== TODAY (2026-11-16) transactions written by withdrawal-controls: id | type | status | amount | reference | created_at
+ba2b4e5e-a3c0-4187-bae9-8c23f1aeea54|withdrawal|success|1000|WC-ba2b4e5e|2026-11-16 13:34:40.218531+01
+96baf4fc-81cc-484a-8b00-00e9ad5bb099|withdrawal|success|1000|WC-96baf4fc|2026-11-16 13:34:40.63829+01
+4caad00c-3b86-4fd9-87d2-447b2a0ba508|fee|success|25|WCF-4caad00c|2026-11-16 13:34:40.751307+01
+d9e8bda8-9b9c-45e3-8f81-6d2c5055f227|withdrawal|success|1000|WC-d9e8bda8|2026-11-16 13:34:41.042411+01
+785ed104-15d7-4e60-9d9d-76c9a58364df|withdrawal|success|1000|WC-785ed104|2026-11-16 13:34:41.151738+01
+de6bd2b3-8a90-48de-a463-5d8b18f4da13|withdrawal|success|1000|WC-de6bd2b3|2026-11-16 13:34:41.259289+01
+06bd2135-9ba0-4e92-b8ad-ab70644feaf9|airtime|success|1000|WC-06bd2135|2026-11-16 13:34:41.509743+01
+e16f0c9b-e8d4-4e1b-9cd0-86b96566f28a|airtime|success|1000|WC-e16f0c9b|2026-11-16 13:34:41.62095+01
+=== TODAY liquidity events: id | type | amount | reference_type | status | created_at
+7f06bc25-5392-4779-aff3-5e057b9a1ed6|withdrawal_processed|1000|transaction|recorded|2026-11-16 13:34:41.864878+01
+817ff951-f94f-4666-9da8-00427bf75e6e|withdrawal_processed|1000|transaction|recorded|2026-11-16 13:34:42.117661+01
+6013b2b5-436f-464e-a3ca-44966dba1e80|withdrawal_processed|1000|transaction|recorded|2026-11-16 13:34:42.211294+01
+f2b0f8f2-5516-4d1b-a4a5-f13a4c8db57b|utility_payment_processed|1000|transaction|recorded|2026-11-16 13:34:42.310614+01
+c2f3db66-154f-4638-8b09-feed7680b29d|deposit_received|1000|transaction|recorded|2026-11-16 13:34:42.411819+01
+=== EARLIER WC-/WCF- fixture transactions (before today) by day: day | count
+2026-11-11|60
+2026-11-12|60
+=== EARLIER total
+120
+=== WAS ANYTHING ELSE WRITTEN TODAY? (counts; expected 0 except the rows above)
+ledger_entries created today|0
+accounts updated today|0
+accounts created today|0
+transactions created today NOT WC-/WCF-|0
+transactions updated today (status changes) NOT WC-/WCF-|0
+audit_logs created today|0
+ERROR:  column "updated_at" does not exist
+LINE 1: ...ay', count(*) from public.treasury_accounts where updated_at...
+                                                             ^
+HINT:  Perhaps you meant to reference the column "treasury_accounts.created_at".
+SET
+=== treasury_accounts columns (to find a change marker)
+id,account_type,currency,balance,status,metadata,created_at,provider,provider_account_reference
+=== treasury_accounts: any row changed today (any timestamp column)
+0
+=== balances vs ledger right now: accounts whose balance differs from the latest ledger balance_after
+13
+=== ledger_entries count and latest entry timestamp
+38995|2026-11-13 02:45:20.449468+01

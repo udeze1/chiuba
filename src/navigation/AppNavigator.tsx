@@ -15,19 +15,20 @@ import { TransferSuccessScreen } from "../screens/TransferSuccessScreen";
 import { LegalDocumentScreen } from "../screens/LegalDocumentScreen";
 import { WelcomeScreen } from "../screens/onboarding/WelcomeScreen";
 import { LoginScreen } from "../screens/onboarding/LoginScreen";
+import { LoginHelpScreen } from "../screens/onboarding/LoginHelpScreen";
 import { GetStartedScreen } from "../screens/onboarding/GetStartedScreen";
 import { VerifyNumberScreen } from "../screens/onboarding/VerifyNumberScreen";
 import { VerifyIdentityScreen } from "../screens/onboarding/VerifyIdentityScreen";
 import { LivenessCheckScreen } from "../screens/onboarding/LivenessCheckScreen";
 import { CreatePinScreen } from "../screens/onboarding/CreatePinScreen";
+import { EnterPinScreen } from "../screens/onboarding/EnterPinScreen";
+import { LostNumberScreen } from "../screens/onboarding/LostNumberScreen";
+import { UpgradePinScreen } from "../screens/onboarding/UpgradePinScreen";
 import { SavingPurposeScreen } from "../screens/groupsavings/SavingPurposeScreen";
 import { CreateGroupScreen } from "../screens/groupsavings/CreateGroupScreen";
 import { HowItWorksScreen } from "../screens/groupsavings/HowItWorksScreen";
 import { AvailableGroupsScreen } from "../screens/groupsavings/AvailableGroupsScreen";
 import { GroupDetailsScreen } from "../screens/groupsavings/GroupDetailsScreen";
-import { JoinGroupScreen } from "../screens/groupsavings/JoinGroupScreen";
-import { GroupInvitePreviewScreen } from "../screens/groupsavings/GroupInvitePreviewScreen";
-import { ReviewConfirmScreen } from "../screens/groupsavings/ReviewConfirmScreen";
 import { JoinSuccessScreen } from "../screens/groupsavings/JoinSuccessScreen";
 import { GroupDashboardScreen } from "../screens/groupsavings/GroupDashboardScreen";
 import { GroupLeaderDashboardScreen } from "../screens/groupsavings/GroupLeaderDashboardScreen";
@@ -40,6 +41,7 @@ import { ReceiptScreen } from "../screens/ReceiptScreen";
 import { TransactionDetailsScreen } from "../screens/TransactionDetailsScreen";
 import { DownloadStatementScreen } from "../screens/DownloadStatementScreen";
 import { AirtimeScreen } from "../screens/bills/AirtimeScreen";
+import { ScheduleAirtimeScreen } from "../screens/bills/ScheduleAirtimeScreen";
 import { DataScreen } from "../screens/bills/DataScreen";
 import { TvScreen } from "../screens/bills/TvScreen";
 import { BillsScreen } from "../screens/bills/BillsScreen";
@@ -61,6 +63,7 @@ import { BankTransferScreen } from "../screens/BankTransferScreen";
 import { ChangePinScreen } from "../screens/account/ChangePinScreen";
 import { NotificationsScreen } from "../screens/account/NotificationsScreen";
 import { HelpSupportScreen } from "../screens/support/HelpSupportScreen";
+import { FaqScreen } from "../screens/support/FaqScreen";
 import { FeedbackCentreScreen } from "../screens/support/FeedbackCentreScreen";
 import { SubmitFeedbackScreen } from "../screens/support/SubmitFeedbackScreen";
 import { MyFeedbackScreen } from "../screens/support/MyFeedbackScreen";
@@ -186,6 +189,11 @@ export function AppNavigator({
         options={{ animation: "fade" }}
       />
       <Stack.Screen
+        name="LoginHelp"
+        component={LoginHelpScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
         name="GetStarted"
         component={GetStartedScreen}
         options={{ animation: "slide_from_right" }}
@@ -199,11 +207,13 @@ export function AppNavigator({
         name="VerifyIdentity"
         component={VerifyIdentityScreen}
         options={{ animation: "slide_from_right" }}
+        initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
       <Stack.Screen
         name="LivenessCheck"
         component={LivenessCheckScreen}
         options={{ animation: "slide_from_right" }}
+        initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
       <Stack.Screen
         name="CreatePin"
@@ -211,6 +221,9 @@ export function AppNavigator({
         options={{ animation: "slide_from_right" }}
         initialParams={initialPhoneNumber ? { phoneNumber: initialPhoneNumber } : undefined}
       />
+      <Stack.Screen name="EnterPin" component={EnterPinScreen} options={{ animation: "slide_from_right" }} />
+      <Stack.Screen name="LostNumber" component={LostNumberScreen} options={{ animation: "slide_from_right" }} />
+      <Stack.Screen name="UpgradePin" component={UpgradePinScreen} options={{ animation: "slide_from_right" }} />
       <Stack.Screen name="MainTabs" component={MainTabs} />
       <Stack.Screen
         name="OtherBankTransfer"
@@ -245,7 +258,7 @@ export function AppNavigator({
       <Stack.Screen
         name="HowItWorks"
         component={HowItWorksScreen}
-        options={{ animation: "slide_from_right" }}
+        options={{ animation: "slide_from_right", fullScreenGestureEnabled: false }}
       />
       <Stack.Screen
         name="CreateGroup"
@@ -260,21 +273,6 @@ export function AppNavigator({
       <Stack.Screen
         name="GroupDetails"
         component={GroupDetailsScreen}
-        options={{ animation: "slide_from_right" }}
-      />
-      <Stack.Screen
-        name="JoinGroup"
-        component={JoinGroupScreen}
-        options={{ animation: "slide_from_right" }}
-      />
-      <Stack.Screen
-        name="GroupInvitePreview"
-        component={GroupInvitePreviewScreen}
-        options={{ animation: "slide_from_right" }}
-      />
-      <Stack.Screen
-        name="ReviewConfirm"
-        component={ReviewConfirmScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
@@ -335,6 +333,11 @@ export function AppNavigator({
       <Stack.Screen
         name="Airtime"
         component={AirtimeScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="ScheduleAirtime"
+        component={ScheduleAirtimeScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen
@@ -440,6 +443,11 @@ export function AppNavigator({
       <Stack.Screen
         name="HelpSupport"
         component={HelpSupportScreen}
+        options={{ animation: "slide_from_right" }}
+      />
+      <Stack.Screen
+        name="Faq"
+        component={FaqScreen}
         options={{ animation: "slide_from_right" }}
       />
       <Stack.Screen

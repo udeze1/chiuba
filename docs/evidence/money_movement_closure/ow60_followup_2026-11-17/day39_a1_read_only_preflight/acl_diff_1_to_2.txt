@@ -1,0 +1,4 @@
+156c156
+< staff_revoke_member(p_admin_user_id uuid, p_reason text)|{postgres=X/postgres,authenticated=X/postgres}
+---
+> staff_revoke_member(p_admin_user_id uuid, p_reason text)|{postgres=X/postgres}

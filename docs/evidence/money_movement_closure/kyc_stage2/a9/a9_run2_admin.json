@@ -1,0 +1,404 @@
+[
+ {
+  "id": "S8",
+  "desc": "admin approve A9_05 tier 2 (requestId r-a5-1)",
+  "expect": "200; both tables 2/approved; 1 approve row with actor; kyc_approved + tier_upgraded events",
+  "http": 400,
+  "body": {
+   "error": "newTier must be 1, 2, or 3"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 11894
+ },
+ {
+  "id": "S9",
+  "desc": "repeat same approve (same requestId)",
+  "expect": "replay: no second action row, no second event",
+  "http": 400,
+  "body": {
+   "error": "newTier must be 1, 2, or 3"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 12889
+ },
+ {
+  "id": "S9b",
+  "desc": "approve with invalid tier 7",
+  "expect": "400, no change",
+  "http": 400,
+  "body": {
+   "error": "newTier must be 1, 2, or 3"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "record": {
+    "t": 1,
+    "s": "tier1_verified"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 13688
+ },
+ {
+  "id": "S10",
+  "desc": "admin reject A9_06 with reason (requestId r-a6-1)",
+  "expect": "200; status rejected, tier stays 1; 1 reject row with notes+actor; kyc_rejected event",
+  "http": 200,
+  "body": {
+   "success": true,
+   "message": "KYC rejected."
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 15360
+ },
+ {
+  "id": "S11",
+  "desc": "reject without reason",
+  "expect": "400, no change",
+  "http": 400,
+  "body": {
+   "error": "Rejection reason is required"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 13455
+ },
+ {
+  "id": "S12",
+  "desc": "repeat same reject (same requestId)",
+  "expect": "replay, no new row/event",
+  "http": 200,
+  "body": {
+   "success": true,
+   "message": "KYC rejected."
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "rejected",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 2,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 15254
+ },
+ {
+  "id": "S13",
+  "desc": "approve on a customer with no KYC record (random uuid)",
+  "expect": "404/400, nothing created",
+  "http": 400,
+  "body": {
+   "error": "newTier must be 1, 2, or 3"
+  },
+  "ms": 2797
+ },
+ {
+  "id": "S14",
+  "desc": "concurrent admin decisions on A9_07: 3 approves (tier 2) + 2 rejects, distinct requestIds",
+  "expect": "tables equal at the end; 5 audit rows; no divergence",
+  "http": [
+   400,
+   200,
+   400,
+   200,
+   400
+  ],
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 concurrent rejection one"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 1,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 14203
+ },
+ {
+  "id": "S15",
+  "desc": "admin approve with no admin session",
+  "expect": "401",
+  "http": 401,
+  "ms": 24
+ },
+ {
+  "id": "S16",
+  "desc": "admin approve using a CUSTOMER session (A9_05 token)",
+  "expect": "403, no change",
+  "http": 403,
+  "body": {
+   "error": "Admin access required"
+  },
+  "db": {
+   "profile": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "record": {
+    "t": 1,
+    "s": "rejected"
+   },
+   "actions": [
+    {
+     "a": "verify_cleared",
+     "tb": 0,
+     "ta": 1,
+     "sb": "pending",
+     "sa": "tier1_verified",
+     "has_actor": false,
+     "notes": ""
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "tier1_verified",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    },
+    {
+     "a": "reject",
+     "tb": 1,
+     "ta": 1,
+     "sb": "rejected",
+     "sa": "rejected",
+     "has_actor": true,
+     "notes": "A9 synthetic rejection for rou"
+    }
+   ],
+   "events": {
+    "account_created": 1,
+    "kyc_submitted": 1,
+    "kyc_rejected": 2,
+    "identity_verification_completed": 1
+   },
+   "claims": 1,
+   "bvn_checks": 1,
+   "ledger": 0
+  },
+  "ms": 12555
+ }
+]

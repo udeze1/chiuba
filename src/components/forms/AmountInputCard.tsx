@@ -1,5 +1,5 @@
 import type { RefObject } from "react";
-import { Text, TextInput, View, type LayoutChangeEvent } from "react-native";
+import { Text, TextInput, View, type LayoutChangeEvent, type TextInputInstance } from "react-native";
 import { useTheme } from "../../theme/ThemeProvider";
 import { typography } from "../../theme/typography";
 import { FormCard } from "./FormCard";
@@ -8,7 +8,7 @@ type Props = {
   value: string;
   onChangeText: (text: string) => void;
   currencySymbol?: string;
-  inputRef: RefObject<TextInput | null>;
+  inputRef: RefObject<TextInputInstance | null>;
   onFocus: () => void;
   onSubmitEditing?: () => void;
   onLayout?: (e: LayoutChangeEvent) => void;

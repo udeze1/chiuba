@@ -27,6 +27,7 @@
 // one deliberate exception — see its own comment.
 
 import crypto from "crypto";
+import { assertVfdDevHost } from "./vfdSandboxGuard";
 
 const AUTH_PATH = "/vfd-tech/baas-portal/v1.1/baasauth/token";
 
@@ -63,6 +64,7 @@ export async function getAccessToken(): Promise<string> {
   }
 
   const baseUrl = process.env.VFD_BASE_URL;
+  assertVfdDevHost(baseUrl);
   const consumerKey = process.env.VFD_CLIENT_ID;
   const consumerSecret = process.env.VFD_CLIENT_SECRET;
 
@@ -125,6 +127,7 @@ async function vfdWalletRequest<T>(
   options?: { query?: Record<string, string | undefined>; body?: unknown }
 ): Promise<T> {
   const baseUrl = process.env.VFD_BASE_URL;
+  assertVfdDevHost(baseUrl);
   if (!baseUrl) {
     throw new Error("VFD_BASE_URL must be set in the environment to call the VFD Wallets API.");
   }
@@ -295,6 +298,7 @@ export async function createIndividualAccount(params: VfdCreateIndividualAccount
   }
 
   const baseUrl = process.env.VFD_BASE_URL;
+  assertVfdDevHost(baseUrl);
   if (!baseUrl) {
     throw new Error("VFD_BASE_URL must be set in the environment to call the VFD Wallets API.");
   }
@@ -453,6 +457,7 @@ export type VfdTransferResult = {
 
 export async function transfer(params: VfdTransferParams): Promise<VfdTransferResult> {
   const baseUrl = process.env.VFD_BASE_URL;
+  assertVfdDevHost(baseUrl);
   if (!baseUrl) {
     throw new Error("VFD_BASE_URL must be set in the environment to call the VFD Wallets API.");
   }
@@ -518,6 +523,7 @@ export type VfdCreditSimulateParams = {
 
 export async function creditSimulate(params: VfdCreditSimulateParams): Promise<{ status: string; message: string }> {
   const baseUrl = process.env.VFD_BASE_URL;
+  assertVfdDevHost(baseUrl);
   if (!baseUrl) {
     throw new Error("VFD_BASE_URL must be set in the environment to call the VFD Wallets API.");
   }
@@ -541,4 +547,37 @@ export async function creditSimulate(params: VfdCreditSimulateParams): Promise<{
   }
 
   return body;
+}
+
+// ── /transactions (TSQ) and /transactions/reversal (TRSQ) — status queries ─────
+//
+// Documented in docs/VFD_API_REFERENCE.md §3.6.9 / §3.6.10. Read-only. Like
+// transfer(), these do NOT throw on a non-"00" envelope status: the envelope
+// status/message and the data carry the meaningful answer (for example "25
+// unable to locate record" is PENDING, not an error). They throw only when the
+// request could not be made or the answer is not JSON — callers must treat a
+// thrown error as "no answer", never as a failed payment.
+
+export type VfdRawEnvelope = { httpStatus: number; status?: string; message?: string; data?: unknown };
+
+async function vfdRawGet(path: string, query: Record<string, string | undefined>): Promise<VfdRawEnvelope> {
+  const baseUrl = process.env.VFD_BASE_URL;
+  assertVfdDevHost(baseUrl);
+  if (!baseUrl) throw new Error("VFD_BASE_URL must be set in the environment to call the VFD Wallets API.");
+  const token = await getAccessToken();
+  const url = new URL(`${baseUrl}${WALLET_BASE_PATH}${path}`);
+  for (const [k, v] of Object.entries(query)) if (v !== undefined) url.searchParams.set(k, v);
+  const response = await fetch(url, { method: "GET", headers: { "AccessToken": token, "Accept": "application/json" } });
+  let body: { status?: string; message?: string; data?: unknown };
+  try { body = (await response.json()) as typeof body; } catch { throw new Error(`VFD ${path} returned a non-JSON response (HTTP ${response.status})`); }
+  return { httpStatus: response.status, status: body.status, message: body.message, data: body.data };
+}
+
+export async function transactionStatusQuery(params: { reference?: string; sessionId?: string }): Promise<VfdRawEnvelope> {
+  if (!params.reference && !params.sessionId) throw new Error("transactionStatusQuery needs a reference or a sessionId.");
+  return vfdRawGet("/transactions", { reference: params.reference, sessionId: params.sessionId });
+}
+
+export async function reversalStatusQuery(reference: string): Promise<VfdRawEnvelope> {
+  return vfdRawGet("/transactions/reversal", { reference });
 }

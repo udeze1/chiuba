@@ -1,0 +1,45 @@
+{
+ "at": "2026-11-12T15:45:56.641Z",
+ "results": [
+  {
+   "label": "browser is Microsoft Edge",
+   "ok": true
+  },
+  {
+   "label": "the API is running with the SILENT provider stub (status checks time out)",
+   "ok": true
+  },
+  {
+   "label": "evidence attached (provider did NOT pay): nothing changed yet (still pending, balance unchanged)",
+   "ok": true
+  },
+  {
+   "label": "the approve button says it will refund the customer",
+   "ok": true
+  },
+  {
+   "label": "the page reports the customer has been refunded from the attached evidence",
+   "ok": true
+  },
+  {
+   "label": "ledger: payment reversed, EXACTLY ONE refund, NO fee charged",
+   "ok": true
+  },
+  {
+   "label": "the customer's balance rose by exactly the debited amount (1,000)",
+   "ok": true
+  },
+  {
+   "label": "audit: the attach is by A and the resolution by B, each with its actor",
+   "ok": true
+  },
+  {
+   "label": "a repeated approval is 'already resolved': no second refund, no change",
+   "ok": true
+  },
+  {
+   "label": "recovery created no new provider attempt (nothing was re-sent)",
+   "ok": true
+  }
+ ]
+}

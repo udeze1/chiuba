@@ -14,7 +14,7 @@ import { useTheme } from "../../theme/ThemeProvider";
 import type { ThemeTokens } from "../../theme/tokens";
 import { typography } from "../../theme/typography";
 
-const SUPPORT_PHONE = "+2349012345678";
+import { SUPPORT_PHONE, SUPPORT_PHONE_DISPLAY } from "../../lib/supportContact";
 
 type Topic = {
   key: string;
@@ -271,7 +271,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
                 Call Us
               </Text>
               <Text style={[typography.secondaryBody, { marginTop: 2, color: tokens.textSecondary }]}>
-                +234 901 234 5678
+                {SUPPORT_PHONE_DISPLAY}
               </Text>
             </View>
             <Ionicons name="chevron-forward" size={18} color={tokens.textSecondary} />
@@ -279,6 +279,7 @@ export function HelpSupportScreen({ navigation }: RootStackScreenProps<"HelpSupp
 
           <TouchableOpacity
             activeOpacity={0.7}
+            onPress={() => navigation.navigate("Faq")}
             className="flex-row items-center px-4 py-4 rounded-2xl"
             style={{ backgroundColor: tokens.surface, borderWidth: 1, borderColor: tokens.border }}
           >

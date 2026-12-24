@@ -1,0 +1,11 @@
+Day 37 state at preparation 2026-11-20T15:25:17+01:00
+HEAD: 2d383b873384b2dd3040a7e9d0e2118639034b91
+branch: expo-sdk-57-upgrade
+staged files: 0
+uncommitted paths (git status --porcelain): 148
+Day36 SHA256SUMS (70 files): 70 OK / 0 not OK; manifest hash ded5b7decf5e4d3eb9318a6f8b96bbe726ad14e897bacd82eec98b546c679d1e
+729420ba55b4a015de226c62c132bf69a655075ff59d1e9a6c7af9780c280b27 *supabase/proposed/20261122090000_staff_identity_pilot.sql
+cc36c6a52d7ab19dc9b698bc94c2fd87bf06105625eb167744b56330c6c73527 *supabase/proposed/20261122090000_staff_identity_pilot.down.sql
+0576d532e140d8918a63321e7a9ebe8b613e37870f60a6c9d9aa7a18074f13ad *backend/src/lib/forwardedUserRpc.ts
+bc3b42fa568521638091246444098515818c184b8646b586a070d46d088a9622 *backend/src/routes/adminStaffIdentityPilot.ts
+hosted access made by Day 37: none

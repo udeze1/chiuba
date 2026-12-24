@@ -1,0 +1,16 @@
+Output format is unaligned.
+=== DATA STATE of the restored baseline
+operating_funding_requests by status: cancelled=10, pending=23, posted=36, rejected=10
+operating_funding_requests total: 79
+operating_policy: floor=NULL budget=0 note=unconfigured: no floor, budget 0 (discretionary spending fails closed)
+active founder-key holders: 1
+active controller-key holders: 1
+operating account(s): 1 balance=19921382
+accounts total / non-operating: 23762 / 23761
+ledger_entries: 38995
+transactions type operating_funding: 36
+governance objects present: (none)
+transactions check constraint includes operating_funding: true
+process_platform_expense md5: 7f4fa6ecc85a89844366eae506348a05
+postgres version: PostgreSQL 17.6 on x86_64-windows, compiled by msvc-19.44.35213, 64-bit
+database: opfund_verify_a size=507 MB

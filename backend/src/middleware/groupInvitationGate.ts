@@ -1,13 +1,13 @@
 import type { Request, Response, NextFunction, RequestHandler } from "express";
 import { ENABLE_GROUP_INVITATIONS } from "../config/groupSavingsConfig";
 
-// MVP feature flag — the targeted "leader invites a specific phone number,
-// they accept/decline" subsystem is deferred post-launch (see
-// docs/post-launch/invitation-network-and-emergency-loans.md). This does NOT gate the
-// plain shareable invite-code + POST /groups/join self-serve path, which
-// stays live — that's the "everyone may join" MVP join mechanism, not part
-// of this flag. Preserves the existing route code untouched underneath so
-// it can be switched back on later with a config flip, no rebuild.
+// Feature flag for the leader-invitation subsystem: invitation LINKS a leader creates
+// (lib/groupInvitationLinks.ts), the phone invite, and a person's own pending
+// invitations (list / accept / decline). Self-service joining by code is a separate
+// switch (publicJoiningGate.ts) and is OFF at launch. Turn this on only after
+// admit_member_atomic and group_invitation_links have been applied (see
+// docs/GROUP_ADMISSION_MIGRATION_RENEWAL_IMPLEMENTATION.md). Off, the routes
+// answer 404.
 export const blockIfInvitationsDisabled: RequestHandler = (
   _req: Request,
   res: Response,
@@ -19,7 +19,7 @@ export const blockIfInvitationsDisabled: RequestHandler = (
   }
 
   res.status(404).json({
-    error: "Group invitations aren't available yet. Share your group's invite link instead.",
+    error: "Group invitations aren't available yet.",
     code:  "GROUP_INVITATIONS_DISABLED",
   });
 };

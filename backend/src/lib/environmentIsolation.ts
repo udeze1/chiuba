@@ -25,8 +25,14 @@
 // Supabase project refs that are Developer Edition databases (the ref is the
 // first label of https://<ref>.supabase.co). The first and so far only one is
 // "Chiuba-dev" (see docs/INFRASTRUCTURE_ARCHITECTURE.md). A production project
-// must NEVER be added here.
-export const DEVELOPER_SUPABASE_REFS: readonly string[] = ["pjvspgmciblnmmulkena"];
+// must NEVER be added here. The second entry is "Chiuba DevTest" (created 2026-12-24), the isolated
+// development/testing project used for device tests; it is a developer database and is refused in production.
+export const DEVELOPER_SUPABASE_REFS: readonly string[] = ["pjvspgmciblnmmulkena", "iacvderjztnbexywauie"];
+
+// FD-13: projects that are listed above only because they are developer databases TODAY but are reserved to become production.
+// A development-mode process may boot against one only by a deliberate, per-process acknowledgement (ACK_RESERVED_PROJECT=<exact ref>),
+// and never with developer tools. Normal device and mock-OTP testing uses the DevTest project and needs no acknowledgement.
+export const RESERVED_FUTURE_PRODUCTION_SUPABASE_REFS: readonly string[] = ["pjvspgmciblnmmulkena"];
 
 // Hosts of the payment provider that are its own sandbox, where no real money moves.
 export const PROVIDER_SANDBOX_HOSTS: readonly string[] = ["api-devapps.vfdbank.systems"];
@@ -96,6 +102,19 @@ export function evaluateIsolation(env: EnvSource): IsolationResult {
         "The Developer Edition may only use a project listed in DEVELOPER_SUPABASE_REFS (backend/src/lib/environmentIsolation.ts) or a local Supabase. " +
         "This stops a development process from being pointed at a production database by mistake."
       );
+    }
+    // FD-13: a registered developer project that is reserved to become production needs a deliberate acknowledgement, and never developer tools.
+    if (ref !== null && RESERVED_FUTURE_PRODUCTION_SUPABASE_REFS.includes(ref)) {
+      if ((env.ACK_RESERVED_PROJECT ?? "").trim().toLowerCase() !== ref) {
+        errors.push(
+          `APP_ENV=development but SUPABASE_URL is project ${ref}, which is reserved to become the production database. Use the DevTest project for development and device testing. ` +
+          "A deliberate one-off run against the reserved project needs ACK_RESERVED_PROJECT set to exactly that project ref."
+        );
+      } else if (devTools) {
+        errors.push(`DEV_TOOLS_ENABLED=true is never allowed against the reserved project ${ref}, even when acknowledged: the developer tools create test money and rewrite cycle dates.`);
+      } else {
+        warnings.push(`ACK_RESERVED_PROJECT acknowledged: this Developer Edition process is writing test data into ${ref}, the project reserved for production.`);
+      }
     }
     // Which money. Mock, or the provider's own sandbox, never a live endpoint.
     const mock = env.VFD_MOCK_MODE !== "false";   // unset counts as mock (env.ts defaults it to "true")
